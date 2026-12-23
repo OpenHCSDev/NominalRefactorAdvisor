@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
@@ -8,7 +7,7 @@ from functools import cached_property
 from itertools import combinations
 from typing import NamedTuple
 from nominal_refactor_advisor.ast_tools import suspend_cyclic_gc
-from nominal_refactor_advisor.class_index import ClassBodyDeclarationDigest, ClassBodyDeclarationKind, CompactIndexedClass, CompactModuleClassHeader, CompactRepositoryPublicExposureIndex, FieldDeclarationIndex, StarSettlements
+from nominal_refactor_advisor.class_index import ClassBodyDeclarationDigest, ClassBodyDeclarationKind, CompactIndexedClass, CompactRepositoryPublicExposureIndex, FieldDeclarationIndex, StarSettlements, CompactModuleClassProjection
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 from nominal_refactor_advisor.scan_cache import ScanCache
 
@@ -41,7 +40,19 @@ class ClassBodyDeclaration(ABC):
     name = AliasProperty[str]('declaration.name')
     kind = AliasProperty[ClassBodyDeclarationKind]('declaration.kind')
     line = AliasProperty[int]('declaration.line')
-ProvedClassBodyDeclaration = declare_record('ProvedClassBodyDeclaration', [('identity', 'ClassBodyDeclarationIdentity'), ('field_identity', 'ClassBodyDeclarationIdentity | None', None)], _bases=(ClassBodyDeclaration,), slots=True, namespace={'identities': property(lambda self: (self.identity,) if self.field_identity is None or self.field_identity == self.identity else (self.identity, self.field_identity)), 'field_identities': property(lambda self: () if self.field_identity is None else (self.field_identity,)), 'has_identity': lambda self, identity: self.identity == identity, 'has_field_identity': lambda self, identity: identity in self.field_identities, 'same_declaration_as': lambda self, other: other.has_identity(self.identity), 'same_field_as': lambda self, other: any((other.has_field_identity(identity) for identity in self.field_identities)), 'require_proved': lambda self, spelling: self})
+@dataclass(frozen=True, slots=True)
+class ProvedClassBodyDeclaration(ClassBodyDeclaration):
+    identity: ClassBodyDeclarationIdentity
+    field_identity: ClassBodyDeclarationIdentity | None = None
+    @property
+    def identities(self): return (self.identity,) if self.field_identity is None or self.field_identity == self.identity else (self.identity, self.field_identity)
+    @property
+    def field_identities(self): return () if self.field_identity is None else (self.field_identity,)
+    def has_identity(self, identity): return self.identity == identity
+    def has_field_identity(self, identity): return identity in self.field_identities
+    def same_declaration_as(self, other): return other.has_identity(self.identity)
+    def same_field_as(self, other): return any((other.has_field_identity(identity) for identity in self.field_identities))
+    def require_proved(self, spelling): return self
 
 @dataclass(frozen=True, slots=True)
 class UnprovedClassBodyDeclaration(ClassBodyDeclaration):
@@ -121,10 +132,10 @@ class ClassBodyOverlap:
 
 @dataclass(frozen=True)
 class ClassBodyIndex:
-    projections: tuple[CompactModuleClassHeader, ...]
+    projections: tuple[CompactModuleClassProjection, ...]
     holder_limit: int = 32
     @classmethod
-    def from_projections(cls, projections: Sequence[CompactModuleClassHeader], *, holder_limit: int=32) -> ClassBodyIndex: return cls(tuple(projections), holder_limit)
+    def from_projections(cls, projections: Sequence[CompactModuleClassProjection], *, holder_limit: int=32) -> ClassBodyIndex: return cls(tuple(projections), holder_limit)
     @cached_property
     def exposure(self) -> CompactRepositoryPublicExposureIndex: return CompactRepositoryPublicExposureIndex(self.projections)
     @cached_property

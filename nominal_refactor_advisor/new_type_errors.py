@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from typing import ClassVar
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -19,8 +19,31 @@ from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 UNANALYZED_BASE_ARTIFACTS = ('for "__init_subclass__" of "object"',)
 'Messages that say nothing about the code: the shared build skips imports it does not scan\n(`TypeErrors.options`, `follow_imports = "skip"`), so a base from an installed package\ntypes as `Any`, and mypy then checks the class keywords against `object.__init_subclass__`\n(personal-model `class WarmStatePolicy(DeclaredFamily, affix=...)`: "Unexpected keyword argument\n"affix" for "__init_subclass__" of "object""). A new file subclassing such a base would report\nit on every class.'
-TypeErrorsWritten = declare_record('TypeErrorsWritten', [('path', 'str'), ('line', 'int'), ('errors', 'tuple[CheckerSite, ...]'), ('pattern_id', 'ClassVar[PatternId]', PatternId.NEW_TYPE_ERROR_WRITTEN)], _bases=(DiffGateFinding,), namespace={'detector_id': 'new_type_error_written', 'title': 'Diff introduces a type error', 'why': 'A call that omits a required field or passes the wrong type imports cleanly and passes every test that never builds it; the first run that does crashes or mislabels (Paper1 Cor 4.10; FAIL-LOUD).', 'capability_gap': 'pass what the declaration requires, or change the declaration', 'capability_tags': (CapabilityTag.FAIL_LOUD_CONTRACTS,), 'observation_tags': (ObservationTag.PARTIAL_VIEW,), 'relation': ConstantProperty[str]('mypy errors in the head build that the base build lacks, matched by file and message'), 'summary': property(lambda self: '; '.join((error.message for error in self.errors))), 'evidence': property(lambda self: (SourceLocation(self.path, self.line, self.errors[0].message),))})
-TypeErrorsReadyProgress = declare_record('TypeErrorsReadyProgress', [('findings', 'tuple[TypeErrorsWritten, ...]')], _bases=(HeavyRunProgress,), namespace={'label': 'TYPE_ERRORS_READY', 'description': property(lambda self: '\n'.join((f'Fresh type diagnostics ready: {sum((len(finding.errors) for finding in self.findings))} introduced errors; structural analysis pending', *(f'{finding.path}:{finding.line}: {finding.summary}' for finding in self.findings)))), 'publish': lambda self: (self._deliver(), None)[1], 'retain_result': lambda self, write: (write(self), None)[1]})
+@dataclass(frozen=True)
+class TypeErrorsWritten(DiffGateFinding):
+    path: str
+    line: int
+    errors: tuple[CheckerSite, ...]
+    pattern_id: ClassVar[PatternId] = PatternId.NEW_TYPE_ERROR_WRITTEN
+    detector_id = 'new_type_error_written'
+    title = 'Diff introduces a type error'
+    why = 'A call that omits a required field or passes the wrong type imports cleanly and passes every test that never builds it; the first run that does crashes or mislabels (Paper1 Cor 4.10; FAIL-LOUD).'
+    capability_gap = 'pass what the declaration requires, or change the declaration'
+    capability_tags = (CapabilityTag.FAIL_LOUD_CONTRACTS,)
+    observation_tags = (ObservationTag.PARTIAL_VIEW,)
+    relation = ConstantProperty[str]('mypy errors in the head build that the base build lacks, matched by file and message')
+    @property
+    def summary(self): return '; '.join((error.message for error in self.errors))
+    @property
+    def evidence(self): return (SourceLocation(self.path, self.line, self.errors[0].message),)
+@dataclass(frozen=True)
+class TypeErrorsReadyProgress(HeavyRunProgress):
+    findings: tuple[TypeErrorsWritten, ...]
+    label = 'TYPE_ERRORS_READY'
+    @property
+    def description(self): return '\n'.join((f'Fresh type diagnostics ready: {sum((len(finding.errors) for finding in self.findings))} introduced errors; structural analysis pending', *(f'{finding.path}:{finding.line}: {finding.summary}' for finding in self.findings)))
+    def publish(self): return (self._deliver(), None)[1]
+    def retain_result(self, write): return (write(self), None)[1]
 
 def _make_message_normalizer(relocated_symbols: Mapping[str, str]) -> Callable[[str], str]:
     if not relocated_symbols: return lambda message: _LINE_IN_MESSAGE.sub('line N', message)

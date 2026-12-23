@@ -1,6 +1,7 @@
 from __future__ import annotations
+from nominal_refactor_advisor.source_location import SourceLocation
+from dataclasses import dataclass
 from enum import nonmember
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.json_reports import SemanticRecord, json_report_property
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
@@ -9,9 +10,19 @@ class ReceiptKind(AttributedStrEnum):
     weight: float
     guards: bool
     needs: NeededInput = nonmember(NeededInput.UNTYPED)
-Receipt = declare_record('Receipt', [('kind', 'ReceiptKind'), ('detail', 'str'), ('evidence', 'tuple[SourceLocation, ...]'), ('count', 'int', 1)], _bases=(SemanticRecord,), namespace={'weight': json_report_property()(lambda self: self.kind.weight * self.count)})
-KeywordCuredReceipt = declare_record('KeywordCuredReceipt', [('constructed', 'tuple[str, ...]', ())], _bases=(Receipt,))
-ReorderingReceipt = declare_record('ReorderingReceipt', [('reordered', 'tuple[str, ...]', ())], _bases=(Receipt,))
+@dataclass(frozen=True)
+class Receipt(SemanticRecord):
+    kind: ReceiptKind
+    detail: str
+    evidence: tuple[SourceLocation, ...]
+    count: int = 1
+    weight = json_report_property()(lambda self: self.kind.weight * self.count)
+@dataclass(frozen=True)
+class KeywordCuredReceipt(Receipt):
+    constructed: tuple[str, ...] = ()
+@dataclass(frozen=True)
+class ReorderingReceipt(Receipt):
+    reordered: tuple[str, ...] = ()
 
 class ScoredByReceipts:
     receipts: tuple[Receipt, ...]

@@ -1,10 +1,10 @@
 from __future__ import annotations
+from dataclasses import dataclass
 import ast
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 import re
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding
@@ -45,12 +45,30 @@ def _classvar_kinds(annotation: ast.expr) -> tuple[str, ...]:
         case ast.Subscript(value=ast.Name(id='ClassVar') | ast.Attribute(attr='ClassVar'), slice=inner): return tuple(sorted({k for k in _union_names(inner) if k in _COERCIONS}))
     return ()
 
-FamilyAttributeSite = declare_record('FamilyAttributeSite', [('class_symbol', 'str')], _bases=(DetailNamedSite, RestatingSite))
-FamilyLiteralSite = declare_record('FamilyLiteralSite', [('value', 'Literal')], _bases=(FamilyAttributeSite,))
-FamilyKindsSite = declare_record('FamilyKindsSite', [('kinds', 'tuple[str, ...]')], _bases=(FamilyAttributeSite,))
-TypedFieldSite = declare_record('TypedFieldSite', [('class_leaf', 'str')], _bases=(DetailNamedSite, RestatingSite))
-CoercionSite = declare_record('CoercionSite', [('builtin', 'str'), ('attr', 'str'), ('receiver_class', 'str'), ('receiver_field', 'str')], _bases=(RestatingSite,))
-FlatteningModule = declare_record('FlatteningModule', [('sites', 'tuple[FamilyLiteralSite, ...]'), ('kinds', 'tuple[FamilyKindsSite, ...]'), ('fields', 'tuple[TypedFieldSite, ...]'), ('coercions', 'tuple[CoercionSite, ...]')], _bases=(RestatingSiteModule,))
+@dataclass(frozen=True)
+class FamilyAttributeSite(DetailNamedSite, RestatingSite):
+    class_symbol: str
+@dataclass(frozen=True)
+class FamilyLiteralSite(FamilyAttributeSite):
+    value: Literal
+@dataclass(frozen=True)
+class FamilyKindsSite(FamilyAttributeSite):
+    kinds: tuple[str, ...]
+@dataclass(frozen=True)
+class TypedFieldSite(DetailNamedSite, RestatingSite):
+    class_leaf: str
+@dataclass(frozen=True)
+class CoercionSite(RestatingSite):
+    builtin: str
+    attr: str
+    receiver_class: str
+    receiver_field: str
+@dataclass(frozen=True)
+class FlatteningModule(RestatingSiteModule):
+    sites: tuple[FamilyLiteralSite, ...]
+    kinds: tuple[FamilyKindsSite, ...]
+    fields: tuple[TypedFieldSite, ...]
+    coercions: tuple[CoercionSite, ...]
 
 def _build_flattening_module(parsed_module: ParsedModule) -> FlatteningModule:
     literals: list[FamilyLiteralSite] = []
@@ -104,7 +122,11 @@ def _build_flattening_module(parsed_module: ParsedModule) -> FlatteningModule:
     _walk(parsed_module.module.body, ())
     return FlatteningModule(module_name=mod_name, sites=tuple(literals), kinds=tuple(kinds), fields=tuple(fields), coercions=tuple(coercions))
 
-FlatteningProjectionFamily = declare_member('FlatteningProjectionFamily', (ModuleBuiltSiteFamily[FlatteningModule],), item_type=FlatteningModule, focused_report_local_only=False, build_module=classmethod(lambda cls, parsed_module, sites: _build_flattening_module(parsed_module)))
+class FlatteningProjectionFamily(ModuleBuiltSiteFamily[FlatteningModule]):
+    item_type = FlatteningModule
+    focused_report_local_only = False
+    @classmethod
+    def build_module(cls, parsed_module, sites): return _build_flattening_module(parsed_module)
 
 def _has_coercion_collision(sites: Sequence[FamilyLiteralSite]) -> bool:
     if len({type(s.value) for s in sites}) <= 1: return False

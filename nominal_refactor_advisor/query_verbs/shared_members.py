@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import argparse
 import json
 import keyword
@@ -13,24 +12,23 @@ from pathlib import Path
 from typing import ClassVar, cast
 from weakref import ReferenceType, finalize, ref
 from metaclass_registry import AutoRegisterMeta
-from nominal_refactor_advisor.codemod_arguments import AdoptMixinArguments, ComposeBasesArguments, ExtractMixinArguments
+from nominal_refactor_advisor.codemod_arguments import AdoptMixinArguments, ExtractMixinArguments
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import LabelledKind, QueryClassRecord
 from nominal_refactor_advisor.query_report_rows import TextReportRow
 from nominal_refactor_advisor.query_verbs.base import MergedSiblingsQueryVerbMixin, PlanEmittingQueryMixin, SubtreeScopedQueryVerb
-from nominal_refactor_advisor.refactors.compose_bases import collect_direct_base_introspection_sites
 _ENUM_BASE_NAMES = frozenset({'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum'})
 _TYPED_DICT_BASE_NAMES = frozenset({'TypedDict'})
 _NAMED_TUPLE_BASE_NAMES = frozenset({'NamedTuple'})
 
 class _ClassLayout: pass
-_AnyLayout = declare_member('_AnyLayout', (_ClassLayout,))
-_TypedDictLayout = declare_member('_TypedDictLayout', (_ClassLayout,))
-_EnumLayout = declare_member('_EnumLayout', (_ClassLayout,))
-_FrozenDataclassLayout = declare_member('_FrozenDataclassLayout', (_ClassLayout,))
-_MutableDataclassLayout = declare_member('_MutableDataclassLayout', (_ClassLayout,))
-_PlainClassLayout = declare_member('_PlainClassLayout', (_ClassLayout,))
+class _AnyLayout(_ClassLayout): pass
+class _TypedDictLayout(_ClassLayout): pass
+class _EnumLayout(_ClassLayout): pass
+class _FrozenDataclassLayout(_ClassLayout): pass
+class _MutableDataclassLayout(_ClassLayout): pass
+class _PlainClassLayout(_ClassLayout): pass
 _ANCESTOR_BASE_SHORT_NAMES_CACHE: dict[int, tuple[ReferenceType[RepositoryQueryIndex], dict[str, frozenset[str]]]] = {}
 
 def _ancestor_base_short_names(index: RepositoryQueryIndex, record: QueryClassRecord) -> frozenset[str]:
@@ -54,7 +52,13 @@ def _is_enum_class(index: RepositoryQueryIndex, record: QueryClassRecord) -> boo
 def _is_typed_dict_class(index: RepositoryQueryIndex, record: QueryClassRecord) -> bool: return bool(_ancestor_base_short_names(index, record) & _TYPED_DICT_BASE_NAMES)
 
 def _is_named_tuple_class(index: RepositoryQueryIndex, record: QueryClassRecord) -> bool: return bool(_ancestor_base_short_names(index, record) & _NAMED_TUPLE_BASE_NAMES)
-Declaration = declare_record('Declaration', [('name', 'str'), ('text', 'str'), ('digest', 'str', ''), ('is_method', 'bool', False), ('loc', 'int', field(default=1, compare=False))], order=True)
+@dataclass(frozen=True, order=True)
+class Declaration:
+    name: str
+    text: str
+    digest: str = ''
+    is_method: bool = False
+    loc: int = field(default=1, compare=False)
 
 def _pascal_token(raw_name: str) -> str:
     if not (cleaned := raw_name.strip('_')): return ''
@@ -155,7 +159,14 @@ class FieldKind(_MemberDeclarations):
         if _is_enum_class(index, record): return
         yield from super().declarations(index, record)
 _UNHOISTABLE_DUNDER_METHODS: frozenset[str] = frozenset({'__init__', '__new__', '__post_init__', '__init_subclass__', '__class_getitem__', '__prepare__'})
-MethodKind = declare_member('MethodKind', (_MemberDeclarations,), label='method', layout_bucket=classmethod(lambda cls, index, record: None if _is_named_tuple_class(index, record) or _is_typed_dict_class(index, record) else _AnyLayout), compares=classmethod(lambda cls, name, is_function, abstract: is_function and (not abstract) and (name not in _UNHOISTABLE_DUNDER_METHODS)), text=classmethod(lambda cls, signature, body: f'{signature} #{body}'))
+class MethodKind(_MemberDeclarations):
+    label = 'method'
+    @classmethod
+    def layout_bucket(cls, index, record): return None if _is_named_tuple_class(index, record) or _is_typed_dict_class(index, record) else _AnyLayout
+    @classmethod
+    def compares(cls, name, is_function, abstract): return is_function and (not abstract) and (name not in _UNHOISTABLE_DUNDER_METHODS)
+    @classmethod
+    def text(cls, signature, body): return f'{signature} #{body}'
 
 class MemberKind(SharedKind):
     label = 'member'
@@ -166,66 +177,6 @@ class MemberKind(SharedKind):
         yield from FieldKind.declarations(index, record)
         yield from MethodKind.declarations(index, record)
 _INTROSPECTED_BASES_CACHE: dict[int, frozenset[str]] = {}
-
-def _direct_base_introspected_fqns(index: RepositoryQueryIndex) -> frozenset[str]:
-    if (cached := _INTROSPECTED_BASES_CACHE.get((index_id := id(index)))) is not None: return cached
-    probed: set[str] = set()
-    cls_probed_roots: set[str] = set()
-    for module_name, mod_rec in index.modules_by_name.items():
-        if '__bases__' not in (text := (snap := index.module_source_snapshot(module_name)).source_text.text) and '__subclasses__' not in text: continue
-        tree = index.module_source_tree(snap)
-        bindings = dict(mod_rec.top_import_bindings)
-        def _resolve_parts(parts: tuple[str, ...], _module_name: str=module_name, _bindings: Mapping[str, str]=bindings) -> str | None:
-            __module_name, import_bindings = (_module_name, _bindings)
-            if len(parts) == 1:
-                ident = parts[0]
-                return local_fqn if (local_fqn := f'{__module_name}.{ident}') in index.classes_by_fqn else index._resolve_class_fqn(imported) or imported if (imported := import_bindings.get(ident)) is not None else index._resolve_class_fqn(ident)
-            return index._resolve_class_fqn((candidate := '.'.join((imported_root, *parts[1:])))) or candidate if (imported_root := import_bindings.get(parts[0])) is not None else index._resolve_class_fqn('.'.join(parts))
-        for site in collect_direct_base_introspection_sites(tree, module_name=module_name): site.record_query_targets(resolve_parts=_resolve_parts, probed=probed, cls_probed_roots=cls_probed_roots)
-    for root in cls_probed_roots:
-        probed.add(root)
-        probed.update((subclass.fqn for subclass in index.all_subclasses(root)))
-    result = frozenset(probed)
-    _INTROSPECTED_BASES_CACHE[index_id] = result
-    finalize(index, _INTROSPECTED_BASES_CACHE.pop, index_id, None)
-    return result
-
-class BaseKind(SharedKind):
-    label = 'base'
-    target_suffix = 'Composite'
-    default_min_classes = 3
-    _UNCOMPOSABLE_BASES: ClassVar[frozenset[str]] = frozenset({'typing.Generic', 'typing_extensions.Generic'})
-    @classmethod
-    def existing_pure_owner(cls, index: RepositoryQueryIndex, block: SharedBlock, import_cache: dict[str, frozenset[str]]) -> str | None: return None
-    @classmethod
-    def preferred_destination_modules(cls, index: RepositoryQueryIndex, declarations: tuple[Declaration, ...]) -> tuple[str, ...]:
-        mods: list[str] = []
-        seen: set[str] = set()
-        for decl in declarations:
-            if (rec := index.classes_by_fqn.get(decl.text)) is not None and rec.owner_module not in seen:
-                seen.add(rec.owner_module)
-                mods.append(rec.owner_module)
-        return tuple(mods)
-    @classmethod
-    def skips_covered_non_methods(cls, declarations: tuple[Declaration, ...], covered_names: frozenset[str]) -> bool: return False
-    @classmethod
-    def non_negative_tier(cls, estimated_net_loc: int) -> int: return 1
-    @classmethod
-    def admits_chain_block(cls, block: SharedBlock) -> bool: return len(block.classes) >= cls.default_min_classes
-    @classmethod
-    def format_block_header(cls, class_count: int, decl_count: int, copies: int, estimated_net_loc: int) -> str: return f'  {class_count} classes x {decl_count} bases: {copies} header copies (+1 class, ~{estimated_net_loc:+d} net LOC — base-bundle dedup only, 0 impl LOC deleted)'
-    @classmethod
-    def next_command(cls, declarations: tuple[Declaration, ...], sources: tuple[str, ...], root: str) -> str: return ComposeBasesArguments.example_command(bases=','.join((item.text for item in declarations)), sources=','.join(sources), root=root)
-    @classmethod
-    def chain_step_args(cls, declarations: tuple[Declaration, ...], sources: tuple[str, ...], destination: str, *, partial: bool=False) -> list[str]:
-        step = [ComposeBasesArguments.verb_name, '--bases', ','.join((item.text for item in declarations)), '--from', ','.join(sources), '--to', destination]
-        if partial: step.append('--partial')
-        return step
-    @classmethod
-    def declarations(cls, index: RepositoryQueryIndex, record: QueryClassRecord) -> Iterator[Declaration]:
-        introspected = _direct_base_introspected_fqns(index)
-        for base in record.resolved_bases:
-            if not (base in cls._UNCOMPOSABLE_BASES or base in introspected): yield Declaration(base.rsplit('.', 1)[-1], base, loc=0)
 
 @dataclass(frozen=True)
 class SharedBlock(TextReportRow):
@@ -366,8 +317,7 @@ class SharedDeclarations:
                 pairs.append((block, [AdoptMixinArguments.verb_name, '--base', self._selector(pure_owner), '--targets', *adopters, '--drop-member', ','.join((item.name for item in block.declarations))]))
                 claimed_cells |= cells
                 continue
-            regular_classes = tuple(fqn for fqn in block.classes if not self.index.classes_by_fqn[fqn].is_dynamic_factory)
-            if len(regular_classes) < 2: continue
+            if len((regular_classes := tuple((fqn for fqn in block.classes if not self.index.classes_by_fqn[fqn].is_dynamic_factory)))) < 2: continue
             tokens = self.kind.name_tokens(block.declarations)
             stem_parts: list[str] = []
             total_len = 0

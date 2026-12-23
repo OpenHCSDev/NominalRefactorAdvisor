@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import copy
 import keyword as keyword_module
@@ -24,6 +23,7 @@ from nominal_refactor_advisor.refactors.constant_subtype_answer import _contains
 from nominal_refactor_advisor.refactors.threaded_absence import NewNominalFamilyMethodSpecMixin, NewNominalFamilyOperationABC, _ResolvedFamilyHierarchyMixin, _is_abstract_or_stub_body, _locate_class_method, _module_exports_name, _module_top_level_bound_names, _top_level_enclosing_stmt
 from nominal_refactor_advisor.refactors.type_test_dispatch import EnclosedFunctionMixin, FunctionEnclosure, FunctionNode, InstanceDispatchKind, SourceEditProofABC, TypeTestDispatchProof, _render_method
 from nominal_refactor_advisor.relocation_observations import function_nodes
+from functools import partial
 _PURE_ITER_BUILTINS = frozenset(('tuple', 'list', 'set', 'frozenset', 'iter'))
 _SINGLE_ELEM_CONTAINER_NAMES = frozenset(('Iterable', 'Sequence', 'Collection'))
 
@@ -36,23 +36,19 @@ def _extract_zero_one_element_type(returns: ast.expr) -> ast.expr:
 @dataclass(frozen=True)
 class _ZeroOneReturnRewrite(ABC):
     node: ast.Tuple
-    @abstractmethod
-    def replacement_text(self, source_geometry: SourceTextGeometry, absent_name: str, held_name: str) -> str: raise NotImplementedError
-    @abstractmethod
-    def arity(self) -> int: raise NotImplementedError
+    _state: tuple[object, ...] = ()
+    _fn_arity: object = None
+    _fn_replacement_text: object = None
+    def replacement_text(self, source_geometry: SourceTextGeometry, absent_name: str, held_name: str) -> str: return self._fn_replacement_text(self, source_geometry, absent_name, held_name)
+    def arity(self) -> int: return self._fn_arity
 
-_AbsentTupleReturn = declare_record('_AbsentTupleReturn', _bases=(_ZeroOneReturnRewrite,), namespace={'replacement_text': lambda self, source_geometry, absent_name, held_name: f'{absent_name}()', 'arity': lambda self: 0})
-
-@dataclass(frozen=True)
-class _HeldTupleReturn(_ZeroOneReturnRewrite):
-    item_expr: ast.expr
-    def replacement_text(self, source_geometry: SourceTextGeometry, absent_name: str, held_name: str) -> str:
-        item_start, item_end = source_geometry.required_node_offsets(self.item_expr)
-        item_src = source_geometry.source[item_start:item_end]
-        if isinstance(self.item_expr, ast.NamedExpr): item_src = f'({item_src})'
-        return f'{held_name}({item_src})'
-    def arity(self) -> int: return 1
-
+_AbsentTupleReturn = partial(_ZeroOneReturnRewrite, _fn_arity=0, _fn_replacement_text=lambda self, source_geometry, absent_name, held_name: f'{absent_name}()')
+def __heldtuplereturn_replacement_text(self, source_geometry: SourceTextGeometry, absent_name: str, held_name: str) -> str:
+    item_start, item_end = source_geometry.required_node_offsets(self._state[0])
+    item_src = source_geometry.source[item_start:item_end]
+    if isinstance(self._state[0], ast.NamedExpr): item_src = f'({item_src})'
+    return f'{held_name}({item_src})'
+def _HeldTupleReturn(node, item_expr: ast.expr) -> _ZeroOneReturnRewrite: return _ZeroOneReturnRewrite(node=node, _state=(item_expr,), _fn_arity=1, _fn_replacement_text=__heldtuplereturn_replacement_text)
 def _collect_override_zero_one_returns(function: FunctionNode, qualname: str) -> tuple[_ZeroOneReturnRewrite, ...]:
     if _is_abstract_or_stub_body(function): return ()
     rewrites: list[_ZeroOneReturnRewrite] = []
@@ -88,8 +84,13 @@ class _HierarchyOverrideMember:
             reps.append(SourceTextSpanReplacement(start_offset=t_start, end_offset=t_end, replacement_source=rw.replacement_text(geometry, absent_name, held_name)))
         return tuple(reps)
 
-_ZeroOneHierarchySpecMixin = declare_record('_ZeroOneHierarchySpecMixin', [('family_file_path', 'str'), ('element_type', 'ast.expr'), ('members', 'tuple[_HierarchyOverrideMember, ...]')], kw_only=True)
-_ResolvedZeroOneHierarchy = declare_record('_ResolvedZeroOneHierarchy', _bases=(_ZeroOneHierarchySpecMixin, _ResolvedFamilyHierarchyMixin), kw_only=True)
+@dataclass(frozen=True, kw_only=True)
+class _ZeroOneHierarchySpecMixin:
+    family_file_path: str
+    element_type: ast.expr
+    members: tuple[_HierarchyOverrideMember, ...]
+@dataclass(frozen=True, kw_only=True)
+class _ResolvedZeroOneHierarchy(_ZeroOneHierarchySpecMixin, _ResolvedFamilyHierarchyMixin): pass
 
 def _quoted_annotation_unwrapper_fn(expr: ast.expr) -> ast.expr:
     unwrapped: ast.expr | None = None
@@ -177,8 +178,26 @@ class _ZeroOneConsumer(ABC):
     @abstractmethod
     def pushed_loop(self) -> _PushedForLoopConsumer | None: raise NotImplementedError
 
-_IterableProtocolConsumer = declare_record('_IterableProtocolConsumer', [('file_path', 'str'), ('line', 'int')], _bases=(_ZeroOneConsumer,), namespace={'for_node': classmethod(lambda cls, caller_mod, node: cls(file_path=caller_mod.file_path, line=node.lineno)), 'requires_iter': lambda self: True, 'pushed_loop': lambda self: None})
-_PushedForLoopConsumer = declare_record('_PushedForLoopConsumer', [('file_path', 'str'), ('for_stmt', 'ast.For'), ('call_expr', 'ast.expr'), ('loop_var', 'str'), ('rewritten_body', 'tuple[ast.stmt, ...]'), ('param_names', 'tuple[str, ...]'), ('call_arg_exprs', 'tuple[str, ...]'), ('param_annotations', 'Mapping[str, ast.expr]')], _bases=(_ZeroOneConsumer,), namespace={'requires_iter': lambda self: False, 'pushed_loop': lambda self: self})
+@dataclass(frozen=True)
+class _IterableProtocolConsumer(_ZeroOneConsumer):
+    file_path: str
+    line: int
+    @classmethod
+    def for_node(cls, caller_mod, node): return cls(file_path=caller_mod.file_path, line=node.lineno)
+    def requires_iter(self): return True
+    def pushed_loop(self): return None
+@dataclass(frozen=True)
+class _PushedForLoopConsumer(_ZeroOneConsumer):
+    file_path: str
+    for_stmt: ast.For
+    call_expr: ast.expr
+    loop_var: str
+    rewritten_body: tuple[ast.stmt, ...]
+    param_names: tuple[str, ...]
+    call_arg_exprs: tuple[str, ...]
+    param_annotations: Mapping[str, ast.expr]
+    def requires_iter(self): return False
+    def pushed_loop(self): return self
 
 @dataclass(frozen=True)
 class _ActivePushedLoop:
@@ -353,8 +372,7 @@ def _resolved_non_reaching_receiver(
     scanned_module_names: frozenset[str],
     scanned_top_level_packages: frozenset[str],
 ) -> bool:
-    parts = _dotted_expr_parts(expression)
-    if parts is None: return False
+    if (parts := _dotted_expr_parts(expression)) is None: return False
     is_local, local_import_base = _local_import_or_shadow_status(parts[0], expression, parents)
     if is_local:
         if local_import_base is None: return False
@@ -362,12 +380,7 @@ def _resolved_non_reaching_receiver(
     elif witness is not None:
         qualified = witness.qualified_name  # type: ignore[attr-defined]
     else: return False
-    if qualified in reaching_symbols: return False
-    return (
-        qualified in classes
-        or qualified in scanned_module_names
-        or qualified.split(".", 1)[0] not in scanned_top_level_packages
-    )
+    return False if qualified in reaching_symbols else qualified in classes or qualified in scanned_module_names or qualified.split('.', 1)[0] not in scanned_top_level_packages
 
 def _collect_closed_consumers(snapshot: CodemodSourceSnapshot, source_path: str, enclosure: FunctionEnclosure, function: FunctionNode, hierarchy: _ResolvedZeroOneHierarchy) -> tuple[_ZeroOneConsumer, ...]:
     is_private = function.name.startswith('_')

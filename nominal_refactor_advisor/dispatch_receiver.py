@@ -1,2 +1,4 @@
-from nominal_refactor_advisor.class_families.declarative import declare_member
-DispatchReceiver = declare_member('DispatchReceiver', _annotations={'receiver': 'ClassVar[str]', 'decorators': 'ClassVar[tuple[str, ...]]'}, decorators=())
+from typing import ClassVar
+class DispatchReceiver:
+    receiver: ClassVar[str]
+    decorators: ClassVar[tuple[str, ...]] = ()

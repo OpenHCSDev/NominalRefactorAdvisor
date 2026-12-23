@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import hashlib
 import json
@@ -51,7 +50,18 @@ def is_pure_literal_data_callable(node: ast.FunctionDef | ast.AsyncFunctionDef) 
 # ---------------------------------------------------------------------------
 # 2. Statement-region matching with live-ins, live-outs & divergent branches (82758 / 82149)
 # ---------------------------------------------------------------------------
-StatementRegionMatch = declare_record('StatementRegionMatch', [('matched_statements', 'int', 0), ('shared_loc', 'int', 0), ('removable_loc', 'int', 0), ('member_spans', 'tuple[str, ...]', ()), ('common_owner', 'str', ''), ('live_ins', 'tuple[str, ...]', ()), ('live_outs', 'tuple[str, ...]', ()), ('divergent_branches', 'tuple[str, ...]', ())], namespace={'__bool__': lambda self: self.matched_statements > 0 and self.shared_loc > 0, 'to_payload': lambda self: json.loads(json.dumps(asdict(self)))})
+@dataclass(frozen=True)
+class StatementRegionMatch:
+    matched_statements: int = 0
+    shared_loc: int = 0
+    removable_loc: int = 0
+    member_spans: tuple[str, ...] = ()
+    common_owner: str = ''
+    live_ins: tuple[str, ...] = ()
+    live_outs: tuple[str, ...] = ()
+    divergent_branches: tuple[str, ...] = ()
+    def __bool__(self): return self.matched_statements > 0 and self.shared_loc > 0
+    def to_payload(self): return json.loads(json.dumps(asdict(self)))
 NO_STATEMENT_REGION_MATCH = StatementRegionMatch()
 
 def _record_call_op(node: ast.AST, out: list[str]) -> None:
@@ -71,7 +81,18 @@ def _collect_subtree_ops(node: ast.AST) -> tuple[str, ...]:
     for child in ast.walk(node): _record_call_op(child, ops)
     return tuple(ops)
 
-_StmtDigest = declare_record('_StmtDigest', [('kind', 'str'), ('start_line', 'int'), ('end_line', 'int'), ('span_loc', 'int'), ('header_text', 'str'), ('header_ops', 'frozenset[str]'), ('all_ops', 'frozenset[str]'), ('lhs_names', 'frozenset[str]'), ('body_children', 'tuple[_StmtDigest, ...]', ()), ('else_children', 'tuple[_StmtDigest, ...]', ())])
+@dataclass(frozen=True)
+class _StmtDigest:
+    kind: str
+    start_line: int
+    end_line: int
+    span_loc: int
+    header_text: str
+    header_ops: frozenset[str]
+    all_ops: frozenset[str]
+    lhs_names: frozenset[str]
+    body_children: tuple[_StmtDigest, ...] = ()
+    else_children: tuple[_StmtDigest, ...] = ()
 
 def _digest_stmt(stmt: ast.AST) -> _StmtDigest:
     match stmt:
@@ -536,7 +557,14 @@ def _first_receiver_annotation_types(fn_node: ast.FunctionDef | ast.AsyncFunctio
         return tuple(types)
     return ()
 
-_DispatchHandlerInfo = declare_record('_DispatchHandlerInfo', [('op_name', 'str'), ('receiver_types', 'tuple[str, ...]'), ('handler_name', 'str'), ('start_line', 'int'), ('end_line', 'int'), ('stmt_count', 'int')])
+@dataclass(frozen=True)
+class _DispatchHandlerInfo:
+    op_name: str
+    receiver_types: tuple[str, ...]
+    handler_name: str
+    start_line: int
+    end_line: int
+    stmt_count: int
 
 @dataclass(frozen=True)
 class SingledispatchMatrixRow(QueryReportRow):

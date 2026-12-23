@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import __future__
 from abc import ABC, abstractmethod
@@ -7,7 +6,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import ClassVar, Generic, Self, TypeVar
+from typing import ClassVar, Generic, TypeVar
 from nominal_refactor_advisor.assignment_projection import AssignmentTargetNameProjection
 from nominal_refactor_advisor.ast_field_decoders import alias_names, declared_annotations, import_modules, kwarg_parameters, vararg_parameters
 from nominal_refactor_advisor.python_module_identity import PythonImportNamespace, PythonModulePathIdentity
@@ -27,21 +26,6 @@ class CompactParameterKind(AttributedStrEnum):
     accepts_keyword = AliasProperty('_accepts_keyword')
     variadic = AliasProperty('_variadic')
 
-@dataclass(frozen=True, slots=True)
-class FunctionArgumentSource:
-    argument: ast.arg
-    kind: CompactParameterKind
-    @classmethod
-    def from_arguments(cls, arguments: ast.arguments) -> tuple[Self, ...]:
-        parameters = [cls(argument, CompactParameterKind.POSITIONAL_ONLY) for argument in arguments.posonlyargs]
-        parameters.extend((cls(argument, CompactParameterKind.POSITIONAL_OR_KEYWORD) for argument in arguments.args))
-        parameters.extend((cls(vararg_parameter, CompactParameterKind.VAR_POSITIONAL) for vararg_parameter in vararg_parameters(arguments)))
-        parameters.extend((cls(argument, CompactParameterKind.KEYWORD_ONLY) for argument in arguments.kwonlyargs))
-        parameters.extend((cls(kwarg_parameter, CompactParameterKind.VAR_KEYWORD) for kwarg_parameter in kwarg_parameters(arguments)))
-        return tuple(parameters)
-    @staticmethod
-    def annotation_roots(parameters: Iterable[FunctionArgumentSource], function: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[ast.expr, ...]: return tuple((declared_annotation for parameter in parameters for declared_annotation in declared_annotations(parameter.argument))) + declared_annotations(function)
-
 DefaultAnswerT = TypeVar('DefaultAnswerT')
 
 class ParameterDefaultQuestion(ABC, Generic[DefaultAnswerT]):
@@ -51,15 +35,18 @@ class ParameterDefaultQuestion(ABC, Generic[DefaultAnswerT]):
     def undefaulted(self, source: UndefaultedParameterSource) -> DefaultAnswerT: raise NotImplementedError
 
 @dataclass(frozen=True, slots=True)
-class FunctionParameterSource(FunctionArgumentSource, ABC):
+class FunctionParameterSource(ABC):
+    argument: ast.arg
+    kind: CompactParameterKind
+    @staticmethod
+    def annotation_roots(parameters: Iterable[FunctionParameterSource], function: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[ast.expr, ...]: return tuple((declared_annotation for parameter in parameters for declared_annotation in declared_annotations(parameter.argument))) + declared_annotations(function)
     @classmethod
     def from_arguments(
         cls, arguments: ast.arguments
     ) -> tuple[FunctionParameterSource, ...]:
         positional = (*arguments.posonlyargs, *arguments.args)
-        undefaulted = len(positional) - len(arguments.defaults)
         defaults: dict[ast.arg, ast.expr] = dict(
-            zip(positional[undefaulted:], arguments.defaults, strict=True)
+            zip(positional[(len(positional) - len(arguments.defaults)):], arguments.defaults, strict=True)
         )
         defaults.update(
             (argument, default)
@@ -69,19 +56,29 @@ class FunctionParameterSource(FunctionArgumentSource, ABC):
             # The ast boundary: a keyword-only parameter without a default holds None.
             if default is not None
         )
+        raw_params = (
+            *((argument, CompactParameterKind.POSITIONAL_ONLY) for argument in arguments.posonlyargs),
+            *((argument, CompactParameterKind.POSITIONAL_OR_KEYWORD) for argument in arguments.args),
+            *((vararg_parameter, CompactParameterKind.VAR_POSITIONAL) for vararg_parameter in vararg_parameters(arguments)),
+            *((argument, CompactParameterKind.KEYWORD_ONLY) for argument in arguments.kwonlyargs),
+            *((kwarg_parameter, CompactParameterKind.VAR_KEYWORD) for kwarg_parameter in kwarg_parameters(arguments)),
+        )
         return tuple(
-            DefaultedParameterSource(
-                parameter.argument, parameter.kind, defaults[parameter.argument]
-            )
-            if parameter.argument in defaults
-            else UndefaultedParameterSource(parameter.argument, parameter.kind)
-            for parameter in FunctionArgumentSource.from_arguments(arguments)
+            DefaultedParameterSource(arg, kind, defaults[arg])
+            if arg in defaults
+            else UndefaultedParameterSource(arg, kind)
+            for arg, kind in raw_params
         )
     @abstractmethod
     def answer(self, question: ParameterDefaultQuestion[DefaultAnswerT]) -> DefaultAnswerT: raise NotImplementedError
 
-DefaultedParameterSource = declare_record('DefaultedParameterSource', [('default', 'ast.expr')], _bases=(FunctionParameterSource,), slots=True, namespace={'answer': lambda self, question: question.defaulted(self)})
-UndefaultedParameterSource = declare_record('UndefaultedParameterSource', _bases=(FunctionParameterSource,), slots=True, namespace={'answer': lambda self, question: question.undefaulted(self)})
+@dataclass(frozen=True, slots=True)
+class DefaultedParameterSource(FunctionParameterSource):
+    default: ast.expr
+    def answer(self, question): return question.defaulted(self)
+@dataclass(frozen=True, slots=True)
+class UndefaultedParameterSource(FunctionParameterSource):
+    def answer(self, question): return question.undefaulted(self)
 
 class FunctionAnnotationVisitor:
     __slots__ = ()
@@ -99,7 +96,7 @@ class FunctionAnnotationVisitor:
             if key is not None: self.visit(key)
             self.visit(value)
         return None
-    def visit_function_annotations(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None: self.visit_unordered_annotations(FunctionArgumentSource.annotation_roots(FunctionArgumentSource.from_arguments(node.args), node))
+    def visit_function_annotations(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None: self.visit_unordered_annotations(FunctionParameterSource.annotation_roots(FunctionParameterSource.from_arguments(node.args), node))
     def visit_annotation(self, expression: ast.expr) -> None: self.visit(expression)
     def visit_ordered_annotations(self, roots: tuple[ast.expr, ...]) -> None:
         for expression in roots: self.visit_annotation(expression)
@@ -131,7 +128,23 @@ class ImportAlias:
         parts = self.name.split('.')
         return tuple(((dotted, dotted) for dotted in ('.'.join(parts[:stop]) for stop in range(1, len(parts) + 1))))
 
-RenamedImportAlias = declare_record('RenamedImportAlias', [('asname', 'str')], _bases=(ImportAlias,), slots=True, namespace={'source': property(lambda self: f'{self.name} as {self.asname}'), 'ast_alias': property(lambda self: ast.alias(name=self.name, asname=self.asname)), 'canonical_key': property(lambda self: (*_member_order(self.name), self.asname)), 'declares_reexport': property(lambda self: self.asname == self.name), 'legacy_marker_spellings': lambda self: (self.asname,), 'renamed': lambda self, new_name: RenamedImportAlias(new_name, new_name if self.declares_reexport else self.asname), 'bound_name_in': lambda self, declaration: self.asname, 'module_reference_in': lambda self, declaration: self.name, 'module_spellings': property(lambda self: ((self.name, self.asname),))})
+@dataclass(frozen=True, slots=True)
+class RenamedImportAlias(ImportAlias):
+    asname: str
+    @property
+    def source(self): return f'{self.name} as {self.asname}'
+    @property
+    def ast_alias(self): return ast.alias(name=self.name, asname=self.asname)
+    @property
+    def canonical_key(self): return (*_member_order(self.name), self.asname)
+    @property
+    def declares_reexport(self): return self.asname == self.name
+    def legacy_marker_spellings(self): return (self.asname,)
+    def renamed(self, new_name): return RenamedImportAlias(new_name, new_name if self.declares_reexport else self.asname)
+    def bound_name_in(self, declaration): return self.asname
+    def module_reference_in(self, declaration): return self.name
+    @property
+    def module_spellings(self): return ((self.name, self.asname),)
 
 @dataclass(frozen=True, slots=True)
 class StarImportAlias(ImportAlias):
@@ -144,8 +157,7 @@ class ImportFromModuleName:
     package_binding: ClassVar[str] = '__package__'
     def resolve_from_package(self, package: Callable[[], str]) -> str:
         if not self.is_relative: return self.module_name
-        current = package()
-        if not current or len((parts := current.rsplit('.', self.level - 1))) < self.level: raise ValueError('Relative import exceeds its actual package boundary')
+        if not (current := package()) or len((parts := current.rsplit('.', self.level - 1))) < self.level: raise ValueError('Relative import exceeds its actual package boundary')
         root = parts[0]
         return f'{root}.{self.module_name}' if self.module_name else root
     @property
@@ -199,8 +211,28 @@ class ImportDeclarationABC(ABC):
     def origins(self, module_identity: PythonModulePathIdentity) -> tuple[ImportedNameOrigin, ...]: return tuple((ImportedNameOrigin(self, index, module_identity) for index, alias in enumerate(self.aliases) for _name in alias.bound_names_in(self)))
     def name_sources(self) -> tuple[tuple[str, str], ...]: return tuple(((name, self.source_for((alias,))) for alias in self.aliases for name in alias.bound_names_in(self)))
 
-ModuleImportDeclaration = declare_member('ModuleImportDeclaration', (ImportDeclarationABC,), source_prefix='import', is_future_import=False, module_references=property(lambda self: tuple((ImportFromModuleName(alias.name) for alias in self.aliases))), resolve_origin=lambda self, resolver, origin, context: resolver._module_import_resolution(origin, context), _unaliased_bound_name=lambda self, alias: alias.name.partition('.')[0], requested_module_name=lambda self, alias, module_identity: alias.name, qualified_name=lambda self, alias, module_identity: alias.module_reference_in(self))
-FromImportDeclaration = declare_record('FromImportDeclaration', [('module_name', 'ImportFromModuleName')], _bases=(ImportDeclarationABC,), slots=True, namespace={'module_references': property(lambda self: (self.module_name,)), 'is_future_import': property(lambda self: self.module_name.source == __future__.__name__), 'source_prefix': property(lambda self: f'from {self.module_name.source} import'), 'resolve_origin': lambda self, resolver, origin, context: resolver._member_import_resolution(origin, context), '_unaliased_bound_name': lambda self, alias: alias.name, 'requested_module_name': lambda self, alias, module_identity: self.module_name.resolve(module_identity), 'qualified_name': lambda self, alias, module_identity: None if (module_name := self.requested_module_name(alias, module_identity)) is None else f'{module_name}.{alias.name}'})
+class ModuleImportDeclaration(ImportDeclarationABC):
+    source_prefix = 'import'
+    is_future_import = False
+    @property
+    def module_references(self): return tuple((ImportFromModuleName(alias.name) for alias in self.aliases))
+    def resolve_origin(self, resolver, origin, context): return resolver._module_import_resolution(origin, context)
+    def _unaliased_bound_name(self, alias): return alias.name.partition('.')[0]
+    def requested_module_name(self, alias, module_identity): return alias.name
+    def qualified_name(self, alias, module_identity): return alias.module_reference_in(self)
+@dataclass(frozen=True, slots=True)
+class FromImportDeclaration(ImportDeclarationABC):
+    module_name: ImportFromModuleName
+    @property
+    def module_references(self): return (self.module_name,)
+    @property
+    def is_future_import(self): return self.module_name.source == __future__.__name__
+    @property
+    def source_prefix(self): return f'from {self.module_name.source} import'
+    def resolve_origin(self, resolver, origin, context): return resolver._member_import_resolution(origin, context)
+    def _unaliased_bound_name(self, alias): return alias.name
+    def requested_module_name(self, alias, module_identity): return self.module_name.resolve(module_identity)
+    def qualified_name(self, alias, module_identity): return None if (module_name := self.requested_module_name(alias, module_identity)) is None else f'{module_name}.{alias.name}'
 
 @dataclass(frozen=True, slots=True)
 class ImportedNameOrigin:
@@ -256,8 +288,7 @@ def _store_names(target: ast.expr) -> tuple[str, ...]: return AssignmentTargetNa
 def _collect_comprehension_bindings(comp: ast.AST, bound_names: set[str], binding_nodes: dict[str, list[ast.AST]] | None) -> None:
     stack: list[ast.AST] = list(ast.iter_child_nodes(comp))
     while stack:
-        cur = stack.pop()
-        if isinstance(cur, ast.NamedExpr):
+        if isinstance((cur := stack.pop()), ast.NamedExpr):
             for name in _store_names(cur.target):
                 bound_names.add(name)
                 if binding_nodes is not None: binding_nodes.setdefault(name, []).append(cur)
@@ -286,8 +317,7 @@ def _collect_scope_bindings(nodes: Iterable[ast.AST], bound_names: set[str], bin
     stack_pop, stack_append = stack.pop, stack.append
     while stack:
         cur = stack_pop()
-        cur_type = type(cur)
-        if cur_type is name_type:
+        if (cur_type := type(cur)) is name_type:
             if type(cur.ctx) in (store_type, del_type):  # type: ignore[attr-defined]
                 name_id = cur.id  # type: ignore[attr-defined]
                 bound_names.add(name_id)
@@ -351,8 +381,7 @@ def _collect_scope_bindings(nodes: Iterable[ast.AST], bound_names: set[str], bin
             continue
         node_dict = cur.__dict__
         for field_name in cur_type._fields:
-            child = node_dict.get(field_name)
-            if child is None: continue
+            if (child := node_dict.get(field_name)) is None: continue
             if type(child) is list_type:
                 for item in child:
                     if isinstance(item, ast_type): stack_append(item)

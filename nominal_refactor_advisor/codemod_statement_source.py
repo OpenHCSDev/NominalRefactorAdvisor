@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import tokenize
 from dataclasses import dataclass
@@ -30,13 +29,15 @@ class PythonBlockSource(SourceTextGeometry):
         if not self.statements: raise ValueError('Replacement source block must contain a statement')
         continuation_lines = self.literal_continuation_lines(self.parsed_module)
         return ''.join((indentation + line.removeprefix(self.leading_indentation) if number not in continuation_lines and line.strip() else line for number, line in enumerate(self.lines, start=1 + self.parse_prefix.count('\n'))))
-StatementScopeSource = declare_record('StatementScopeSource', [('node', 'ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef'), ('file_path', 'str')], _bases=(SourceTextGeometry,))
+@dataclass(frozen=True)
+class StatementScopeSource(SourceTextGeometry):
+    node: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
+    file_path: str
 
 @dataclass(frozen=True)
 class StatementDeletionSource(StatementScopeSource):
     def replacements_for_statements(self, statements: tuple[ast.stmt, ...]) -> tuple[SourceTextSpanReplacement, ...]:
-        selected = frozenset(statements)
-        if len(selected) != len(statements) or not selected.issubset((body := self.node.body)): raise ValueError('Statement deletion requires unique direct scope members')
+        if len((selected := frozenset(statements))) != len(statements) or not selected.issubset((body := self.node.body)): raise ValueError('Statement deletion requires unique direct scope members')
         replacements = []
         for is_selected, group in groupby(enumerate(body), key=lambda item: item[1] in selected):
             if not is_selected: continue
@@ -77,7 +78,9 @@ class AttachedCommentDeletionSource(StatementDeletionSource):
         while line - 1 > floor and self.lines[line - 2].startswith(indentation + '#'):
             line -= 1
         return line
-AssignmentDeletionSource = declare_record('AssignmentDeletionSource', _bases=(StatementDeletionSource,), namespace={'replacements': lambda self, names: self.replacements_for_statements(NamedAssignmentSelection(names).statements(self.node.body))})
+@dataclass(frozen=True)
+class AssignmentDeletionSource(StatementDeletionSource):
+    def replacements(self, names): return self.replacements_for_statements(NamedAssignmentSelection(names).statements(self.node.body))
 
 @dataclass(frozen=True)
 class AssignmentSource(SourceTextGeometry):

@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from abc import ABC, abstractmethod
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
@@ -9,7 +8,7 @@ from functools import cached_property, lru_cache
 from typing import Self, TypeAlias, TypeVar, cast
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 JsonScalar: TypeAlias = str | int | float | bool | None
-JsonObject = declare_member('JsonObject', (dict[str, 'JsonValue'],))
+class JsonObject(dict[str, 'JsonValue']): pass
 JsonArray: TypeAlias = tuple['JsonValue', ...] | list['JsonValue']
 JsonValue: TypeAlias = JsonScalar | JsonArray | JsonObject
 DataclassFieldValueT = TypeVar('DataclassFieldValueT')
@@ -37,8 +36,7 @@ class DataclassJsonRow(JsonProjectable, ABC):
 
 class JsonReportValueProjection:
     def project(self, value: object) -> JsonValue:
-        vt = type(value)
-        if vt is str or vt is int or vt is bool or vt is float or value is None:
+        if (vt := type(value)) is str or vt is int or vt is bool or (vt is float) or (value is None):
             return cast(JsonScalar, value)
         if vt is tuple:
             return tuple(self.project(item) for item in cast(tuple[object, ...], value))
@@ -72,7 +70,12 @@ class JsonReportValueProjection:
             return key
         raise TypeError('JSON report mappings require string, StrEnum, case class or JsonText keys')
 JSON_REPORT_VALUE_PROJECTION = JsonReportValueProjection()
-JsonReportFieldDeclaration = declare_record('JsonReportFieldDeclaration', [('field_name', 'str | None', None), ('included', 'bool', True), ('flattened', 'bool', False), ('omit_none', 'bool', False)])
+@dataclass(frozen=True)
+class JsonReportFieldDeclaration:
+    field_name: str | None = None
+    included: bool = True
+    flattened: bool = False
+    omit_none: bool = False
 _JSON_REPORT_FIELD_DECLARATION = object()
 
 class JsonReportProperty(property):
@@ -88,7 +91,11 @@ class JsonReportCachedProperty(cached_property):
         self.field_name = field_name
         self.flattened = flattened
         self.omit_none = omit_none
-JsonReportAliasProperty = declare_record('JsonReportAliasProperty', [('field_name', 'str | None', None), ('flattened', 'bool', False), ('omit_none', 'bool', False)], _bases=(AliasProperty[ReportValueT],))
+@dataclass(frozen=True)
+class JsonReportAliasProperty(AliasProperty[ReportValueT]):
+    field_name: str | None = None
+    flattened: bool = False
+    omit_none: bool = False
 
 def json_report_property(*, field_name: str | None=None, flattened: bool=False, omit_none: bool=False) -> Callable[[Callable[[ReportOwnerT], ReportValueT]], JsonReportProperty]:
     def declare(getter: Callable[[ReportOwnerT], ReportValueT]) -> JsonReportProperty: return JsonReportProperty(getter, field_name=field_name, flattened=flattened, omit_none=omit_none)

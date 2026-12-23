@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from dataclasses import dataclass, field, replace
 from functools import cached_property
@@ -15,7 +14,12 @@ from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorCo
 from nominal_refactor_advisor.native_class_mro import NativeClassMroDeclaration
 from nominal_refactor_advisor.native_declarations import QualifiedDeclaration
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
-NativeClassBaseSubstitution = declare_record('NativeClassBaseSubstitution', [('owner', 'IndexedClass'), ('base', 'ast.expr'), ('replacement', 'NativeClassMroDeclaration')], namespace={'replaces': lambda self, owner, base: owner.symbol == self.owner.symbol and SourceByteSpan.require_node(base) == SourceByteSpan.require_node(self.base)})
+@dataclass(frozen=True)
+class NativeClassBaseSubstitution:
+    owner: IndexedClass
+    base: ast.expr
+    replacement: NativeClassMroDeclaration
+    def replaces(self, owner, base): return owner.symbol == self.owner.symbol and SourceByteSpan.require_node(base) == SourceByteSpan.require_node(self.base)
 
 @dataclass(frozen=True)
 class SourceNativeClassMro:

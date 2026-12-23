@@ -1,6 +1,6 @@
 from __future__ import annotations
+from typing import ClassVar
 from typing import TypeAlias
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import re
 from abc import ABC, abstractmethod
@@ -16,9 +16,25 @@ from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.sibling_override_block import NON_INSTANCE_METHOD_DECORATORS
+from functools import partial
 FunctionNode: TypeAlias = ast.FunctionDef | ast.AsyncFunctionDef
-_OptionalKwargMethod = declare_record('_OptionalKwargMethod', [('owner_symbol', 'str'), ('owner_file_path', 'str'), ('owner_line', 'int'), ('method_name', 'str'), ('optional_kwonly_names', 'tuple[str, ...]')])
-OmittedOptionalArgSite = declare_record('OmittedOptionalArgSite', [('caller_file_path', 'str'), ('caller_symbol', 'str'), ('caller_function', 'FunctionNode'), ('call', 'ast.Call'), ('call_line', 'int'), ('callee', '_OptionalKwargMethod'), ('omitted_param', 'str'), ('binding_source', 'str')])
+@dataclass(frozen=True)
+class _OptionalKwargMethod:
+    owner_symbol: str
+    owner_file_path: str
+    owner_line: int
+    method_name: str
+    optional_kwonly_names: tuple[str, ...]
+@dataclass(frozen=True)
+class OmittedOptionalArgSite:
+    caller_file_path: str
+    caller_symbol: str
+    caller_function: FunctionNode
+    call: ast.Call
+    call_line: int
+    callee: _OptionalKwargMethod
+    omitted_param: str
+    binding_source: str
 
 def _is_test_path(file_path: str) -> bool: return True if 'tests' in (parts := set((path := Path(file_path)).parts)) or 'test' in parts else (name := path.name).startswith('test_') or name.endswith('_test.py')
 
@@ -93,25 +109,24 @@ class OptionalKwargMethodCatalog:
         for ancestor_symbol in class_index.ancestor_symbols(class_symbol): owned.update(self.direct_self_attrs.get(ancestor_symbol, ()))
         return frozenset(owned)
 
+@dataclass(frozen=True, kw_only=True)
 class _EnclosingClass(ABC):
-    @abstractmethod
-    def has_first_param(self, function: FunctionNode, param_name: str) -> bool: raise NotImplementedError
-    @abstractmethod
-    def owned_self_attrs(self, catalog: OptionalKwargMethodCatalog, class_index: CompactClassFamilyIndex) -> frozenset[str]: raise NotImplementedError
-    @abstractmethod
-    def resolve_self_or_cls_symbol(self, receiver: ast.expr, *, has_self: bool, has_cls: bool) -> str | None: raise NotImplementedError
-_NoEnclosingClass = declare_record('_NoEnclosingClass', _bases=(_EnclosingClass,), namespace={'has_first_param': lambda self, function, param_name: False, 'owned_self_attrs': lambda self, catalog, class_index: frozenset(), 'resolve_self_or_cls_symbol': lambda self, receiver, *, has_self, has_cls: None})
+    def has_first_param(self, function: FunctionNode, param_name: str) -> bool: return self._fn_has_first_param(function, param_name)
+    _state: tuple[object, ...] = ()
+    _fn_has_first_param: object = None
+    _fn_owned_self_attrs: object = None
+    _fn_resolve_self_or_cls_symbol: object = None
+    def owned_self_attrs(self, catalog: OptionalKwargMethodCatalog, class_index: CompactClassFamilyIndex) -> frozenset[str]: return self._fn_owned_self_attrs(self, catalog, class_index)
+    def resolve_self_or_cls_symbol(self, receiver: ast.expr, *, has_self: bool, has_cls: bool) -> str | None: return self._fn_resolve_self_or_cls_symbol(self, receiver, has_self=has_self, has_cls=has_cls)
+_NoEnclosingClass = partial(_EnclosingClass, _fn_has_first_param=lambda function, param_name: False, _fn_owned_self_attrs=lambda self, catalog, class_index: frozenset(), _fn_resolve_self_or_cls_symbol=lambda self, receiver, *, has_self, has_cls: None)
 
-@dataclass(frozen=True)
-class _NamedEnclosingClass(_EnclosingClass):
-    symbol: str
-    def has_first_param(self, function: FunctionNode, param_name: str) -> bool: return bool((all_pos := (*function.args.posonlyargs, *function.args.args))) and all_pos[0].arg == param_name
-    def owned_self_attrs(self, catalog: OptionalKwargMethodCatalog, class_index: CompactClassFamilyIndex) -> frozenset[str]: return catalog.owned_self_attrs(class_index, self.symbol)
-    def resolve_self_or_cls_symbol(self, receiver: ast.expr, *, has_self: bool, has_cls: bool) -> str | None:
-        match receiver:
-            case ast.Name(id='self') if has_self: return self.symbol
-            case ast.Name(id='cls') if has_cls: return self.symbol
-        return None
+def __namedenclosingclass_owned_self_attrs(self, catalog: OptionalKwargMethodCatalog, class_index: CompactClassFamilyIndex) -> frozenset[str]: return catalog.owned_self_attrs(class_index, self._state[0])
+def __namedenclosingclass_resolve_self_or_cls_symbol(self, receiver: ast.expr, *, has_self: bool, has_cls: bool) -> str | None:
+    match receiver:
+        case ast.Name(id='self') if has_self: return self._state[0]
+        case ast.Name(id='cls') if has_cls: return self._state[0]
+    return None
+def _NamedEnclosingClass(symbol: str) -> _EnclosingClass: return _EnclosingClass(_state=(symbol,), _fn_has_first_param=lambda function, param_name: bool((all_pos := (*function.args.posonlyargs, *function.args.args))) and all_pos[0].arg == param_name, _fn_owned_self_attrs=__namedenclosingclass_owned_self_attrs, _fn_resolve_self_or_cls_symbol=__namedenclosingclass_resolve_self_or_cls_symbol)
 _NO_ENCLOSING_CLASS = _NoEnclosingClass()
 
 def _extract_target_names(target: ast.expr) -> tuple[str, ...]:
@@ -176,8 +191,7 @@ def _none_narrowed_binding(test: ast.expr, *, on_true: bool) -> tuple[str | None
     return (None, None)
 
 def _block_always_exits(body: Sequence[ast.stmt]) -> bool:
-    if not body: return False
-    return bool(isinstance(body[-1], (ast.Return, ast.Raise, ast.Continue, ast.Break)))
+    return False if not body else bool(isinstance(body[-1], (ast.Return, ast.Raise, ast.Continue, ast.Break)))
 
 def _header_calls(stmt: ast.stmt) -> list[ast.Call]:
     match stmt:
@@ -302,5 +316,11 @@ class PassAvailableOptionalArgProof:
         return cls(site=(site := matches[0]), replacement=insert_keyword_argument(SourceTextGeometry(snapshot.sources_by_file_path[file_path]), site.call, site.omitted_param, site.binding_source))
     def render_edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]: return (SourceTextGeometry(snapshot.sources_by_file_path[self.site.caller_file_path]).nominal_edit(file_path=self.site.caller_file_path, replacements=(self.replacement,), rationale=rationale),)
     def rationale(self) -> str: return f'Pass `{self.site.omitted_param}={self.site.binding_source}` to `{self.site.callee.method_name}` at `{self.site.caller_symbol}`.'
-PassAvailableOptionalArgOperation = declare_record('PassAvailableOptionalArgOperation', [('operation_key_value', 'ClassVar[str]', 'pass_available_optional_arg'), ('target', 'SourceRewriteTarget'), ('call_line', 'int'), ('param_name', 'str')], _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'source_edits_from_snapshot': lambda self, snapshot: (proof := PassAvailableOptionalArgProof.proved(snapshot, self.target, self.call_line, self.param_name)).render_edits(snapshot, self.rationale_text(proof.rationale()))})
+@dataclass(frozen=True, kw_only=True)
+class PassAvailableOptionalArgOperation(RepositorySourceReprovedOperation):
+    operation_key_value: ClassVar[str] = 'pass_available_optional_arg'
+    target: SourceRewriteTarget
+    call_line: int
+    param_name: str
+    def source_edits_from_snapshot(self, snapshot): return (proof := PassAvailableOptionalArgProof.proved(snapshot, self.target, self.call_line, self.param_name)).render_edits(snapshot, self.rationale_text(proof.rationale()))
 __all__ = ('OmittedOptionalArgFindingRecipeSynthesizer', 'OmittedOptionalArgSite', 'OptionalKwargMethodCatalog', 'PassAvailableOptionalArgOperation', 'PassAvailableOptionalArgProof', 'find_omitted_optional_args_in_module')

@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -36,7 +35,12 @@ class ForeignTarget:
         if not self.member: return self.names_declaration(foreign_fqn)
         owner, sep, member = foreign_fqn.rpartition('.')
         return bool(sep) and member == self.member and self.names_family_member(owner)
-SiblingUse = declare_record('SiblingUse', [('repo', 'str'), ('target', 'str'), ('kind', 'str')], _bases=(CallSiteRow,), namespace={'line_text': lambda self: f'    [{self.kind}] {self.repo}:{self.location}  in {self.scope}  :: {self.expr}'})
+@dataclass(frozen=True)
+class SiblingUse(CallSiteRow):
+    repo: str
+    target: str
+    kind: str
+    def line_text(self): return f'    [{self.kind}] {self.repo}:{self.location}  in {self.scope}  :: {self.expr}'
 
 def sibling_uses_repo(sibling: RepositoryQueryIndex) -> str: return sibling.root.name
 

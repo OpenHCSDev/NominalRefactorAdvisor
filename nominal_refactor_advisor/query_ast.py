@@ -202,8 +202,7 @@ def _is_nominal_family_class(class_node: ast.ClassDef, raw_bases: tuple[str, ...
 def _resolve_expr_to_symbol(expr: ast.expr, import_bindings: Mapping[str, str], module_name: str, local_top_level: frozenset[str]) -> str:
     if not (dotted := _dotted_name(expr)): return ast.unparse(expr)
     head, sep, rest = dotted.partition('.')
-    if head in import_bindings: return f'{import_bindings[head]}.{rest}' if sep else import_bindings[head]
-    return f'{module_name}.{dotted}' if head in local_top_level else dotted
+    return (f'{import_bindings[head]}.{rest}' if sep else import_bindings[head]) if head in import_bindings else f'{module_name}.{dotted}' if head in local_top_level else dotted
 
 class _DeclarationFreeNames:
     def __init__(self) -> None:
@@ -361,8 +360,7 @@ def _collect_lexical_symbols(*, module_name: str, top_level_decls: Sequence[tupl
     def _append(stmt: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef, qual: str, *, fnames: tuple[str, ...], decl_kind: str, call_sig: str, reg_owner: str='') -> None:
         symbols.append(QuerySymbolRecord(fqn=f'{module_name}.{qual}', owner_module=module_name, local_qualname=qual, line_span=(stmt.lineno, _node_end_line(stmt)), doc_summary=first_docstring_line(stmt), decorator_names=tuple(_decorator_label(d) for d in stmt.decorator_list), free_names=fnames, decl_kind=decl_kind, call_sig=call_sig, registered_owner=reg_owner, source_start_line=segments.decorated_node_start_line(stmt)))
     def _collect_cls(cls_stmt: ast.ClassDef, prefix: str, guard_fn: tuple[str, ...]=()) -> None:
-        qual = f'{prefix}.{cls_stmt.name}' if prefix else cls_stmt.name
-        if qual not in seen:
+        if (qual := (f'{prefix}.{cls_stmt.name}' if prefix else cls_stmt.name)) not in seen:
             seen.add(qual)
             bases_str = ', '.join(_expr_label(b) for b in cls_stmt.bases)
             cf = free_names.for_node(cls_stmt)

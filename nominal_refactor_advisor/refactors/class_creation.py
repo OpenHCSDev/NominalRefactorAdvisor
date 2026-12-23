@@ -20,7 +20,6 @@ expression it could not prove.
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 from nominal_refactor_advisor.refactors.class_attribute_reads import ClassAttributeReaders, GlobalTypeVariableSources
 import inspect
@@ -33,7 +32,7 @@ from abc import ABC, abstractmethod
 from typing import ClassVar, Final, NoReturn
 from importlib import import_module
 from metaclass_registry.core import AutoRegisterMeta
-from nominal_refactor_advisor.foreign_family import AssignmentStatement, AttributeAccess, ClassDefinition, FunctionDefinition, IfStatement, NameExpression, NameRead, NestedScope
+from nominal_refactor_advisor.foreign_family import AssignmentStatement, FunctionDefinition, NestedScope, ast_within
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import CONDITIONAL_BRANCH_NODES, SCOPE_DECLARATION_NODES, ExpressionReference, ast_line_span
 from nominal_refactor_advisor.ast_tools import AstParentIndex, ParsedModule, ParsedModuleFact, ParsedModuleSet, ParsedModuleSetFact
@@ -53,20 +52,19 @@ _METACLASS_CREATION_HOOKS: Final = ('__new__', '__prepare__')
 _PYDANTIC_COMPLETION_HOOKS: Final = ('__pydantic_init_subclass__', '__pydantic_on_complete__')
 _UNSLOTTED_INSTANCE_KEYS: Final = ('__dict__', '__weakref__')
 
-@dataclass(frozen=True)
-class _ModuleAnnotationNames(ParsedModuleFact):
-    names: frozenset[str]
-    @classmethod
-    def derive(cls, module: ParsedModule) -> _ModuleAnnotationNames:
-        index = module.syntax_index
-        names: set[str] = {_item for _idx, ann_assign in index.indexed_nodes_of_type(ast.AnnAssign) if ann_assign.annotation is not None for _item in AnnotationNames.spelled(ann_assign.annotation)}
-        for _idx, arg_node in index.indexed_nodes_of_type(ast.arg):
-            if arg_node.annotation is not None: names.update(AnnotationNames.spelled(arg_node.annotation))
-        for _idx, func_node in index.indexed_nodes_of_type(ast.FunctionDef):
-            if func_node.returns is not None: names.update(AnnotationNames.spelled(func_node.returns))
-        for _idx, async_func_node in index.indexed_nodes_of_type(ast.AsyncFunctionDef):
-            if async_func_node.returns is not None: names.update(AnnotationNames.spelled(async_func_node.returns))
-        return cls(frozenset(names))
+def _module_annotation_names_fact(module: ParsedModule) -> frozenset[str]:
+    index = module.syntax_index
+    names: set[str] = {_item for _idx, ann_assign in index.indexed_nodes_of_type(ast.AnnAssign) if ann_assign.annotation is not None for _item in AnnotationNames.spelled(ann_assign.annotation)}
+    for _idx, arg_node in index.indexed_nodes_of_type(ast.arg):
+        if arg_node.annotation is not None:
+            names.update(AnnotationNames.spelled(arg_node.annotation))
+    for _idx, func_node in index.indexed_nodes_of_type(ast.FunctionDef):
+        if func_node.returns is not None:
+            names.update(AnnotationNames.spelled(func_node.returns))
+    for _idx, async_func_node in index.indexed_nodes_of_type(ast.AsyncFunctionDef):
+        if async_func_node.returns is not None:
+            names.update(AnnotationNames.spelled(async_func_node.returns))
+    return frozenset(names)
 
 @dataclass(frozen=True)
 class DirectSubclassAttributeReads(ParsedModuleSetFact):
@@ -93,7 +91,7 @@ class DirectSubclassAttributeReads(ParsedModuleSetFact):
 class AnnotationNames(ParsedModuleSetFact):
     names: frozenset[str]
     @classmethod
-    def derive(cls, modules: ParsedModuleSet) -> AnnotationNames: return cls(frozenset({_item for module in modules for _item in module.fact(_ModuleAnnotationNames).names}))
+    def derive(cls, modules: ParsedModuleSet) -> AnnotationNames: return cls(frozenset({_item for module in modules for _item in module.fact(_module_annotation_names_fact)}))
     @classmethod
     def spelled(cls, annotation: ast.expr, *, allow_string_ref: bool=True) -> Iterator[str]:
         match annotation:
@@ -178,7 +176,6 @@ class _ModuleSingleBindingsFact(ParsedModuleFact):
         return cls(assigned_exprs={name: expr for name, expr in assign_exprs.items() if assign_counts[name] == 1 and name not in assign_blocked}, imported_from={name: target for name, target in import_from_targets.items() if import_from_counts[name] == 1 and name not in import_blocked})
 
 def single_assigned_module_expr(parsed: ParsedModule, attr_name: str) -> ast.expr | None: return parsed.fact(_ModuleSingleBindingsFact).assigned_exprs.get(attr_name)
-
 
 def resolve_module_expr(snapshot: CodemodSourceSnapshot, module: ParsedModule, name: str) -> tuple[ast.expr, ParsedModule] | None:
     if (direct := (bindings_fact := module.fact(_ModuleSingleBindingsFact)).assigned_exprs.get(name)) is not None: return (direct, module)
@@ -283,7 +280,7 @@ def constant_loop_key_avoids(parents: Mapping[ast.AST, ast.AST], node: ast.Name,
         elif isinstance(current, ast.For):
             if isinstance(current.target, ast.Name) and current.target.id == node.id:
                 return not any((isinstance(other, ast.Name) and other.id == node.id and isinstance(other.ctx, (ast.Store, ast.Del)) and (other is not current.target) for other in ast.walk(current))) and _literal_avoided_strings(current.iter)
-        elif isinstance(current, NestedScope.members): return False
+        elif isinstance(current, NestedScope.__args__): return False
         current = parents.get(current)
     return False
 
@@ -322,7 +319,10 @@ changes nothing a call to it binds. The builtins' surface does not say which
 methods call their arguments, so this table declares it."""
 
 BUILTIN_CONTAINERS = {f'builtins.{kind.__name__}': kind for kind in REFERENCE_STORES}
-FunctionDecorator = declare_record('FunctionDecorator', [('returns', 'type | None'), ('stores', 'frozenset[str]', frozenset())])
+@dataclass(frozen=True)
+class FunctionDecorator:
+    returns: type | None
+    stores: frozenset[str] = frozenset()
 FUNCTION_DECORATORS = {'abc.abstractmethod': FunctionDecorator(None, frozenset(('__isabstractmethod__',))), 'builtins.classmethod': FunctionDecorator(classmethod), 'builtins.staticmethod': FunctionDecorator(staticmethod), 'builtins.property': FunctionDecorator(property), 'functools.cached_property': FunctionDecorator(cached_property), 'typing.final': FunctionDecorator(None, frozenset(('__final__',))), 'typing.override': FunctionDecorator(None, frozenset(('__override__',)))}
 
 """The decorators whose result NRA knows: the attributes a value they build
@@ -365,19 +365,24 @@ def installed_class_node(indexed: CompactIndexedClass, *, repo_root: Path | None
     assert node is not None
     return node
 
+@dataclass(frozen=True, kw_only=True)
 class Role(ABC):
-    iteration: ClassVar[str]
+    iteration: str | None = None
     'What iterating a value in this role reads, when the role yields nothing.'
-    parameter_names: ClassVar[tuple[str, ...]] = ()
+    parameter_names: tuple[str, ...] = ()
+    _fn_require: object = None
+    _fn_element: object = None
     'Modelled metaclass-hook parameter names bound to this role.'
-    @abstractmethod
-    def require(self, reads: CreationReads, node: ast.Name, parent: ast.AST | None) -> None: raise NotImplementedError
-    def element(self, reads: CreationReads, loop: ast.For | ast.comprehension) -> Role | None: return reads.iterated(loop, self)
+    def require(self, reads: CreationReads, node: ast.Name, parent: ast.AST | None) -> None: return self._fn_require(reads, node, parent)
+    def element(self, reads: CreationReads, loop: ast.For | ast.comprehension) -> Role | None:
+        if self._fn_element is not None: return self._fn_element(reads, loop)
+        return reads.iterated(loop, self)
+    def __call__(self): return self
 
-NamespaceRole = declare_member('NamespaceRole', (Role,), iteration='iterates the class namespace, moved names included', parameter_names=('attrs', 'namespace'), require=lambda self, reads, node, parent: (reads.require_namespace(node, parent), None)[1])
-BasesRole = declare_member('BasesRole', (Role,), iteration="iterates the class's bases", parameter_names=('bases',), require=lambda self, reads, node, parent: (reads.require_bases(node, parent), None)[1], element=lambda self, reads, loop: BASE)
-BaseRole = declare_member('BaseRole', (Role,), iteration='iterates a base of the class', require=lambda self, reads, node, parent: (reads.require_base(node, parent), None)[1])
-NewClassRole = declare_member('NewClassRole', (Role,), iteration='iterates the new class', parameter_names=('cls', 'new_class'), require=lambda self, reads, node, parent: (reads.require_new_class(node, parent), None)[1])
+NamespaceRole = Role(iteration='iterates the class namespace, moved names included', parameter_names=('attrs', 'namespace'), _fn_require=lambda reads, node, parent: (reads.require_namespace(node, parent), None)[1])
+BasesRole = Role(iteration="iterates the class's bases", parameter_names=('bases',), _fn_require=lambda reads, node, parent: (reads.require_bases(node, parent), None)[1], _fn_element=lambda reads, loop: BASE)
+BaseRole = Role(iteration='iterates a base of the class', _fn_require=lambda reads, node, parent: (reads.require_base(node, parent), None)[1])
+NewClassRole = Role(iteration='iterates the new class', parameter_names=('cls', 'new_class'), _fn_require=lambda reads, node, parent: (reads.require_new_class(node, parent), None)[1])
 NAMESPACE = NamespaceRole()
 BASES = BasesRole()
 BASE = BaseRole()
@@ -388,13 +393,34 @@ _IMPLICIT_VALUES = (str, int, tuple, dict, frozenset, type(None), types.Function
 `__dict__`, slot descriptors, a dataclass's generated methods) and of what a
 native base's namespace holds."""
 
-MroWalk = declare_record('MroWalk', [('before', 'tuple[str, ...]'), ('after', 'tuple[str, ...]'), ('composer', 'str'), ('deleted', 'frozenset[str]')], namespace={'unmoved': classmethod(lambda cls, ancestry: cls((order := tuple((indexed.symbol for indexed in ancestry))), order, order[0] if order else '', frozenset()))})
-CreationCode = declare_record('CreationCode', [('node', 'ast.FunctionDef | ast.AsyncFunctionDef'), ('location', 'str'), ('owner', 'CompactIndexedClass | None'), ('is_method', 'bool', True), ('parsed_module', 'ParsedModule | None', None)])
-BuiltinContainer = declare_record('BuiltinContainer', [('kind', 'type'), ('arguments', 'tuple[ast.expr, ...]'), ('owner', 'CompactIndexedClass'), ('line', 'int')])
+@dataclass(frozen=True)
+class MroWalk:
+    before: tuple[str, ...]
+    after: tuple[str, ...]
+    composer: str
+    deleted: frozenset[str]
+    @classmethod
+    def unmoved(cls, ancestry): return cls((order := tuple((indexed.symbol for indexed in ancestry))), order, order[0] if order else '', frozenset())
+@dataclass(frozen=True)
+class CreationCode:
+    node: ast.FunctionDef | ast.AsyncFunctionDef
+    location: str
+    owner: CompactIndexedClass | None
+    is_method: bool = True
+    parsed_module: ParsedModule | None = None
+@dataclass(frozen=True)
+class BuiltinContainer:
+    kind: type
+    arguments: tuple[ast.expr, ...]
+    owner: CompactIndexedClass
+    line: int
 
-DirectSubclassEffect = declare_member('DirectSubclassEffect', (ABC,), preserves_truth=abstractmethod(lambda self, proof: None))
+class DirectSubclassEffect(ABC):
+    @abstractmethod
+    def preserves_truth(self, proof): return None
 
-UnknownDirectSubclassEffect = declare_member('UnknownDirectSubclassEffect', (DirectSubclassEffect,), preserves_truth=lambda self, proof: False)
+class UnknownDirectSubclassEffect(DirectSubclassEffect):
+    def preserves_truth(self, proof): return False
 
 @dataclass(frozen=True)
 class ReplacementDirectSubclassEffect(DirectSubclassEffect):
@@ -904,7 +930,7 @@ class CreationReads:
             if ancestor.symbol == self.code.owner.symbol: break
             if (hook := self.proof.method(ancestor, '__init_subclass__')) is not None: earlier_hooks.append(hook)
         if earlier_hooks: return {}
-        reassigned: set[str] = {name_node.id for ast_node in ast.walk(self.code.node) for name_node in NameExpression.within((ast_node,)) if self._in_own_function_scope(ast_node) and (not any(NameRead.within(ast.iter_child_nodes(ast_node))))}
+        reassigned: set[str] = {name_node.id for ast_node in ast.walk(self.code.node) for name_node in ast_within((ast_node,), ast.Name) if self._in_own_function_scope(ast_node) and (not any(ast_within(ast.iter_child_nodes(ast_node), ast.Load)))}
         composer_mod = self.proof.module(self.proof.composer)
         owner_mod = self.proof.module(self.code.owner)
         args = self.code.node.args
@@ -918,7 +944,7 @@ class CreationReads:
     def _dead_init_subclass_branch_nodes(self) -> frozenset[ast.AST]:
         if not (constants := self._init_subclass_kwarg_constants()): return frozenset()
         dead: set[ast.AST] = set()
-        for node in IfStatement.within(ast.walk(self.code.node)):
+        for node in ast_within(ast.walk(self.code.node), ast.If):
             test_src = ast.unparse(node.test)
             taken: bool | None = None
             for name, (_str_val, is_none, truthy) in constants.items():
@@ -943,13 +969,13 @@ class CreationReads:
             if (found := single_assigned_class_constant_str(self.proof.module(indexed), indexed.qualname, attr)) is not None: return found
             class_node = self.proof.class_node(indexed)
             for stmt in class_node.body:
-                if (assignment := AssignmentStatement.decoded(stmt)) is not None and assignment.values and any((t.id == attr for t in NameExpression.within(assignment.targets))): return None
-            if any((defn.name == attr for defn in FunctionDefinition.within(class_node.body))) or any((defn.name == attr for defn in ClassDefinition.within(class_node.body))): return None
+                if (assignment := AssignmentStatement.decoded(stmt)) is not None and assignment.values and any((t.id == attr for t in ast_within(assignment.targets, ast.Name))): return None
+            if any((defn.name == attr for defn in ast_within(class_node.body, FunctionDefinition))) or any((defn.name == attr for defn in ast_within(class_node.body, ast.ClassDef))): return None
         return None
     def _in_own_function_scope(self, node: ast.AST) -> bool:
         current = self.parents.get(node)
         while current is not None and current is not self.code.node:
-            if isinstance(current, NestedScope.members) or (isinstance(current, ast.comprehension) and any((bound is node for bound in ast.walk(current.target)))): return False
+            if isinstance(current, NestedScope.__args__) or (isinstance(current, ast.comprehension) and any((bound is node for bound in ast.walk(current.target)))): return False
             current = self.parents.get(current)
         return current is self.code.node
     def single_local_value(self, name: str) -> ast.expr | None:
@@ -968,8 +994,8 @@ class CreationReads:
         return bool(prefix or suffix) and (not any((name.startswith(prefix) and name.endswith(suffix) for name in names)))
     def _resolved_constant_str(self, expr: ast.expr) -> str | None:
         if (text := self.text(expr)) is not None: return text
-        for access in AttributeAccess.within((expr,)):
-            for receiver in NameExpression.within((access.value,)):
+        for access in ast_within((expr,), ast.Attribute):
+            for receiver in ast_within((access.value,), ast.Name):
                 if self.roles.get(receiver.id) is NEW_CLASS and (found := self._ancestry_class_constant_str(access.attr)) is not None: return found
         match expr:
             case ast.Attribute(value=ast.Name(id=param), attr=attr) if self.code.is_method and param == ClassCreationProof.first_parameter(self.code.node):

@@ -1,6 +1,5 @@
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import re
 from pathlib import Path
@@ -49,8 +48,12 @@ class NamedScopeAssignmentDeletionOperationABC(AssignmentDeletionOperationABC):
         _identifier, target, node = self.target_node_from_context(snapshot)
         if not self.scope_kind.accepts(node): raise ValueError(f'Target {target.qualname!r} is not a {self.scope_kind.value} definition')
         return AssignmentDeletionSource(source=snapshot.sources_by_file_path[target.file_path], node=node, file_path=target.file_path)
-DeleteClassAssignmentsOperation = declare_record('DeleteClassAssignmentsOperation', _bases=(NamedScopeAssignmentDeletionOperationABC,), kw_only=True, namespace={'scope_kind': AstTargetNodeKind.CLASS})
-DeleteFunctionAssignmentsOperation = declare_record('DeleteFunctionAssignmentsOperation', _bases=(NamedScopeAssignmentDeletionOperationABC,), kw_only=True, namespace={'scope_kind': AstTargetNodeKind.FUNCTION})
+@dataclass(frozen=True, kw_only=True)
+class DeleteClassAssignmentsOperation(NamedScopeAssignmentDeletionOperationABC):
+    scope_kind = AstTargetNodeKind.CLASS
+@dataclass(frozen=True, kw_only=True)
+class DeleteFunctionAssignmentsOperation(NamedScopeAssignmentDeletionOperationABC):
+    scope_kind = AstTargetNodeKind.FUNCTION
 
 @dataclass(frozen=True, kw_only=True)
 class DeleteInheritedAutoRegisterConfigurationOperation(RepositorySourceReprovedOperation):
@@ -63,7 +66,9 @@ class DeleteInheritedAutoRegisterConfigurationOperation(RepositorySourceReproved
         if not (repeated_names := class_index.assignments_repeated_from_ancestors(indexed_class.symbol, INHERITABLE_AUTOREGISTER_CONFIGURATION_ATTRIBUTE_NAMES)):
             raise ValueError('Target has no AutoRegister configuration repeated from an ancestor')
         return DeleteClassAssignmentsOperation(target=SourceRewriteTarget(target_id=target.target_id), assignment_names=repeated_names, rationale=self.rationale).source_edits(snapshot)
-DeleteModuleAssignmentsOperation = declare_record('DeleteModuleAssignmentsOperation', _bases=(AssignmentDeletionOperationABC,), kw_only=True, namespace={'source_authority': lambda self, snapshot: AssignmentDeletionSource(source=snapshot.sources_by_file_path[(source_path := self.required_source_path(snapshot, 'delete_module_assignments'))], node=snapshot.module_nodes_by_file_path[source_path], file_path=source_path)})
+@dataclass(frozen=True, kw_only=True)
+class DeleteModuleAssignmentsOperation(AssignmentDeletionOperationABC):
+    def source_authority(self, snapshot): return AssignmentDeletionSource(source=snapshot.sources_by_file_path[(source_path := self.required_source_path(snapshot, 'delete_module_assignments'))], node=snapshot.module_nodes_by_file_path[source_path], file_path=source_path)
 
 def deleted_targets_with_their_imports(context: CodemodSelectorContext, target_ids: Sequence[str], *, rationale: str) -> tuple[NominalSourceEdit, ...]:
     deletions: list[NominalSourceEdit] = []
@@ -80,7 +85,9 @@ class TargetDeletionOperationABC(RefactorRecipeOperation):
     def declared_architecture_guard_rules(self, context: CodemodSelectorContext) -> tuple[ArchitectureGuardRule, ...]: return self.deletion_guard_rules(context)
     @abstractmethod
     def deletion_guard_rules(self, context: CodemodSelectorContext) -> tuple[ArchitectureGuardRule, ...]: raise NotImplementedError
-DeleteTargetOperation = declare_record('DeleteTargetOperation', _bases=(TargetDeletionOperationABC,), kw_only=True, namespace={'deletion_guard_rules': lambda self, context: ()})
+@dataclass(frozen=True, kw_only=True)
+class DeleteTargetOperation(TargetDeletionOperationABC):
+    def deletion_guard_rules(self, context): return ()
 _SAFE_DECLARATION_DECORATORS = frozenset({'dataclass', 'final', 'runtime_checkable', 'total_ordering', 'unique', 'verify', 'lru_cache', 'cache', 'overload', 'deprecated', 'override'})
 _SAFE_CLASS_METACLASSES = frozenset({'ABCMeta', 'type'})
 _UNSAFE_REGISTRATION_METACLASSES = frozenset({'AutoRegisterMeta'})
@@ -104,8 +111,7 @@ def _same_module_symbol_ref_lines(tree: ast.AST, symbol_name: str, excluded_node
     lines: list[int] = []
     stack: list[ast.AST] = [tree]
     while stack:
-        node = stack.pop()
-        if node is excluded_node: continue
+        if (node := stack.pop()) is excluded_node: continue
         if isinstance(node, ast.Name) and node.id == symbol_name or isinstance(node, ast.Assign) and any((_expr_tail_name(target) == '__all__' for target in node.targets)) and _dunder_all_export_collector(node.value, symbol_name): lines.append(node.lineno)
         stack.extend(ast.iter_child_nodes(node))
     return lines

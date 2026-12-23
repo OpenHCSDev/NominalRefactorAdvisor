@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import builtins
 import copy
@@ -29,7 +28,7 @@ from nominal_refactor_advisor.refactors.class_base import AddClassBaseOperation
 from nominal_refactor_advisor.refactors.class_overlap import _line_difference_edits, annotation_modes, in_order_states
 from nominal_refactor_advisor.refactors.module_move import ImportedNameOwner, PromoteGuardedImportOperation
 from nominal_refactor_advisor.refactors.source_insertion import EnsureImportOperation
-TypeOnlyReadRefused = declare_member('TypeOnlyReadRefused', (NeedsInput,))
+class TypeOnlyReadRefused(NeedsInput): pass
 
 class NoLowerBase(TypeOnlyReadRefused):
     def __init__(self, reader: str, name: str, *, file_path: str='', hub: str='', owner: str='') -> None:
@@ -81,8 +80,7 @@ class TypeOnlyRead:
         reads = []
         for name in names:
             if cls.alias(snapshot, (owner := (ImportedNameOwner.declaring_module(snapshot, hub, name) or hub)), name): raise AliasNotClass(reader, owner, name)
-            base = cls.lower_base(snapshot, imports, owner, name, reader, file_path=hidden.module.file_path, hub_module=hub)
-            reads.append(cls(reader, hidden.module.file_path, hub, name, *base))
+            reads.append(cls(reader, hidden.module.file_path, hub, name, *cls.lower_base(snapshot, imports, owner, name, reader, file_path=hidden.module.file_path, hub_module=hub)))
         return tuple(reads)
     @staticmethod
     def alias(snapshot: CodemodSourceSnapshot, owner: str, name: str) -> bool:
@@ -212,7 +210,13 @@ INCOMPATIBLE_ABC_BASES = frozenset(('typing.NamedTuple', 'typing_extensions.Name
 COMPATIBLE_ABC_METACLASSES = frozenset(('builtins.type', 'abc.ABCMeta', 'pydantic._internal._model_construction.ModelMetaclass', 'metaclass_registry.core.AutoRegisterMeta'))
 PLAIN_METHOD_DECORATORS = frozenset(('abc.abstractmethod', 'typing.override', 'typing_extensions.override', 'typing.final', 'typing_extensions.final', 'functools.cache', 'functools.lru_cache'))
 PROPERTY_DECORATORS = frozenset(('builtins.property', 'functools.cached_property'))
-ContractMember = declare_record('ContractMember', [('name', 'str'), ('source', 'str'), ('is_abstract', 'bool'), ('required_imports', 'tuple[str, ...]'), ('read_modules', 'frozenset[str]')])
+@dataclass(frozen=True)
+class ContractMember:
+    name: str
+    source: str
+    is_abstract: bool
+    required_imports: tuple[str, ...]
+    read_modules: frozenset[str]
 
 @dataclass(frozen=True)
 class ContractBaseCandidate:
@@ -343,12 +347,10 @@ def _explicit_import_in_module(
                 )
                 if resolved_mod is None: continue
                 for alias in aliases:
-                    bound = alias.asname or alias.name
-                    if bound == name and alias.name != "*": return (resolved_mod, alias.name, alias.asname)
+                    if (alias.asname or alias.name) == name and alias.name != '*': return (resolved_mod, alias.name, alias.asname)
             case ast.Import(names=aliases):
                 for alias in aliases:
-                    bound = alias.asname or alias.name.partition(".")[0]
-                    if bound == name: return (alias.name, "", alias.asname)
+                    if (alias.asname or alias.name.partition('.')[0]) == name: return (alias.name, "", alias.asname)
     return None
 
 def _resolve_annotation_imports(snapshot: CodemodSourceSnapshot, imports: ModuleImportGraph, decl_module: str, decl_file_path: str, member_name: str, exprs: tuple[ast.expr, ...], line: int, bound_type_params: frozenset[str], dest_module: str, forbidden_modules: frozenset[str]) -> tuple[tuple[str, ...], frozenset[str]]:
@@ -510,7 +512,11 @@ def _render_contract_class(contract_name: str, docstring: str, members: tuple[Co
         lines.extend((f'    {method_line}' for method_line in method.source.splitlines()))
     return '\n'.join(lines) + '\n'
 
-RemoveGuardedImportOperation = declare_record('RemoveGuardedImportOperation', [('module_name', 'str'), ('name', 'str')], _bases=(RefactorRecipeOperation,), kw_only=True, namespace={'source_edits': lambda self, context: (ModuleImportMutation.remove_names(file_path=self.required_source_path(context, self.operation_key()), module_name=self.module_name, names=(self.name,), scope=ModuleImportScope.TYPE_CHECKING, rationale=self.rationale or f'Drop guarded import of `{self.name}`.'),)})
+@dataclass(frozen=True, kw_only=True)
+class RemoveGuardedImportOperation(RefactorRecipeOperation):
+    module_name: str
+    name: str
+    def source_edits(self, context): return (ModuleImportMutation.remove_names(file_path=self.required_source_path(context, self.operation_key()), module_name=self.module_name, names=(self.name,), scope=ModuleImportScope.TYPE_CHECKING, rationale=self.rationale or f'Drop guarded import of `{self.name}`.'),)
 
 @dataclass(frozen=True, kw_only=True)
 class DeclareContractBaseOperation(RepositorySourceReprovedOperation):

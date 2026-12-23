@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 import ast
 from dataclasses import dataclass
 from functools import cached_property
@@ -11,7 +11,9 @@ from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorCo
 from nominal_refactor_advisor.codemod_source_edits import PhysicalSourceEdit, SourceInsertion, SourceSpanDeletion, SourceTargetEditor
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.semantic_descent import AuthorityClaim, SemanticAuthorityKind
-SourceDerivedAuthorityProjectionOperation = declare_record('SourceDerivedAuthorityProjectionOperation', [('projection_target', 'SourceRewriteTarget')], _bases=(RepositorySourceReprovedOperation,), kw_only=True)
+@dataclass(frozen=True, kw_only=True)
+class SourceDerivedAuthorityProjectionOperation(RepositorySourceReprovedOperation):
+    projection_target: SourceRewriteTarget
 
 @dataclass(frozen=True, kw_only=True)
 class AuthoritySourceOperation(SourceReprovedOperation):
@@ -34,8 +36,7 @@ class AuthoritySourceOperation(SourceReprovedOperation):
 class ExtractAuthorityOperation(AuthoritySourceOperation):
     call_replacements: tuple[RecipeCallReplacement, ...] = ()
     def source_edits_from_snapshot(self, context: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]:
-        target_identifier = self.target.required_target_id(context.source_index)
-        target_digest = context.source_index.target_by_id[target_identifier]
+        target_digest = context.source_index.target_by_id[self.target.required_target_id(context.source_index)]
         target_span = SourceSpanDeletion.target_span(context, target_digest)
         self.required_authority_claim(context)
         return (SourceInsertion(file_path=target_digest.file_path, insertion_line=target_span.start_line, inserted_lines=SourceTargetEditor.source_lines(self.authority_source), rationale=self.rationale or f'Insert authority before {target_digest.qualname!r}.'), SourceSpanDeletion.for_target(context, target_digest, rationale=self.rationale or f'Delete helper target {target_digest.qualname!r}.'), *(replacement.line_replacement(context, rationale=self.rationale) for replacement in self.call_replacements))

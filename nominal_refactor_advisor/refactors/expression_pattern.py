@@ -15,7 +15,7 @@ from nominal_refactor_advisor.codemod_runtime import CodemodPlanDocumentSimulati
 from nominal_refactor_advisor.codemod_selector_models import SourcePathResolutionAuthority
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.declared_family import ForeignAdapter
-from nominal_refactor_advisor.foreign_family import DeleteStatement, EagerComprehension, NameExpression
+from nominal_refactor_advisor.foreign_family import EagerComprehension, ast_within
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.require_param import StatementBlocks
@@ -154,14 +154,14 @@ def _dead_deletes_index(parsed: ParsedModule) -> ModuleNodeIndex: return parsed.
 
 def _dead_deletes_reading_scope(parsed: ParsedModule, expression: ast.expr) -> ast.AST | None:
     scope = _dead_deletes_index(parsed).scope_of(expression)
-    while scope is not None and next(EagerComprehension.within((scope,)), None) is not None:
+    while scope is not None and next(ast_within((scope,), EagerComprehension), None) is not None:
         scope = _dead_deletes_index(parsed).scope_of(scope)
     return scope
 
 def _dead_deletes_deletes_of_read_names(parsed: ParsedModule, read_names: frozenset[str]) -> Iterator[tuple[ast.Delete, str]]:
-    for deleted in DeleteStatement.within(ast.walk(parsed.module)):
+    for deleted in ast_within(ast.walk(parsed.module), ast.Delete):
         statement = cast(ast.Delete, deleted)
-        names = [target.id for target in NameExpression.within(statement.targets)]
+        names = [target.id for target in ast_within(statement.targets, ast.Name)]
         if len(statement.targets) == len(names) == 1 and names[0] in read_names: yield (statement, names[0])
 
 def _dead_deletes_removals(parsed: ParsedModule, geometry: SourceTextGeometry, matches: list[_Match], read_names: frozenset[str]) -> list[SourceTextSpanReplacement]:

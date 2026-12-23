@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member
 import argparse
 from abc import abstractmethod
 from collections.abc import Iterable, Mapping, Sequence
@@ -147,7 +146,9 @@ class _OptionalTargetQueryVerb(SubtreeScoped):
         if targets: argv.append(targets[0])
         argv.extend(('--root', root))
         return argv
-PlanEmittingQueryMixin = declare_member('PlanEmittingQueryMixin', suppresses_read_footer=classmethod(lambda cls, args: bool(args.emit_plan)))
+class PlanEmittingQueryMixin:
+    @classmethod
+    def suppresses_read_footer(cls, args): return bool(args.emit_plan)
 
 @dataclass(frozen=True, slots=True)
 class IndexRepoMap:

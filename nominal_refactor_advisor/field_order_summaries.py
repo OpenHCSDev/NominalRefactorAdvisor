@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping
@@ -41,13 +40,6 @@ class _TableMethodRule(ABC, metaclass=AutoRegisterMeta):
     @classmethod
     @abstractmethod
     def allows_call(cls, node: ast.Call, parents: Mapping[ast.AST, ast.AST]) -> bool: ...
-GetTableMethodRule = declare_member('GetTableMethodRule', (_TableMethodRule,), allows_call=classmethod(lambda cls, node, parents: True))
-ValuesTableMethodRule = declare_member('ValuesTableMethodRule', (_TableMethodRule,), allows_call=classmethod(lambda cls, node, parents: not node.args and (not node.keywords) and _is_order_independent_fields_call(node, parents)))
-
-class KeysTableMethodRule(_TableMethodRule):
-    @classmethod
-    def allows_call(cls, node: ast.Call, parents: Mapping[ast.AST, ast.AST]) -> bool:
-        return not node.args and not node.keywords and (parent := parents.get(node)) is not None and _is_unordered_keys_usage(parent, node, parents)
 
 def _table_method_call_probe(node: ast.AST, func_attr: ast.Attribute, parents: Mapping[ast.AST, ast.AST]):
     if (node := as_ast(node, ast.Call)) is None: return False
@@ -103,7 +95,14 @@ def _is_order_independent_fields_call(call: ast.Call, parents: Mapping[ast.AST, 
             return has_name_keyed_store
         case _: return False
 
-HandedParameter = declare_record('HandedParameter', [('parameter', 'str'), ('callee', 'str | None'), ('receiver_method', 'str | None'), ('position', 'int | None'), ('keyword', 'str | None')], namespace={'bound': lambda self, owner, bound_method: (self.keyword if self.keyword in (*owner.positional, *owner.keyword_only) else None) if self.keyword is not None else None if self.position is None else owner.positional[index] if (index := (self.position + (1 if bound_method and owner.binds_first else 0))) < len(owner.positional) else None})
+@dataclass(frozen=True)
+class HandedParameter:
+    parameter: str
+    callee: str | None
+    receiver_method: str | None
+    position: int | None
+    keyword: str | None
+    def bound(self, owner, bound_method): return (self.keyword if self.keyword in (*owner.positional, *owner.keyword_only) else None) if self.keyword is not None else None if self.position is None else owner.positional[index] if (index := (self.position + (1 if bound_method and owner.binds_first else 0))) < len(owner.positional) else None
 
 @dataclass(frozen=True)
 class FunctionOrderSummary:

@@ -25,16 +25,13 @@ def _self_attr(node: ast.AST) -> str:
 
 def _domain_literal(node: ast.AST) -> tuple[bool, _ScalarLiteral]:
     if isinstance(node, ast.Constant) and type(node.value) in _SCALAR_LITERAL_TYPES: return (True, node.value)
-    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub) and isinstance(node.operand, ast.Constant) and type(node.operand.value) in (int, float):
-        return (True, -node.operand.value)
-    return (False, '')
+    return (True, -node.operand.value) if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub) and isinstance(node.operand, ast.Constant) and (type(node.operand.value) in (int, float)) else (False, '')
 
 def _is_optional_annotation(node: ast.AST) -> bool:
     for n in ast.walk(node):
         if isinstance(n, ast.BinOp) and isinstance(n.op, ast.BitOr) and (_is_none_const(n.left) or _is_none_const(n.right)): return True
         if isinstance(n, ast.Subscript):
-            base = _simple_name(n.value)
-            if base == 'Optional' or (base == 'Union' and isinstance(n.slice, ast.Tuple) and any((_is_none_const(e) for e in n.slice.elts))): return True
+            if (base := _simple_name(n.value)) == 'Optional' or (base == 'Union' and isinstance(n.slice, ast.Tuple) and any((_is_none_const(e) for e in n.slice.elts))): return True
     return False
 
 def _none_compare(node: ast.AST) -> tuple[str, bool]:
@@ -45,8 +42,7 @@ def _none_compare(node: ast.AST) -> tuple[str, bool]:
     return ('', False)
 
 def _match_coercion_in_body(body: list[ast.stmt], optional_attrs: frozenset[str]) -> tuple[str, _ScalarLiteral, int] | None:
-    stmts = statements_without_docstring(body)
-    if len(stmts) == 1 and isinstance((ret := stmts[0]), ast.Return) and ret.value is not None:
+    if len((stmts := statements_without_docstring(body))) == 1 and isinstance((ret := stmts[0]), ast.Return) and (ret.value is not None):
         if isinstance((val := ret.value), ast.IfExp):
             attr, is_none_branch = _none_compare(val.test)
             if attr and _self_attr(val.orelse if is_none_branch else val.body) == attr:

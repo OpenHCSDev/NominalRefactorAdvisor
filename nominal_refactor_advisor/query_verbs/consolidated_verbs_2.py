@@ -1,5 +1,4 @@
 from __future__ import annotations
-import abc
 import argparse
 import ast
 import re
@@ -10,15 +9,14 @@ from dataclasses import dataclass
 from itertools import combinations
 from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.ast_projection import CallKeywords
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from nominal_refactor_advisor.codemod_arguments import ExtractArguments, MoveArguments, MovePackageArguments, ReplacePatternArguments
 from nominal_refactor_advisor.declared_root import DeclaredRoot
-from nominal_refactor_advisor.foreign_family import AttributeAccess, CallExpression, FunctionDefinition, NameExpression, NestedScope
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, NestedScope, ast_within
 from nominal_refactor_advisor.import_cycle_cuts import CycleCutEdge, TopLevelImportEdge, rank_scc_cut_edges
 from nominal_refactor_advisor.query_fast_absent import ABSENT_CLASS_PRECHECK
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex, _tarjan_sccs
 from nominal_refactor_advisor.query_limit import ResultLimit
-from nominal_refactor_advisor.query_records import ClassDecl, DeclareAccess, QueryClassRecord, QueryModuleRecord, ReadAccess, ResolvedFieldAccessTuple, UseAccess, WriteAccess, matches_subtrees, normalize_subtree_prefixes
+from nominal_refactor_advisor.query_records import ClassDecl, QueryClassRecord, QueryModuleRecord, ReadAccess, ResolvedFieldAccessTuple, UseAccess, matches_subtrees, normalize_subtree_prefixes
 from nominal_refactor_advisor.query_report_rows import QueryReportRow
 from nominal_refactor_advisor.query_root import has_root, reject_directory_as_target
 from nominal_refactor_advisor.query_verbs.base import SubtreeScoped, SubtreeScopedQueryVerb, UnscopedQueryVerb, _BatchTargetQueryVerb, _FileTargetQueryVerb, _OptionalTargetQueryVerb
@@ -33,7 +31,16 @@ from nominal_refactor_advisor.value_expression import LexicalValueReference
 from pathlib import Path
 from typing import ClassVar, cast
 
-_ArgvBuilderHit = declare_record('_ArgvBuilderHit', [('file', 'str'), ('lineno', 'int'), ('enclosing_scope', 'str'), ('builder_kind', 'str'), ('flags', 'tuple[str, ...]'), ('refs', 'tuple[str, ...]'), ('preview', 'str'), ('matched_reasons', 'tuple[str, ...]')], _bases=(QueryReportRow,))
+@dataclass(frozen=True)
+class _ArgvBuilderHit(QueryReportRow):
+    file: str
+    lineno: int
+    enclosing_scope: str
+    builder_kind: str
+    flags: tuple[str, ...]
+    refs: tuple[str, ...]
+    preview: str
+    matched_reasons: tuple[str, ...]
 class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
     verb_name = 'argv-builders'
     help_text = 'Find hand-built CLI argv lists/tuples and shell/f-string commands restating flags, scripts, or action subcommands'
@@ -350,9 +357,15 @@ class _MroAlertReceiverForm(ABC, metaclass=AutoRegisterMeta):
     def known_attrs(cls, closed: _ClosedMro) -> frozenset[str] | None: ...
     @classmethod
     def naming(cls, owner_hint: str, recv: str) -> type[_MroAlertReceiverForm] | None: return next((form for form in cls.__registry__.values() if form.names_receiver(owner_hint, recv)), None)
-_InstanceReceiverForm = declare_member('_InstanceReceiverForm', (_MroAlertReceiverForm,), form_name='instance', names_receiver=classmethod(lambda cls, owner_hint, recv: owner_hint == 'self'), admits_site=classmethod(lambda cls, src_path, mod_source_path: src_path == mod_source_path), checks_class=classmethod(lambda cls, cls_rec, index: False if cls_rec.is_abstract or index.all_subclasses(cls_rec.fqn) else True if cls_rec.raw_bases or cls_rec.is_dataclass_class else any((member[0] == '__init__' for member in cls_rec.members))), known_attrs=classmethod(lambda cls, closed: None if closed.instance_lookup_open else closed.attrs))
-_ExplicitClassReceiverForm = declare_member('_ExplicitClassReceiverForm', (_MroAlertReceiverForm,), form_name='explicit_class', type_level_attrs=frozenset((name for name in dir(abc.ABCMeta) if not (name.startswith('__') and name.endswith('__')))), names_receiver=classmethod(lambda cls, owner_hint, recv: owner_hint.rsplit('.', 1)[-1] == recv.rsplit('.', 1)[-1]), admits_site=classmethod(lambda cls, src_path, mod_source_path: True), checks_class=classmethod(lambda cls, cls_rec, index: True), known_attrs=classmethod(lambda cls, closed: closed.attrs | cls.type_level_attrs))
-_MroAlertRead = declare_record('_MroAlertRead', [('form', 'type[_MroAlertReceiverForm]'), ('src_path', 'str'), ('lineno', 'int'), ('owner_hint', 'str'), ('attr_name', 'str')], namespace={'access': property(lambda self: f'{self.owner_hint}.{self.attr_name}')})
+@dataclass(frozen=True)
+class _MroAlertRead:
+    form: type[_MroAlertReceiverForm]
+    src_path: str
+    lineno: int
+    owner_hint: str
+    attr_name: str
+    @property
+    def access(self): return f'{self.owner_hint}.{self.attr_name}'
 @dataclass(frozen=True)
 class _MroAlert:
     read: _MroAlertRead
@@ -370,13 +383,14 @@ class _MroAlertAccessHandler(metaclass=AutoRegisterMeta):
     @classmethod
     def record(cls, *, attr_name: str, src_path: str, lineno: int, owner_hint: str, recv: str, mod_source_path: str, file_class_fqns: set[str], mro_ancestors: set[str], writes_by_cls: dict[str, set[str]], reads_by_cls: dict[str, list[_MroAlertRead]]) -> None:
         if recv in mro_ancestors: writes_by_cls[recv].add(attr_name)
-_MroAlertWriteHandler = declare_member('_MroAlertWriteHandler', (_MroAlertAccessHandler,), mode_name=WriteAccess.label)
-_MroAlertDeclareHandler = declare_member('_MroAlertDeclareHandler', (_MroAlertAccessHandler,), mode_name=DeclareAccess.label)
 def _injects_subclass_attrs(cls_rec: QueryClassRecord, index: RepositoryQueryIndex) -> bool:
     if (owner := index.modules_by_name.get(cls_rec.owner_module)) is None: return False
     hook_scope = f'{cls_rec.fqn}.__init_subclass__'
     return any((site[0] == 'setattr' and site[3] == hook_scope for site in index.call_sites_by_path.get(owner.source_path, ())))
-_ClosedMro = declare_record('_ClosedMro', [('attrs', 'frozenset[str]'), ('instance_lookup_open', 'bool')])
+@dataclass(frozen=True)
+class _ClosedMro:
+    attrs: frozenset[str]
+    instance_lookup_open: bool
 def _closed_mro(cls_rec: QueryClassRecord, index: RepositoryQueryIndex, writes_by_cls: dict[str, set[str]]) -> _ClosedMro | None:
     attrs: set[str] = set()
     instance_lookup_open = False
@@ -639,14 +653,32 @@ class CleanSiblingsQueryVerb(UnscopedQueryVerb):
             lines.append(f'Move hint: `{cluster.suggested_move_command()}`')
         if cluster.tainted_sibling_modules: lines.append(f'Tainted modules ({len(cluster.tainted_sibling_modules)}): ' + ', '.join(cluster.tainted_sibling_modules[:8]))
         return QueryResult.from_lines(lines, {'package': cluster.package_prefix, 'avoid': cluster.avoid_label, 'target_stratum': cluster.target_stratum, 'clean_modules': list(cluster.clean_sibling_modules), 'tainted_modules': list(cluster.tainted_sibling_modules), 'suggested_move_command': cluster.suggested_move_command()})
-Slot = declare_record('Slot', [('callee', 'str'), ('subject', 'str'), ('keyword', 'str')], namespace={'__str__': lambda self: f'{self.callee}({self.subject}, {self.keyword}=)'})
-SlotFeed = declare_record('SlotFeed', [('line', 'int'), ('facts', 'frozenset[str]')], namespace={'__str__': lambda self: f"{self.line}: {', '.join(sorted(self.facts))}"})
-ParallelFacts = declare_record('ParallelFacts', [('file', 'str'), ('function', 'str'), ('slot', 'Slot'), ('feeds', 'tuple[SlotFeed, ...]')], namespace={'line': property(lambda self: self.feeds[0].line), 'summary': property(lambda self: f'{self.function}: {self.slot} fed by ' + ' | '.join(map(str, self.feeds)))})
+@dataclass(frozen=True)
+class Slot:
+    callee: str
+    subject: str
+    keyword: str
+    def __str__(self): return f'{self.callee}({self.subject}, {self.keyword}=)'
+@dataclass(frozen=True)
+class SlotFeed:
+    line: int
+    facts: frozenset[str]
+    def __str__(self): return f"{self.line}: {', '.join(sorted(self.facts))}"
+@dataclass(frozen=True)
+class ParallelFacts:
+    file: str
+    function: str
+    slot: Slot
+    feeds: tuple[SlotFeed, ...]
+    @property
+    def line(self): return self.feeds[0].line
+    @property
+    def summary(self): return f'{self.function}: {self.slot} fed by ' + ' | '.join(map(str, self.feeds))
 def parallel_facts(file: str, tree: ast.Module) -> Iterator[ParallelFacts]:
-    for function in FunctionDefinition.within(ast.walk(tree)):
+    for function in ast_within(ast.walk(tree), FunctionDefinition):
         feeds: dict[Slot, list[SlotFeed]] = defaultdict(list)
         for call in _calls(_own_nodes(cast(ast.AST, function))):
-            for subject in NameExpression.within(call.args[:1]):
+            for subject in ast_within(call.args[:1], ast.Name):
                 for callee in _spelled(call.func):
                     for keyword, value in CallKeywords.of(call.keywords).by_name.items():
                         if (facts := _facts(value)): feeds[Slot(callee, subject.id, keyword)].append(SlotFeed(call.lineno, facts))
@@ -654,13 +686,13 @@ def parallel_facts(file: str, tree: ast.Module) -> Iterator[ParallelFacts]:
             if any((not first.facts & second.facts for first, second in combinations(sites, 2))): yield ParallelFacts(file, function.name, slot, tuple(sites))
 def _facts(value: ast.expr) -> frozenset[str]:
     calls = tuple(_calls(ast.walk(value)))
-    return frozenset({f'{access.attr}()' for call in calls if not (call.args or call.keywords) for access in AttributeAccess.within((call.func,)) if access.attr[:1].islower()} | {f'bool({held})' for call in calls if len(call.args) == 1 for function in NameExpression.within((call.func,)) if function.id == bool.__name__ for held in _spelled(call.args[0])})
-def _calls(nodes: Iterable[object]) -> Iterator[ast.Call]: return (cast(ast.Call, call) for call in CallExpression.within(nodes))
+    return frozenset({f'{access.attr}()' for call in calls if not (call.args or call.keywords) for access in ast_within((call.func,), ast.Attribute) if access.attr[:1].islower()} | {f'bool({held})' for call in calls if len(call.args) == 1 for function in ast_within((call.func,), ast.Name) if function.id == bool.__name__ for held in _spelled(call.args[0])})
+def _calls(nodes: Iterable[object]) -> Iterator[ast.Call]: return (cast(ast.Call, call) for call in ast_within(nodes, ast.Call))
 def _spelled(expression: ast.expr) -> Iterator[str]: return (reference.terminal_name for reference in filter(None, (LexicalValueReference.from_expression(expression),)))
 def _own_nodes(node: ast.AST) -> Iterator[ast.AST]:
     for child in ast.iter_child_nodes(node):
         yield child
-        if not any(NestedScope.within((child,))): yield from _own_nodes(child)
+        if not any(ast_within((child,), NestedScope)): yield from _own_nodes(child)
 class ParallelFactsQueryVerb(SubtreeScopedQueryVerb):
     verb_name = 'parallel-facts'
     help_text = 'One keyword of one rebuilt object fed, in one function, by values reading disjoint facts: one fact kept in two stores'

@@ -1,10 +1,9 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import ClassVar, TypeAlias
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 FunctionNode: TypeAlias = ast.FunctionDef | ast.AsyncFunctionDef
 ABC_META = 'abc.ABCMeta'
 ABSTRACT_HOOKS_META = 'metaclass_registry.abstract_hooks.AbstractHooksMeta'
@@ -16,7 +15,7 @@ REGISTRY_NAMES = frozenset(('__abstractmethods__', '__key_extractor__', '__regis
 AUTO_REGISTER_PROTOCOL_NAMES = frozenset(('__key_extractor__', '__registry_key__', '__registry_name__', '__secondary_registries__', '__skip_if_no_key__'))
 'Registry-protocol attributes `AutoRegisterMeta._auto_configure_registry` reads\nthrough the MRO from an inherited mixin that does not own `__registry__`.'
 
-def _functions(statements: list[ast.stmt]) -> dict[str, FunctionNode]: return {statement.name: statement for statement in FunctionDefinition.within(statements)}
+def _functions(statements: list[ast.stmt]) -> dict[str, FunctionNode]: return {statement.name: statement for statement in ast_within(statements, FunctionDefinition)}
 
 def module_callees(statements: list[ast.stmt]) -> dict[str, CreationCallee]:
     callees = {name: CreationCallee(function, False) for name, function in _functions(statements).items()}
@@ -29,7 +28,10 @@ def module_callees(statements: list[ast.stmt]) -> dict[str, CreationCallee]:
 def _is_static(function: FunctionNode) -> bool: return any((isinstance(decorator, ast.Name) and decorator.id == 'staticmethod' for decorator in function.decorator_list))
 
 def _parameters(function: FunctionNode) -> list[str]: return [parameter.arg for parameter in (*function.args.posonlyargs, *function.args.args)]
-CreationCallee = declare_record('CreationCallee', [('function', 'FunctionNode'), ('binds_receiver', 'bool')])
+@dataclass(frozen=True)
+class CreationCallee:
+    function: FunctionNode
+    binds_receiver: bool
 
 @dataclass(frozen=True)
 class CreatedClassStore:

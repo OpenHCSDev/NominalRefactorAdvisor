@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from typing import ClassVar
 import ast
 import importlib.util
 import itertools
@@ -212,7 +212,13 @@ class SubclassLookupToDeclaredFamilyProof(_FileMigrationProof):
             final_replacements.append((file_path, tuple((SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=text) for start, end, text in edits))))
         return cls(root_file_path=root_file_path, import_statement=f'from {import_module} import {_DECLARED_FAMILY_NAME}' if import_module else '', replacements_by_file=tuple(final_replacements), root_symbol=root_indexed.symbol, root_name=target_node.name, lookup_method_name=lookup_method_name, key_attr=key_attr)
     def rationale(self) -> str: return f'Migrate `{self.root_name}` from manual `__subclasses__()` scanning on `.{self.key_attr}` (`{self.lookup_method_name}`) to `DeclaredFamily` (`member_named` / `names`).'
-SubclassLookupToDeclaredFamilyOperation = declare_record('SubclassLookupToDeclaredFamilyOperation', [('operation_key_value', 'ClassVar[str]', 'subclass_lookup_to_declared_family'), ('target', 'SourceRewriteTarget'), ('lookup_method_name', 'str'), ('key_attr', 'str')], _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'source_edits_from_snapshot': lambda self, snapshot: (proof := SubclassLookupToDeclaredFamilyProof.proved(snapshot, self.target, self.lookup_method_name, self.key_attr)).edits(snapshot, self.rationale_text(proof.rationale()))})
+@dataclass(frozen=True, kw_only=True)
+class SubclassLookupToDeclaredFamilyOperation(RepositorySourceReprovedOperation):
+    operation_key_value: ClassVar[str] = 'subclass_lookup_to_declared_family'
+    target: SourceRewriteTarget
+    lookup_method_name: str
+    key_attr: str
+    def source_edits_from_snapshot(self, snapshot): return (proof := SubclassLookupToDeclaredFamilyProof.proved(snapshot, self.target, self.lookup_method_name, self.key_attr)).edits(snapshot, self.rationale_text(proof.rationale()))
 
 class SubclassLookupFamilyFindingRecipeSynthesizer(FindingEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer, ClassFamilyAuthorityConcept):
     requires_evidence = True
@@ -224,6 +230,5 @@ class SubclassLookupFamilyFindingRecipeSynthesizer(FindingEvidenceActionKeysMixi
         snapshot = context.execution_snapshot()
         target = SourceRewriteTarget.from_evidence(snapshot.source_index, finding.evidence[0])
         proof = SubclassLookupToDeclaredFamilyProof.proved(snapshot, target, lookup_method_name, key_attr)
-        operation = SubclassLookupToDeclaredFamilyOperation(target=target, lookup_method_name=lookup_method_name, key_attr=key_attr)
-        return self.prove_operation_for_finding(finding, snapshot, operation, proof.rationale())
+        return self.prove_operation_for_finding(finding, snapshot, SubclassLookupToDeclaredFamilyOperation(target=target, lookup_method_name=lookup_method_name, key_attr=key_attr), proof.rationale())
 __all__ = ('SubclassLookupFamilyFindingRecipeSynthesizer', 'SubclassLookupToDeclaredFamilyOperation', 'SubclassLookupToDeclaredFamilyProof')

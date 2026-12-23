@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member
 import ast
 import typing
 from abc import abstractmethod
@@ -7,7 +6,7 @@ from collections.abc import Iterator
 from metaclass_registry.mro_dispatch import MroDispatch, handles
 from nominal_refactor_advisor.audit.measures import NodeCount, MechanismOwners
 from nominal_refactor_advisor.audit.gate import PerFileModuleMeasure, PerFileOccurrenceMeasure
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 
 class MatchArms:
     @classmethod
@@ -80,7 +79,8 @@ class TypeTests(MatchArms, MroDispatch):
             match arm:
                 case ast.MatchClass(cls=kind): self.tested(node.subject, kind, arm)
 
-TypeDispatchCases = declare_member('TypeDispatchCases', (TypeTests, DispatchCases), tested=lambda self, subject, kind, at: (self.add(subject, ast.dump(kind)), None)[1])
+class TypeDispatchCases(TypeTests, DispatchCases):
+    def tested(self, subject, kind, at): return (self.add(subject, ast.dump(kind)), None)[1]
 
 class DispatchMeasure(PerFileOccurrenceMeasure, NodeCount):
     weight = 5
@@ -99,11 +99,17 @@ class DispatchMeasure(PerFileOccurrenceMeasure, NodeCount):
     @classmethod
     def occurrences(cls, node: ast.AST) -> int: return len(cls.groups(node))
 
-StringDispatch = declare_member('StringDispatch', (DispatchMeasure,), collector=classmethod(lambda cls: LiteralDispatchCases()))
-TypeSwitch = declare_member('TypeSwitch', (DispatchMeasure,), collector=classmethod(lambda cls: TypeDispatchCases()))
-DispatchArms = declare_member('DispatchArms', (DispatchMeasure,), weight=1, occurrences=classmethod(lambda cls, node: sum((len(group) for group in cls.groups(node)))))
-StringDispatchArms = declare_member('StringDispatchArms', (DispatchArms, StringDispatch))
-TypeSwitchArms = declare_member('TypeSwitchArms', (DispatchArms, TypeSwitch))
+class StringDispatch(DispatchMeasure):
+    @classmethod
+    def collector(cls): return LiteralDispatchCases()
+class DispatchArms(DispatchMeasure):
+    weight = 1
+    @classmethod
+    def occurrences(cls, node): return sum((len(group) for group in cls.groups(node)))
+class StringDispatchArms(DispatchArms, StringDispatch): pass
+class TypeSwitchArms(DispatchArms, DispatchMeasure):
+    @classmethod
+    def collector(cls): return TypeDispatchCases()
 
 class BuiltinHandlerTypeSwitch(PerFileModuleMeasure):
     builtin_types = (dict, list, str, int, float, bool, tuple)
@@ -134,7 +140,7 @@ class BuiltinHandlerTypeSwitch(PerFileModuleMeasure):
             return ''
         primitives = {f'builtins.{kind.__name__}' for kind in cls.builtin_types}
         total = 0
-        for function in FunctionDefinition.within(ast.walk(node)):
+        for function in ast_within(ast.walk(node), FunctionDefinition):
             for decorator in function.decorator_list:
                 match decorator:
                     case ast.Call(func=handler, args=arguments):

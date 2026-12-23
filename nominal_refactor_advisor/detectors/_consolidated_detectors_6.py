@@ -1,4 +1,6 @@
 from __future__ import annotations
+from nominal_refactor_advisor.restated_fact_observations import site_family
+from nominal_refactor_advisor.ast_tools import collected_family
 import ast
 import re
 from abc import abstractmethod
@@ -6,7 +8,6 @@ from collections import defaultdict, deque
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, SingleProjectionSpecDetector, finding_spec_template
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
@@ -15,7 +16,7 @@ from nominal_refactor_advisor.observation_shapes import DetailNamedSite, Restati
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.finding_recipes import SourceDesignLeadRecipeSynthesizer
 from nominal_refactor_advisor.refactors.type_test_dispatch import DispatchKind
-from nominal_refactor_advisor.restated_fact_observations import COMPREHENSION_NODES, RestatingSiteFamily, RestatingSiteModule
+from nominal_refactor_advisor.restated_fact_observations import COMPREHENSION_NODES, RestatingSiteModule
 from nominal_refactor_advisor.semantic_match import base_simple_name as _base_simple_name
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_graph import FastSlottedState
@@ -31,11 +32,41 @@ _OPEN_EXTENSION_KEYWORDS = frozenset({'open_extension', 'extensible'})
 _OPEN_EXTENSION_NAME_MARKERS = ('Extension', 'Plugin', 'Hook')
 _POLICY_CAPABILITY_NAME_MARKERS = ('Policy', 'Limit', 'Capability', 'Guard', 'Budget', 'Quota', 'Throttle', 'Constraint', 'Enforcement', 'Override', 'Compaction', 'Retention', 'Timeout', 'Retry', 'RateLimit', 'Safety', 'Permission')
 _MAX_NARROW_SHADOW_LEAVES = 2
-DeclaredFamilyMemberRecord = declare_record('DeclaredFamilyMemberRecord', [('class_symbol', 'str'), ('simple_name', 'str'), ('location', 'SourceLocation'), ('declared_name', 'str'), ('declared_name_is_none', 'bool'), ('is_null_member', 'bool'), ('affix', 'str'), ('is_open_extension', 'bool')], _bases=(FastSlottedState,), slots=True)
-FamilyLookupSiteRecord = declare_record('FamilyLookupSiteRecord', [('location', 'SourceLocation'), ('enclosing_class_symbol', 'str'), ('function_name', 'str'), ('target_family_name', 'str'), ('target_is_cls', 'bool'), ('method_name', 'str')], _bases=(FastSlottedState,), slots=True, namespace={'resolved_root_symbols': lambda self, roots_by_member, family_roots_by_simple_name: (() if not self.enclosing_class_symbol else tuple(roots_by_member.get(self.enclosing_class_symbol, ()))) if self.target_is_cls else tuple((r.symbol for r in family_roots_by_simple_name.get(self.target_family_name, ())))})
-NominalMemberLookupRecord = declare_record('NominalMemberLookupRecord', [('param_name', 'str'), ('param_type_name', 'str'), ('attr_names', 'tuple[str, ...]')], _bases=(FamilyLookupSiteRecord,), slots=True)
-ShadowDeclaredFamilyModuleProjection = declare_record('ShadowDeclaredFamilyModuleProjection', [('file_path', 'str'), ('module_name', 'str'), ('members', 'tuple[DeclaredFamilyMemberRecord, ...]'), ('lookups', 'tuple[NominalMemberLookupRecord, ...]'), ('lookup_sites', 'tuple[FamilyLookupSiteRecord, ...]')], _bases=(FastSlottedState,), slots=True)
-NarrowShadowOverlap = declare_record('NarrowShadowOverlap', [('foreign_family', 'CompactIndexedClass'), ('overlapping_keys', 'tuple[str, ...]')], slots=True)
+@dataclass(frozen=True, slots=True)
+class DeclaredFamilyMemberRecord(FastSlottedState):
+    class_symbol: str
+    simple_name: str
+    location: SourceLocation
+    declared_name: str
+    declared_name_is_none: bool
+    is_null_member: bool
+    affix: str
+    is_open_extension: bool
+@dataclass(frozen=True, slots=True)
+class FamilyLookupSiteRecord(FastSlottedState):
+    location: SourceLocation
+    enclosing_class_symbol: str
+    function_name: str
+    target_family_name: str
+    target_is_cls: bool
+    method_name: str
+    def resolved_root_symbols(self, roots_by_member, family_roots_by_simple_name): return (() if not self.enclosing_class_symbol else tuple(roots_by_member.get(self.enclosing_class_symbol, ()))) if self.target_is_cls else tuple((r.symbol for r in family_roots_by_simple_name.get(self.target_family_name, ())))
+@dataclass(frozen=True, slots=True)
+class NominalMemberLookupRecord(FamilyLookupSiteRecord):
+    param_name: str
+    param_type_name: str
+    attr_names: tuple[str, ...]
+@dataclass(frozen=True, slots=True)
+class ShadowDeclaredFamilyModuleProjection(FastSlottedState):
+    file_path: str
+    module_name: str
+    members: tuple[DeclaredFamilyMemberRecord, ...]
+    lookups: tuple[NominalMemberLookupRecord, ...]
+    lookup_sites: tuple[FamilyLookupSiteRecord, ...]
+@dataclass(frozen=True, slots=True)
+class NarrowShadowOverlap:
+    foreign_family: CompactIndexedClass
+    overlapping_keys: tuple[str, ...]
 @dataclass(frozen=True, slots=True)
 class DeclaredFamilyMetaAnalysis:
     family_root: CompactIndexedClass
@@ -102,37 +133,36 @@ def _collect_function_lookups(func: ast.FunctionDef | ast.AsyncFunctionDef, *, f
             if aname not in attrs_by_param[pname]: attrs_by_param[pname].append(aname)
         lookups.extend((NominalMemberLookupRecord(location=loc, enclosing_class_symbol=enclosing_class_symbol, function_name=func.name, target_family_name=tname, target_is_cls=is_cls, method_name=node.func.attr, param_name=pname, param_type_name=params[pname], attr_names=tuple(attrs)) for pname, attrs in attrs_by_param.items()))
     return (lookups, lookup_sites)
-class ShadowDeclaredFamilyModuleFamily(CollectedFamily[ShadowDeclaredFamilyModuleProjection]):
-    item_type = ShadowDeclaredFamilyModuleProjection
-    focused_report_local_only = False
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[ShadowDeclaredFamilyModuleProjection]:
-        if is_test_module_path(parsed_module.file_path) or not any((t in parsed_module.source for t in _SOURCE_PREFILTER_TOKENS)): return []
-        members: list[DeclaredFamilyMemberRecord] = []
-        lookups: list[NominalMemberLookupRecord] = []
-        lookup_sites: list[FamilyLookupSiteRecord] = []
-        def _visit(stmts: Sequence[ast.stmt], stack: tuple[str, ...]) -> None:
-            enclosing = f"{parsed_module.module_name}.{'.'.join(stack)}" if stack else ''
-            for stmt in stmts:
-                if isinstance(stmt, ast.ClassDef):
-                    nxt = (*stack, stmt.name)
-                    kws = {kw.arg: kw.value for kw in stmt.keywords if kw.arg}
-                    decl_expr, affix_expr = (kws.get('declared_name'), kws.get('affix'))
-                    decl_name = decl_expr.value if isinstance(decl_expr, ast.Constant) and isinstance(decl_expr.value, str) else ''
-                    decl_none = isinstance(decl_expr, ast.Constant) and decl_expr.value is None
-                    affix = affix_expr.value if isinstance(affix_expr, ast.Constant) and isinstance(affix_expr.value, str) else ''
-                    is_open = any((isinstance((v := kws.get(k)), ast.Constant) and v.value is True for k in _OPEN_EXTENSION_KEYWORDS))
-                    base_names = tuple((_base_simple_name(b) for b in stmt.bases))
-                    is_null = _NULL_MEMBER_NAME in base_names
-                    if any((decl_name, decl_none, is_null, _DECLARED_FAMILY_NAME in base_names, affix, is_open)):
-                        members.append(DeclaredFamilyMemberRecord(class_symbol=f"{parsed_module.module_name}.{'.'.join(nxt)}", simple_name=stmt.name, location=SourceLocation(parsed_module.file_path, stmt.lineno, stmt.name), declared_name=decl_name, declared_name_is_none=decl_none, is_null_member=is_null, affix=affix, is_open_extension=is_open))
-                    _visit(stmt.body, nxt)
-                elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    fl, fs = _collect_function_lookups(stmt, file_path=parsed_module.file_path, enclosing_class_symbol=enclosing)
-                    lookups.extend(fl)
-                    lookup_sites.extend(fs)
-        _visit(parsed_module.module.body, ())
-        return [] if not (members or lookups or lookup_sites) else [ShadowDeclaredFamilyModuleProjection(file_path=parsed_module.file_path, module_name=parsed_module.module_name, members=tuple(members), lookups=tuple(lookups), lookup_sites=tuple(lookup_sites))]
+def _shadow_declared_family_module_family_collect(parsed_module: ParsedModule) -> list[ShadowDeclaredFamilyModuleProjection]:
+    if is_test_module_path(parsed_module.file_path) or not any((t in parsed_module.source for t in _SOURCE_PREFILTER_TOKENS)):
+        return []
+    members: list[DeclaredFamilyMemberRecord] = []
+    lookups: list[NominalMemberLookupRecord] = []
+    lookup_sites: list[FamilyLookupSiteRecord] = []
+
+    def _visit(stmts: Sequence[ast.stmt], stack: tuple[str, ...]) -> None:
+        enclosing = f"{parsed_module.module_name}.{'.'.join(stack)}" if stack else ''
+        for stmt in stmts:
+            if isinstance(stmt, ast.ClassDef):
+                nxt = (*stack, stmt.name)
+                kws = {kw.arg: kw.value for kw in stmt.keywords if kw.arg}
+                decl_expr, affix_expr = (kws.get('declared_name'), kws.get('affix'))
+                decl_name = decl_expr.value if isinstance(decl_expr, ast.Constant) and isinstance(decl_expr.value, str) else ''
+                decl_none = isinstance(decl_expr, ast.Constant) and decl_expr.value is None
+                affix = affix_expr.value if isinstance(affix_expr, ast.Constant) and isinstance(affix_expr.value, str) else ''
+                is_open = any((isinstance((v := kws.get(k)), ast.Constant) and v.value is True for k in _OPEN_EXTENSION_KEYWORDS))
+                base_names = tuple((_base_simple_name(b) for b in stmt.bases))
+                is_null = _NULL_MEMBER_NAME in base_names
+                if any((decl_name, decl_none, is_null, _DECLARED_FAMILY_NAME in base_names, affix, is_open)):
+                    members.append(DeclaredFamilyMemberRecord(class_symbol=f"{parsed_module.module_name}.{'.'.join(nxt)}", simple_name=stmt.name, location=SourceLocation(parsed_module.file_path, stmt.lineno, stmt.name), declared_name=decl_name, declared_name_is_none=decl_none, is_null_member=is_null, affix=affix, is_open_extension=is_open))
+                _visit(stmt.body, nxt)
+            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                fl, fs = _collect_function_lookups(stmt, file_path=parsed_module.file_path, enclosing_class_symbol=enclosing)
+                lookups.extend(fl)
+                lookup_sites.extend(fs)
+    _visit(parsed_module.module.body, ())
+    return [] if not (members or lookups or lookup_sites) else [ShadowDeclaredFamilyModuleProjection(file_path=parsed_module.file_path, module_name=parsed_module.module_name, members=tuple(members), lookups=tuple(lookups), lookup_sites=tuple(lookup_sites))]
+ShadowDeclaredFamilyModuleFamily = collected_family('ShadowDeclaredFamilyModuleFamily', _shadow_declared_family_module_family_collect, item_type=ShadowDeclaredFamilyModuleProjection, focused_report_local_only=False)
 def _analyze_declared_families(class_index: CompactClassFamilyIndex, projections: Sequence[ShadowDeclaredFamilyModuleProjection]) -> tuple[DeclaredFamilyMetaAnalysis, ...]:
     family_roots: dict[str, CompactIndexedClass] = {}
     family_roots_by_name: dict[str, list[CompactIndexedClass]] = defaultdict(list)
@@ -161,8 +191,7 @@ def _analyze_declared_families(class_index: CompactClassFamilyIndex, projections
                 continue
             if (dcls := class_index.classes_by_symbol.get(dsym)) is None or dcls.is_abstract: continue
             concrete_by_root[rsym].append(dcls)
-            is_leaf = not class_index.descendant_symbols(dsym)
-            if is_leaf: leaves_by_root[rsym].append(dcls)
+            if (is_leaf := (not class_index.descendant_symbols(dsym))): leaves_by_root[rsym].append(dcls)
             if rec is not None and rec.declared_name:
                 names_by_root[rsym].add(rec.declared_name)
                 if is_leaf: named_by_root[rsym].append(rec)
@@ -239,7 +268,14 @@ class InvertedNullPolicyFamilyDetector(_DeclaredFamilyMetaInvariantDetector):
         return (f"`{r.simple_name}` uses an inverted `NullMember` fallback ({null_names}){(f' over {target_names}' if target_names else '')} for a policy/capability family, letting unmentioned or newly added siblings silently opt out of the invariant: enforce global-default plus explicit-exception polarity on the parent hierarchy so the parent provides the fleet default and only genuine exceptions override/opt out.", locs)
 _OWN_RECEIVERS = frozenset((kind.receiver for kind in DispatchKind.__subclasses__()))
 _LEAF_SKIP_TYPES: frozenset[type[ast.AST]] = frozenset((ast.Name, ast.Constant, ast.Load, ast.Store, ast.Del, ast.arg, ast.alias, ast.Pass, ast.Break, ast.Continue, ast.Import, ast.ImportFrom))
-MethodCall = declare_record('MethodCall', [('receiver', 'str'), ('method', 'str'), ('lineno', 'int'), ('arguments', 'tuple[str, ...]')], namespace={'token': property(lambda self: f'{self.receiver}.{self.method}@{self.lineno}')})
+@dataclass(frozen=True)
+class MethodCall:
+    receiver: str
+    method: str
+    lineno: int
+    arguments: tuple[str, ...]
+    @property
+    def token(self): return f'{self.receiver}.{self.method}@{self.lineno}'
 def _reads_tuple(node: ast.AST) -> tuple[str, ...]:
     found: set[str] = set()
     stack: list[ast.AST] = [node]
@@ -281,52 +317,53 @@ def _subset(node: ast.expr | None, bound: dict[str, ast.expr], seen: frozenset[s
         case ast.GeneratorExp(elt=ast.Name(id=elt), generators=[ast.comprehension(target=ast.Name(id=tgt), ifs=ifs, iter=it)]) | ast.ListComp(elt=ast.Name(id=elt), generators=[ast.comprehension(target=ast.Name(id=tgt), ifs=ifs, iter=it)]) | ast.SetComp(elt=ast.Name(id=elt), generators=[ast.comprehension(target=ast.Name(id=tgt), ifs=ifs, iter=it)]) if elt == tgt and ifs:
             match it:
                 case ast.Call(func=ast.Attribute(value=ast.Name(id=recv), attr=method)) if recv in _OWN_RECEIVERS: yield method
-class FunctionCallsProjectionFamily(RestatingSiteFamily[RestatingSiteModule]):
-    cache_payload_max_bytes = 2000000
-    focused_report_local_only = False
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[FunctionCallsSite]: yield from cls._functions(parsed_module, parsed_module.module.body, (), '')
-    @classmethod
-    def _functions(cls, parsed_module: ParsedModule, body: Sequence[ast.stmt], qualname: tuple[str, ...], class_symbol: str) -> Iterator[FunctionCallsSite]:
-        for stmt in body:
-            match stmt:
-                case ast.ClassDef(name=name, body=class_body):
-                    inner = (*qualname, name)
-                    yield from cls._functions(parsed_module, class_body, inner, f"{parsed_module.module_name}.{'.'.join(inner)}")
-                case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name):
-                    symbol = f"{parsed_module.module_name}.{'.'.join((*qualname, name))}"
-                    calls: list[MethodCall] = []
-                    flows: list[tuple[str, tuple[str, ...]]] = []
-                    bound: dict[str, ast.expr] = {}
-                    filters: set[str] = set()
-                    returns: list[ast.expr] = []
-                    queue: deque[ast.AST] = deque((stmt,))
-                    while queue:
-                        if type((node := queue.popleft())) in _LEAF_SKIP_TYPES: continue
-                        queue.extend(ast.iter_child_nodes(node))
-                        match node:
-                            case ast.Call(func=ast.Attribute(value=ast.Name(id=recv), attr=method)):
-                                arg_names = {i for a in (*node.args, *(kw.value for kw in node.keywords)) for i in _reads_tuple(a)}
-                                calls.append(MethodCall(recv, method, node.lineno, tuple(sorted(arg_names))))
-                            case ast.Assign(targets=targets, value=value):
-                                sources = _reads_tuple(value)
-                                for tgt in targets:
-                                    if type(tgt) is ast.Name:
-                                        bound[tgt.id] = value
-                                        flows.append((tgt.id, sources))
-                                    else: flows.extend(((tn, sources) for tn in _target_names(tgt)))
-                            case ast.AnnAssign(target=ast.Name(id=tname), value=value) | ast.AugAssign(target=ast.Name(id=tname), value=value) | ast.NamedExpr(target=ast.Name(id=tname), value=value) if value is not None:
-                                flows.append((tname, _reads_tuple(value)))
-                            case ast.For(iter=ast.Call(func=ast.Attribute(value=ast.Name(id=recv), attr=method))) | ast.AsyncFor(iter=ast.Call(func=ast.Attribute(value=ast.Name(id=recv), attr=method))) if recv in _OWN_RECEIVERS:
-                                filters.add(method)
-                            case ast.Return(value=value) if value is not None: returns.append(value)
-                            case _ if isinstance(node, COMPREHENSION_NODES):
-                                for gen in node.generators:
-                                    match gen.iter:
-                                        case ast.Call(func=ast.Attribute(value=ast.Name(id=recv), attr=method)) if recv in _OWN_RECEIVERS: filters.add(method)
-                    params = tuple(sorted((a.arg for a in (*stmt.args.posonlyargs, *stmt.args.args, *stmt.args.kwonlyargs) if a.arg not in {'self', 'cls'})))
-                    subset = tuple(sorted({i for rv in returns for i in _subset(rv, bound)}))
-                    yield FunctionCallsSite(parsed_module.file_path, stmt.lineno, symbol, class_symbol or symbol, (name,), class_symbol, params, tuple(calls), tuple(flows), tuple(sorted(filters)), subset)
+def _function_calls_projection_family_sites(parsed_module: ParsedModule) -> Iterator[FunctionCallsSite]:
+    yield from _function_calls_projection_family__functions(parsed_module, parsed_module.module.body, (), '')
+def _function_calls_projection_family__functions(parsed_module: ParsedModule, body: Sequence[ast.stmt], qualname: tuple[str, ...], class_symbol: str) -> Iterator[FunctionCallsSite]:
+    for stmt in body:
+        match stmt:
+            case ast.ClassDef(name=name, body=class_body):
+                inner = (*qualname, name)
+                yield from _function_calls_projection_family__functions(parsed_module, class_body, inner, f"{parsed_module.module_name}.{'.'.join(inner)}")
+            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name):
+                symbol = f"{parsed_module.module_name}.{'.'.join((*qualname, name))}"
+                calls: list[MethodCall] = []
+                flows: list[tuple[str, tuple[str, ...]]] = []
+                bound: dict[str, ast.expr] = {}
+                filters: set[str] = set()
+                returns: list[ast.expr] = []
+                queue: deque[ast.AST] = deque((stmt,))
+                while queue:
+                    if type((node := queue.popleft())) in _LEAF_SKIP_TYPES:
+                        continue
+                    queue.extend(ast.iter_child_nodes(node))
+                    match node:
+                        case ast.Call(func=ast.Attribute(value=ast.Name(id=recv), attr=method)):
+                            arg_names = {i for a in (*node.args, *(kw.value for kw in node.keywords)) for i in _reads_tuple(a)}
+                            calls.append(MethodCall(recv, method, node.lineno, tuple(sorted(arg_names))))
+                        case ast.Assign(targets=targets, value=value):
+                            sources = _reads_tuple(value)
+                            for tgt in targets:
+                                if type(tgt) is ast.Name:
+                                    bound[tgt.id] = value
+                                    flows.append((tgt.id, sources))
+                                else:
+                                    flows.extend(((tn, sources) for tn in _target_names(tgt)))
+                        case ast.AnnAssign(target=ast.Name(id=tname), value=value) | ast.AugAssign(target=ast.Name(id=tname), value=value) | ast.NamedExpr(target=ast.Name(id=tname), value=value) if value is not None:
+                            flows.append((tname, _reads_tuple(value)))
+                        case ast.For(iter=ast.Call(func=ast.Attribute(value=ast.Name(id=recv), attr=method))) | ast.AsyncFor(iter=ast.Call(func=ast.Attribute(value=ast.Name(id=recv), attr=method))) if recv in _OWN_RECEIVERS:
+                            filters.add(method)
+                        case ast.Return(value=value) if value is not None:
+                            returns.append(value)
+                        case _ if isinstance(node, COMPREHENSION_NODES):
+                            for gen in node.generators:
+                                match gen.iter:
+                                    case ast.Call(func=ast.Attribute(value=ast.Name(id=recv), attr=method)) if recv in _OWN_RECEIVERS:
+                                        filters.add(method)
+                params = tuple(sorted((a.arg for a in (*stmt.args.posonlyargs, *stmt.args.args, *stmt.args.kwonlyargs) if a.arg not in {'self', 'cls'})))
+                subset = tuple(sorted({i for rv in returns for i in _subset(rv, bound)}))
+                yield FunctionCallsSite(parsed_module.file_path, stmt.lineno, symbol, class_symbol or symbol, (name,), class_symbol, params, tuple(calls), tuple(flows), tuple(sorted(filters)), subset)
+FunctionCallsProjectionFamily = site_family('FunctionCallsProjectionFamily', _function_calls_projection_family_sites, focused_report_local_only=False, cache_payload_max_bytes=2000000)
 def _site_key(site: FunctionCallsSite) -> tuple[str, int, str]: return (site.file_path, site.lineno, site.symbol)
 def _sibling_reads(class_index: CompactClassFamilyIndex, modules: Sequence[RestatingSiteModule]) -> Iterator[tuple[FunctionCallsSite, FunctionCallsSite, FunctionCallsSite, MethodCall, MethodCall, FunctionCallsSite | None]]:
     sites = [s for m in modules for s in m.sites]

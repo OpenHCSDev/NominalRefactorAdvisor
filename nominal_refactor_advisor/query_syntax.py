@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import hashlib
 import pickle
@@ -29,8 +28,26 @@ def decode_pickle_record[Record](raw_bytes: bytes, record_type: type[Record], so
     if not isinstance((raw := pickle.loads(raw_bytes)), record_type): raise TypeError(f'Invalid {record_type.__name__} at {source_label}')
     return raw
 
-QuerySyntaxInput = declare_member('QuerySyntaxInput', (ABC,), cache_key=property(abstractmethod(lambda self: None)), recover_tree=abstractmethod(lambda self, source_text, syntax_bytes_for: None), decode_tree=lambda self, syntax: decode_pickle_record(syntax, ast.Module, self.cache_key))
+class QuerySyntaxInput(ABC):
+    @property
+    @abstractmethod
+    def cache_key(self): return None
+    @abstractmethod
+    def recover_tree(self, source_text, syntax_bytes_for): return None
+    def decode_tree(self, syntax): return decode_pickle_record(syntax, ast.Module, self.cache_key)
 
-QuerySourceSnapshot = declare_member('QuerySourceSnapshot', (ABC,), _annotations={'source_text': 'QuerySourceText'}, syntax_input=property(abstractmethod(lambda self: None)), recover_snapshot_tree=lambda self, syntax_bytes_for: self.syntax_input.recover_tree(self.source_text, syntax_bytes_for))
-_SourceSyntaxStamp = declare_record('_SourceSyntaxStamp', [('mtime_ns', 'int'), ('byte_size', 'int'), ('source_digest', 'str')], namespace={'matches': lambda self, mtime_ns, byte_size: self.mtime_ns == mtime_ns and self.byte_size == byte_size})
-_RootSyntaxStamps = declare_record('_RootSyntaxStamps', [('sources', 'dict[str, _SourceSyntaxStamp]')], frozen=False)
+class QuerySourceSnapshot(ABC):
+    source_text: QuerySourceText
+    @property
+    @abstractmethod
+    def syntax_input(self): return None
+    def recover_snapshot_tree(self, syntax_bytes_for): return self.syntax_input.recover_tree(self.source_text, syntax_bytes_for)
+@dataclass(frozen=True)
+class _SourceSyntaxStamp:
+    mtime_ns: int
+    byte_size: int
+    source_digest: str
+    def matches(self, mtime_ns, byte_size): return self.mtime_ns == mtime_ns and self.byte_size == byte_size
+@dataclass
+class _RootSyntaxStamps:
+    sources: dict[str, _SourceSyntaxStamp]

@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import functools
 import hashlib
 import os
@@ -22,7 +21,12 @@ from nominal_refactor_advisor.resident_store import ExecutionCancelled, ContextS
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 from nominal_refactor_advisor.sdk_environment import SdkEnvironment, with_virtual_env, current_virtual_env
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
-SubmittedInputReceipt = declare_record('SubmittedInputReceipt', [('roots', 'tuple[Path, ...]'), ('module_count', 'int'), ('source_bytes', 'int'), ('workload_digest', 'str', '')])
+@dataclass(frozen=True)
+class SubmittedInputReceipt:
+    roots: tuple[Path, ...]
+    module_count: int
+    source_bytes: int
+    workload_digest: str = ''
 
 class ActivatedCorpus(ABC):
     @property
@@ -68,7 +72,9 @@ def type_checker_semantic_identity() -> str: return _package_source_content_dige
 
 @functools.lru_cache(maxsize=1)
 def unification_semantic_identity() -> str: return _package_source_content_digest(included_files=_UNIFICATION_INCLUDED_FILES)
-AdmittedInLane = declare_member('AdmittedInLane', admission_lane=property(lambda self: HeavyAuditLane()))
+class AdmittedInLane:
+    @property
+    def admission_lane(self): return HeavyAuditLane()
 
 def _env_positive_float(name: str) -> float | None:
     if not (raw := os.environ.get(name, '').strip()): return None
@@ -87,7 +93,6 @@ class HeavyRequest(AdmittedInLane, ABC):
     queue_timeout_seconds: float | None = field(default_factory=lambda: _env_positive_float('NRA_QUEUE_TIMEOUT_SECONDS'))
     execution_timeout_seconds: float | None = field(default_factory=lambda: _env_positive_float('NRA_EXECUTION_TIMEOUT_SECONDS'))
     cancels_on_caller_exit = ConstantProperty[bool](False)
-    def queue_deadline_from(self, now: float) -> float | None: return None if self.queue_timeout_seconds is None else now + self.queue_timeout_seconds
     def caller_exited(self) -> bool: return self.caller.is_alive() is False
     resource_directory = AliasProperty[str]('cwd')
     @abstractmethod
@@ -103,9 +108,16 @@ class HeavyRequest(AdmittedInLane, ABC):
         if not isinstance((request := namespace['request']), cls): raise TypeError('The heavy request source did not construct a HeavyRequest')
         return request
 
-ExecutionOptions = declare_member('ExecutionOptions', (AdmittedInLane, ABC), memory_workload_identity=lambda self: None, mutates_workspace=ConstantProperty[bool](False), invoke=abstractmethod(lambda self: None))
-NativeExecutionOptions = declare_member('NativeExecutionOptions', (ExecutionOptions,), memory_workload_identity=lambda self: generate_python_source(Assignment('environment', (RuntimeRef.running().manifest, SdkEnvironment.running()))))
-ThinCliExecutionOptions = declare_record('ThinCliExecutionOptions', _bases=(NativeExecutionOptions,), namespace={'invoke': lambda self: import_module(f'{__package__}.cli').main(hard_exit_on_deadline=False)})
+class ExecutionOptions(AdmittedInLane, ABC):
+    def memory_workload_identity(self): return None
+    mutates_workspace = ConstantProperty[bool](False)
+    @abstractmethod
+    def invoke(self): return None
+class NativeExecutionOptions(ExecutionOptions):
+    def memory_workload_identity(self): return generate_python_source(Assignment('environment', (RuntimeRef.running().manifest, SdkEnvironment.running())))
+@dataclass(frozen=True)
+class ThinCliExecutionOptions(NativeExecutionOptions):
+    def invoke(self): return import_module(f'{__package__}.cli').main(hard_exit_on_deadline=False)
 
 @dataclass(frozen=True)
 class HeavyAnswer:

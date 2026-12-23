@@ -1,6 +1,5 @@
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -13,7 +12,7 @@ from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarg
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.declared_family import DECLARED_NAME
-from nominal_refactor_advisor.lexical_bindings import FunctionArgumentSource, ImportBoundNameProjection
+from nominal_refactor_advisor.lexical_bindings import FunctionParameterSource, ImportBoundNameProjection
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.observation_families import TypeArgumentResolver
@@ -26,7 +25,15 @@ _BUILTIN_SINGLE_ARG_DECODERS: Mapping[str, str] = {'str': 'str', 'int': 'int', '
 _PURE_BUILTIN_CALLS: frozenset[str] = frozenset({'abs', 'all', 'any', 'bool', 'bytes', 'dict', 'float', 'frozenset', 'int', 'len', 'list', 'max', 'min', 'round', 'set', 'str', 'sum', 'tuple'})
 _TOTAL_SINGLE_ARG_DECODERS: frozenset[str] = frozenset({'str', 'bool'})
 _ERASED_TYPE_NAMES: frozenset[str] = frozenset({'object', 'Any', 'None'})
-_CoercedFieldPlan = declare_record('_CoercedFieldPlan', [('field_name', 'str'), ('type_source', 'str'), ('decoder_name', 'str'), ('call_node', 'ast.Call'), ('attr_node', 'ast.Attribute'), ('or_default_source', 'str', '')], namespace={'wrap_raw_expression': lambda self, raw_source: f'{self.decoder_name}({raw_source} or {self.or_default_source})' if self.or_default_source else f'{self.decoder_name}({raw_source})'})
+@dataclass(frozen=True)
+class _CoercedFieldPlan:
+    field_name: str
+    type_source: str
+    decoder_name: str
+    call_node: ast.Call
+    attr_node: ast.Attribute
+    or_default_source: str = ''
+    def wrap_raw_expression(self, raw_source): return f'{self.decoder_name}({raw_source} or {self.or_default_source})' if self.or_default_source else f'{self.decoder_name}({raw_source})'
 
 @dataclass
 class _RecordVariableAudit:
@@ -205,7 +212,7 @@ class TypeErasedDecodeRecordOperation(RepositorySourceReprovedOperation):
                             bound = ImportBoundNameProjection(_stmt_2).alias_bound_name(alias)
                             decoders[bound] = bound
                 case ast.FunctionDef(name=fn_name, args=args, returns=ast.expr() as returns):
-                    if len((params := FunctionArgumentSource.from_arguments(args))) != 1 or not (only_param := params[0]).kind.accepts_positional or only_param.kind.variadic: continue
+                    if len((params := FunctionParameterSource.from_arguments(args))) != 1 or not (only_param := params[0]).kind.accepts_positional or only_param.kind.variadic: continue
                     if (return_source := ast.unparse(returns)) not in _ERASED_TYPE_NAMES: decoders[fn_name] = return_source
         decoder_types = decoders
         collected: list[_CoercedFieldPlan] = []

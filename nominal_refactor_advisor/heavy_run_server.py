@@ -52,10 +52,10 @@ from nominal_refactor_advisor.heavy_run_envelope import detector_suite_semantic_
 from nominal_refactor_advisor.heavy_run_messages import HeavyAnswer, HeavyRequest, code_identity
 from nominal_refactor_advisor.heavy_run_lifetime import CoordinatorDraining, CoordinatorLifetime
 from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress, ResidentAdmissionUnavailableBlocker, ResidentBudgetMemoryBlocker, ResidentQueueBlocker, ResidentQueuedProgress, ResidentReserveMemoryBlocker, ResidentSecondSlotMemoryBlocker, ResidentSlotHolder, ResidentSlotsBusyBlocker
-from nominal_refactor_advisor.heavy_run_memory_cost import HeavyJobMemoryCost
+from nominal_refactor_advisor.heavy_run_memory_cost import WorkloadMemoryCost
 from nominal_refactor_advisor.heavy_run_reservations import HostMemory, HostMemoryReservations, ResidentDiffLane
 from nominal_refactor_advisor.worker_plan import ProcessTreeMemory
-from nominal_refactor_advisor.heavy_run_zygote import InterruptJob, RunJob, StopZygote, Zygote, ZygoteCommand, ZygoteReply, ZygoteReplyTarget, _FORK_RESIDENT_OP, _REAP_RESIDENT_OP, _STILL_RUNNING_CODE, run_zygote
+from nominal_refactor_advisor.heavy_run_zygote import InterruptJob, RunJob, StopZygote, Zygote, ZygoteCommand, ZygoteReply, _FORK_RESIDENT_OP, _REAP_RESIDENT_OP, _STILL_RUNNING_CODE, run_zygote
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.operation_receipts import ReceiptJournal
 from nominal_refactor_advisor.resident_analyzer import ResidentAnalyzer, run_resident_analyzer
@@ -260,8 +260,7 @@ class _WorkerTarget(ABC):
     """Execution target selected by `AdmissionLane.select_backend`."""
     def __init__(self, server: HeavyRunServer) -> None: self._server = server
     def _fail_exited_backend(self, backend: _WorkerBackend, execution_id: str) -> None:
-        exit_detail = _WorkerBackend.format_exit_status(backend.proc)
-        self._server._resolve_or_fail_exited_job(execution_id, OtherNraCode(f'Cannot confirm cancellation: {backend.name} (PID {backend.pid}) {exit_detail}'))
+        self._server._resolve_or_fail_exited_job(execution_id, OtherNraCode(f'Cannot confirm cancellation: {backend.name} (PID {backend.pid}) {_WorkerBackend.format_exit_status(backend.proc)}'))
     @abstractmethod
     def dispatch(self, job: RunJob[HeavyRequest, HeavyAnswer]) -> None: ...
     @abstractmethod
@@ -305,7 +304,7 @@ class _ResidentSlot:
     last_repository: str = ''
     caller: ProcessIdentity | None = None
     interrupted_at: float = 0.0
-    active_memory_cost: HeavyJobMemoryCost | None = None
+    active_memory_cost: WorkloadMemoryCost | None = None
     execution_timeout_seconds: float | None = None
     def current_pss_kib(self) -> int: return 0 if self.backend.dead else ProcessTreeMemory.read(self.backend.pid).proportional_kib
     def record_completed_peak(self) -> None:
@@ -314,7 +313,7 @@ class _ResidentSlot:
         except OSError: pass
     def record_emergency_lower_bound(self, observed_pss_kib: int) -> None:
         if observed_pss_kib <= 0: return
-        if (cost := self.active_memory_cost) is None and self.last_repository: cost = HeavyJobMemoryCost.at(self.last_repository)
+        if (cost := self.active_memory_cost) is None and self.last_repository: cost = WorkloadMemoryCost.at(self.last_repository)
         if cost is None: return
         try: cost.remember_lower_bound(observed_pss_kib)
         except OSError: pass
@@ -326,7 +325,7 @@ class _ResidentSlot:
     def is_idle(self) -> bool: return not self.is_occupied
     def owns(self, execution_id: str) -> bool: return self._active_job_id == execution_id
     def owns_reclaim(self, execution_id: str) -> bool: return self._reclaiming_job_id == execution_id or self._active_job_id == execution_id
-    def assign(self, execution_id: str, repository: str, caller: ProcessIdentity | None=None, memory_cost: HeavyJobMemoryCost | None=None, execution_timeout_seconds: float | None=None) -> None:
+    def assign(self, execution_id: str, repository: str, caller: ProcessIdentity | None=None, memory_cost: WorkloadMemoryCost | None=None, execution_timeout_seconds: float | None=None) -> None:
         self._active_job_id = execution_id
         self._reclaiming_job_id = ''
         self.started_at = time.monotonic()
@@ -562,8 +561,7 @@ class _ResidentPool(_WorkerTarget):
     def stop_all(self) -> None:
         stop_reason = 'heavy-run server is stopping (runtime upgrade or shutdown)'
         while self._pending:
-            pending_job = self._pending.popleft()
-            self._server._fail_waiting(pending_job.job_id, OtherNraCode(stop_reason))
+            self._server._fail_waiting(self._pending.popleft().job_id, OtherNraCode(stop_reason))
         for slot in self._slots:
             if slot.is_busy and (not slot.backend.dead):
                 self._server.record_cancel_reason(slot.active_job_id(), stop_reason)
@@ -573,7 +571,7 @@ class _ResidentPool(_WorkerTarget):
     def reap_and_close_all(self) -> None:
         for slot in self._slots: slot.backend.reap_and_close()
 
-class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
+class HeavyRunServer(ExecutionServer):
     """Hands each heavy request to its zygote, which runs it in a forked worker once admitted, and
     lingers `idle_seconds` after the last so a burst of gates shares one warm zygote.
 
@@ -700,23 +698,8 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
                 with self._cancel_lock:
                     self._in_flight.get(pid, set()).discard(job.job_id)
                     self._job_targets.pop(job.job_id, None)
-                exit_detail = _WorkerBackend.format_exit_status(backend.proc)
-                self._resolve_or_fail_exited_job(job.job_id, OtherNraCode(f'its {backend.name} (PID {pid}) {exit_detail}'))
+                self._resolve_or_fail_exited_job(job.job_id, OtherNraCode(f'its {backend.name} (PID {pid}) {_WorkerBackend.format_exit_status(backend.proc)}'))
                 return False
-        return True
-    def _dispatch_run_job(self, job: RunJob[HeavyRequest, HeavyAnswer]) -> bool:
-        with self._cancel_lock:
-            if (waiting := self._waiting.get(job.job_id)) is None or waiting.done(): return True
-            if job.job_id in self._cancelled:
-                self._waiting.pop(job.job_id, None)
-                waiting.set_result(HeavyAnswer.failed(self._cancel_reasons.pop(job.job_id, '') or 'cancelled'))
-                return True
-        target: _WorkerTarget = job.admission_lane.select_backend(self)
-        with self._sending:
-            if self._stopping:
-                self._fail_waiting(job.job_id, OtherNraCode('heavy-run server is stopping'))
-                return False
-            target.dispatch(job)
         return True
     def _dispatch_drain_resident(self) -> bool:
         with self._sending:

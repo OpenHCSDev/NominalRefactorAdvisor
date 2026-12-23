@@ -1,13 +1,11 @@
 """Module and symbol import redirect planning for module moves."""
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import re
 from abc import ABC, abstractmethod
 from collections import Counter
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
-from itertools import product
 from pathlib import Path, PurePosixPath
 from typing import ClassVar, cast
 from nominal_refactor_advisor.ast_field_decoders import alias_names
@@ -21,7 +19,7 @@ from nominal_refactor_advisor.codemod_imports import ImportFromSource, ImportLay
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpan, SourceTextSpanReplacement, TextFileEdit
-from nominal_refactor_advisor.foreign_family import AttributeAccess, LiteralSequence, LoopIteration
+from nominal_refactor_advisor.foreign_family import LoopIteration, _SequenceDisplay, ast_within
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection, ImportFromModuleName
 from nominal_refactor_advisor.module_node_index import ModuleImportStatements, ModuleNodeIndex, ScopedImportBindings
 from nominal_refactor_advisor.public_exports import CompactModulePublicExportContract, module_public_export_contract
@@ -182,10 +180,6 @@ class ModuleNameRedirect:
         return tuple(replacements)
     def name_reader_paths(self, name: str) -> frozenset[str]: return frozenset()
     def binding_reader_paths(self, name: str) -> frozenset[str]: return frozenset()
-    def patched_reader_path(self, name: str, file_path: str) -> str:
-        match tuple(self.name_reader_paths(name)):
-            case [reader_path]: return reader_path
-            case _: raise ValueError(f'{file_path!r} patches {name!r} on the source module, whose readers the move spreads across owners')
     def _owner_imports(self, import_graph: SourceModuleImportGraph, consumer_path: str, scope: ModuleImportScope, aliases: tuple[ast.alias, ...], layout: ImportLayout | None=None) -> Iterator[ModuleImportMutation]:
         for destination_path in sorted({self.destinations[alias.name] for alias in aliases}):
             owned = tuple((self._remapped_alias(alias) for alias in aliases if self.destinations[alias.name] == destination_path))
@@ -207,8 +201,12 @@ class RelocationNameRedirect(ModuleNameRedirect):
             raise ValueError(f'{run_only.file_path!r}:{run_only.statements[0].lineno} imports {source_module_name!r} to run it, and {reader!r} binds another package head')
         return (run_only.edit(source, source_module_name, runs),)
     def run_module_names(self, source_module: str, reader: str) -> tuple[str, ...]: return (source_module, reader)
-InertRelocationNameRedirect = declare_record('InertRelocationNameRedirect', _bases=(RelocationNameRedirect,), namespace={'run_import_edits': lambda self, import_graph, run_only, source_module_name, source: ()})
-WholeModuleNameRedirect = declare_record('WholeModuleNameRedirect', _bases=(RelocationNameRedirect,), namespace={'run_module_names': lambda self, source_module, reader: (reader,)})
+@dataclass(frozen=True)
+class InertRelocationNameRedirect(RelocationNameRedirect):
+    def run_import_edits(self, import_graph, run_only, source_module_name, source): return ()
+@dataclass(frozen=True)
+class WholeModuleNameRedirect(RelocationNameRedirect):
+    def run_module_names(self, source_module, reader): return (reader,)
 
 @ScanCache.cached
 def _reads_dotted_path(module: ast.Module, module_name: str) -> bool:
@@ -294,7 +292,12 @@ class _StarExportedNames:
     def required(self, file_path: str) -> tuple[str, ...]:
         if self.unresolved: raise ValueError(f'{file_path!r} star-imports the source, whose export contract does not decide {self.unresolved!r}')
         return self.names
-_EmbeddedImportFrom = declare_record('_EmbeddedImportFrom', [('module_name', 'str')], namespace={'matches': lambda self, text: re.finditer(f'from[ \\t]+{re.escape(self.module_name)}[ \\t]+import[ \\t]+(\\w+(?:[ \\t]*,[ \\t]*\\w+)*)', text), 'names': staticmethod(lambda match: [name.strip() for name in match.group(1).split(',')])})
+@dataclass(frozen=True)
+class _EmbeddedImportFrom:
+    module_name: str
+    def matches(self, text): return re.finditer(f'from[ \\t]+{re.escape(self.module_name)}[ \\t]+import[ \\t]+(\\w+(?:[ \\t]*,[ \\t]*\\w+)*)', text)
+    @staticmethod
+    def names(match): return [name.strip() for name in match.group(1).split(',')]
 
 def single_import_from_text_of(text: str) -> ast.ImportFrom | None:
     if 'import' not in text: return None
@@ -315,8 +318,6 @@ class _NamedModuleMemberAccess:
         return next((member_type(accessor=accessor, member_name=member.value) for member_type in cls.__subclasses__() if accessor in member_type.ACCESSORS), None)
     def target_path(self, redirect: ModuleNameRedirect, file_path: str) -> str: raise NotImplementedError
     def reached_paths(self, redirect: ModuleNameRedirect) -> frozenset[str]: raise NotImplementedError
-_NamedModuleMemberRead = declare_record('_NamedModuleMemberRead', [('ACCESSORS', 'ClassVar[frozenset[str]]', frozenset((accessor.__name__ for accessor in (getattr, hasattr))))], _bases=(_NamedModuleMemberAccess,), namespace={'target_path': lambda self, redirect, file_path: redirect.destinations[self.member_name], 'reached_paths': lambda self, redirect: frozenset((redirect.destinations[self.member_name],))})
-_NamedModuleMemberPatch = declare_record('_NamedModuleMemberPatch', [('ACCESSORS', 'ClassVar[frozenset[str]]', frozenset((f'{fixture}{accessor.__name__}' for fixture, accessor in product(('', 'monkeypatch.'), (setattr, delattr)))))], _bases=(_NamedModuleMemberAccess,), namespace={'target_path': lambda self, redirect, file_path: redirect.patched_reader_path(self.member_name, file_path), 'reached_paths': lambda self, redirect: redirect.name_reader_paths(self.member_name)})
 
 class _AliasOwners(ABC):
     @abstractmethod
@@ -327,9 +328,30 @@ class _AliasOwners(ABC):
     whole_module_home = ConstantProperty(None)
     def whole_module_readers(self) -> frozenset[str]: return frozenset() if (home := self.whole_module_home) is None else frozenset((home,))
     def attribute_readers(self, name: str) -> frozenset[str]: return self.attribute_owners(name)
-_RedirectOwners = declare_record('_RedirectOwners', [('redirect', 'ModuleNameRedirect'), ('import_graph', 'SourceModuleImportGraph')], _bases=(_AliasOwners,), namespace={'attribute_owners': lambda self, name: frozenset() if name not in self.redirect.destinations else self._modules((self.redirect.destinations[name],)), 'whole_module_home': AliasProperty[str | None]('redirect.whole_module_home'), 'attribute_readers': lambda self, name: self.attribute_owners(name) | self._modules(self.redirect.binding_reader_paths(name)), 'access_owners': lambda self, access: frozenset() if access.member_name not in self.redirect.destinations else self._modules(access.reached_paths(self.redirect)), 'access_readers': lambda self, access: owners if (owners := self.access_owners(access)) else self._modules(self.redirect.binding_reader_paths(access.member_name)) if self.redirect.whole_module_home is not None and access.member_name in _WHOLE_MODULE_OBJECT_DUNDERS else frozenset(), '_modules': lambda self, paths: frozenset() if None in (modules := frozenset((self.import_graph.module_name_for_file_path(path) for path in paths))) else cast(frozenset[str], modules)})
-_DestinationOwners = declare_record('_DestinationOwners', [('module_name', 'str'), ('names', 'frozenset[str]')], _bases=(_AliasOwners,), namespace={'attribute_owners': lambda self, name: frozenset((self.module_name,)) if name in self.names else frozenset(), 'access_owners': lambda self, access: frozenset()})
-_ModuleObjectBinding = declare_record('_ModuleObjectBinding', [('alias', 'ast.alias')], _bases=(ABC,), namespace={'binding': property(lambda self: self.alias.asname or self.alias.name), 'follows': lambda self, owner, owners: True, 'replacements': lambda self, geometry, owner: (), 'mutations': lambda self, file_path, owner: ()})
+@dataclass(frozen=True)
+class _RedirectOwners(_AliasOwners):
+    redirect: ModuleNameRedirect
+    import_graph: SourceModuleImportGraph
+    def attribute_owners(self, name): return frozenset() if name not in self.redirect.destinations else self._modules((self.redirect.destinations[name],))
+    whole_module_home = AliasProperty[str | None]('redirect.whole_module_home')
+    def attribute_readers(self, name): return self.attribute_owners(name) | self._modules(self.redirect.binding_reader_paths(name))
+    def access_owners(self, access): return frozenset() if access.member_name not in self.redirect.destinations else self._modules(access.reached_paths(self.redirect))
+    def access_readers(self, access): return owners if (owners := self.access_owners(access)) else self._modules(self.redirect.binding_reader_paths(access.member_name)) if self.redirect.whole_module_home is not None and access.member_name in _WHOLE_MODULE_OBJECT_DUNDERS else frozenset()
+    def _modules(self, paths): return frozenset() if None in (modules := frozenset((self.import_graph.module_name_for_file_path(path) for path in paths))) else cast(frozenset[str], modules)
+@dataclass(frozen=True)
+class _DestinationOwners(_AliasOwners):
+    module_name: str
+    names: frozenset[str]
+    def attribute_owners(self, name): return frozenset((self.module_name,)) if name in self.names else frozenset()
+    def access_owners(self, access): return frozenset()
+@dataclass(frozen=True)
+class _ModuleObjectBinding(ABC):
+    alias: ast.alias
+    @property
+    def binding(self): return self.alias.asname or self.alias.name
+    def follows(self, owner, owners): return True
+    def replacements(self, geometry, owner): return ()
+    def mutations(self, file_path, owner): return ()
 
 @dataclass(frozen=True)
 class _ImportedModuleAlias(_ModuleObjectBinding):
@@ -342,11 +364,14 @@ class _ImportedModuleAlias(_ModuleObjectBinding):
 @dataclass(frozen=True)
 class _FromImportedModule(_ModuleObjectBinding):
     statement: ast.ImportFrom
+    _state: tuple[object, ...] = ()
+    _fn_replacements: object = None
+    _fn_mutations: object = None
     def follows(self, owner: str, owners: _AliasOwners) -> bool: return owner == owners.whole_module_home
-    def replacements(self, geometry: SourceTextGeometry, owner: str) -> tuple[SourceTextSpanReplacement, ...]:
-        start, end = geometry.required_node_offsets(self.statement)
-        return (SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=_from_import(owner, self.binding)),)
-_FromImportedModuleAmong = declare_record('_FromImportedModuleAmong', [('scope', 'ModuleImportScope')], _bases=(_FromImportedModule,), namespace={'replacements': lambda self, geometry, owner: (), 'mutations': lambda self, file_path, owner: (ModuleImportMutation.remove_names(file_path=file_path, module_name=self.statement.module or '', names=(self.alias.name,), scope=self.scope, rationale='The module it names moved.'), ModuleImportMutation.from_source(file_path=file_path, import_source=_from_import(owner, self.binding) + '\n', scope=self.scope, rationale='The module moved here whole.'))})
+    def replacements(self, geometry: SourceTextGeometry, owner: str) -> tuple[SourceTextSpanReplacement, ...]: return self._fn_replacements(geometry, owner)
+    def mutations(self, file_path, owner): return self._fn_mutations(self, file_path, owner)
+def __fromimportedmoduleamong_mutations(self, file_path, owner): return (ModuleImportMutation.remove_names(file_path=file_path, module_name=self.statement.module or '', names=(self.alias.name,), scope=self._state[0], rationale='The module it names moved.'), ModuleImportMutation.from_source(file_path=file_path, import_source=_from_import(owner, self.binding) + '\n', scope=self._state[0], rationale='The module moved here whole.'))
+def _FromImportedModuleAmong(alias, statement, scope: ModuleImportScope) -> _FromImportedModule: return _FromImportedModule(alias=alias, statement=statement, _state=(scope,), _fn_replacements=lambda geometry, owner: (), _fn_mutations=__fromimportedmoduleamong_mutations)
 
 def _from_import(owner: str, binding: str) -> str:
     package, _, leaf = owner.rpartition('.')
@@ -407,9 +432,9 @@ def _module_identity_reads_index(parsed: ParsedModule) -> ModuleNodeIndex: retur
 
 def _module_identity_reads_only_identity(parsed: ParsedModule, value: ast.expr, iterated: frozenset[ast.AST]=frozenset()) -> bool:
     holder = _module_identity_reads_index(parsed).parents.get(value)
-    if any((access.attr in ATTRIBUTES for access in AttributeAccess.within((holder,)))): return True
+    if any((access.attr in ATTRIBUTES for access in ast_within((holder,), ast.Attribute))): return True
     call = ExpressionReference.decoded(holder)
-    return _module_identity_reads_resolved_callee(parsed, call.callee.referenced) in CALLEES if any((argument is value for argument in call.arguments)) else False if holder is None or holder in iterated else (seq := LiteralSequence.decoded(holder)) is not None and seq.holds(value) and _module_identity_reads_iterated_only_for_identity(parsed, holder, iterated | {holder})
+    return _module_identity_reads_resolved_callee(parsed, call.callee.referenced) in CALLEES if any((argument is value for argument in call.arguments)) else False if holder is None or holder in iterated else (seq := _SequenceDisplay.decoded(holder)) is not None and seq.holds(value) and _module_identity_reads_iterated_only_for_identity(parsed, holder, iterated | {holder})
 
 def _module_identity_reads_iterated_only_for_identity(parsed: ParsedModule, literal: ast.AST, iterated: frozenset[ast.AST]) -> bool:
     return False if (loop := LoopIteration.decoded((index := _module_identity_reads_index(parsed)).parents.get(literal))) is None or loop.iterable is not literal or (name := ExpressionReference.decoded(loop.target).identifier) is None else index.bindings_in(name, (scope := index.binding_scope(loop.target, name))) == 1 and all((use is loop.target or _module_identity_reads_only_identity(parsed, use, iterated) for use in index.uses_of(name, scope)))

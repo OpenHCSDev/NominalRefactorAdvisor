@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member
 import ast
 from dataclasses import dataclass
 from nominal_refactor_advisor.ast_field_decoders import exception_types, import_modules
@@ -14,7 +13,8 @@ from nominal_refactor_advisor.refactors.source_insertion import DeclaredNameImpo
 from nominal_refactor_advisor.semantic_match import as_ast, iter_ast_nodes
 LOOKUP_NAME = 'member_named'
 DEAD_CATCH_NAME = 'KeyError'
-DefiningDef = declare_member('DefiningDef', (DefinedOrAbsent[tuple[CompactIndexedClass, int]],), defined=lambda self, owner, declaration: ((owner, declaration.line),))
+class DefiningDef(DefinedOrAbsent[tuple[CompactIndexedClass, int]]):
+    def defined(self, owner, declaration): return ((owner, declaration.line),)
 
 def _lookup_receiver_probe(node: ast.AST) -> tuple[ast.expr, ...]:
     if (node := as_ast(node, ast.Attribute)) is None: return ()

@@ -2,7 +2,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
-from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassHeader, CompactModuleClassProjection
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassProjection
 from nominal_refactor_advisor.models import ProbeCountMetrics, RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.finding_recipes import SourceDesignLeadRecipeSynthesizer
@@ -29,7 +29,7 @@ class RedundantTypeCheckDetector(SemanticProjectionDetector, SourceDesignLeadRec
         if not (target_modules := tuple((module for module in modules if includes_path(module.path)))): return []
         target_checks = {module.module_name: DeclaredTypeCheckModule.collect(module) for module in target_modules}
         if not any((tc.checks for tc in target_checks.values())): return []
-        projections = CompactModuleClassHeader.from_modules(tuple(modules))
+        projections = CompactModuleClassProjection.from_modules(tuple(modules))
         class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
         resolver = DeclaredAttributeContractResolver(class_index, CompactClassReferenceResolver.from_index(projections, class_index), _LazyTypeCheckModules(target_checks, {module.module_name: module for module in modules}))
         findings: list[RefactorFinding] = []

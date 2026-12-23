@@ -1107,6 +1107,8 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                 except ValueError:
                     continue
                 if _has_dataclass_decorator(rc.node):
+                    if base_bare_ann_names and rsym not in linearized_mro:
+                        raise NeedsInput(f'Adding `@dataclass` to `{base.qualname}` would promote bare annotation(s) {sorted(base_bare_ann_names)} onto surviving `@dataclass` subclass `{rc.qualname}`.', NeededInput.PROOF)
                     if _class_has_dataclass_flag(rc.node, 'frozen'):
                         rel_frozen = True
                     else:
@@ -1635,10 +1637,18 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
         # Assemble added fields on base
         added_fields: list[str] = [*hoisted_field_lines]
         if kw_added_fields:
-            if base_is_dc and not _has_kw_only_sentinel(base.node) and not is_full_collapse:
+            if base_is_dc and not _has_kw_only_sentinel(base.node) and (not is_full_collapse or len(linearized_mro) > 1):
                 added_fields.append(f'{body_indent}_: KW_ONLY\n')
                 needs_kw_only_imp = True
             added_fields.extend(kw_added_fields)
+
+        if added_fields:
+            for st_sl in base.node.body:
+                if isinstance(st_sl, ast.Assign) and any(isinstance(t, ast.Name) and t.id == '__slots__' for t in st_sl.targets):
+                    if isinstance(st_sl.value, (ast.Tuple, ast.List)) and not st_sl.value.elts:
+                        base_raw_spans.append((st_sl.lineno, st_sl.end_lineno or st_sl.lineno, ()))
+                    else:
+                        raise NeedsInput(f'`{base.qualname}` declares non-empty `__slots__`; cannot inject new dataclass fields.', NeededInput.PROOF)
 
         if needs_dataclass_imp and 'dataclass' not in base_bindings.all_bound:
             base_extra_imports.append('from dataclasses import dataclass')
@@ -1667,7 +1677,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
         dc_dec_line = f'{base_indent}@dataclass(frozen=True, kw_only=True)\n' if target_base_frozen else f'{base_indent}@dataclass(kw_only=True)\n'
         if hoisted_field_lines or (needs_dataclass_imp and base_bare_ann_names):
             dc_dec_line = f'{base_indent}@dataclass(frozen=True)\n' if target_base_frozen else f'{base_indent}@dataclass\n'
-            if kw_added_fields and not _has_kw_only_sentinel(base.node) and not is_full_collapse and not needs_kw_only_imp:
+            if kw_added_fields and not _has_kw_only_sentinel(base.node) and (not is_full_collapse or len(linearized_mro) > 1) and not needs_kw_only_imp:
                 added_fields.insert(len(hoisted_field_lines), f'{body_indent}_: KW_ONLY\n')
                 needs_kw_only_imp = True
                 if 'KW_ONLY' not in base_bindings.all_bound and 'from dataclasses import KW_ONLY' not in base_extra_imports:
@@ -1683,8 +1693,9 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
             if only_stub:
                 body_kept: tuple[str, ...] = ()
             else:
+                has_inline_repl = any(s <= base.node.lineno <= e for s, e, _ in base_raw_spans)
                 replaced_inline = tuple(line for s, e, ls in base_raw_spans if s <= base.node.lineno <= e for line in ls)
-                body_kept = replaced_inline if replaced_inline else ((f'{body_indent}{cls_line[st0.col_offset:].strip()}\n',) if cls_line[st0.col_offset:].strip() else ())
+                body_kept = replaced_inline if has_inline_repl else ((f'{body_indent}{cls_line[st0.col_offset:].strip()}\n',) if cls_line[st0.col_offset:].strip() else ())
             base_raw_spans = [(s, e, ls) for s, e, ls in base_raw_spans if not (base_start <= s <= base_end)]
             base_raw_spans.append((base_start, base_end, (*prefix_lines, *dec_lines, hdr_only, *body_kept, *added_fields, *added_methods)))
         else:

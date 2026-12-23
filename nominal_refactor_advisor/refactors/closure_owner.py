@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import re
 from abc import ABC, abstractmethod
@@ -11,8 +10,8 @@ from nominal_refactor_advisor.audit.family import snake_case
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
-from nominal_refactor_advisor.foreign_family import AnnotatedAssignment, ClassDefinition, Expression, FunctionDefinition, ImportFromStatement, NameExpression, NameRead, NestedScope, NonlocalStatement
-from nominal_refactor_advisor.lexical_scopes import FunctionBindingProjection, ScopeBindingProjection
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, NestedScope, ast_within
+from nominal_refactor_advisor.lexical_scopes import FunctionBindingProjection
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.function_operations import method_deletion_offsets
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
@@ -23,12 +22,18 @@ _BLACK_LINE_LENGTH = 88
 _CLASS_CELL_NAMES = frozenset({'super', '__class__'})
 "Names a closure reads through its enclosing class's cell, which a module-level owner has no access to."
 
-def _functions(body: Iterable[ast.AST]) -> Iterator[_Function]: return cast(Iterator[_Function], FunctionDefinition.within(body))
+def _functions(body: Iterable[ast.AST]) -> Iterator[_Function]: return cast(Iterator[_Function], ast_within(body, FunctionDefinition))
 
-def _classes(body: Iterable[ast.AST]) -> Iterator[ast.ClassDef]: return cast(Iterator[ast.ClassDef], ClassDefinition.within(body))
+def _classes(body: Iterable[ast.AST]) -> Iterator[ast.ClassDef]: return cast(Iterator[ast.ClassDef], ast_within(body, ast.ClassDef))
 
-def _expressions(slots: Iterable[ast.expr | None]) -> Iterator[ast.expr]: return cast(Iterator[ast.expr], Expression.within(slots))
-_Reference = declare_record('_Reference', [('name', 'ast.Name'), ('nested', 'bool')], namespace={'before': lambda self, mark: (self.name.lineno, self.name.col_offset) < mark, 'binds': property(lambda self: not any(NameRead.within((self.name.ctx,))))})
+def _expressions(slots: Iterable[ast.expr | None]) -> Iterator[ast.expr]: return cast(Iterator[ast.expr], ast_within(slots, ast.expr))
+@dataclass(frozen=True)
+class _Reference:
+    name: ast.Name
+    nested: bool
+    def before(self, mark): return (self.name.lineno, self.name.col_offset) < mark
+    @property
+    def binds(self): return not any(ast_within((self.name.ctx,), ast.Load))
 
 @dataclass
 class _CapturedReferences:
@@ -43,7 +48,7 @@ class _CapturedReferences:
         hidden: list[frozenset[str]] = []
         def live(name: str) -> bool: return name in captured and not any(name in h for h in hidden)
         def binds(line: int, *names: str | None) -> None: refs.unwritable.extend((line, n) for n in filter(None, names) if live(n))
-        def enter_scope(proj: ScopeBindingProjection, body: Iterable[ast.AST], line: int) -> None:
+        def enter_scope(proj: FunctionBindingProjection, body: Iterable[ast.AST], line: int) -> None:
             for n in proj.nonlocal_names: binds(line, n)
             hidden.append(proj.local_names)
             for st in body: scan(st)
@@ -76,7 +81,7 @@ class _CapturedReferences:
                 case ast.ClassDef():
                     binds(node.lineno, node.name)
                     for expr in (*node.decorator_list, *node.bases, *(kw.value for kw in node.keywords)): scan(expr)
-                    enter_scope(ScopeBindingProjection.from_nodes(node.body, node=node), node.body, node.lineno); return
+                    enter_scope(FunctionBindingProjection.from_nodes(node.body, node=node), node.body, node.lineno); return
                 case ast.ListComp() | ast.SetComp() | ast.GeneratorExp() | ast.DictComp():
                     scan(node.generators[0].iter)
                     hidden.append(FunctionBindingProjection.from_comprehension(node).local_names)
@@ -111,9 +116,24 @@ class _Closure:
         for site in sites:
             if site.id in _CLASS_CELL_NAMES: raise NeedsInput(f"{where}:{site.lineno} closure `{node.name}` uses `{site.id}`, which reads the enclosing class's cell", NeededInput.SOURCE_CHANGE)
         return cls(node=node, reads=frozenset((site.id for site in sites)) - own.nonlocal_names, rebinds=frozenset(own.nonlocal_names), references=sites)
-_Enclosure = declare_member('_Enclosure', (ABC,), top=abstractmethod(lambda self, enclosing: None), qualname=abstractmethod(lambda self, enclosing: None), attribute=lambda self, name: name, annotation=lambda self, name: None)
-_ClassEnclosure = declare_record('_ClassEnclosure', [('node', 'ast.ClassDef')], _bases=(_Enclosure,), namespace={'top': lambda self, enclosing: self.node, 'qualname': lambda self, enclosing: f'{self.node.name}.{enclosing.name}', 'attribute': lambda self, name: snake_case(self.node.name) if name == 'self' else name, 'annotation': lambda self, name: self.node.name if name == 'self' else None})
-_ModuleEnclosure = declare_record('_ModuleEnclosure', _bases=(_Enclosure,), namespace={'top': lambda self, enclosing: enclosing, 'qualname': lambda self, enclosing: enclosing.name})
+class _Enclosure(ABC):
+    @abstractmethod
+    def top(self, enclosing): return None
+    @abstractmethod
+    def qualname(self, enclosing): return None
+    def attribute(self, name): return name
+    def annotation(self, name): return None
+@dataclass(frozen=True)
+class _ClassEnclosure(_Enclosure):
+    node: ast.ClassDef
+    def top(self, enclosing): return self.node
+    def qualname(self, enclosing): return f'{self.node.name}.{enclosing.name}'
+    def attribute(self, name): return snake_case(self.node.name) if name == 'self' else name
+    def annotation(self, name): return self.node.name if name == 'self' else None
+@dataclass(frozen=True)
+class _ModuleEnclosure(_Enclosure):
+    def top(self, enclosing): return enclosing
+    def qualname(self, enclosing): return enclosing.name
 
 @dataclass(frozen=True)
 class _Carve:
@@ -210,27 +230,26 @@ def _parameter_names(node: _Function) -> frozenset[str]: return frozenset((argum
 
 def _annotation_text(source: str, node: _Function, name: str) -> str | None:
     declared = [argument.annotation for argument in _parameters(node) if argument.arg == name]
-    declared += [statement.annotation for statement in AnnotatedAssignment.within(node.body) if any((target.id == name for target in NameExpression.within((statement.target,))))]
+    declared += [statement.annotation for statement in ast_within(node.body, ast.AnnAssign) if any((target.id == name for target in ast_within((statement.target,), ast.Name)))]
     return next((ast.get_source_segment(source, annotation) or ast.unparse(annotation) for annotation in _expressions(declared)), None)
 
 def _binding_order(node: _Function) -> Iterator[str]:
     yield from (argument.arg for argument in _parameters(node))
-    locals_ = FunctionBindingProjection.from_function(node).local_names
-    yield from (reference.name.id for reference in _CapturedReferences.under(node.body, locals_).own() if reference.binds)
+    yield from (reference.name.id for reference in _CapturedReferences.under(node.body, FunctionBindingProjection.from_function(node).local_names).own() if reference.binds)
 
 def _own_definitions(node: ast.AST) -> Iterator[tuple[_Function, list[ast.stmt]]]:
     for _field, value in ast.iter_fields(node):
         children = value if isinstance(value, list) else [value]
         for function in _functions(children): yield (function, children)
         for child in children:
-            if isinstance(child, ast.AST) and (not any(NestedScope.within((child,)))): yield from _own_definitions(child)
+            if isinstance(child, ast.AST) and (not any(ast_within((child,), NestedScope))): yield from _own_definitions(child)
 
 def _own_nonlocals(node: _Function) -> Iterator[ast.Nonlocal]:
     pending: list[ast.AST] = list(node.body)
     while pending:
         current = pending.pop()
-        yield from cast(Iterator[ast.Nonlocal], NonlocalStatement.within((current,)))
-        if not tuple(NestedScope.within((current,))): pending.extend(ast.iter_child_nodes(current))
+        yield from cast(Iterator[ast.Nonlocal], ast_within((current,), ast.Nonlocal))
+        if not tuple(ast_within((current,), NestedScope)): pending.extend(ast.iter_child_nodes(current))
 
 @dataclass(frozen=True, kw_only=True)
 class ClosureToOwnerOperation(RepositorySourceReprovedOperation):
@@ -261,7 +280,7 @@ class ClosureToOwnerOperation(RepositorySourceReprovedOperation):
         closure_nodes: frozenset[ast.AST] = frozenset((closure.node for closure in closures))
         for reference in _CapturedReferences.under(enclosing.body, frozenset(self.closures), closure_nodes).own():
             NeedsInput.fail_if(reference.binds, f'{source_path}:{reference.name.lineno} `{qualname}` rebinds the closure `{reference.name.id}`', NeededInput.SOURCE_CHANGE)
-        postponed = any((statement.module == '__future__' and any((alias.name == 'annotations' for alias in statement.names)) for statement in ImportFromStatement.within(module.body)))
+        postponed = any((statement.module == '__future__' and any((alias.name == 'annotations' for alias in statement.names)) for statement in ast_within(module.body, ast.ImportFrom)))
         return (_Carve(source=snapshot.sources_by_file_path[source_path], where=source_path, enclosing=enclosing, enclosure=enclosure, block=declared_in[self.closures[0]][1], closures=closures, owner=self.owner, postponed_annotations=postponed).edits(source_path, self.rationale or f"Declare the class `{qualname}`'s closures share: `{self.owner}`."),)
     def factoring_follow_ups(self, *, net_loc_delta: int, classes_delta: int) -> tuple[str, ...]:
         target_path = self.target.file_path

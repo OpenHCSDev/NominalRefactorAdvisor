@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member
 import ast
 import builtins
 import dataclasses
@@ -12,18 +11,14 @@ from typing import ClassVar, Self, TYPE_CHECKING, cast
 from nominal_refactor_advisor.ast_field_decoders import TYPE_PARAMETERS, declared_annotations, variadic_parameters
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.ast_tools import SourceModule
-from nominal_refactor_advisor.captured_reference import AdmittedExecutionPrefixABC, CapturedReferenceKernel, CapturedNativeObject, CapturedReferenceResolution, CapturedReferenceViolation, CreatedNamespaceDictionary, InitialNativeIsland, NamespaceContentsABC, NamespaceEvidenceABC, NamespaceMemberInventory, NativeTypeCapture, OpaqueCapturedObjectOperations, OpenCapturedReference, CompletedSourceOperation
+from nominal_refactor_advisor.captured_reference import AdmittedExecutionPrefixABC, CapturedReferenceKernel, CapturedReferenceResolution, CapturedReferenceViolation, CreatedNamespaceDictionary, InitialNativeIsland, NamespaceContentsABC, NamespaceEvidenceABC, NamespaceMemberInventory, NativeTypeCapture, OpaqueCapturedObjectOperations, OpenCapturedReference, CompletedSourceOperation
 from nominal_refactor_advisor.call_binding import CompactCallArgument, CompactCallBinding, CompactFunctionParameter, CompactFunctionSignature
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 from nominal_refactor_advisor.lexical_bindings import FunctionParameterSource
-from nominal_refactor_advisor.native_class_mro import NativeClassMroDeclaration
 from nominal_refactor_advisor.native_compilation import CPythonCreationBackend, NativeCreationBackend, NativePythonCompilation
-from nominal_refactor_advisor.cached_descriptor import CachedPropertyDescriptor
-from nominal_refactor_advisor.native_declarations import DataclassRuntimeDeclaration, NativeConstantContentsABC, NativeDeclaration, NativeDeclarationFamily, NativeParameterDefault, NativeDictionaryKey, OwnerIndependentMethodWrapper
-from nominal_refactor_advisor.native_subscription import NativeArgumentInspection
+from nominal_refactor_advisor.native_declarations import DataclassRuntimeDeclaration, NativeConstantContentsABC, NativeDeclaration, NativeDeclarationFamily, NativeParameterDefault, NativeDictionaryKey
 from nominal_refactor_advisor.product_flow import CompactBranchPredicateResolverABC, CompactCallableReferenceUse, CompactFlowContext, CompactFlowPosition, CompactFunctionFlow, CompactFunctionCall, CompactFunctionDeclaration, compact_function_flow_projection, CompactValueUse, SourceFlowOperation
 from nominal_refactor_advisor.scan_cache import ScanCache
-from nominal_refactor_advisor.registry_identity import mro_registry_value
 
 if TYPE_CHECKING:
     from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
@@ -101,38 +96,6 @@ class DefaultObjectConstruction(CallAuthority):
         self.require_closed()
         self.require_instance_hooks(self.installation_hooks)
 
-class NativeObjectConstruction(NativeTypeCapture, DefaultObjectConstruction, NativeCallAuthority):
-    native_declarations = (DefaultObjectConstruction.native_constructor,)
-    native_type = DefaultObjectConstruction.native_constructor.declaration
-    def require_instance_hooks(self, hooks: tuple[NativeDeclaration, ...]) -> None:
-        self.callee.require_native(self.native_declarations)
-        NativeCreationBackend.current().require_static_type_mro(self.native_type)
-        declaration = NativeClassMroDeclaration(self.native_type)
-        for hook in hooks:
-            if (owner := declaration.member_owner((name := hook.declaration.__name__))) is not None and declaration.stored_namespace(owner)[name] is not hook.declaration:
-                raise ValueError('Native object hook differs from the default protocol')
-
-class NativeTypeQueryCall(NativeCallAuthority):
-    native_declarations = (NativeDeclaration(type),)
-    @property
-    def operand(self) -> CapturedReferenceResolution:
-        self.require_original_operation()
-        if len(self.call.arguments.positional) != 1 or self.call.arguments.keywords or self.call.arguments.positional[0].is_unpacked: raise ValueError('Only an exact one-operand type query is supported')
-        return self.environment.kernel._read_use(self.call.arguments.positional[0].value, self.context, frozenset())
-    def require_closed(self) -> None:
-        NativeCreationBackend.current().require_type_query(self.declaration)
-        operand = self.operand
-        operand.require_closed()
-        _ = operand.native_type
-        # The returned type keeps the class, not the consumed operand alive.
-        # Py_TYPE itself has no instance hooks, but argument cleanup may run
-        # destructors. Reuse the actual frame's independent-retention/lifetime
-        # evidence rather than assuming native dispatch makes cleanup inert.
-        operand.require_release_in(self.activation_prefix.endpoint.frame)
-    def result(self) -> CapturedReferenceResolution:
-        self.require_closed()
-        return CapturedNativeObject(self.operand.native_type)
-
 @dataclass(frozen=True, eq=False)
 class NativePythonFunctionSource:
     function: FunctionType
@@ -162,70 +125,6 @@ class NativePythonFunctionSource:
     def definition(self) -> ast.FunctionDef | ast.AsyncFunctionDef: return self.compilation.function_definition(self.function)
     @cached_property
     def _flow(self) -> CompactFunctionFlow: return compact_function_flow_projection(SourceModule.from_source_path(Path(self.compilation.file_path), self.compilation.source).parse(), self.compilation.function_source_span(self.function))
-    def require_builtin_at_call(self, authority: CallAuthority, name: str, expected: NativeDeclaration) -> None:
-        if name in (*(code := self.function.__code__).co_varnames, *code.co_cellvars, *code.co_freevars): raise ValueError('Native body dependency is not a global/builtin lookup')
-        initial = authority.environment.kernel.initial
-        globals_namespace = initial.namespace_for_storage(self.function.__globals__)
-        prefix = authority.activation_prefix
-        globals_namespace.require_available(authority.environment.kernel, prefix)
-        globals_namespace.require_current_binding(name)
-        if (captured := authority.environment.kernel._namespace_resolution(globals_namespace, name, prefix, frozenset())) is None:
-            builtins_namespace = initial.namespace_for_storage(self.function.__builtins__)
-            builtins_namespace.require_current_binding(name)
-            captured = authority.environment.kernel._namespace_resolution(builtins_namespace, name, prefix, frozenset())
-        if captured is None: raise ValueError('Native function dependency lookup remains unproved')
-        captured.require_native((expected,))
-
-class NativeMroRegistryLookupCall(NativeCallAuthority):
-    native_declarations = (NativeDeclaration(mro_registry_value),)
-    def require_lookup_source(self) -> NativePythonFunctionSource:
-        if not isinstance((definition := (source := NativePythonFunctionSource.from_function(self.declaration.declaration)).definition), ast.FunctionDef):
-            raise ValueError('MRO registry lookup requires synchronous source')
-        if (parameters := definition.args).posonlyargs or len(parameters.args) != 2 or parameters.kwonlyargs or parameters.defaults or variadic_parameters(parameters):
-            raise ValueError('MRO registry lookup has an unsupported parameter contract')
-        if isinstance((body := definition.body)[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and (type(body[0].value.value) is str): body = body[1:]
-        if len(body) != 1 or not isinstance(body[0], ast.Return): raise ValueError('MRO registry lookup has additional source effects')
-        if not isinstance((invocation := body[0].value), ast.Call) or not isinstance(invocation.func, ast.Name) or invocation.keywords or (len(invocation.args) != 2) or (not CompactValueExpression.project(invocation.args[1]).value_is_none_literal) or (not isinstance(invocation.args[0], ast.GeneratorExp)):
-            raise ValueError('MRO registry lookup has an unproved next-result contract')
-        if len((generator := invocation.args[0]).generators) != 1: raise ValueError('MRO registry lookup has additional generator effects')
-        iteration = generator.generators[0]
-        registry_name, declaration_name = (argument.arg for argument in parameters.args)
-        if iteration.is_async or not isinstance(iteration.target, ast.Name) or (not isinstance(iteration.iter, ast.Attribute)) or (iteration.iter.attr != '__mro__') or (not isinstance(iteration.iter.value, ast.Name)) or (iteration.iter.value.id != declaration_name) or (len(iteration.ifs) != 1):
-            raise ValueError('MRO registry lookup does not iterate its declaration MRO')
-        if iteration.target.id in (registry_name, declaration_name): raise ValueError('MRO registry generator has unproved parameter shadowing')
-        predicate = iteration.ifs[0]
-        element = generator.elt
-        if not isinstance(predicate, ast.Compare) or not isinstance(predicate.left, ast.Name) or predicate.left.id != iteration.target.id or (len(predicate.ops) != 1) or (not isinstance(predicate.ops[0], ast.In)) or (len(predicate.comparators) != 1) or (not isinstance(predicate.comparators[0], ast.Name)) or (predicate.comparators[0].id != registry_name) or (not isinstance(element, ast.Subscript)) or (not isinstance(element.value, ast.Name)) or (element.value.id != registry_name) or (not isinstance(element.slice, ast.Name)) or (element.slice.id != iteration.target.id):
-            raise ValueError('MRO registry lookup has unproved mapping or subscription behavior')
-        source.require_builtin_at_call(self, invocation.func.id, NativeDeclaration(next))
-        return source
-    def lookup_result(self) -> CapturedReferenceResolution:
-        source = self.require_lookup_source()
-        binding = self.bound_arguments
-        registry_name, declaration_name = (argument.arg for argument in source.definition.args.args)
-        values = []
-        for parameter in (registry_name, declaration_name):
-            if (argument := binding.argument_for(parameter)) is None or len(argument.values) != 1: raise ValueError('MRO registry operands are not exactly bound')
-            values.append(self.environment.kernel._read_use(argument.values[0], self.context, frozenset()))
-        registry, declaration = values
-        if not isinstance(declaration, CapturedNativeObject) or type(declaration.value) is not type: raise ValueError('MRO registry declaration has no exact static-type operand')
-        NativeCreationBackend.current().require_dictionary_class_lookup(declaration.value)
-        if isinstance((namespace := registry.dictionary_namespace(self.environment.kernel.initial)), OpenCapturedReference): raise ValueError('MRO registry mapping storage or key protocols remain unproved')
-        if registry.native_type is not dict: raise ValueError('MRO registry mapping has non-native protocol hooks')
-        namespace.require_dictionary_contents_current(self.environment.kernel.initial)
-        inventory = NamespaceMemberInventory(self.environment.kernel, namespace, self.activation_prefix)
-        keys = inventory.names
-        for key in keys:
-            namespace.require_key(key)
-            inventory.require_member(key).require_release()
-        for owner in NativeCreationBackend.current().require_static_type_mro(declaration.value):
-            if owner in keys: return inventory.require_member(owner)
-        return CapturedNativeObject(None)
-    def require_closed(self) -> None: self.lookup_result().require_closed()
-    def result(self) -> CapturedReferenceResolution:
-        result = self.lookup_result()
-        result.require_closed()
-        return result
 
 @dataclass(frozen=True)
 class NativeReturnedClosureFactorySource:
@@ -388,61 +287,7 @@ class NativeDecoratorContract(NativeDeclarationFamily):
     @abstractmethod
     def require_application(cls, application: SourceDefinitionDecoratorApplicationABC, declaration: NativeDeclaration) -> None: raise NotImplementedError
 
-class CachedPropertyDecoratorContract(CachedPropertyDescriptor, NativeDecoratorContract):
-    @classmethod
-    def require_application(cls, application: SourceDefinitionDecoratorApplicationABC, declaration: NativeDeclaration) -> None:
-        if application.index != 0: raise ValueError('Cached descriptor wrapping requires the fresh source function')
-        NativeCreationBackend.current().require_cached_property_wrapping(declaration)
-
-NativeDescriptorDecoratorContract = declare_member('NativeDescriptorDecoratorContract', (NativeDecoratorContract,), native_declarations=CPythonCreationBackend.descriptor_wrappers, require_application=classmethod(lambda cls, application, declaration: (NativeCreationBackend.current().require_descriptor_wrapping(declaration), None)[1]))
-
-class OwnerIndependentDecoratorContract(NativeDecoratorContract):
-    native_declarations = OwnerIndependentMethodWrapper.admitted_native_declarations()
-    @classmethod
-    def require_application(
-        cls, application: SourceDefinitionDecoratorApplicationABC, declaration: NativeDeclaration
-    ) -> None:
-        # creation_results[0] is the definition itself, so only the innermost decorator
-        # (index 0) receives the freshly created source function as its argument.
-        if application.index != 0: raise ValueError("Owner-independent wrapping requires the fresh source function")
-        NativeCreationBackend.current().require_owner_independent_wrapping(declaration)
-
-class NativeDescriptorCall(NativeDescriptorResult, NativeCallAuthority):
-    def require_closed(self) -> None:
-        NativeCreationBackend.current().require_descriptor_wrapping(self.declaration)
-        if any((keyword.is_unpacked for keyword in self.call.arguments.keywords)): raise ValueError('Native keyword expansion remains unproved')
-        inspection = NativeArgumentInspection(self.environment)
-        for argument in (*self.node.args, *(keyword.value for keyword in self.node.keywords)): inspection.visit(argument)
-        self.require_inert_native_binding(self.declaration)
-
-class NativeDictionaryResultCall(NativeCallAuthority, ABC):
-    def require_closed(self) -> None: self.namespace()
-    def namespace(self) -> NamespaceEvidenceABC:
-        if isinstance((namespace := self._namespace()), OpenCapturedReference): namespace.require_closed()
-        namespace = cast(NamespaceEvidenceABC, namespace)
-        namespace.require_admitted(self.environment.kernel.initial)
-        return namespace
-    @abstractmethod
-    def _namespace(self) -> NamespaceEvidenceABC | OpenCapturedReference: raise NotImplementedError
-    def _single_argument(self) -> CapturedReferenceResolution:
-        if len((arguments := self.call.arguments.positional)) != 1 or arguments[0].is_unpacked: raise ValueError('Native namespace call requires one explicit object')
-        return self.environment.kernel._read_use(arguments[0].value, self.context, frozenset())
-
-NativeBorrowedNamespaceCall = declare_member('NativeBorrowedNamespaceCall', (NativeDictionaryResultCall, ABC), result=lambda self: self.namespace().captured_dictionary())
-
-class NativeVarsCall(NativeBorrowedNamespaceCall):
-    native_declarations = (NativeDeclaration(builtins.vars),)
-    def _namespace(self) -> NamespaceEvidenceABC | OpenCapturedReference:
-        if self.call.arguments.keywords: raise ValueError('Native vars does not accept keyword arguments')
-        return self._single_argument().object_namespace(self.environment.kernel.initial)
-
-class NativeGlobalsCall(NativeBorrowedNamespaceCall):
-    native_declarations = (NativeDeclaration(builtins.globals),)
-    def _namespace(self) -> NamespaceEvidenceABC | OpenCapturedReference:
-        if self.call.arguments.positional or self.call.arguments.keywords: raise ValueError('Native globals requires no arguments')
-        return self.prefix.endpoint.frame.globals
-
-class CopiedNativeNamespace(CreatedNamespaceDictionary, NativeDictionaryResultCall, NamespaceContentsABC):
+class CopiedNativeNamespace(CreatedNamespaceDictionary, NativeCallAuthority, NamespaceContentsABC):
     native_declarations = (NativeDeclaration(builtins.dict),)
     kernel = AliasProperty[CapturedReferenceKernel]('environment.kernel')
     initial = AliasProperty[InitialNativeIsland]('environment.kernel.initial')
@@ -479,3 +324,12 @@ class CopiedNativeNamespace(CreatedNamespaceDictionary, NativeDictionaryResultCa
         for argument in self.call.arguments.keywords:
             if argument.name == key: return self.kernel._read_use(argument.value, self.context, frozenset())
         return self.kernel._slot(self.parent, key, self.context, self.call.position, frozenset())
+    def require_closed(self) -> None: self.namespace()
+    def namespace(self) -> NamespaceEvidenceABC:
+        if isinstance((namespace := self._namespace()), OpenCapturedReference): namespace.require_closed()
+        namespace = cast(NamespaceEvidenceABC, namespace)
+        namespace.require_admitted(self.environment.kernel.initial)
+        return namespace
+    def _single_argument(self) -> CapturedReferenceResolution:
+        if len((arguments := self.call.arguments.positional)) != 1 or arguments[0].is_unpacked: raise ValueError('Native namespace call requires one explicit object')
+        return self.environment.kernel._read_use(arguments[0].value, self.context, frozenset())

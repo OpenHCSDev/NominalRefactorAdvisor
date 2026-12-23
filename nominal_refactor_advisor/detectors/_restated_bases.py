@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from dataclasses import dataclass
 import ast
 from abc import abstractmethod
 from collections.abc import Callable
@@ -27,7 +27,12 @@ from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConce
 @ScanCache.cached
 def _base_restated_base_slot() -> list[tuple[tuple[CompactModuleClassProjection, ...], CompactClassFamilyIndex, dict[str, RestatedBaseCandidate]] | None]: return [None]
 
-RestatedBaseCandidate = declare_record('RestatedBaseCandidate', [('indexed', 'CompactIndexedClass'), ('restated', 'tuple[tuple[str, str], ...]')], namespace={'evidence': property(lambda self: (SourceLocation(self.indexed.file_path, self.indexed.line, self.indexed.qualname),))})
+@dataclass(frozen=True)
+class RestatedBaseCandidate:
+    indexed: CompactIndexedClass
+    restated: tuple[tuple[str, str], ...]
+    @property
+    def evidence(self): return (SourceLocation(self.indexed.file_path, self.indexed.line, self.indexed.qualname),)
 
 class ClassRestatementDetector[
     CompactProjectionItemT,

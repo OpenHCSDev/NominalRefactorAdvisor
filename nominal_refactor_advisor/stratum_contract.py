@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -16,7 +15,12 @@ class ModulePrefixForbiddenEdge(Protocol):
 
 def module_matches_prefix(module_name: str, prefix: str) -> bool: return module_name == prefix or module_name.startswith(f'{prefix}.')
 
-StratumDeclaration = declare_record('StratumDeclaration', [('name', 'str'), ('modules', 'tuple[str, ...]'), ('allows', 'tuple[str, ...]', ()), ('forbid_external', 'frozenset[str]', frozenset())], slots=True)
+@dataclass(frozen=True, slots=True)
+class StratumDeclaration:
+    name: str
+    modules: tuple[str, ...]
+    allows: tuple[str, ...] = ()
+    forbid_external: frozenset[str] = frozenset()
 
 @dataclass(frozen=True)
 class StratumGraph:

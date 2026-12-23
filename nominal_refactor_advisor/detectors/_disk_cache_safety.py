@@ -1,20 +1,20 @@
 from __future__ import annotations
+from nominal_refactor_advisor.restated_fact_observations import site_family
 import ast
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from nominal_refactor_advisor.ast_projection import ExpressionReference, visit_children
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, IssueDetector, finding_spec_template
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.models import FindingBuildContext, HierarchyCandidateMetrics, RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteModule
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 _CACHE_CLASS_SUFFIXES = ('Cache', 'CachePolicy', 'CacheStore')
@@ -35,9 +35,24 @@ _INFRA_PARAM_NAMES = frozenset({'self', 'cls', 'build', 'builder', 'factory', 'f
 _MIN_BESPOKE_FINGERPRINT_PARAMS = 4
 _MIN_ORPHAN_ROOT_SUBCLASSES = 3
 _MIN_EVICTION_ROOT_SUBCLASSES = 2
-CacheDeleteOperation = declare_record('CacheDeleteOperation', [('method_name', 'str'), ('lineno', 'int'), ('op_label', 'str')])
-CacheMethodParameters = declare_record('CacheMethodParameters', [('method_name', 'str'), ('lineno', 'int'), ('params', 'tuple[str, ...]')])
-ClassCacheFactSite = declare_record('ClassCacheFactSite', [('class_symbol', 'str'), ('simple_name', 'str'), ('disk_io_ops', 'tuple[str, ...]'), ('delete_ops', 'tuple[CacheDeleteOperation, ...]'), ('key_methods', 'tuple[CacheMethodParameters, ...]'), ('build_methods', 'tuple[CacheMethodParameters, ...]')], _bases=(RestatingSite,))
+@dataclass(frozen=True)
+class CacheDeleteOperation:
+    method_name: str
+    lineno: int
+    op_label: str
+@dataclass(frozen=True)
+class CacheMethodParameters:
+    method_name: str
+    lineno: int
+    params: tuple[str, ...]
+@dataclass(frozen=True)
+class ClassCacheFactSite(RestatingSite):
+    class_symbol: str
+    simple_name: str
+    disk_io_ops: tuple[str, ...]
+    delete_ops: tuple[CacheDeleteOperation, ...]
+    key_methods: tuple[CacheMethodParameters, ...]
+    build_methods: tuple[CacheMethodParameters, ...]
 
 def _has_cache_class_suffix(name: str) -> bool: return name.endswith(_CACHE_CLASS_SUFFIXES)
 
@@ -67,33 +82,38 @@ def _scan_method_cache_body(fn: ast.FunctionDef | ast.AsyncFunctionDef, disk_io:
                             deletes.append(CacheDeleteOperation(mname, node.lineno, 'SQL DELETE FROM'))
                     elif (terminal := ref.terminal_name or '') in _DISK_IO_CALL_NAMES: disk_io.add(terminal)
 
-class DiskCacheSafetyProjectionFamily(RestatingSiteFamily[RestatingSiteModule]):
-    focused_report_local_only = False
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[ClassCacheFactSite]:
-        if is_test_module_path(parsed_module.file_path) or 'class ' not in parsed_module.source: return
-        class_prefix: list[str] = []
-        sites: list[ClassCacheFactSite] = []
-        def _visit(node: ast.AST) -> None:
-            if isinstance(node, ast.ClassDef):
-                class_prefix.append(node.name)
-                qualname = '.'.join(class_prefix)
-                symbol = f'{parsed_module.module_name}.{qualname}'
-                disk_io: set[str] = set()
-                deletes: list[CacheDeleteOperation] = []
-                key_methods: list[CacheMethodParameters] = []
-                build_methods: list[CacheMethodParameters] = []
-                for fn in FunctionDefinition.within(node.body):
-                    _scan_method_cache_body(fn, disk_io, deletes)
-                    if fn.name in _KEY_METHOD_NAMES: key_methods.append(CacheMethodParameters(fn.name, fn.lineno, _method_domain_params(fn)))
-                    elif fn.name in _BUILD_METHOD_NAMES: build_methods.append(CacheMethodParameters(fn.name, fn.lineno, _method_domain_params(fn)))
-                if any((disk_io, deletes, key_methods, build_methods, _has_cache_class_suffix(node.name))):
-                    sites.append(ClassCacheFactSite(file_path=parsed_module.file_path, lineno=node.lineno, symbol=qualname, group=symbol, detail=(), class_symbol=symbol, simple_name=node.name, disk_io_ops=sorted_tuple(disk_io), delete_ops=tuple(deletes), key_methods=tuple(key_methods), build_methods=tuple(build_methods)))
-                for child in node.body: _visit(child)
-                class_prefix.pop()
-            else: visit_children(node, _visit)
-        for root in parsed_module.module.body: _visit(root)
-        yield from sites
+def _disk_cache_safety_projection_family_sites(parsed_module: ParsedModule) -> Iterator[ClassCacheFactSite]:
+    if is_test_module_path(parsed_module.file_path) or 'class ' not in parsed_module.source:
+        return
+    class_prefix: list[str] = []
+    sites: list[ClassCacheFactSite] = []
+
+    def _visit(node: ast.AST) -> None:
+        if isinstance(node, ast.ClassDef):
+            class_prefix.append(node.name)
+            qualname = '.'.join(class_prefix)
+            symbol = f'{parsed_module.module_name}.{qualname}'
+            disk_io: set[str] = set()
+            deletes: list[CacheDeleteOperation] = []
+            key_methods: list[CacheMethodParameters] = []
+            build_methods: list[CacheMethodParameters] = []
+            for fn in ast_within(node.body, FunctionDefinition):
+                _scan_method_cache_body(fn, disk_io, deletes)
+                if fn.name in _KEY_METHOD_NAMES:
+                    key_methods.append(CacheMethodParameters(fn.name, fn.lineno, _method_domain_params(fn)))
+                elif fn.name in _BUILD_METHOD_NAMES:
+                    build_methods.append(CacheMethodParameters(fn.name, fn.lineno, _method_domain_params(fn)))
+            if any((disk_io, deletes, key_methods, build_methods, _has_cache_class_suffix(node.name))):
+                sites.append(ClassCacheFactSite(file_path=parsed_module.file_path, lineno=node.lineno, symbol=qualname, group=symbol, detail=(), class_symbol=symbol, simple_name=node.name, disk_io_ops=sorted_tuple(disk_io), delete_ops=tuple(deletes), key_methods=tuple(key_methods), build_methods=tuple(build_methods)))
+            for child in node.body:
+                _visit(child)
+            class_prefix.pop()
+        else:
+            visit_children(node, _visit)
+    for root in parsed_module.module.body:
+        _visit(root)
+    yield from sites
+DiskCacheSafetyProjectionFamily = site_family('DiskCacheSafetyProjectionFamily', _disk_cache_safety_projection_family_sites, focused_report_local_only=False)
 
 def _concrete_subs_by_base(class_index: CompactClassFamilyIndex) -> dict[str, list[str]]:
     classes = class_index.classes_by_symbol

@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import io
 import re
@@ -12,7 +11,7 @@ from typing import ClassVar, Self
 from nominal_refactor_advisor.binding_proofs import RepositoryModuleBindingProof
 from nominal_refactor_advisor.lexical_bindings import ImportAlias, ImportBoundNameProjection, ImportSeparatingScopeBindingCollector
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.annotation_semantics import StringizedAnnotationSurface
@@ -118,7 +117,19 @@ class TopLevelBindingRenameTarget:
     @property
     def self_binding_owner(self) -> ast.ClassDef | None: return node if isinstance((node := self.declaration.node), ast.ClassDef) else None
 
-DeclarationAuthorityImportReference = declare_record('DeclarationAuthorityImportReference', [('importing_module', 'ParsedModule'), ('imported_module_name', 'str'), ('statement', 'ast.ImportFrom'), ('alias', 'ast.alias')], namespace={'for_name': classmethod(lambda cls, module, imported_name: () if imported_name.isascii() and module.source.isascii() and (imported_name not in module.source) else tuple((cls(module, imported_module_name, statement, alias) for statement in module.module.body if isinstance(statement, ast.ImportFrom) if (imported_module_name := module.module_path_identity.resolve_import_from_module(imported_module=statement.module, level=statement.level)) is not None for alias in statement.names if alias.name == imported_name))), 'local_name': property(lambda self: ImportBoundNameProjection(self.statement).alias_bound_name(self.alias)), 'changes_local_binding': property(lambda self: self.local_name == self.alias.name), 'renamed_source': lambda self, new_name: ImportAlias.from_alias(self.alias).renamed(new_name).source})
+@dataclass(frozen=True)
+class DeclarationAuthorityImportReference:
+    importing_module: ParsedModule
+    imported_module_name: str
+    statement: ast.ImportFrom
+    alias: ast.alias
+    @classmethod
+    def for_name(cls, module, imported_name): return () if imported_name.isascii() and module.source.isascii() and (imported_name not in module.source) else tuple((cls(module, imported_module_name, statement, alias) for statement in module.module.body if isinstance(statement, ast.ImportFrom) if (imported_module_name := module.module_path_identity.resolve_import_from_module(imported_module=statement.module, level=statement.level)) is not None for alias in statement.names if alias.name == imported_name))
+    @property
+    def local_name(self): return ImportBoundNameProjection(self.statement).alias_bound_name(self.alias)
+    @property
+    def changes_local_binding(self): return self.local_name == self.alias.name
+    def renamed_source(self, new_name): return ImportAlias.from_alias(self.alias).renamed(new_name).source
 
 @dataclass(frozen=True)
 class DeclarationAuthorityRenameBindingClosure(RepositoryModuleBindingProof):
@@ -189,7 +200,7 @@ def function_imported_read_qualified_names(module: ParsedModule, reference: ast.
     ancestors: list[ast.AST] = [reference]
     while (parent := parents.get(ancestors[-1])) is not None:
         ancestors.append(parent)
-    for function in FunctionDefinition.within(ancestors):
+    for function in ast_within(ancestors, FunctionDefinition):
         collector = ImportSeparatingScopeBindingCollector()
         collector.visit(function.args)
         for statement in function.body: collector.visit(statement)
@@ -319,19 +330,19 @@ class DeclarationAuthorityModuleBuiltinRedirectProof(DeclarationAuthorityModuleR
     def qualified_reference_offsets(self, geometry: SourceTextGeometry, reference: ast.Attribute) -> tuple[int, int]: return geometry.required_node_offsets(reference)
 
 @dataclass(frozen=True)
-class DeclarationAuthorityRenameProof:
-    module_proof_type: ClassVar[type[DeclarationAuthorityModuleRenameProof]] = DeclarationAuthorityModuleRenameProof
+class DeclarationBuiltinRedirectProof:
     binding_closure: DeclarationAuthorityRenameBindingClosure
     modules: tuple[DeclarationAuthorityModuleRenameProof, ...]
+    module_proof_type: ClassVar[type[DeclarationAuthorityModuleRenameProof]] = DeclarationAuthorityModuleBuiltinRedirectProof
     target = AliasProperty[TopLevelBindingRenameTarget]('binding_closure.target')
     @classmethod
-    def require(cls, parsed_modules: tuple[ParsedModule, ...], target: AstTargetDigest, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef, *, new_name: str) -> DeclarationAuthorityRenameProof:
+    def require(cls, parsed_modules: tuple[ParsedModule, ...], target: AstTargetDigest, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef, *, new_name: str) -> DeclarationBuiltinRedirectProof:
         return cls._from_target(parsed_modules, TopLevelBindingRenameTarget.require(parsed_modules, target, node, new_name=new_name), new_name=new_name)
     @classmethod
-    def require_binding(cls, parsed_modules: tuple[ParsedModule, ...], *, source_path: str, binding_name: str, new_name: str) -> DeclarationAuthorityRenameProof:
+    def require_binding(cls, parsed_modules: tuple[ParsedModule, ...], *, source_path: str, binding_name: str, new_name: str) -> DeclarationBuiltinRedirectProof:
         return cls._from_target(parsed_modules, TopLevelBindingRenameTarget.require_binding(parsed_modules, source_path=source_path, binding_name=binding_name, new_name=new_name), new_name=new_name)
     @classmethod
-    def _from_target(cls, parsed_modules: tuple[ParsedModule, ...], rename_target: TopLevelBindingRenameTarget, *, new_name: str) -> DeclarationAuthorityRenameProof:
+    def _from_target(cls, parsed_modules: tuple[ParsedModule, ...], rename_target: TopLevelBindingRenameTarget, *, new_name: str) -> DeclarationBuiltinRedirectProof:
         binding_closure = DeclarationAuthorityRenameBindingClosure(parsed_modules, rename_target)
         modules = tuple((cls.module_proof_type.require(module, new_name, binding_closure) for module in parsed_modules if cls._reaches(module, rename_target, binding_closure)))
         cls._require_no_dynamic_name_surfaces(parsed_modules, rename_target, modules)
@@ -364,13 +375,7 @@ class DeclarationAuthorityRenameProof:
                     raise ValueError(f'{parsed_module.file_path}:{node.lineno}: declaration authority {target_name!r} has a string name surface ({_trimmed_surface_excerpt(node.value)!r}). Update or remove the string mention and re-run.')
             if target_name in surface.global_nonlocal_names: raise ValueError(f'{parsed_module.file_path}: declaration authority {target_name!r} has an explicit lexical scope declaration')
             if (comments := surface.comment_text) and target_name in comments and name_pattern.search(comments): raise ValueError(surface.format_comment_surface_error(parsed_module.file_path, target_name, name_pattern))
-
-@dataclass(frozen=True)
-class DeclarationRedirectProof(DeclarationAuthorityRenameProof):
-    module_proof_type: ClassVar[type[DeclarationAuthorityModuleRenameProof]] = DeclarationAuthorityModuleRedirectProof
     @classmethod
-    def require_redirect(cls, parsed_modules: tuple[ParsedModule, ...], target: AstTargetDigest, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef, *, bound_name: str) -> DeclarationAuthorityRenameProof:
+    def require_redirect(cls, parsed_modules: tuple[ParsedModule, ...], target: AstTargetDigest, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef, *, bound_name: str) -> DeclarationBuiltinRedirectProof:
         redirected = TopLevelBindingRenameTarget.require_redirect(parsed_modules, target, node, bound_name=bound_name)
         return (cls if bound_name in redirected.source_module.fact(SourceTopLevelDeclarationIndex).binding_statements_by_name else DeclarationBuiltinRedirectProof)._from_target(parsed_modules, redirected, new_name=bound_name)
-
-DeclarationBuiltinRedirectProof = declare_record('DeclarationBuiltinRedirectProof', [('module_proof_type', 'ClassVar[type[DeclarationAuthorityModuleRenameProof]]', DeclarationAuthorityModuleBuiltinRedirectProof)], _bases=(DeclarationRedirectProof,))

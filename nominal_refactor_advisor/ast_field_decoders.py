@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -22,7 +21,11 @@ def declared_type_expressions(node: ast.AST) -> tuple[ast.expr, ...]:
         case ast.type_param(): return tuple((value for _name, value in ast.iter_fields(node) if isinstance(value, ast.expr)))
     return declared_annotations(node)
 
-AnnotatedParameter = declare_record('AnnotatedParameter', [('node', 'ast.arg'), ('annotation', 'ast.expr')], namespace={'arg': AliasProperty[str]('node.arg')})
+@dataclass(frozen=True)
+class AnnotatedParameter:
+    node: ast.arg
+    annotation: ast.expr
+    arg = AliasProperty[str]('node.arg')
 
 @dataclass(frozen=True)
 class ParameterAnnotations:

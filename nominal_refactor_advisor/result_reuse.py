@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member
 import threading
 from abc import ABC, abstractmethod
 from collections import OrderedDict
@@ -13,7 +12,25 @@ class ReuseKey[Value](ABC):
     def reused(self, value: Value) -> Value: pass
     def matches_diff_sources(self, repo_root: str, fork_point: str, module_sources: str) -> bool: return False
 
-ResultMemo = declare_member('ResultMemo', (ABC,), has_matching=abstractmethod(lambda self, predicate: None), recall=abstractmethod(lambda self, key, compute: None), peek_many=abstractmethod(lambda self, keys: None), recall_many=abstractmethod(lambda self, keys, compute_missing: None), produced=abstractmethod(lambda self: None), absorb=abstractmethod(lambda self, entries: None), remember=abstractmethod(lambda self, entries: None), clear=abstractmethod(lambda self: None), resized=abstractmethod(lambda self, capacity: None))
+class ResultMemo(ABC):
+    @abstractmethod
+    def has_matching(self, predicate): return None
+    @abstractmethod
+    def recall(self, key, compute): return None
+    @abstractmethod
+    def peek_many(self, keys): return None
+    @abstractmethod
+    def recall_many(self, keys, compute_missing): return None
+    @abstractmethod
+    def produced(self): return None
+    @abstractmethod
+    def absorb(self, entries): return None
+    @abstractmethod
+    def remember(self, entries): return None
+    @abstractmethod
+    def clear(self): return None
+    @abstractmethod
+    def resized(self, capacity): return None
 
 class ForgottenResults(ResultMemo):
     def has_matching(self, predicate: Callable[[ReuseKey[object]], bool]) -> bool: return False

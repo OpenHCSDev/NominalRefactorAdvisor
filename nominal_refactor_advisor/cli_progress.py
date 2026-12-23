@@ -32,6 +32,5 @@ class CliProgress:
         if HeavyRunProgress.has_bound_publisher():
             self.heavy_progress_type(step=f"[{elapsed:6.1f}s] {description}").publish()
             return
-        command = " ".join(self.command_prefix)
-        sys.stderr.write(f"{command} [{elapsed:6.1f}s] {description}\n")
+        sys.stderr.write(f"{" ".join(self.command_prefix)} [{elapsed:6.1f}s] {description}\n")
         sys.stderr.flush()

@@ -1,5 +1,8 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
+from nominal_refactor_advisor.query_records import CallSiteTuple
+from nominal_refactor_advisor.query_records import FieldAccessTuple
+from nominal_refactor_advisor.query_records import QueryModuleRecord
+from nominal_refactor_advisor.query_records import ReferenceSiteTuple
 import ast
 import hashlib
 import json
@@ -17,7 +20,11 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 @cache
 def query_runtime_identity() -> tuple[str, str, str]: return (sys.implementation.name, f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}', sys.version)
 
-ModuleCompilationStamp = declare_record('ModuleCompilationStamp', [('source_digest', 'str'), ('producer_revision', 'str'), ('interpreter', 'tuple[str, str, str]')])
+@dataclass(frozen=True)
+class ModuleCompilationStamp:
+    source_digest: str
+    producer_revision: str
+    interpreter: tuple[str, str, str]
 
 @dataclass(frozen=True)
 class SummaryInput(PythonImportNamespace, ModuleCompilationStamp, QuerySyntaxInput):
@@ -88,9 +95,19 @@ class ModuleSummaryInput(SummaryInput):
     def verify_syntax(self, syntax: bytes) -> None:
         if hashlib.sha256(syntax).hexdigest() != self.syntax_digest: raise ValueError("Compiled module syntax certificate digest mismatch")
 
-ModuleSummaryPreparation = declare_record('ModuleSummaryPreparation', _bases=(ABC,), namespace={'pending': lambda self: (), 'finish': abstractmethod(lambda self, compiled: None), 'deliver_to': abstractmethod(lambda self, compiled, on_summary: None)})
+@dataclass(frozen=True)
+class PositionedModuleSummary(QuerySourceSnapshot):
+    inputs: SummaryInput
+    source_text: QuerySourceText
+    syntax_input = AliasProperty[QuerySyntaxInput]('inputs')
 
-PositionedModuleSummary = declare_record('PositionedModuleSummary', [('inputs', 'SummaryInput'), ('source_text', 'QuerySourceText')], _bases=(ModuleSummaryPreparation, QuerySourceSnapshot), namespace={'syntax_input': AliasProperty[QuerySyntaxInput]('inputs')})
+    def pending(self): return ()
+
+    @abstractmethod
+    def finish(self, compiled): return None
+
+    @abstractmethod
+    def deliver_to(self, compiled, on_summary): return None
 
 @dataclass(frozen=True)
 class PendingModuleSummary(PositionedModuleSummary):
@@ -105,7 +122,12 @@ class PendingModuleSummary(PositionedModuleSummary):
     def deliver_to(self, compiled: Mapping[SummaryInput, ModuleSummary], on_summary: Callable[[ModuleSummary], None]) -> None:
         if (summary := compiled.get(self.inputs)) is not None: on_summary(summary)
 
-ModuleSummaryRequest = declare_record('ModuleSummaryRequest', [('inputs', 'ModuleSummaryInput'), ('syntax', 'bytes')], _bases=(PendingModuleSummary,), namespace={'display_source_path': AliasProperty[str]('inputs.import_name'), 'prepare': lambda self: (self.inputs, self.source_text, self.syntax, self.inputs.decode_tree(self.syntax))})
+@dataclass(frozen=True)
+class ModuleSummaryRequest(PendingModuleSummary):
+    inputs: ModuleSummaryInput
+    syntax: bytes
+    display_source_path = AliasProperty[str]('inputs.import_name')
+    def prepare(self): return (self.inputs, self.source_text, self.syntax, self.inputs.decode_tree(self.syntax))
 
 @dataclass(frozen=True)
 class SourceModuleSummaryRequest(PendingModuleSummary):
@@ -117,8 +139,28 @@ class SourceModuleSummaryRequest(PendingModuleSummary):
         if query_runtime_identity() != self.inputs.interpreter: raise ValueError('Worker interpreter differs from admitted source context')
         return (self.inputs, self.source_text, b'', self.source_text.parse(self.source_path))
 
-ModuleCompilationOutcome = declare_member('ModuleCompilationOutcome', (ABC,), record_into=abstractmethod(lambda self, request, *, on_compiled, on_skipped: None))
+class ModuleCompilationOutcome(ABC):
+    @abstractmethod
+    def record_into(self, request, *, on_compiled, on_skipped): return None
 
-ForeignSyntaxSkip = declare_record('ForeignSyntaxSkip', [('source_path', 'str'), ('lineno', 'int | None'), ('reason', 'str')], _bases=(ModuleCompilationOutcome,), namespace={'format_notice': lambda self: f"{(f'{self.source_path}:{self.lineno}' if self.lineno is not None else self.source_path)} ({self.reason})", 'record_into': lambda self, request, *, on_compiled, on_skipped: (on_skipped(self), None)[1]})
-CompiledModuleSummary = declare_record('CompiledModuleSummary', [('summary', 'ModuleSummary'), ('syntax', 'bytes')], _bases=(ModuleCompilationOutcome,), namespace={'record_into': lambda self, request, *, on_compiled, on_skipped: (on_compiled(request, self.summary, self.syntax), None)[1]})
-ModuleSummary = declare_record('ModuleSummary', [('record_factory', 'partial[QueryModuleRecord]'), ('references', 'tuple[ReferenceSiteTuple, ...]'), ('field_accesses', 'tuple[FieldAccessTuple, ...]'), ('call_sites', 'tuple[CallSiteTuple, ...]')], _bases=(PositionedModuleSummary,), namespace={'finish': lambda self, compiled: self, 'deliver_to': lambda self, compiled, on_summary: (on_summary(self), None)[1], 'at_source': lambda self, source_path, *, mtime_ns, byte_size: self.record_factory(source_path=source_path, mtime_ns=mtime_ns, byte_size=byte_size)})
+@dataclass(frozen=True)
+class ForeignSyntaxSkip(ModuleCompilationOutcome):
+    source_path: str
+    lineno: int | None
+    reason: str
+    def format_notice(self): return f"{(f'{self.source_path}:{self.lineno}' if self.lineno is not None else self.source_path)} ({self.reason})"
+    def record_into(self, request, *, on_compiled, on_skipped): return (on_skipped(self), None)[1]
+@dataclass(frozen=True)
+class CompiledModuleSummary(ModuleCompilationOutcome):
+    summary: ModuleSummary
+    syntax: bytes
+    def record_into(self, request, *, on_compiled, on_skipped): return (on_compiled(request, self.summary, self.syntax), None)[1]
+@dataclass(frozen=True)
+class ModuleSummary(PositionedModuleSummary):
+    record_factory: partial[QueryModuleRecord]
+    references: tuple[ReferenceSiteTuple, ...]
+    field_accesses: tuple[FieldAccessTuple, ...]
+    call_sites: tuple[CallSiteTuple, ...]
+    def finish(self, compiled): return self
+    def deliver_to(self, compiled, on_summary): return (on_summary(self), None)[1]
+    def at_source(self, source_path, *, mtime_ns, byte_size): return self.record_factory(source_path=source_path, mtime_ns=mtime_ns, byte_size=byte_size)

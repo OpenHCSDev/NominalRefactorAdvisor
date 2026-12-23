@@ -1,6 +1,5 @@
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children, CallKeywords, ExpressionReference
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 import ast
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
@@ -8,7 +7,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from nominal_refactor_advisor.foreign_family import AttributeAccess, NameExpression
+from nominal_refactor_advisor.foreign_family import ast_within
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.audit.family import Family
 from nominal_refactor_advisor.case_root import Case
@@ -16,7 +15,7 @@ from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable, SourceTopLevelSymbolMoveSelection
+from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable, WholeModuleSymbolMoveSelection
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.declaration_dependencies import DeclarationDependencyProjection
@@ -78,9 +77,15 @@ class _SelfOwnedRegistryAttrRule(Family, ABC, root=True):
         except LookupError: return None
     @classmethod
     def attr_names(cls) -> frozenset[str]: return frozenset((member.family_name for member in cls.members()))
-_RegistryAttrRule = declare_member('_RegistryAttrRule', (_SelfOwnedRegistryAttrRule,), _kwds={'name': '__registry__'}, allows_value=classmethod(lambda cls, node: _empty_dict_or_none_probe(node)))
-_SecondaryRegistriesAttrRule = declare_member('_SecondaryRegistriesAttrRule', (_SelfOwnedRegistryAttrRule,), _kwds={'name': '__secondary_registries__'}, allows_value=classmethod(lambda cls, node: _empty_sequence_or_none_probe(node)))
-_RegistryConfigAttrRule = declare_member('_RegistryConfigAttrRule', (_SelfOwnedRegistryAttrRule,), _kwds={'name': '__registry_config__'}, allows_value=classmethod(lambda cls, node: _self_owned_registry_config_probe(node)))
+class _RegistryAttrRule(_SelfOwnedRegistryAttrRule, name='__registry__'):
+    @classmethod
+    def allows_value(cls, node): return _empty_dict_or_none_probe(node)
+class _SecondaryRegistriesAttrRule(_SelfOwnedRegistryAttrRule, name='__secondary_registries__'):
+    @classmethod
+    def allows_value(cls, node): return _empty_sequence_or_none_probe(node)
+class _RegistryConfigAttrRule(_SelfOwnedRegistryAttrRule, name='__registry_config__'):
+    @classmethod
+    def allows_value(cls, node): return _self_owned_registry_config_probe(node)
 
 def _body_declares_external_registry_attr(body: Iterable[ast.stmt]) -> bool:
     rule_names = _SelfOwnedRegistryAttrRule.attr_names()
@@ -265,7 +270,6 @@ def _is_super_call(node: ast.expr) -> bool:
         case ast.Call() as _node: _s_is_super = ExpressionReference.decoded(_node.func).identifier == 'super'
     return _s_is_super
 
-
 def _init_subclass_escapes_class(context: CodemodSelectorContext, indexed: CompactIndexedClass) -> bool: return (class_node := _class_node_for(context, indexed)) is None or _InitSubclassEscapeProbe.of(class_node)
 
 def _symbol_declares_registration(context: CodemodSelectorContext, symbol: str, *, visited: frozenset[str]=frozenset()) -> bool:
@@ -331,9 +335,9 @@ def _symbol_discovered_via_subclasses(context: CodemodSelectorContext, ancestor_
         if '__subclasses__' in parsed.source:
             for attr in parsed.fact(ModuleNodeIndex).attributes_by_attr.get('__subclasses__', ()):
                 value = attr.value
-                for name in NameExpression.within((value,)):
+                for name in ast_within((value,), ast.Name):
                     if name.id == short_name or (name.id in {'cls', 'self'} and parsed.module_name == ancestor_symbol.rpartition('.')[0]): return True
-                for receiver_attr in AttributeAccess.within((value,)):
+                for receiver_attr in ast_within((value,), ast.Attribute):
                     if receiver_attr.attr == short_name: return True
     return False
 
@@ -428,8 +432,7 @@ class _RegistryRead:
         calls: list[ast.Call] = []
         stack: list[ast.AST] = [s for s in self.scope.body if (s.end_lineno or s.lineno) < self.line]
         while stack:
-            node = stack.pop()
-            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)): continue
+            if isinstance((node := stack.pop()), (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)): continue
             if isinstance(node, ast.Call): calls.append(node)
             stack.extend(reversed(list(ast.iter_child_nodes(node))))
         return tuple(calls)
@@ -490,7 +493,15 @@ class _RegisteredFamily:
             file_paths.update((source_file.file_path for source_file, _parsed in FilesReachingModule(context, module_name)))
         return tuple(read for file_path in sorted(file_paths - excluded_paths) for read in _collect_registry_reads(context, file_path, self))
 _STRING_IMPORT_CALL_NAMES = frozenset(('import_module', '__import__'))
-_StringImport = declare_record('_StringImport', [('file_path', 'str'), ('call', 'ast.Call'), ('module_names', 'frozenset[str]')], eq=False, namespace={'resolved': classmethod(lambda cls, context, file_path, call: cls(file_path=file_path, call=call, module_names=frozenset((name for argument in call.args[:1] for name in _string_module_names(context, file_path, argument))))), 'site': property(lambda self: f'{self.file_path}:{self.call.lineno} `{ast.unparse(self.call)}`')})
+@dataclass(frozen=True, eq=False)
+class _StringImport:
+    file_path: str
+    call: ast.Call
+    module_names: frozenset[str]
+    @classmethod
+    def resolved(cls, context, file_path, call): return cls(file_path=file_path, call=call, module_names=frozenset((name for argument in call.args[:1] for name in _string_module_names(context, file_path, argument))))
+    @property
+    def site(self): return f'{self.file_path}:{self.call.lineno} `{ast.unparse(self.call)}`'
 
 def _string_module_names(context: CodemodSelectorContext, file_path: str, argument: ast.expr) -> frozenset[str]:
     if (literal := CompactValueExpression.project(argument).constant_string) is not None: return frozenset((literal,))
@@ -615,7 +626,9 @@ class _WiresPackageInit(DestinationRegistrationWiring):
         if (src_pkg_cycle := import_graph.runtime_cycle_for_added_edge(pkg_module_name, source_module_name, added_runtime_import_sources=added_edges, retained_runtime_import_sources=retained_edges)) is not None:
             raise NeedsInput(f"wiring `{source_module_name}` (for retained registered subclasses) into `{pkg_init_path}` creates a top-level import cycle: {' -> '.join(src_pkg_cycle)} (importing any submodule of `{pkg_module_name}` runs `{pkg_init_path}` first)", NeededInput.SOURCE_CHANGE)
         pkg_edits_list.append(ModuleImportMutation.from_source(file_path=pkg_init_path, import_source=_registration_import_source(source_module_name, target_explicit_names=pkg_init_table.explicit_names), scope=ModuleImportScope.RUNTIME, rationale=rationale or f'Keep retained registered subclasses in {source_module_name!r} wired via package init {pkg_init_path!r}.'))
-_WiresDestinationImport = declare_member('_WiresDestinationImport', (DestinationRegistrationWiring,), satisfies_source_runtime_import=classmethod(lambda cls, *, context, source_table, destination_table, dest_module_name, destination_is_new: True))
+class _WiresDestinationImport(DestinationRegistrationWiring):
+    @classmethod
+    def satisfies_source_runtime_import(cls, *, context, source_table, destination_table, dest_module_name, destination_is_new): return True
 
 class _WiresSourceImport(_WiresDestinationImport):
     @classmethod
@@ -630,7 +643,8 @@ class _WiresSourceImport(_WiresDestinationImport):
                 raise NeedsInput(f"wiring runtime import of `{dest_module_name}` into `{source_table.file_path}` creates a top-level import cycle: {' -> '.join(src_cycle)}", NeededInput.SOURCE_CHANGE)
             source_edits = (ModuleImportMutation.from_source(file_path=source_table.file_path, import_source=_registration_import_source(dest_module_name, target_explicit_names=source_table.explicit_names), scope=ModuleImportScope.RUNTIME, rationale=rationale or f'Keep destination {dest_module_name!r} runtime-imported from {source_table.file_path!r}.'),)
         return (*source_edits, *super().wiring_edits(context, source_table=source_table, destination_table=destination_table, source_already_imports_destination=source_already_imports_destination, source_already_imports_destination_package=source_already_imports_destination_package, source_is_emptied=source_is_emptied, destination_imports_source=destination_imports_source, destination_is_new=destination_is_new, rationale=rationale, destination_runtime_import_sources=destination_runtime_import_sources, source_runtime_import_sources=source_runtime_import_sources, source_retained_import_sources=source_retained_import_sources, needs_registration_wiring=needs_registration_wiring, self_owned_complete_registration_move=self_owned_complete_registration_move, wire_source_for_left_behind_subclasses=wire_source_for_left_behind_subclasses))
-NoDestinationRegistrationWiring = declare_member('NoDestinationRegistrationWiring', (DestinationRegistrationWiring,), value='none')
+class NoDestinationRegistrationWiring(DestinationRegistrationWiring):
+    value = 'none'
 
 class ExistingDestinationOwnerWiring(DestinationRegistrationWiring):
     value = 'existing_destination_owner'
@@ -647,10 +661,16 @@ class ExistingDestinationOwnerWiring(DestinationRegistrationWiring):
         if not dest_module_name or not _destination_is_existing_runtime_owner(context, source_table=source_table, destination_table=destination_table, dest_module_name=dest_module_name, destination_is_new=False):
             raise ValueError(f'ExistingDestinationOwnerWiring requires destination {dest_module_name or destination_table.file_path!r} to be runtime-imported by another module or to runtime-import {source_table.file_path!r}')
         return ()
-PackageInitRegistrationWiring = declare_member('PackageInitRegistrationWiring', (_WiresPackageInit, DestinationRegistrationWiring), value='package_init')
-SourceImportRegistrationWiring = declare_member('SourceImportRegistrationWiring', (_WiresSourceImport, DestinationRegistrationWiring), value='source_import')
-PackageInitAndSourceImportWiring = declare_member('PackageInitAndSourceImportWiring', (_WiresPackageInit, _WiresSourceImport, DestinationRegistrationWiring), value='package_init_and_source_import')
-ExtractedBaseRegistrationWiring = declare_member('ExtractedBaseRegistrationWiring', (_WiresSourceImport, DestinationRegistrationWiring), value='extracted_base', wires_left_behind_source_subclasses=classmethod(lambda cls, *, source_table, destination_table, source_module_name, dest_module_name: True))
+class PackageInitRegistrationWiring(_WiresPackageInit, DestinationRegistrationWiring):
+    value = 'package_init'
+class SourceImportRegistrationWiring(_WiresSourceImport, DestinationRegistrationWiring):
+    value = 'source_import'
+class PackageInitAndSourceImportWiring(_WiresPackageInit, _WiresSourceImport, DestinationRegistrationWiring):
+    value = 'package_init_and_source_import'
+class ExtractedBaseRegistrationWiring(_WiresSourceImport, DestinationRegistrationWiring):
+    value = 'extracted_base'
+    @classmethod
+    def wires_left_behind_source_subclasses(cls, *, source_table, destination_table, source_module_name, dest_module_name): return True
 
 class RegistrationAnchorImportWiring(_WiresDestinationImport):
     value = 'registration_anchor_import'
@@ -683,7 +703,7 @@ class RegistrationAnchorImportWiring(_WiresDestinationImport):
             edits.append(ModuleImportMutation.from_source(file_path=anchor, import_source=_registration_import_source(dest_module, target_explicit_names=anchor_table.explicit_names), scope=ModuleImportScope.RUNTIME, rationale=rationale or f'Registration anchor {anchor_module!r} loads {dest_module!r}, whose declarations register at import.'))
         return tuple(edits)
 
-def _source_runtime_imports_destination(context: CodemodSelectorContext, source_table: ModuleSymbolTable, destination_table: ModuleSymbolTable, selection: SourceTopLevelSymbolMoveSelection, *, moved_names: frozenset[str], kept_reexports: frozenset[str], registration_wiring: type[DestinationRegistrationWiring]=NoDestinationRegistrationWiring, destination_is_new: bool=False) -> bool:
+def _source_runtime_imports_destination(context: CodemodSelectorContext, source_table: ModuleSymbolTable, destination_table: ModuleSymbolTable, selection: WholeModuleSymbolMoveSelection, *, moved_names: frozenset[str], kept_reexports: frozenset[str], registration_wiring: type[DestinationRegistrationWiring]=NoDestinationRegistrationWiring, destination_is_new: bool=False) -> bool:
     if moved_names & kept_reexports or source_table.referenced_names_excluding(moved_names, moved_names) & moved_names: return True
     if (dest_module_name := context.module_import_graph.module_name_for_file_path(destination_table.file_path)):
         if registration_wiring.satisfies_source_runtime_import(context=context, source_table=source_table, destination_table=destination_table, dest_module_name=dest_module_name, destination_is_new=destination_is_new) or _table_runtime_imports_module(source_table, dest_module_name, context.module_import_graph):
@@ -700,9 +720,9 @@ def _left_behind_registered_source_subclasses(context: CodemodSelectorContext, s
     class_index = context.required_class_family_index
     return tuple((f'{class_node.name} (leaves registered subclass {desc.qualname} in source)' for moved_symbol, class_node in moved_class_defs_by_symbol.items() if _metaclass_declares_registration(context, source_module, class_node) or _symbol_declares_registration(context, moved_symbol) for desc_symbol in sorted(class_index.descendant_symbols(moved_symbol)) if desc_symbol not in moved_class_defs_by_symbol if not ((desc := class_index.class_for(desc_symbol)) is None or desc.file_path != source_table.file_path)))
 
-def _moved_class_statements(selection: SourceTopLevelSymbolMoveSelection) -> tuple[ast.ClassDef, ...]: return tuple((stmt for declaration in selection.declarations for stmt in declaration.statements if isinstance(stmt, ast.ClassDef)))
+def _moved_class_statements(selection: WholeModuleSymbolMoveSelection) -> tuple[ast.ClassDef, ...]: return tuple((stmt for declaration in selection.declarations for stmt in declaration.statements if isinstance(stmt, ast.ClassDef)))
 
-def _stranded_import_side_effect_declarations(context: CodemodSelectorContext, source_table: ModuleSymbolTable, destination_table: ModuleSymbolTable, selection: SourceTopLevelSymbolMoveSelection, *, moved_names: frozenset[str], kept_reexports: frozenset[str], registration_wiring: type[DestinationRegistrationWiring]=NoDestinationRegistrationWiring, destination_is_new: bool=False) -> tuple[str, ...]:
+def _stranded_import_side_effect_declarations(context: CodemodSelectorContext, source_table: ModuleSymbolTable, destination_table: ModuleSymbolTable, selection: WholeModuleSymbolMoveSelection, *, moved_names: frozenset[str], kept_reexports: frozenset[str], registration_wiring: type[DestinationRegistrationWiring]=NoDestinationRegistrationWiring, destination_is_new: bool=False) -> tuple[str, ...]:
     if not source_table.declared_names - moved_names or _source_runtime_imports_destination(context, source_table, destination_table, selection, moved_names=moved_names, kept_reexports=kept_reexports, registration_wiring=registration_wiring, destination_is_new=destination_is_new):
         return ()
     source_module = context.parsed_module_for_source_path(source_table.file_path)
@@ -724,13 +744,12 @@ def _family_walk_registers_destination(context: CodemodSelectorContext, source_p
     symbol = index.symbol_for(file_path=source_path, qualname=class_name)
     return False if symbol is None else any((declared.registry_facts.walk_root.registers_file_without_import(destination_path) for family in (symbol, *index.ancestor_symbols(symbol)) if (declared := index.class_for(family)) is not None))
 
-def _moved_selection_is_self_owned_registration_family(context: CodemodSelectorContext, source_table: ModuleSymbolTable, selection: SourceTopLevelSymbolMoveSelection) -> bool:
+def _moved_selection_is_self_owned_registration_family(context: CodemodSelectorContext, source_table: ModuleSymbolTable, selection: WholeModuleSymbolMoveSelection) -> bool:
     source_module = context.parsed_module_for_source_path(source_table.file_path)
     moved_class_stmts: list[ast.ClassDef] = []
     stack: list[ast.AST] = [stmt for declaration in selection.declarations for stmt in declaration.statements]
     while stack:
-        node = stack.pop()
-        if isinstance(node, ast.ClassDef): moved_class_stmts.append(node)
+        if isinstance((node := stack.pop()), ast.ClassDef): moved_class_stmts.append(node)
         else: stack.extend(ast.iter_child_nodes(node))
     if not moved_class_stmts: return False
     moved_by_symbol = {f'{source_module.module_name}.{stmt.name}': stmt for stmt in moved_class_stmts}

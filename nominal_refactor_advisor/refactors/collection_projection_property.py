@@ -1,10 +1,10 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from typing import ClassVar
 import ast
 from dataclasses import dataclass
 from nominal_refactor_advisor.ast_field_decoders import variadic_parameters
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
@@ -54,7 +54,7 @@ def _extract_projected_property(stmt: ast.stmt, geometry: SourceTextGeometry) ->
     return None
 
 def _has_property_accessor_override(class_node: ast.ClassDef, property_names: frozenset[str]) -> bool:
-    for stmt in FunctionDefinition.within(class_node.body):
+    for stmt in ast_within(class_node.body, FunctionDefinition):
         for dec in stmt.decorator_list:
             match dec:
                 case ast.Attribute(value=ast.Name(id=prop_name), attr='setter' | 'deleter') if prop_name in property_names: return True
@@ -122,7 +122,11 @@ class CollectionProjectionDescriptorProof:
             replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=insert_offset, end_offset=insert_offset, replacement_source=f'{_descriptor_class_source(self.descriptor_name)}\n\n'))
         replacements.extend((SourceTextSpanReplacement.from_offsets(start_offset=spec.start_offset, end_offset=spec.end_offset, replacement_source=spec.rendered_binding(self.descriptor_name)) for spec in self.properties))
         return (geometry.nominal_edit(file_path=file_path, replacements=tuple(replacements), rationale=rationale), *obsolete_import_edits(snapshot, file_path, tuple((spec.node for spec in self.properties)), rationale, retained_names=frozenset()))
-DeriveCollectionProjectionDescriptorOperation = declare_record('DeriveCollectionProjectionDescriptorOperation', [('operation_key_value', 'ClassVar[str]', 'derive_collection_projection_descriptor'), ('collection_name', 'str')], _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'source_edits_from_snapshot': lambda self, snapshot: (proof := CollectionProjectionDescriptorProof.proved(snapshot, self.target, self.collection_name)).edits(snapshot, self.rationale_text(proof.rationale()))})
+@dataclass(frozen=True, kw_only=True)
+class DeriveCollectionProjectionDescriptorOperation(RepositorySourceReprovedOperation):
+    operation_key_value: ClassVar[str] = 'derive_collection_projection_descriptor'
+    collection_name: str
+    def source_edits_from_snapshot(self, snapshot): return (proof := CollectionProjectionDescriptorProof.proved(snapshot, self.target, self.collection_name)).edits(snapshot, self.rationale_text(proof.rationale()))
 
 class CollectionProjectionPropertyFamilyFindingRecipeSynthesizer(FindingEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer, NominalBoundaryConcept):
     requires_evidence = True
@@ -137,6 +141,5 @@ class CollectionProjectionPropertyFamilyFindingRecipeSynthesizer(FindingEvidence
             return self.rejected_evaluation(f'class `{class_name}` in {file_path} does not resolve uniquely', (NeededInput.PROOF,))
         target = source_rewrite_target(matches[0])
         proof = CollectionProjectionDescriptorProof.proved(snapshot, target, collection_name)
-        operation = DeriveCollectionProjectionDescriptorOperation(target=target, collection_name=collection_name)
-        return self.prove_operation_for_finding(finding, snapshot, operation, proof.rationale())
+        return self.prove_operation_for_finding(finding, snapshot, DeriveCollectionProjectionDescriptorOperation(target=target, collection_name=collection_name), proof.rationale())
 __all__ = ('CollectionProjectionDescriptorProof', 'CollectionProjectionPropertyFamilyFindingRecipeSynthesizer', 'DeriveCollectionProjectionDescriptorOperation')

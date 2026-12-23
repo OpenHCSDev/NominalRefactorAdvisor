@@ -1,21 +1,20 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
-from nominal_refactor_advisor.foreign_family import CallExpression
 import collections
 import sys
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import ClassVar
-from nominal_refactor_advisor.audit.family import Family
+from nominal_refactor_advisor.audit.family import Family, snake_case
 from nominal_refactor_advisor.audit.lexical import ModuleScope
 
-MechanismOwners = declare_member('MechanismOwners', (ABC,), owns_mechanism=abstractmethod(lambda self, path: None))
+class MechanismOwners(ABC):
+    @abstractmethod
+    def owns_mechanism(self, path): return None
 
-MeasuredRevisions = declare_member('MeasuredRevisions', (ABC,), measure=abstractmethod(lambda self, rev, path: None))
-
-Measure = declare_member('Measure', (Family, ABC), _kwds={'root': True})
+class Measure(Family, ABC, root=True): pass
 
 class NodeCount(Measure, ABC):
     node_types: ClassVar[tuple[type[ast.AST], ...]]
@@ -26,14 +25,13 @@ class NodeCount(Measure, ABC):
     @classmethod
     def admits(cls, repo: MechanismOwners, path: str) -> bool: return True
 
-Headline = declare_member('Headline', (NodeCount, ABC))
+class Headline(NodeCount, ABC): pass
 
 class WholeModule(NodeCount, ABC):
     node_types = (ast.Module,)
     @classmethod
     def occurrences(cls, node: ast.AST) -> int:
-        if isinstance(node, ast.Module): return cls.module_occurrences(node)
-        return 0
+        return cls.module_occurrences(node) if isinstance(node, ast.Module) else 0
     @classmethod
     @abstractmethod
     def module_occurrences(cls, module: ast.Module) -> int: """The whole module's count."""
@@ -44,104 +42,81 @@ def parsed(source: bytes, filename: str) -> ast.Module: return ast.parse(source,
 @lru_cache(maxsize=4)
 def scoped(source: bytes, filename: str) -> ModuleScope: return ModuleScope(parsed(source, filename), filename)
 
-PatternMeasure = declare_member('PatternMeasure', (NodeCount,), occurrences=classmethod(lambda cls, node: int(cls.matches(node))), matches=classmethod(abstractmethod(lambda cls, node: None)))
+class PatternMeasure(NodeCount):
+    @classmethod
+    def occurrences(cls, node): return int(cls.matches(node))
+    @classmethod
+    @abstractmethod
+    def matches(cls, node): return None
 
-ForeignAttributeProbe = declare_member('ForeignAttributeProbe', (NodeCount,), attribute=staticmethod(abstractmethod(lambda node: None)), occurrences=classmethod(lambda cls, node: int((attribute := cls.attribute(node)) is not None and (not _is_self(attribute.value)))))
-
-class ForeignNegation(ForeignAttributeProbe, Measure):
-    node_types = (ast.UnaryOp,)
+class ForeignAttributeProbe(NodeCount):
     @staticmethod
-    def attribute(node: ast.AST) -> ast.Attribute | None:
-        match node:
-            case ast.UnaryOp(op=ast.Not(), operand=ast.Attribute() as attribute): return attribute
-        return None
+    @abstractmethod
+    def attribute(node): return None
+    @classmethod
+    def occurrences(cls, node): return int((attribute := cls.attribute(node)) is not None and (not _is_self(attribute.value)))
+
+@dataclass(frozen=True)
+class NodeMeasureSpec(NodeCount, abstract=True):
+    name: str
+    node_types: tuple[type[ast.AST], ...]
+    occurrences_fn: Callable[[ast.AST], int]
+    weight: int = 0
+    admits_fn: Callable[[MechanismOwners, str], bool] | None = None
+    lines: int = 100
+    def __post_init__(self) -> None:
+        object.__setattr__(self, '__name__', self.name)
+        object.__setattr__(self, 'family_name', snake_case(self.name))
+        Measure._declared.append(self)  # type: ignore[arg-type]
+    def occurrences(self, node: ast.AST) -> int: return self.occurrences_fn(node)
+    def admits(self, repo: MechanismOwners, path: str) -> bool: return True if self.admits_fn is None else self.admits_fn(repo, path)
 
 def _is_self(node: ast.expr) -> bool:
-    match node:
-        case ast.Name(id='self'): return True
-    return False
-
-class LiteralKeyGet(PatternMeasure):
-    weight = 1
-    node_types = CallExpression.members
-    @classmethod
-    def matches(cls, node: ast.AST) -> bool:
-        match node:
-            case ast.Call(func=ast.Attribute(attr='get'), args=[ast.Constant(value=str()), *_]): return True
-        return False
-
-class StringEquality(NodeCount):
-    weight = 1
-    node_types = (ast.Compare,)
-    @classmethod
-    def occurrences(cls, node: ast.AST) -> int:
-        match node:
-            case ast.Compare(ops=ops, comparators=comparators): return sum((1 for op, cmp in zip(ops, comparators) if isinstance(op, (ast.Eq, ast.NotEq)) and _is_string_constant(cmp)))
-        return 0
-
-class IsinstanceCall(PatternMeasure):
-    weight = 1
-    node_types = CallExpression.members
-    @classmethod
-    def matches(cls, node: ast.AST) -> bool:
-        match node:
-            case ast.Call(func=ast.Name(id='isinstance')): return True
-        return False
-
-class AttributeByName(PatternMeasure):
-    weight = 3
-    node_types = CallExpression.members
-    @classmethod
-    def matches(cls, node: ast.AST) -> bool:
-        match node:
-            case ast.Call(func=ast.Name(id='getattr' | 'hasattr'), args=[_, ast.Constant(value=str()), *_]): return True
-        return False
-
-class GetattrDefault(PatternMeasure):
-    weight = 3
-    node_types = CallExpression.members
-    @classmethod
-    def matches(cls, node: ast.AST) -> bool:
-        match node:
-            case ast.Call(func=ast.Name(id='getattr'), args=[_, ast.Constant(value=str()), _]): return True
-        return False
-
-class JsonLoads(PatternMeasure):
-    node_types = CallExpression.members
-    @classmethod
-    def matches(cls, node: ast.AST) -> bool:
-        match node:
-            case ast.Call(func=ast.Attribute(value=ast.Name(id='json'), attr='loads')): return True
-        return False
-
-class LongFunction(PatternMeasure):
-    node_types = (ast.FunctionDef, ast.AsyncFunctionDef)
-    lines: ClassVar[int] = 100
-    @classmethod
-    def matches(cls, node: ast.AST) -> bool:
-        match node:
-            case ast.FunctionDef(lineno=start, end_lineno=int() as end) | ast.AsyncFunctionDef(lineno=start, end_lineno=int() as end): return end - start + 1 > cls.lines
-        return False
-
-ClassDefinition = declare_member('ClassDefinition', (PatternMeasure,), node_types=(ast.ClassDef,), matches=classmethod(lambda cls, node: True))
-
-class AbstractBase(PatternMeasure):
-    node_types = (ast.ClassDef,)
-    @classmethod
-    def matches(cls, node: ast.AST) -> bool:
-        match node:
-            case ast.ClassDef(bases=bases): return any((_base_name(base) in ('ABC', 'Protocol') for base in bases))
-        return False
+    return isinstance(node, ast.Name) and node.id == 'self'
 
 def _is_string_constant(node: ast.AST) -> bool:
-    match node:
-        case ast.Constant(value=str()): return True
-    return False
+    return isinstance(node, ast.Constant) and isinstance(node.value, str)
 
 def _base_name(node: ast.AST) -> str:
-    match node:
-        case ast.Name(id=name) | ast.Attribute(attr=name): return name
-    return ''
+    return node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else ''
+
+def _foreign_negation_occ(node: ast.AST) -> int:
+    return int(isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not) and isinstance(node.operand, ast.Attribute) and not _is_self(node.operand.value))
+
+def _literal_key_get_occ(node: ast.AST) -> int:
+    return int(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'get' and bool(node.args) and _is_string_constant(node.args[0]))
+
+def _string_eq_occ(node: ast.AST) -> int:
+    return sum(1 for op, cmp in zip(node.ops, node.comparators) if isinstance(op, (ast.Eq, ast.NotEq)) and _is_string_constant(cmp)) if isinstance(node, ast.Compare) else 0
+
+def _isinstance_occ(node: ast.AST) -> int:
+    return int(isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'isinstance')
+
+def _attr_by_name_occ(node: ast.AST) -> int:
+    return int(isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ('getattr', 'hasattr') and len(node.args) >= 2 and _is_string_constant(node.args[1]))
+
+def _getattr_default_occ(node: ast.AST) -> int:
+    return int(isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'getattr' and len(node.args) == 3 and _is_string_constant(node.args[1]))
+
+def _json_loads_occ(node: ast.AST) -> int:
+    return int(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and node.func.value.id == 'json' and node.func.attr == 'loads')
+
+def _long_function_occ(node: ast.AST) -> int:
+    return int(isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and isinstance(node.end_lineno, int) and (node.end_lineno - node.lineno + 1 > 100))
+
+def _abstract_base_occ(node: ast.AST) -> int:
+    return int(isinstance(node, ast.ClassDef) and any(_base_name(base) in ('ABC', 'Protocol') for base in node.bases))
+
+ForeignNegation = NodeMeasureSpec('ForeignNegation', (ast.UnaryOp,), _foreign_negation_occ)
+LiteralKeyGet = NodeMeasureSpec('LiteralKeyGet', (ast.Call,), _literal_key_get_occ, weight=1)
+StringEquality = NodeMeasureSpec('StringEquality', (ast.Compare,), _string_eq_occ, weight=1)
+IsinstanceCall = NodeMeasureSpec('IsinstanceCall', (ast.Call,), _isinstance_occ, weight=1)
+AttributeByName = NodeMeasureSpec('AttributeByName', (ast.Call,), _attr_by_name_occ, weight=3)
+GetattrDefault = NodeMeasureSpec('GetattrDefault', (ast.Call,), _getattr_default_occ, weight=3)
+JsonLoads = NodeMeasureSpec('JsonLoads', (ast.Call,), _json_loads_occ)
+LongFunction = NodeMeasureSpec('LongFunction', (ast.FunctionDef, ast.AsyncFunctionDef), _long_function_occ)
+ClassDefinition = NodeMeasureSpec('ClassDefinition', (ast.ClassDef,), lambda _n: 1)
+AbstractBase = NodeMeasureSpec('AbstractBase', (ast.ClassDef,), _abstract_base_occ)
 
 @dataclass
 class Tally:
@@ -161,7 +136,13 @@ class Tally:
     def headline(self) -> float: return sum(self.density(measure) for measure in Headline.members())
     def as_record(self, measures: tuple[type[Measure], ...]) -> dict[str, int]: return {measure.family_name: self.counts[measure] for measure in measures} | {"code_lines": self.code_lines}
 
-ParseOutcome = declare_record('ParseOutcome', [('path', 'str'), ('code_lines', 'int')], _bases=(ABC,), namespace={'measured': lambda self: (), 'unparsed': lambda self: (), 'record_measure_attribution': lambda self, origin, foundation, attribution, args, path: None})
+@dataclass(frozen=True)
+class ParseOutcome(ABC):
+    path: str
+    code_lines: int
+    def measured(self): return ()
+    def unparsed(self): return ()
+    def record_measure_attribution(self, origin, foundation, attribution, args, path): return None
 
 @dataclass(frozen=True)
 class Measured(ParseOutcome):

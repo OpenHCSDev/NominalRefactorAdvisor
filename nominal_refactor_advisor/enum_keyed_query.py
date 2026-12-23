@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 from dataclasses import dataclass
 from nominal_refactor_advisor.ast_tools import CompactModuleIdentity, CollectedFamily, ParsedModule, statements_without_docstring
@@ -8,14 +7,57 @@ from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyInde
 from nominal_refactor_advisor.class_index import ModuleNominalBindingWitness, ModuleNominalBindingView, NamedImportModuleBindingProjection
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.enum_semantics import PYTHON_ENUM_BASE_AUTHORITY
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.source_location import SourceLocation
-EnumKeyedQueryConsumer = declare_record('EnumKeyedQueryConsumer', [('line', 'int'), ('column', 'int'), ('owner_symbol', 'str')])
-EnumKeyedDerivedMapFacadeComponent = declare_record('EnumKeyedDerivedMapFacadeComponent', [('file_path', 'str'), ('enum_symbol', 'str'), ('enum_line', 'int'), ('map_owner_symbol', 'str'), ('map_owner_line', 'int'), ('map_method_name', 'str'), ('map_method_line', 'int'), ('reverse_method_name', 'str'), ('reverse_method_line', 'int'), ('property_name', 'str'), ('key_variable_name', 'str'), ('value_variable_name', 'str'), ('value_annotation_source', 'str'), ('star_import_exclusion_names', 'tuple[str, ...]'), ('consumers', 'tuple[EnumKeyedQueryConsumer, ...]')], namespace={'evidence_locations': property(lambda self: (SourceLocation(self.file_path, self.reverse_method_line, self.reverse_method_symbol), self.authority_evidence, SourceLocation(self.file_path, self.map_owner_line, self.map_owner_symbol), SourceLocation(self.file_path, self.map_method_line, self.map_method_symbol), *(SourceLocation(self.file_path, consumer.line, consumer.owner_symbol) for consumer in self.consumers))), 'authority_evidence': property(lambda self: SourceLocation(self.file_path, self.enum_line, self.enum_symbol)), 'projection_evidence': property(lambda self: SourceLocation(self.file_path, self.map_method_line, self.map_method_symbol)), 'map_method_symbol': property(lambda self: f'{self.map_owner_symbol}.{self.map_method_name}'), 'reverse_method_symbol': property(lambda self: f'{self.map_owner_symbol}.{self.reverse_method_name}')})
-_EnumKeyedMapMethod = declare_record('_EnumKeyedMapMethod', [('owner', 'IndexedClass'), ('method', 'ast.FunctionDef'), ('enum_class', 'IndexedClass'), ('value_annotation', 'ast.expr'), ('binding_witnesses', 'tuple[ModuleNominalBindingWitness, ...]')])
-_EnumKeyedReverseQuery = declare_record('_EnumKeyedReverseQuery', [('method', 'ast.FunctionDef'), ('key_variable_name', 'str'), ('value_variable_name', 'str'), ('binding_witnesses', 'tuple[ModuleNominalBindingWitness, ...]')])
-EnumKeyedDerivedMapFacadeModuleProjection = declare_record('EnumKeyedDerivedMapFacadeModuleProjection', [('components', 'tuple[EnumKeyedDerivedMapFacadeComponent, ...]')], _bases=(CompactModuleIdentity,))
+@dataclass(frozen=True)
+class EnumKeyedQueryConsumer:
+    line: int
+    column: int
+    owner_symbol: str
+@dataclass(frozen=True)
+class EnumKeyedDerivedMapFacadeComponent:
+    file_path: str
+    enum_symbol: str
+    enum_line: int
+    map_owner_symbol: str
+    map_owner_line: int
+    map_method_name: str
+    map_method_line: int
+    reverse_method_name: str
+    reverse_method_line: int
+    property_name: str
+    key_variable_name: str
+    value_variable_name: str
+    value_annotation_source: str
+    star_import_exclusion_names: tuple[str, ...]
+    consumers: tuple[EnumKeyedQueryConsumer, ...]
+    @property
+    def evidence_locations(self): return (SourceLocation(self.file_path, self.reverse_method_line, self.reverse_method_symbol), self.authority_evidence, SourceLocation(self.file_path, self.map_owner_line, self.map_owner_symbol), SourceLocation(self.file_path, self.map_method_line, self.map_method_symbol), *(SourceLocation(self.file_path, consumer.line, consumer.owner_symbol) for consumer in self.consumers))
+    @property
+    def authority_evidence(self): return SourceLocation(self.file_path, self.enum_line, self.enum_symbol)
+    @property
+    def projection_evidence(self): return SourceLocation(self.file_path, self.map_method_line, self.map_method_symbol)
+    @property
+    def map_method_symbol(self): return f'{self.map_owner_symbol}.{self.map_method_name}'
+    @property
+    def reverse_method_symbol(self): return f'{self.map_owner_symbol}.{self.reverse_method_name}'
+@dataclass(frozen=True)
+class _EnumKeyedMapMethod:
+    owner: IndexedClass
+    method: ast.FunctionDef
+    enum_class: IndexedClass
+    value_annotation: ast.expr
+    binding_witnesses: tuple[ModuleNominalBindingWitness, ...]
+@dataclass(frozen=True)
+class _EnumKeyedReverseQuery:
+    method: ast.FunctionDef
+    key_variable_name: str
+    value_variable_name: str
+    binding_witnesses: tuple[ModuleNominalBindingWitness, ...]
+@dataclass(frozen=True)
+class EnumKeyedDerivedMapFacadeModuleProjection(CompactModuleIdentity):
+    components: tuple[EnumKeyedDerivedMapFacadeComponent, ...]
 
 @dataclass(frozen=True)
 class EnumKeyedDerivedMapFacadeComponentBuilder:
@@ -70,7 +112,7 @@ class EnumKeyedDerivedMapFacadeComponentBuilder:
         for node in ast.walk(self.module.module):
             if not (isinstance(node, ast.Subscript) and isinstance(node.slice, ast.expr) and (not any((isinstance(slice_node, ast.Slice) for slice_node in ast.walk(node.slice)))) and self._is_map_call(node.value, owner=owner, map_method_name=map_method.method.name, resolver=resolver)) or reverse_method in parent_index.ancestors(node):
                 continue
-            enclosing = next((ancestor for ancestor in FunctionDefinition.within(parent_index.ancestors(node))), None)
+            enclosing = next((ancestor for ancestor in ast_within(parent_index.ancestors(node), FunctionDefinition)), None)
             consumers.append(EnumKeyedQueryConsumer(line=node.lineno, column=node.col_offset, owner_symbol=owner.simple_name if enclosing is None else enclosing.name))
         return sorted_tuple(consumers, key=lambda consumer: (consumer.line, consumer.column))
     @staticmethod
@@ -79,7 +121,7 @@ class EnumKeyedDerivedMapFacadeComponentBuilder:
     def _builtin_classmethod_witness(self, owner: IndexedClass, method: ast.FunctionDef, *, binding_proof: ModuleNominalBindingView) -> ModuleNominalBindingWitness | None:
         return None if not (len(method.decorator_list) == 1 and isinstance(method.decorator_list[0], ast.Name) and (method.decorator_list[0].id == 'classmethod')) else binding_proof.unshadowed_builtin_witness(self.module, 'classmethod', line=method.lineno, preceding_class_bound_names=self._class_bound_names_before(owner, method))
     def _enum_query_member_witnesses(self, enum_class: IndexedClass, *, property_name: str, reverse_method_name: str, binding_proof: ModuleNominalBindingView) -> tuple[ModuleNominalBindingWitness, ...] | None:
-        first_method = next((statement for statement in FunctionDefinition.within(enum_class.node.body)), None)
+        first_method = next((statement for statement in ast_within(enum_class.node.body, FunctionDefinition)), None)
         preceding_class_bound_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(enum_class.node.body if first_method is None else (statement for statement in enum_class.node.body if statement.lineno < first_method.lineno))
         insertion_line = enum_class.node.end_lineno or enum_class.line if first_method is None else first_method.lineno
         if not (PYTHON_ENUM_BASE_AUTHORITY.permits_new_member(property_name) and PYTHON_ENUM_BASE_AUTHORITY.permits_new_member(reverse_method_name)): return None
@@ -87,4 +129,10 @@ class EnumKeyedDerivedMapFacadeComponentBuilder:
         return None if any((witness is None for witness in witnesses)) else tuple((witness for witness in witnesses if witness is not None))
     @staticmethod
     def _class_bound_names_before(owner: IndexedClass, method: ast.FunctionDef) -> frozenset[str]: return LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((statement for statement in owner.node.body if statement.lineno < method.lineno))
-EnumKeyedDerivedMapFacadeModuleProjectionFamily = declare_member('EnumKeyedDerivedMapFacadeModuleProjectionFamily', (CollectedFamily[EnumKeyedDerivedMapFacadeModuleProjection],), item_type=EnumKeyedDerivedMapFacadeModuleProjection, focused_report_local_only=True, has_focused_report_targets=classmethod(lambda cls, items: any((bool(item.components) for item in items if isinstance(item, EnumKeyedDerivedMapFacadeModuleProjection)))), collect=classmethod(lambda cls, parsed_module: [EnumKeyedDerivedMapFacadeModuleProjection(module_name=parsed_module.module_name, file_path=parsed_module.file_path, components=EnumKeyedDerivedMapFacadeComponentBuilder(parsed_module).projected_components() if EnumKeyedDerivedMapFacadeComponentBuilder.can_contain_facade(parsed_module) else ())]))
+class EnumKeyedDerivedMapFacadeModuleProjectionFamily(CollectedFamily[EnumKeyedDerivedMapFacadeModuleProjection]):
+    item_type = EnumKeyedDerivedMapFacadeModuleProjection
+    focused_report_local_only = True
+    @classmethod
+    def has_focused_report_targets(cls, items): return any((bool(item.components) for item in items if isinstance(item, EnumKeyedDerivedMapFacadeModuleProjection)))
+    @classmethod
+    def collect(cls, parsed_module): return [EnumKeyedDerivedMapFacadeModuleProjection(module_name=parsed_module.module_name, file_path=parsed_module.file_path, components=EnumKeyedDerivedMapFacadeComponentBuilder(parsed_module).projected_components() if EnumKeyedDerivedMapFacadeComponentBuilder.can_contain_facade(parsed_module) else ())]

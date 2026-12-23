@@ -1,11 +1,11 @@
 from __future__ import annotations
+from dataclasses import dataclass
 import ast
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_ast_probes import _constant_str_values
@@ -23,9 +23,16 @@ EXPORT_LINE = re.compile('\\bexport\\s+([A-Z][A-Z0-9_]*)=')
 'A shell line that sets a variable for every later process: `export K=...`.'
 LOCATION_SEGMENTS = 2
 'How many leading string segments name a location: `~/.cache/personal-model`.'
-Location = declare_record('Location', [('base', 'str'), ('segments', 'tuple[str, ...]')], namespace={'__str__': lambda self: ' / '.join((f'{self.base}()', *(f'"{segment}"' for segment in self.segments)))})
-EnvironmentUse = declare_record('EnvironmentUse', [('site', 'TextSite'), ('key', 'str'), ('writes', 'bool')])
-
+@dataclass(frozen=True)
+class Location:
+    base: str
+    segments: tuple[str, ...]
+    def __str__(self): return ' / '.join((f'{self.base}()', *(f'"{segment}"' for segment in self.segments)))
+@dataclass(frozen=True)
+class EnvironmentUse:
+    site: TextSite
+    key: str
+    writes: bool
 
 def _path_chain(node: ast.BinOp) -> Location | None:
     segments: list[str] = []
@@ -37,7 +44,6 @@ def _path_chain(node: ast.BinOp) -> Location | None:
     segments.reverse()
     leading = tuple(segments[:LOCATION_SEGMENTS])
     return Location(base, leading) if base and len(leading) == LOCATION_SEGMENTS and all(leading) else None
-
 
 def _collect_spelled_sites(path: str, module: ParsedModule) -> tuple[dict[tuple[Location, int], TextSite], list[EnvironmentUse]]:
     lines = module.source.splitlines()
@@ -83,11 +89,31 @@ def _collect_spelled_sites(path: str, module: ParsedModule) -> tuple[dict[tuple[
     scan(module.module, 0)
     return (locations, environment)
 
-
-LocationSpelledTwice = declare_record('LocationSpelledTwice', [('site', 'TextSite'), ('location', 'Location'), ('others', 'tuple[str, ...]')], _bases=(TextSiteFinding,), namespace={'pattern_id': PatternId.LOCATION_SPELLED_TWICE, 'detector_id': 'location_spelled_twice', 'title': 'Diff spells a location another site already spells', 'why': 'One directory built from the same base and segments at several sites has no owner: moving it means finding every spelling, and a missed one silently writes elsewhere (Paper1 Thm 4.7).', 'capability_gap': 'name the location once and have every site ask that owner', 'summary': property(lambda self: f"`{self.site.text}` builds `{self.location}`, which is also built at {', '.join((f'`{other}`' for other in self.others[:3]))}. Name it once.")})
-EnvironmentFactSpelledTwice = declare_record('EnvironmentFactSpelledTwice', [('site', 'TextSite'), ('key', 'str'), ('others', 'tuple[str, ...]')], _bases=(TextSiteFinding,), namespace={'pattern_id': PatternId.ENVIRONMENT_FACT_SPELLED_TWICE, 'detector_id': 'environment_fact_spelled_twice', 'title': 'Diff spells an environment key another module also sets or reads', 'why': 'An environment variable set in one module and read or set in another is one fact with several owners: a launcher that forgets the export runs without it, and nothing fails (Paper1 Thm 4.7).', 'capability_gap': 'own the key in one class that sets and reads it, and export through it', 'summary': property(lambda self: f"`{self.site.text}` spells `{self.key}`, also spelled at {', '.join((f'`{other}`' for other in self.others[:3]))}. Own it in one place.")})
-EnvironmentReadWithoutWriter = declare_record('EnvironmentReadWithoutWriter', [('site', 'TextSite'), ('key', 'str')], _bases=(TextSiteFinding,), namespace={'pattern_id': PatternId.ENVIRONMENT_READ_WITHOUT_WRITER, 'detector_id': 'environment_read_without_writer', 'title': "Diff reads a repository's environment key that nothing sets", 'why': 'A key named for this repository is set by nothing outside it, and nothing inside sets it either: the read always takes its default, and the override it promises is dead.', 'capability_gap': 'delete the dead override, or set the key where its owner decides it', 'summary': property(lambda self: f'`{self.site.text}` reads `{self.key}`, which no code in the scan sets. The override is dead: delete it or set it where it is decided.')})
-
+def _locationspelledtwice_summary(self): return f"`{self.site.text}` builds `{self._state[0]}`, which is also built at {', '.join((f'`{other}`' for other in self._state[1][:3]))}. Name it once."
+def LocationSpelledTwice(site: TextSite, location: Location, others: tuple[str, ...]) -> TextSiteFinding: return TextSiteFinding(site=site, _state=(location, others), pattern_id=PatternId.LOCATION_SPELLED_TWICE, detector_id='location_spelled_twice', title='Diff spells a location another site already spells', why='One directory built from the same base and segments at several sites has no owner: moving it means finding every spelling, and a missed one silently writes elsewhere (Paper1 Thm 4.7).', capability_gap='name the location once and have every site ask that owner', _fn_summary=_locationspelledtwice_summary)
+@dataclass(frozen=True)
+class EnvironmentFactSpelledTwice(TextSiteFinding):
+    site: TextSite
+    key: str
+    others: tuple[str, ...]
+    pattern_id = PatternId.ENVIRONMENT_FACT_SPELLED_TWICE
+    detector_id = 'environment_fact_spelled_twice'
+    title = 'Diff spells an environment key another module also sets or reads'
+    why = 'An environment variable set in one module and read or set in another is one fact with several owners: a launcher that forgets the export runs without it, and nothing fails (Paper1 Thm 4.7).'
+    capability_gap = 'own the key in one class that sets and reads it, and export through it'
+    @property
+    def summary(self): return f"`{self.site.text}` spells `{self.key}`, also spelled at {', '.join((f'`{other}`' for other in self.others[:3]))}. Own it in one place."
+@dataclass(frozen=True)
+class EnvironmentReadWithoutWriter(TextSiteFinding):
+    site: TextSite
+    key: str
+    pattern_id = PatternId.ENVIRONMENT_READ_WITHOUT_WRITER
+    detector_id = 'environment_read_without_writer'
+    title = "Diff reads a repository's environment key that nothing sets"
+    why = 'A key named for this repository is set by nothing outside it, and nothing inside sets it either: the read always takes its default, and the override it promises is dead.'
+    capability_gap = 'delete the dead override, or set the key where its owner decides it'
+    @property
+    def summary(self): return f'`{self.site.text}` reads `{self.key}`, which no code in the scan sets. The override is dead: delete it or set it where it is decided.'
 
 def spelled_locations_written(modules: Iterable[tuple[str, ParsedModule]], changed: frozenset[str], base_sources: Mapping[str, str], repository_name: str, *, base_changed_modules: Iterable[tuple[str, ParsedModule]] = ()) -> tuple[DiffGateFinding, ...]:
     if not changed:

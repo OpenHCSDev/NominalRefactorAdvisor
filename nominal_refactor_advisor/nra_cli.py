@@ -1,158 +1,66 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member
-from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from importlib import import_module
 import os
 from pathlib import Path
 import sys
-from typing import ClassVar, Protocol, cast
-from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.ghost_telemetry import record_ghost_hit
 from nominal_refactor_advisor.heavy_run_lifetime import CoordinatorDraining
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeRef
 
-class _CliQueryModule(Protocol):
-    def run_query_argv(self, argv: Sequence[str], *, use_heavy_run: bool=False) -> int: ...
-
-class _CliVerifyModule(Protocol):
-    def run_verify_argv(self, argv: Sequence[str]) -> int: ...
-
-class _CliInstallModule(Protocol):
-    def run_install_argv(self, argv: Sequence[str]) -> int: ...
-    def run_bootstrap_argv(self, argv: Sequence[str]) -> int: ...
-    def run_publish_skills_argv(self, argv: Sequence[str]) -> int: ...
-
-class _CliUpdateModule(Protocol):
-    def run_update_argv(self, argv: Sequence[str]) -> int: ...
-
-class _CliProcessMainModule(Protocol):
-    def main(self, *, hard_exit_on_deadline: bool=False) -> int: ...
-    def flush_family_sqlite_stores(self) -> None: ...
-    def process_main(self) -> int: ...
-
-class _CliFixModule(Protocol):
-    def run_fix_argv(self, argv: tuple[str, ...]) -> int: ...
-
-class _CliRecoveryModule(Protocol):
-    def main(self, argv: Sequence[str]) -> int: ...
-
-class _CliSdkModule(Protocol):
-    def run_sdk_argv(self, argv: Sequence[str]) -> int: ...
-
-class _FastSubcommand(ABC, metaclass=AutoRegisterMeta):
-    __registry__: ClassVar[dict[str, type[_FastSubcommand]]]
-    __registry_key__ = 'name'
-    __skip_if_no_key__ = True
-    command_prefix: ClassVar[tuple[str, ...]] = ('nra', 'cli')
-    name: ClassVar[str]
-    @classmethod
-    def delegate_unmanaged_runtime(cls, running: RuntimeRef, argv: Sequence[str]) -> None: _exec_published_runtime_if_installed(running, argv)
-    @staticmethod
-    @abstractmethod
-    def run(argv: Sequence[str]) -> int: ...
-
-class _QuerySubcommand(_FastSubcommand):
-    name = 'query'
-    @staticmethod
-    def run(argv: Sequence[str]) -> int: return cast(_CliQueryModule, import_module(f'{__package__}.query')).run_query_argv(tuple(argv), use_heavy_run=True)
-
-class _VerifySubcommand(_FastSubcommand):
-    name = 'verify'
-    @staticmethod
-    def run(argv: Sequence[str]) -> int: return cast(_CliVerifyModule, import_module(f'{__package__}.verify')).run_verify_argv(argv)
-
-_RuntimeInstallSubcommand = declare_member('_RuntimeInstallSubcommand', (_FastSubcommand,), delegate_unmanaged_runtime=classmethod(lambda cls, running, argv: None), module=staticmethod(lambda: cast(_CliInstallModule, import_module(f'{__package__}.runtime_install'))))
-
-class _InstallSubcommand(_RuntimeInstallSubcommand):
-    name = 'install'
-    @classmethod
-    def run(cls, argv: Sequence[str]) -> int: return cls.module().run_install_argv(argv)
-
-class _UpdateSubcommand(_FastSubcommand):
-    name = 'update'
-    @staticmethod
-    def run(argv: Sequence[str]) -> int: return cast(_CliUpdateModule, import_module(f'{__package__}.runtime_update')).run_update_argv(argv)
-
-class _BootstrapSubcommand(_RuntimeInstallSubcommand):
-    name = 'bootstrap'
-    @classmethod
-    def run(cls, argv: Sequence[str]) -> int: return cls.module().run_bootstrap_argv(argv)
-
-class _PublishSkillsSubcommand(_RuntimeInstallSubcommand):
-    name = 'publish-skills'
-    @classmethod
-    def run(cls, argv: Sequence[str]) -> int: return cls.module().run_publish_skills_argv(argv)
-
-class _RuntimeSubcommand(_FastSubcommand):
-    name = 'runtime'
-    @staticmethod
-    def run(argv: Sequence[str]) -> int:
-        if argv and tuple(argv) != ('--json',): raise SystemExit('usage: nra runtime [--json]')
-        print(RuntimeRef.running().manifest.to_json())
-        return 0
-
-class _OperationSubcommand(_FastSubcommand):
-    name = 'operation'
-    @staticmethod
-    def run(argv: Sequence[str]) -> int: return cast(_CliRecoveryModule, import_module(f'{__package__}.operation_recovery')).main(argv)
-
-class _SdkSubcommand(_FastSubcommand):
-    name = 'sdk'
-    @staticmethod
-    def run(argv: Sequence[str]) -> int: return cast(_CliSdkModule, import_module(f'{__package__}.sdk')).run_sdk_argv(argv)
-
-class _FromCheckoutSubcommand(_FastSubcommand):
-    name = '--from'
-    @staticmethod
-    def run(argv: Sequence[str]) -> int:
-        if not argv: raise SystemExit('usage: nra --from CHECKOUT ARGS...')
-        if not ((checkout := Path(argv[0]).resolve()) / __package__ / '__init__.py').is_file(): raise SystemExit(f'nra --from: {checkout} has no {__package__} package')
-        os.execv(sys.executable, [sys.executable, '-I', '-c', _RUN_FROM_CHECKOUT, str(checkout), *argv[1:]])
-
-# The child puts the checkout first on its path, drops it from argv, and checks the
-# package it imported is the checkout's before running the command.
+_HELP_FLAGS = frozenset({'-h', '--help'})
+_QUERY_GLOBAL_FLAGS = frozenset({'--json', '--no-cache', '--include-tests', '--timing'})
+_NO_DELEGATE_SUBCOMMANDS = frozenset({'install', 'bootstrap', 'publish-skills'})
+_LAUNCHER_REFRESH_ENV = 'NRA_LAUNCHER_REFRESH_COUNT'
+_MAX_LAUNCHER_REFRESHES = 2
 _RUN_FROM_CHECKOUT = f"""\nimport sys\nfrom pathlib import Path\ncheckout = Path(sys.argv.pop(1))\nsys.path.insert(0, str(checkout))\nimport {__package__}.nra_cli as cli\nif not Path(cli.__file__).resolve().is_relative_to(checkout):\n    raise SystemExit(f"nra --from: imported {{cli.__file__}}, not the checkout's")\nsys.exit(cli.process_main())\n"""
 
-class _QueryFastSubcommand(_FastSubcommand):
-    @classmethod
-    def run(cls, argv: Sequence[str]) -> int:
-        query_module = cast(_CliQueryModule, import_module(f'{__package__}.query'))
-        global_flags = {'--json', '--no-cache', '--include-tests', '--timing'}
-        return query_module.run_query_argv((*[a for a in argv if a in global_flags], cls.name, *[a for a in argv if a not in global_flags]))
+def _run_module_entry(module_name: str, attr: str, argv: Sequence[str], *, as_tuple: bool = False, **kwargs: object) -> int:
+    return int(getattr(import_module(f'{__package__}.{module_name}'), attr)(tuple(argv) if as_tuple else argv, **kwargs))
 
-class _BoundarySubcommand(_QueryFastSubcommand):
-    name = 'boundary'
+def _run_query_shortcut(verb: str, argv: Sequence[str]) -> int:
+    return _run_module_entry('query', 'run_query_argv', (*[a for a in argv if a in _QUERY_GLOBAL_FLAGS], verb, *[a for a in argv if a not in _QUERY_GLOBAL_FLAGS]))
 
-class _ImpactSubcommand(_QueryFastSubcommand):
-    name = 'impact'
+def _run_runtime(argv: Sequence[str]) -> int:
+    if argv and tuple(argv) != ('--json',): raise SystemExit('usage: nra runtime [--json]')
+    print(RuntimeRef.running().manifest.to_json())
+    return 0
 
-class _CodemodSubcommand(_FastSubcommand):
-    name = 'codemod'
-    @staticmethod
-    def run(argv: Sequence[str]) -> int:
-        record_ghost_hit(f"nra:codemod:{(argv[0] if argv and (not argv[0].startswith('-')) else 'help')}", repo='NominalRefactorAdvisor')
-        return int(import_module(f'{__package__}.codemod_cli').run_codemod_argv(tuple(argv)))
+def _run_from_checkout(argv: Sequence[str]) -> int:
+    if not argv: raise SystemExit('usage: nra --from CHECKOUT ARGS...')
+    if not ((checkout := Path(argv[0]).resolve()) / __package__ / '__init__.py').is_file(): raise SystemExit(f'nra --from: {checkout} has no {__package__} package')
+    os.execv(sys.executable, [sys.executable, '-I', '-c', _RUN_FROM_CHECKOUT, str(checkout), *argv[1:]])
 
-class _FixSubcommand(_FastSubcommand):
-    name = 'fix'
-    @staticmethod
-    def run(argv: Sequence[str]) -> int: return cast(_CliFixModule, import_module(f'{__package__}.cli')).run_fix_argv(tuple(argv))
+def _run_codemod(argv: Sequence[str]) -> int:
+    record_ghost_hit(f"nra:codemod:{(argv[0] if argv and (not argv[0].startswith('-')) else 'help')}", repo='NominalRefactorAdvisor')
+    return _run_module_entry('codemod_cli', 'run_codemod_argv', argv, as_tuple=True)
 
-_HELP_FLAGS = frozenset({'-h', '--help'})
+_FAST_SUBCOMMANDS: dict[str, Callable[[Sequence[str]], int]] = {
+    'query': lambda argv: _run_module_entry('query', 'run_query_argv', argv, as_tuple=True, use_heavy_run=True),
+    'verify': lambda argv: _run_module_entry('verify', 'run_verify_argv', argv),
+    'install': lambda argv: _run_module_entry('runtime_install', 'run_install_argv', argv),
+    'update': lambda argv: _run_module_entry('runtime_update', 'run_update_argv', argv),
+    'bootstrap': lambda argv: _run_module_entry('runtime_install', 'run_bootstrap_argv', argv),
+    'publish-skills': lambda argv: _run_module_entry('runtime_install', 'run_publish_skills_argv', argv),
+    'runtime': _run_runtime,
+    'operation': lambda argv: _run_module_entry('operation_recovery', 'main', argv),
+    'sdk': lambda argv: _run_module_entry('sdk', 'run_sdk_argv', argv),
+    '--from': _run_from_checkout,
+    'boundary': lambda argv: _run_query_shortcut('boundary', argv),
+    'impact': lambda argv: _run_query_shortcut('impact', argv),
+    'codemod': _run_codemod,
+    'fix': lambda argv: _run_module_entry('cli', 'run_fix_argv', argv, as_tuple=True),
+}
 
 def _run_full_cli_in_process() -> int:
-    cli_module = cast(_CliProcessMainModule, import_module(f'{__package__}.cli'))
-    try: return cli_module.main(hard_exit_on_deadline=True)
+    cli_module = import_module(f'{__package__}.cli')
+    try: return int(cli_module.main(hard_exit_on_deadline=True))
     finally: cli_module.flush_family_sqlite_stores()
 
 def _exec_published_runtime_if_installed(running: RuntimeRef, argv: Sequence[str]) -> None:
     if running.manifest_path.is_file() or not Path(__file__).resolve().is_relative_to(running.root) or (not (layout := RuntimeLayout.default()).current.exists()) or ((published := layout.current_ref()).root == running.root):
         return
     if (launcher := published.script('nra')).is_file(): os.execv(str(launcher), [str(launcher), *argv])
-
-_LAUNCHER_REFRESH_ENV = 'NRA_LAUNCHER_REFRESH_COUNT'
-_MAX_LAUNCHER_REFRESHES = 2
 
 def _take_launcher_refresh_count() -> int:
     if (raw := os.environ.pop(_LAUNCHER_REFRESH_ENV, None)) is None: return 0
@@ -172,10 +80,10 @@ def _refresh_published_launcher_on_draining(running: RuntimeRef, argv: Sequence[
     return True
 
 def _dispatch_process_main(running: RuntimeRef, raw_argv: tuple[str, ...]) -> int:
-    if (subcommand := (_FastSubcommand.__registry__.get(raw_argv[0]) if raw_argv else None)) is not None:
-        subcommand.delegate_unmanaged_runtime(running, raw_argv)
-        record_ghost_hit(f'nra:cli:{subcommand.name}', repo='NominalRefactorAdvisor')
-        code = subcommand.run(raw_argv[1:])
+    if raw_argv and (runner := _FAST_SUBCOMMANDS.get(raw_argv[0])) is not None:
+        if raw_argv[0] not in _NO_DELEGATE_SUBCOMMANDS: _exec_published_runtime_if_installed(running, raw_argv)
+        record_ghost_hit(f'nra:cli:{raw_argv[0]}', repo='NominalRefactorAdvisor')
+        code = runner(raw_argv[1:])
         sys.stdout.flush()
         sys.stderr.flush()
         raise SystemExit(code)
@@ -185,7 +93,7 @@ def _dispatch_process_main(running: RuntimeRef, raw_argv: tuple[str, ...]) -> in
         sys.stdout.flush()
         sys.stderr.flush()
         os._exit(thin_code)
-    return cast(_CliProcessMainModule, import_module(f'{__package__}.cli')).process_main()
+    return int(import_module(f'{__package__}.cli').process_main())
 
 def process_main() -> int:
     raw_argv = tuple(sys.argv[1:])

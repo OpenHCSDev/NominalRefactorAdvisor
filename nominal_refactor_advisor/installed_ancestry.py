@@ -1,5 +1,7 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
+from nominal_refactor_advisor.ast_tools import collected_family
+from dataclasses import dataclass
+from typing import ClassVar
 import abc
 import ast
 import builtins
@@ -8,7 +10,6 @@ import typing
 from functools import lru_cache
 from pathlib import Path
 from nominal_refactor_advisor.ast_projection import ExpressionReference, iter_ast_preorder
-from nominal_refactor_advisor.ast_tools import CollectedFamily
 from nominal_refactor_advisor.class_index import CompactIndexedClass, CompactRepositoryPublicExposureIndex, installed_class_declarations_declaration
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.role_suffixes import NameDispatchConvention
@@ -17,17 +18,20 @@ from collections.abc import Iterable
 _TRIVIAL_EXTERNAL_BASES = frozenset((f'{module.__name__}.{name}' for module, markers in ((builtins, (object,)), (abc, (abc.ABC,)), (typing, (typing.Generic, typing.Protocol, typing.NamedTuple, typing.TypedDict)), (enum, (enum.Enum, enum.IntEnum, enum.StrEnum))) for name, value in vars(module).items() if any((value is marker for marker in markers))))
 
 def _self_attribute_writes(_roots: Iterable[ast.AST]):
-    names: set[str] = set()
-    for _root in _roots:
-        for _node in iter_ast_preorder(_root):
-            if isinstance(_node, ast.Attribute) and isinstance(_node.ctx, ast.Store) and ExpressionReference.decoded(_node.value).identifier == 'self': names.add(_node.attr)
-    return names
+    return {_node.attr for _root in _roots for _node in iter_ast_preorder(_root) if isinstance(_node, ast.Attribute) and isinstance(_node.ctx, ast.Store) and (ExpressionReference.decoded(_node.value).identifier == 'self')}
 
 @lru_cache(maxsize=256)
 def _installed_module(file_path: str) -> ast.Module: return ast.parse(Path(file_path).read_text(encoding='utf-8'), filename=file_path)
 
-InstalledClassSelfAttributes = declare_record('InstalledClassSelfAttributes', [('simple_name', 'str'), ('line', 'int'), ('end_line', 'int'), ('names', 'frozenset[str]')])
-InstalledClassSelfAttributesFamily = declare_member('InstalledClassSelfAttributesFamily', (CollectedFamily[InstalledClassSelfAttributes],), item_type=InstalledClassSelfAttributes, collect=classmethod(lambda cls, parsed_module: [InstalledClassSelfAttributes(simple_name=node.name, line=node.lineno, end_line=node.end_lineno or node.lineno, names=frozenset(_self_attribute_writes((node,)))) for node in iter_ast_nodes(parsed_module.module, ast.ClassDef)]))
+@dataclass(frozen=True)
+class InstalledClassSelfAttributes:
+    simple_name: str
+    line: int
+    end_line: int
+    names: frozenset[str]
+def _installed_class_self_attributes_family_collect(parsed_module):
+    return [InstalledClassSelfAttributes(simple_name=node.name, line=node.lineno, end_line=node.end_lineno or node.lineno, names=frozenset(_self_attribute_writes((node,)))) for node in iter_ast_nodes(parsed_module.module, ast.ClassDef)]
+InstalledClassSelfAttributesFamily = collected_family('InstalledClassSelfAttributesFamily', _installed_class_self_attributes_family_collect, item_type=InstalledClassSelfAttributes)
 
 def instance_attribute_names(declaration: CompactIndexedClass) -> frozenset[str]:
     if (cached_items := InstalledModule.family_items(declaration.module_name, InstalledClassSelfAttributesFamily)) is not None:
@@ -41,8 +45,18 @@ def instance_attribute_names(declaration: CompactIndexedClass) -> frozenset[str]
     for node in iter_ast_nodes(module, ast.ClassDef):
         if node.name == declaration.simple_name and node.lineno <= declaration.line <= (node.end_lineno or node.lineno): found = (node,)
     return frozenset(_self_attribute_writes(found))
-InstalledAncestry = declare_record('InstalledAncestry', [('qualified_names', 'frozenset[str]'), ('member_names', 'frozenset[str]'), ('proves_member_absence', 'ClassVar[bool]', True)], namespace={'may_declare': lambda self, member: member in self.member_names, 'self_attribute_contract': lambda self, dynamic_members: None if self.member_names & dynamic_members else self.member_names, 'dispatches': lambda self, method_name: any((convention.dispatches(method_name) and (not convention.roots.isdisjoint(self.qualified_names)) for convention in NameDispatchConvention.conventions()))})
-PartialInstalledAncestry = declare_member('PartialInstalledAncestry', (InstalledAncestry,), proves_member_absence=False, may_declare=lambda self, member: True, self_attribute_contract=lambda self, dynamic_members: None)
+@dataclass(frozen=True)
+class InstalledAncestry:
+    qualified_names: frozenset[str]
+    member_names: frozenset[str]
+    proves_member_absence: ClassVar[bool] = True
+    def may_declare(self, member): return member in self.member_names
+    def self_attribute_contract(self, dynamic_members): return None if self.member_names & dynamic_members else self.member_names
+    def dispatches(self, method_name): return any((convention.dispatches(method_name) and (not convention.roots.isdisjoint(self.qualified_names)) for convention in NameDispatchConvention.conventions()))
+class PartialInstalledAncestry(InstalledAncestry):
+    proves_member_absence = False
+    def may_declare(self, member): return True
+    def self_attribute_contract(self, dynamic_members): return None
 
 def installed_external_ancestry(qualified_name: str, unscanned: CompactRepositoryPublicExposureIndex, cache: dict[str, InstalledAncestry | None]) -> InstalledAncestry | None:
     if qualified_name in cache: return cache[qualified_name]

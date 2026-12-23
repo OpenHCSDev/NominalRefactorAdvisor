@@ -9,9 +9,9 @@ from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTab
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanDeletion
-from nominal_refactor_advisor.declaration_authority_rename import DeclarationAuthorityRenameProof, DeclarationRedirectProof
+from nominal_refactor_advisor.declaration_authority_rename import DeclarationBuiltinRedirectProof
 from nominal_refactor_advisor.false_distinction_observations import MentioningSiblingTests, SiblingTestModules
-from nominal_refactor_advisor.foreign_family import AttributeAccess, ClassDefinition, ImportFromStatement, ImportStatement
+from nominal_refactor_advisor.foreign_family import ast_within
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import ClassReferenceSite, ClassReferenceSites
 from nominal_refactor_advisor.refactors.false_distinctions import ClassRedirectOperationABC
@@ -26,8 +26,8 @@ NAME_READS = frozenset(('__name__', '__qualname__', '__module__'))
 
 @dataclass(frozen=True)
 class TwinClasses:
-    kept: ClassDefinition
-    dropped: ClassDefinition
+    kept: ast.ClassDef
+    dropped: ast.ClassDef
     @staticmethod
     def dumps(nodes: list[ast.expr] | list[ast.keyword]) -> tuple[str, ...]: return tuple((ast.dump(node) for node in nodes))
     def differences(self) -> Iterator[str]:
@@ -35,8 +35,7 @@ class TwinClasses:
         for part, kept_nodes, dropped_nodes in (('bases', kept.bases, dropped.bases), ('class keywords', kept.keywords, dropped.keywords), ('decorators', kept.decorator_list, dropped.decorator_list)):
             if self.dumps(kept_nodes) != self.dumps(dropped_nodes): yield f'`{kept.name}` (line {kept.lineno}) and `{dropped.name}` (line {dropped.lineno}) differ in their {part}'
         if (kept_declarations := self.declarations(statements_without_docstring(kept.body))) != (dropped_declarations := self.declarations(statements_without_docstring(dropped.body))):
-            differing = sorted({name for name, _ in set(kept_declarations) ^ set(dropped_declarations)}) or ['their order']
-            yield (f'`{kept.name}` and `{dropped.name}` declare different members: ' + ', '.join((f'`{name}`' for name in differing)))
+            yield (f'`{kept.name}` and `{dropped.name}` declare different members: ' + ', '.join((f'`{name}`' for name in (sorted({name for name, _ in set(kept_declarations) ^ set(dropped_declarations)}) or ['their order']))))
     @staticmethod
     def declarations(body: list[ast.stmt]) -> tuple[tuple[str, str], ...]:
         named = tuple(((','.join(ModuleSymbolTable.bound_names_for_statement(statement)), ast.dump(statement)) for statement in body))
@@ -50,7 +49,7 @@ class TwinIdentityUses:
     snapshot: CodemodSourceSnapshot
     kept_symbol: str
     dropped_symbol: str
-    proof: DeclarationAuthorityRenameProof
+    proof: DeclarationBuiltinRedirectProof
     index = AliasProperty[CompactClassFamilyIndex]('snapshot.compact_class_index')
     @property
     def symbols(self) -> frozenset[str]: return frozenset((self.kept_symbol, self.dropped_symbol))
@@ -79,14 +78,14 @@ class TwinIdentityUses:
             if not any((name in parsed_module.source for name in names)): continue
             resolver = self.snapshot.class_reference_resolver_for_module(parsed_module).reference_resolution
             index = parsed_module.syntax_index
-            for access in AttributeAccess.within((index.depth_first_nodes[position] for position in index.node_indices_by_type.get(ast.Attribute, ()))):
+            for access in ast_within((index.depth_first_nodes[position] for position in index.node_indices_by_type.get(ast.Attribute, ())), ast.Attribute):
                 if access.attr in NAME_READS and resolver.symbol_for_node(access.value) in self.symbols:
                     yield f"{parsed_module.file_path}:{access.value.lineno} reads `{ast.unparse(access.value)}.{access.attr}`: the class's name as a value"
     def rebased_orders(self) -> Iterator[str]:
         for site in self.sites():
             if not site.is_base or site.symbol != self.dropped_symbol: continue
             resolver = self.snapshot.class_reference_resolver_for_module(site.source.parsed_module).reference_resolution
-            for header in tuple(ClassDefinition.within(site.source.parsed_module.syntax_index.parent_index.ancestors(site.node)))[:1]:
+            for header in tuple(ast_within(site.source.parsed_module.syntax_index.parent_index.ancestors(site.node), ast.ClassDef))[:1]:
                 resolved = ((base, symbol) for base in header.bases if (symbol := resolver.symbol_for_node(base)) is not None)
                 for base, symbol in resolved:
                     if self.repeats_kept(symbol): yield f'{site.location} `{header.name}` lists `{ast.unparse(base)}` beside `{ast.unparse(site.node)}`: rebasing would repeat `{self.kept_symbol}` in its bases'
@@ -96,10 +95,10 @@ class TwinIdentityUses:
     @staticmethod
     def pickler_imports(parsed_module: ParsedModule) -> Iterator[str]:
         nodes = parsed_module.syntax_index.depth_first_nodes
-        for statement in ImportStatement.within(nodes):
+        for statement in ast_within(nodes, ast.Import):
             for alias in statement.names:
                 if alias.name.partition('.')[0] in PICKLING_MODULES: yield f"{parsed_module.file_path}:{statement.lineno} imports `{alias.name}`, which writes instances by their class's qualified name"
-        for from_statement in ImportFromStatement.within(nodes):
+        for from_statement in ast_within(nodes, ast.ImportFrom):
             module_name = from_statement.module or ''
             if from_statement.level == 0 and module_name.partition('.')[0] in PICKLING_MODULES:
                 yield f"{parsed_module.file_path}:{from_statement.lineno} imports from `{module_name}`, which writes instances by their class's qualified name"
@@ -122,8 +121,8 @@ class MergeTwinClassesOperation(ClassRedirectOperationABC):
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         _, target, node = self.target_node_from_context(snapshot)
         module = snapshot.module_nodes_by_file_path[target.file_path]
-        dropped = next((statement for statement in ClassDefinition.within((statement for statement in module.body if statement is node))), None)
-        kept = next((statement for statement in ClassDefinition.within(module.body) if statement.name == self.kept), None)
+        dropped = next((statement for statement in ast_within((statement for statement in module.body if statement is node), ast.ClassDef)), None)
+        kept = next((statement for statement in ast_within(module.body, ast.ClassDef) if statement.name == self.kept), None)
         NeedsInput.fail_if(dropped is None or kept is None, f'{target.file_path} needs `{target.qualname}` and `{self.kept}` as top-level classes; twins in two modules merge once one moves beside the other (`nra codemod move`/`extract`)', NeededInput.SOURCE_CHANGE)
         if (differences := tuple((twins := TwinClasses(kept=kept, dropped=dropped)).differences())): raise NeedsInput('not twins: ' + '; '.join(differences), NeededInput.SOURCE_CHANGE)
         index = snapshot.compact_class_index
@@ -131,7 +130,7 @@ class MergeTwinClassesOperation(ClassRedirectOperationABC):
         dropped_symbol = index.symbol_for(file_path=target.file_path, qualname=dropped.name)
         NeedsInput.fail_if(kept_symbol is None or dropped_symbol is None, f'{target.file_path}: the class index holds no `{kept.name}` or `{dropped.name}`', NeededInput.PROOF)
         StoredRecords.of(snapshot, target.file_path).require_unstored(frozenset((dropped_symbol, *index.ancestor_symbols(dropped_symbol))), f'`{dropped.name}`')
-        proof = DeclarationRedirectProof.require_redirect(snapshot.parsed_modules, target, node, bound_name=kept.name)
+        proof = DeclarationBuiltinRedirectProof.require_redirect(snapshot.parsed_modules, target, node, bound_name=kept.name)
         if (refusals := (*(f'{target.file_path}:{refusal}' for refusal in twins.header_refusals()), *TwinIdentityUses(snapshot, kept_symbol, dropped_symbol, proof).refusals(), *self.test_refusals(SiblingTestModules.beside(snapshot.module_set, test_filter=MentioningSiblingTests.for_names(frozenset((dropped.name,)))), dropped.name))):
             raise NeedsInput(f'`{kept.name}` and `{dropped.name}` are told apart: ' + '; '.join(dict.fromkeys(refusals)), NeededInput.SOURCE_CHANGE)
         rationale = self.rationale or f'Merge `{dropped.name}` into its twin `{kept.name}`: same bases, decorators, keywords and members.'

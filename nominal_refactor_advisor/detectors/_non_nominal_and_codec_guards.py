@@ -1,10 +1,11 @@
 from __future__ import annotations
+from nominal_refactor_advisor.ast_tools import collected_family
+from dataclasses import dataclass
 import ast
 from collections import defaultdict, deque
 from collections.abc import Sequence
 from nominal_refactor_advisor.ast_projection import ExpressionReference, visit_children
-from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
+from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.detectors._base import SingleProjectionSpecDetector, finding_spec_template
@@ -32,13 +33,46 @@ _SKIPPED_ANNOTATION_SUBSCRIPTS: frozenset[str] = frozenset({'ClassVar', 'Literal
 _FIRST_ARG_ANNOTATION_SUBSCRIPTS: frozenset[str] = frozenset({'Annotated'})
 _MIN_NAMEDTUPLE_FIELDS = 3
 _MIN_FREE_FUNCTION_RECEIVER_CLUSTER = 4
-CodecTargetReference = declare_record('CodecTargetReference', [('target_name', 'str'), ('line', 'int'), ('label', 'str')])
-DataclassFieldTypeRef = declare_record('DataclassFieldTypeRef', [('class_name', 'str'), ('field_name', 'str'), ('line', 'int'), ('referenced_names', 'tuple[str, ...]')], slots=True)
-StructuralRecordItem = declare_record('StructuralRecordItem', [('class_name', 'str'), ('line', 'int'), ('field_count', 'int')], slots=True)
-StructuralDictRecord = declare_record('StructuralDictRecord', [('is_total_false', 'bool')], _bases=(StructuralRecordItem,))
-StructuralTupleRecord = declare_record('StructuralTupleRecord', [('has_mutable_field', 'bool')], _bases=(StructuralRecordItem,))
-ReceiverFreeFuncItem = declare_record('ReceiverFreeFuncItem', [('receiver_class', 'str'), ('func_name', 'str'), ('line', 'int')])
-NonNominalAndCodecModuleProjection = declare_record('NonNominalAndCodecModuleProjection', [('file_path', 'str'), ('module_name', 'str'), ('is_test_module', 'bool'), ('uses_field_codec', 'bool'), ('uses_numba', 'bool'), ('codec_targets', 'tuple[CodecTargetReference, ...]'), ('field_type_refs', 'tuple[DataclassFieldTypeRef, ...]'), ('dict_records', 'tuple[StructuralDictRecord, ...]'), ('tuple_records', 'tuple[StructuralTupleRecord, ...]'), ('kwargs_unpacked_types', 'frozenset[str]'), ('receiver_free_funcs', 'tuple[ReceiverFreeFuncItem, ...]')])
+@dataclass(frozen=True)
+class CodecTargetReference:
+    target_name: str
+    line: int
+    label: str
+@dataclass(frozen=True, slots=True)
+class DataclassFieldTypeRef:
+    class_name: str
+    field_name: str
+    line: int
+    referenced_names: tuple[str, ...]
+@dataclass(frozen=True, slots=True)
+class StructuralRecordItem:
+    class_name: str
+    line: int
+    field_count: int
+@dataclass(frozen=True)
+class StructuralDictRecord(StructuralRecordItem):
+    is_total_false: bool
+@dataclass(frozen=True)
+class StructuralTupleRecord(StructuralRecordItem):
+    has_mutable_field: bool
+@dataclass(frozen=True)
+class ReceiverFreeFuncItem:
+    receiver_class: str
+    func_name: str
+    line: int
+@dataclass(frozen=True)
+class NonNominalAndCodecModuleProjection:
+    file_path: str
+    module_name: str
+    is_test_module: bool
+    uses_field_codec: bool
+    uses_numba: bool
+    codec_targets: tuple[CodecTargetReference, ...]
+    field_type_refs: tuple[DataclassFieldTypeRef, ...]
+    dict_records: tuple[StructuralDictRecord, ...]
+    tuple_records: tuple[StructuralTupleRecord, ...]
+    kwargs_unpacked_types: frozenset[str]
+    receiver_free_funcs: tuple[ReceiverFreeFuncItem, ...]
 
 def _leaf_name(expr: ast.expr) -> str:
     if (terminal := ExpressionReference.decoded(expr).terminal_name): return terminal
@@ -149,10 +183,9 @@ def _collect_non_nominal_and_codec(parsed_module: ParsedModule) -> NonNominalAnd
     _walk(module)
     return NonNominalAndCodecModuleProjection(file_path=parsed_module.file_path, module_name=parsed_module.module_name, is_test_module=is_test_module_path(parsed_module.file_path), uses_field_codec=uses_field_codec, uses_numba=uses_numba, codec_targets=tuple(codec_targets), field_type_refs=tuple(field_type_refs), dict_records=tuple(dict_records), tuple_records=tuple(tuple_records), kwargs_unpacked_types=frozenset(kwargs_unpacked_types), receiver_free_funcs=tuple(receiver_free_funcs))
 
-class NonNominalAndCodecModuleFamily(CollectedFamily[NonNominalAndCodecModuleProjection]):
-    item_type = NonNominalAndCodecModuleProjection
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[NonNominalAndCodecModuleProjection]: return [_collect_non_nominal_and_codec(parsed_module)]
+def _non_nominal_and_codec_module_family_collect(parsed_module: ParsedModule) -> list[NonNominalAndCodecModuleProjection]:
+    return [_collect_non_nominal_and_codec(parsed_module)]
+NonNominalAndCodecModuleFamily = collected_family('NonNominalAndCodecModuleFamily', _non_nominal_and_codec_module_family_collect, item_type=NonNominalAndCodecModuleProjection)
 
 def _class_ancestor_simple_names(class_index: CompactClassFamilyIndex, symbol: str, indexed: CompactIndexedClass) -> frozenset[str]:
     names = set(indexed.declared_base_names) | {br.source_parts[-1] for br in indexed.base_references if br.source_parts}
@@ -162,7 +195,8 @@ def _class_ancestor_simple_names(class_index: CompactClassFamilyIndex, symbol: s
             names.add(anc_cls.simple_name); names.update(anc_cls.declared_base_names); names.update((ab.source_parts[-1] for ab in anc_cls.base_references if ab.source_parts))
     return frozenset(names)
 
-_NonNominalAndCodecDetector = declare_member('_NonNominalAndCodecDetector', (SingleProjectionSpecDetector[NonNominalAndCodecModuleProjection],), primary_projection_family=NonNominalAndCodecModuleFamily)
+class _NonNominalAndCodecDetector(SingleProjectionSpecDetector[NonNominalAndCodecModuleProjection]):
+    primary_projection_family = NonNominalAndCodecModuleFamily
 
 class MappingDataclassCodecLandmineDetector(_NonNominalAndCodecDetector):
     detector_id = 'mapping_dataclass_codec_landmine'

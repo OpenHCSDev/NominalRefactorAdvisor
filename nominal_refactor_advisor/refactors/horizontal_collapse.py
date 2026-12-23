@@ -8,7 +8,6 @@ from pathlib import Path
 from nominal_refactor_advisor.ast_field_decoders import optional_values, statement_start_line
 from nominal_refactor_advisor.ast_projection import iter_ast_preorder, visit_children
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -54,11 +53,37 @@ class _TextSpanEdit:
         return cls(node.lineno, node.col_offset, end_col, replacement, end_lineno=node.end_lineno or node.lineno)
 
 
-_ParamSpec = declare_record('_ParamSpec', [('name', 'str'), ('has_default', 'bool'), ('kw_only', 'bool', False), ('annotation', 'str', '')], slots=True)
-_CollapsedClassTarget = declare_record('_CollapsedClassTarget', [('cls_obj', 'OverlapClass'), ('module_name', 'str')], slots=True, namespace={'simple_name': AliasProperty[str]('cls_obj.facts.simple_name')})
-_ConstantGetterSpec = declare_record('_ConstantGetterSpec', [('name', 'str'), ('is_property', 'bool'), ('return_expr_source', 'str'), ('return_expr_node', 'ast.expr'), ('return_annotation', 'str')], slots=True)
-_AbsorbedOptionalField = declare_record('_AbsorbedOptionalField', [('name', 'str'), ('normalized_type', 'str'), ('field_line', 'str'), ('source_file_path', 'str'), ('expr_nodes', 'tuple[ast.AST, ...]')], slots=True)
-_DuplicateClassSpec = declare_record('_DuplicateClassSpec', [('params', 'tuple[_ParamSpec, ...]'), ('needs_positional_to_kw', 'bool'), ('absorbed_fields', 'tuple[_AbsorbedOptionalField, ...]', ()), ('requires_boundary_containment', 'bool', False)], _bases=(_CollapsedClassTarget,), slots=True)
+@dataclass(frozen=True, slots=True)
+class _ParamSpec:
+    name: str
+    has_default: bool
+    kw_only: bool = False
+    annotation: str = ''
+@dataclass(frozen=True, slots=True)
+class _CollapsedClassTarget:
+    cls_obj: OverlapClass
+    module_name: str
+    simple_name = AliasProperty[str]('cls_obj.facts.simple_name')
+@dataclass(frozen=True, slots=True)
+class _ConstantGetterSpec:
+    name: str
+    is_property: bool
+    return_expr_source: str
+    return_expr_node: ast.expr
+    return_annotation: str
+@dataclass(frozen=True, slots=True)
+class _AbsorbedOptionalField:
+    name: str
+    normalized_type: str
+    field_line: str
+    source_file_path: str
+    expr_nodes: tuple[ast.AST, ...]
+@dataclass(frozen=True, slots=True)
+class _DuplicateClassSpec(_CollapsedClassTarget):
+    params: tuple[_ParamSpec, ...]
+    needs_positional_to_kw: bool
+    absorbed_fields: tuple[_AbsorbedOptionalField, ...] = ()
+    requires_boundary_containment: bool = False
 
 
 def _flatten_union_arms(node: ast.expr) -> list[str]:
@@ -626,23 +651,6 @@ def _hollow_family_discovery_refusal_reason(snapshot: CodemodSourceSnapshot, bas
     fns = [st for st in base.node.body if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef))]
     is_cls_only = bool(fns) and all(fn.name != '__init__' and bool({d.id if isinstance(d, ast.Name) else d.attr if isinstance(d, ast.Attribute) else '' for d in fn.decorator_list} & {'classmethod', 'staticmethod'}) for fn in fns)
     return f'DECLARATIVE:`{base.qualname}` is a classmethod/staticmethod-only namespace' if not base.facts.dataclass_declaration.generates_construction and is_cls_only else ''
-
-
-def _render_declarative_hollow_class(spec: _HollowSubclassSpec) -> tuple[str, bool]:
-    cls_node = spec.cls_obj.node
-    indent = ' ' * cls_node.col_offset
-    bases_src = ', '.join(ast.unparse(b) for b in cls_node.bases)
-    bases_tuple = f'({bases_src},)' if len(cls_node.bases) == 1 else f'({bases_src})'
-    ns_parts = ["'__module__': __name__", *(f'{k!r}: {v}' for k, v, _n in spec.attr_bindings)]
-    _G_FMT = {'classmethod': 'classmethod(lambda cls: {})', 'staticmethod': 'staticmethod(lambda: {})', 'property': 'property(lambda self: {})', 'method': 'lambda self: {}'}
-    for g in spec.getters:
-        kind = g.return_annotation.split('|', 1)[0] if '|' in g.return_annotation else ('property' if g.is_property else 'method')
-        ns_parts.append(f"{g.name!r}: {_G_FMT.get(kind, 'lambda self: {}').format(g.return_expr_source)}")
-    ns_dict = '{' + ', '.join(ns_parts) + '}'
-    if cls_node.keywords:
-        kwds = '{' + ', '.join(f'{kw.arg!r}: {ast.unparse(kw.value)}' for kw in cls_node.keywords if kw.arg is not None) + '}'
-        return (f'{indent}{spec.simple_name} = types.new_class({spec.simple_name!r}, {bases_tuple}, kwds={kwds}, exec_body=lambda _ns: _ns.update({ns_dict}))\n', True)
-    return (f'{indent}{spec.simple_name} = type({spec.simple_name!r}, {bases_tuple}, {ns_dict})\n', False)
 
 
 @dataclass(frozen=True, kw_only=True)

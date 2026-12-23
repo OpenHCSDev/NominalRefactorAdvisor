@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -77,5 +76,9 @@ class DeclaredCallExpressionRewriteABC(DeclaredCallRewriteABC):
         return rendered
     def source_for_call(self, call: CompactResolvedFunctionCall) -> str: return self.expression_source
 
-DeclaredCallExpressionRewrite = declare_record('DeclaredCallExpressionRewrite', _bases=(DeclaredCallExpressionRewriteABC,), namespace={'replacement_span': lambda self, node: SourceTextSpan(*self.geometry.required_node_offsets(node))})
-DeclaredCallTargetRewrite = declare_record('DeclaredCallTargetRewrite', _bases=(DeclaredCallExpressionRewriteABC,), namespace={'replacement_span': lambda self, node: SourceTextSpan(*self.geometry.required_node_offsets(node.func))})
+@dataclass(frozen=True)
+class DeclaredCallExpressionRewrite(DeclaredCallExpressionRewriteABC):
+    def replacement_span(self, node): return SourceTextSpan(*self.geometry.required_node_offsets(node))
+@dataclass(frozen=True)
+class DeclaredCallTargetRewrite(DeclaredCallExpressionRewriteABC):
+    def replacement_span(self, node): return SourceTextSpan(*self.geometry.required_node_offsets(node.func))

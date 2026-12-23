@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.registration_facets import CompactManualSubclassRegistrationSite
 import argparse
 import ast
 import hashlib
@@ -18,18 +19,17 @@ from nominal_refactor_advisor.ast_field_decoders import ParameterAnnotations, en
 from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference
 from nominal_refactor_advisor.ast_tools import BuilderCallShape, CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleFact, ParsedModuleSet, SourceModule, _builder_call_shape, _walk_nodes, collect_family_items, statements_without_docstring, structural_ast_hash, walk_function_body_nodes
 from nominal_refactor_advisor.call_binding import CompactFunctionSignature
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from nominal_refactor_advisor.class_index import ClsRegistryMembership, CompactClassFamilyIndex, CompactModuleClassProjection, CompactModuleClassProjectionFamily, CompactRepeatedKeyedFamilyRoot, DeclaredFamilyBase, LatentRosterMatch, LatentRosterObservation, ModuleNominalBindingAuthority, RegistryLookupShape, RegistryLookupStyle, build_compact_class_family_index, repository_settled_projections
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority, sorted_tuple
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ClassAliasProperty, ConstantProperty
 from nominal_refactor_advisor.detectors._substrate_support import _IGNORED_ANCESTOR_NAMES, _class_methods, _constant_string, _declared_base_names, _direct_assignments, _is_abstract_class, _is_dataclass_class, _is_dataclass_decorator, _method_named
 from nominal_refactor_advisor.enum_semantics import PYTHON_ENUM_BASE_AUTHORITY
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.implementation_identity import AnswerDeclaration
 from nominal_refactor_advisor.json_reports import SemanticRecord
 from nominal_refactor_advisor.lexical_bindings import CompactParameterKind
-from nominal_refactor_advisor.models import CertifiedFindingSpec, DispatchCountMetrics, FindingBuildContext, FindingBuildContextKwargs, FindingMetrics, FindingObligationClass, FindingSpec, HighConfidenceCertifiedFindingSpec, HighConfidenceFindingSpec, MappingMetrics, RefactorFinding, RepeatedMethodMetrics, RequiredRelationDeclaration, SemanticFieldRole, WitnessCarrierMetrics
+from nominal_refactor_advisor.models import CertifiedFindingSpec, DispatchCountMetrics, FindingBuildContext, FindingBuildContextKwargs, FindingMetrics, FindingObligationClass, FindingSpec, HighConfidenceCertifiedFindingSpec, MappingMetrics, RefactorFinding, RepeatedMethodMetrics, RequiredRelationDeclaration, SemanticFieldRole, WitnessCarrierMetrics
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.native_declarations import NativeDeclaration
 from nominal_refactor_advisor.native_syntax import NativePythonSyntaxIndex
@@ -108,8 +108,7 @@ class PositionalForwardingCall:
         signature = CompactFunctionSignature.from_arguments(function.args)
         if function.decorator_list or any((p.kind is not CompactParameterKind.POSITIONAL_OR_KEYWORD for p in signature.parameters)) or len(signature.required_names) != len(signature.parameters) or (not (body := statements_without_docstring(function.body))) or (not isinstance(body[-1], ast.Return)) or (not isinstance((call := body[-1].value), ast.Call)) or call.keywords or any((not isinstance(arg, ast.Name) for arg in call.args)): return None
         parameter_names = tuple((p.name for p in signature.parameters))
-        argument_names = tuple((arg.id for arg in call.args))
-        if not set(argument_names) <= set(parameter_names): return None
+        if not set((argument_names := tuple((arg.id for arg in call.args)))) <= set(parameter_names): return None
         if (prefix := body[:-1]):
             if len(prefix) != 1 or not isinstance(prefix[0], ast.Delete): return None
             targets = prefix[0].targets
@@ -147,7 +146,11 @@ class FindingSpecSemanticField(AttributedStrEnum):
         return f'{value.name}{self._import_name_suffix}'
 
     def default_value(self, defaults: FindingSpecSemanticDefaults) -> FindingSpecSemanticValue: return attrgetter(self.value)(defaults)
-FindingSpecSemanticDefaults = declare_record('FindingSpecSemanticDefaults', [('confidence', 'ConfidenceLevel'), ('certification', 'CertificationLevel')], namespace={'value_for_field': lambda self, field_name: field_name.default_value(self)})
+@dataclass(frozen=True)
+class FindingSpecSemanticDefaults:
+    confidence: ConfidenceLevel
+    certification: CertificationLevel
+    def value_for_field(self, field_name): return field_name.default_value(self)
 
 @dataclass(frozen=True)
 class FindingSpecFactory(Generic[FindingSpecT]):
@@ -162,7 +165,7 @@ class FindingSpecFactory(Generic[FindingSpecT]):
         by_name = {f.name: f for f in fields(self.spec_type)}
         return FindingSpecSemanticDefaults(confidence=by_name[FindingSpecSemanticField.CONFIDENCE.value].default, certification=by_name[FindingSpecSemanticField.CERTIFICATION.value].default)
 finding_spec_template = FindingSpecFactory(FindingSpec, 'finding_spec_template')
-high_confidence_spec = FindingSpecFactory(HighConfidenceFindingSpec, 'high_confidence_spec')
+high_confidence_spec = FindingSpecFactory(HighConfidenceCertifiedFindingSpec, 'high_confidence_spec')
 certified_spec = FindingSpecFactory(CertifiedFindingSpec, 'certified_spec')
 high_confidence_certified_spec = FindingSpecFactory(HighConfidenceCertifiedFindingSpec, 'high_confidence_certified_spec')
 FINDING_SPEC_FACTORIES = (finding_spec_template, high_confidence_spec, certified_spec, high_confidence_certified_spec)
@@ -230,7 +233,6 @@ class IssueDetector(RequiredRelationDeclaration, AnswerDeclaration, metaclass=Au
     _cached_raw_detector_types: ClassVar[tuple[type[IssueDetector], ...]] = ()
     _cached_ordered_detector_types: ClassVar[tuple[type[IssueDetector], ...]] = ()
 
-
     @classmethod
     def prefers_in_process_execution(cls) -> bool:
         return False
@@ -263,8 +265,6 @@ class IssueDetector(RequiredRelationDeclaration, AnswerDeclaration, metaclass=Au
 
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         return self.detect(modules, config)
-
-
 
     @classmethod
     def registered_detector_types(cls) -> tuple[type[IssueDetector], ...]:
@@ -306,16 +306,6 @@ class IssueDetector(RequiredRelationDeclaration, AnswerDeclaration, metaclass=Au
         if (declaration := cls.detector_declaration) is None: return None
         if not isinstance(declaration, DetectorDeclaration): raise TypeError(f'{cls.__name__}.detector_declaration must be a DetectorDeclaration')
         return declaration
-
-    @classmethod
-    @lru_cache(maxsize=None)
-    def required_relation_source(cls) -> SourceLocation:
-        if (decl := cls.resolved_detector_declaration()) is not None: return decl.source
-        decl_type = cls.required_relation_declaration_type()
-        if isinstance((declared_loc := decl_type.__dict__.get('_declared_source_location')), tuple) and len(declared_loc) == 2: return SourceLocation(declared_loc[0], declared_loc[1], decl_type.__qualname__)
-        if (source_path := inspect.getsourcefile(decl_type)) is None: raise TypeError(f'Cannot recover source for {decl_type.__qualname__}')
-        _lines, first_line = inspect.getsourcelines(decl_type)
-        return SourceLocation(source_path, first_line, decl_type.__qualname__)
 
     @classmethod
     def required_relation_pattern_id(cls) -> PatternId:
@@ -394,7 +384,7 @@ class SsotAuthorityBoundaryDetector(IssueDetector):
         normalized = IssueDetector._normalize_findings(findings, config)
         for finding in normalized: finding.required_projection_evidence()
         return normalized
-SemanticMirrorIssueDetector = declare_member('SemanticMirrorIssueDetector', (SsotAuthorityBoundaryDetector,))
+class SemanticMirrorIssueDetector(SsotAuthorityBoundaryDetector): pass
 
 class PerModuleIssueDetector(IssueDetector):
     cache_granularity: ClassVar[DetectorCacheGranularity] = DetectorCacheGranularity.PER_MODULE
@@ -451,8 +441,7 @@ def cached_identifier_to_modules(sources_by_mod: Mapping[str, str]) -> Mapping[s
 def cached_quoted_literal_to_modules(sources_by_mod: Mapping[str, str]) -> Mapping[str, tuple[str, ...]]:
 
     def _extract(src: str) -> set[str]:
-        if "'" not in src and '"' not in src: return set()
-        return {m.group(1) or m.group(2) for m in _QUOTED_LITERAL_RE.finditer(src)}
+        return set() if "'" not in src and '"' not in src else {m.group(1) or m.group(2) for m in _QUOTED_LITERAL_RE.finditer(src)}
     return _cached_inverted_tokens('quoted', sources_by_mod, _extract)
 
 def cached_class_def_to_modules(sources_by_mod: Mapping[str, str]) -> Mapping[str, tuple[str, ...]]:
@@ -516,8 +505,7 @@ class CompactClassRepositoryContext:
         cache_key = (tuple((id(p) for p in raw_tuple)), config) if cache is not None else None
         if cache is not None and cache_key is not None and ((cached := cache.get(cache_key)) is not None): return cached[1]
         resolved = repository_settled_projections(raw_tuple)
-        use_projs = projections if len(resolved) == len(raw_tuple) and all((a is b for a, b in zip(resolved, raw_tuple))) else resolved
-        built = cls(projections=resolved, config=config, class_index=build_compact_class_family_index(use_projs))
+        built = cls(projections=resolved, config=config, class_index=build_compact_class_family_index((projections if len(resolved) == len(raw_tuple) and all((a is b for a, b in zip(resolved, raw_tuple))) else resolved)))
         if cache is not None and cache_key is not None: cache[cache_key] = (raw_tuple, built)
         return built
 
@@ -539,8 +527,13 @@ class CompactClassRepositoryContext:
         return CompactProjectionContextCacheKey(CompactModuleClassProjectionFamily, cast(CompactProjectionContextBuilder, cls.from_projections))
 
     def release_derived(self) -> None: self._derived.clear()
-CompactProjectionContextCacheKey = declare_record('CompactProjectionContextCacheKey', [('family', 'type[CollectedFamily]'), ('context_builder', 'CompactProjectionContextBuilder')])
-CompactProjectionGroupContextCacheKey = declare_record('CompactProjectionGroupContextCacheKey', [('context_builder', 'CompactProjectionGroupContextBuilder')])
+@dataclass(frozen=True)
+class CompactProjectionContextCacheKey:
+    family: type[CollectedFamily]
+    context_builder: CompactProjectionContextBuilder
+@dataclass(frozen=True)
+class CompactProjectionGroupContextCacheKey:
+    context_builder: Callable[..., object]
 
 class CompactModuleProjectionDetectorMixin(IssueDetector, Generic[CompactProjectionItemT]):
     module_projection_family: ClassVar[type[CollectedFamily]]
@@ -566,8 +559,7 @@ class CompactModuleProjectionDetectorMixin(IssueDetector, Generic[CompactProject
     @classmethod
     def compact_report_context_can_promote(cls, target_projections_by_family: CompactProjectionGroups, config: DetectorConfig) -> bool:
         if (predicate := cls.compact_report_context_promotion_predicate) is not None: return predicate(target_projections_by_family, config)
-        families = cls.compact_projection_families()
-        if len(families) == 1:
+        if len((families := cls.compact_projection_families())) == 1:
             family = families[0]
             if (demand := family.report_demand(target_projections_by_family.get(family, ()), config)) is not None and (not family.report_demand_includes_context(demand)): return False
         return cls.has_required_target_projections(families, target_projections_by_family)
@@ -656,8 +648,14 @@ class CompactModuleProjectionDetectorMixin(IssueDetector, Generic[CompactProject
 
     @classmethod
     def implementation_projection_families(cls): return cls.compact_projection_families()
-RequireAnyTargetProjectionMixin = declare_member('RequireAnyTargetProjectionMixin', has_required_target_projections=classmethod(lambda cls, families, target_projections_by_family: any((target_projections_by_family.get(f, ()) for f in families))))
-ImpureFocusedCompactProjectionMixin = declare_member('ImpureFocusedCompactProjectionMixin', pure_compact_projection_function=False, supports_focused_report_scope=True, carry_forward_projection_families=classmethod(lambda cls, *, same_report_roots: ()))
+class RequireAnyTargetProjectionMixin:
+    @classmethod
+    def has_required_target_projections(cls, families, target_projections_by_family): return any((target_projections_by_family.get(f, ()) for f in families))
+class ImpureFocusedCompactProjectionMixin:
+    pure_compact_projection_function = False
+    supports_focused_report_scope = True
+    @classmethod
+    def carry_forward_projection_families(cls, *, same_report_roots): return ()
 
 class CompactMultiModuleProjectionDetectorMixin(CompactModuleProjectionDetectorMixin[object]):
     module_projection_families: ClassVar[tuple[type[CollectedFamily], ...]]
@@ -668,8 +666,7 @@ class CompactMultiModuleProjectionDetectorMixin(CompactModuleProjectionDetectorM
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
         if (fam := cls.focused_target_only_family) is None: return None
         items = scope_context.target_items_by_family.get(fam, ())
-        has_sites = any((bool(getattr(item, 'sites', item)) for item in items))
-        return {fam: scope_context.target_module_names} if has_sites else {}
+        return {fam: scope_context.target_module_names} if any((bool(getattr(item, 'sites', item)) for item in items)) else {}
 
     @classmethod
     def compact_projection_families(cls) -> tuple[type[CollectedFamily], ...]:
@@ -722,7 +719,8 @@ class CompactMultiModuleProjectionDetectorMixin(CompactModuleProjectionDetectorM
 
     @classmethod
     def dirty_pooled_group_context_builder(cls): return cls.compact_shared_group_context_builder
-CompactClassIndexMultiProjectionDetector = declare_member('CompactClassIndexMultiProjectionDetector', (CompactMultiModuleProjectionDetectorMixin,), compact_shared_group_context_builder=staticmethod(CompactClassFamilyIndex.from_projection_groups))
+class CompactClassIndexMultiProjectionDetector(CompactMultiModuleProjectionDetectorMixin):
+    compact_shared_group_context_builder = staticmethod(CompactClassFamilyIndex.from_projection_groups)
 
 class SingleProjectionSpecDetector(CompactClassIndexMultiProjectionDetector, Generic[_SpecProjectionT]):
     supports_focused_report_scope = True
@@ -766,29 +764,27 @@ class CompactFindingStream:
         for chunk in self.chunks:
             yield from chunk
 
+@dataclass(frozen=True, kw_only=True)
 class CandidateFindingRendererABC(Generic[CandidateItemT], ABC):
 
-    @abstractmethod
-    def build(self, detector: IssueDetector, candidate: CandidateItemT) -> RefactorFinding: raise NotImplementedError
-CallableCandidateFindingRenderer = declare_record('CallableCandidateFindingRenderer', [('render', 'Callable[[IssueDetector, CandidateItemT], RefactorFinding]')], _bases=(CandidateFindingRendererABC[CandidateItemT],), namespace={'build': lambda self, detector, candidate: self.render(detector, candidate)})
-
-@dataclass(frozen=True)
-class CandidateFindingRenderer(CandidateFindingRendererABC[CandidateItemT]):
-    target_finding_type: ClassVar[type[RefactorFinding]] = RefactorFinding
-    summary: CandidateSummaryRenderer[CandidateItemT]
-    evidence: CandidateEvidenceRenderer[CandidateItemT]
-    compression_certificate: OptionalCandidateCompressionRenderer[CandidateItemT] = None
-    metrics: OptionalCandidateMetricsRenderer[CandidateItemT] = None
-    projection_evidence: OptionalCandidateValueRenderer[CandidateItemT] = None
-    authority_evidence: OptionalCandidateValueRenderer[CandidateItemT] = None
-
-
-    def build_context(self, candidate: CandidateItemT) -> FindingBuildContext:
-        return FindingBuildContext(compression_certificate=None if self.compression_certificate is None else self.compression_certificate(candidate), metrics=None if self.metrics is None else self.metrics(candidate), projection_evidence=None if self.projection_evidence is None else self.projection_evidence(candidate), authority_evidence=None if self.authority_evidence is None else self.authority_evidence(candidate))
-
     def build(self, detector: IssueDetector, candidate: CandidateItemT) -> RefactorFinding:
-        return detector.build_finding(self.summary(candidate), self.evidence(candidate), self.build_context(candidate))
+        if self._fn_build is not None: return self._fn_build(self, detector, candidate)
+        raise NotImplementedError
+    _state: tuple[object, ...] = ()
+    target_finding_type: type[RefactorFinding] | None = None
+    _fn_build_context: object = None
+    _fn_build: object = None
+    def build_context(self, candidate: CandidateItemT) -> FindingBuildContext:
+        if self._fn_build_context is not None: return self._fn_build_context(self, candidate)
+        raise AttributeError('build_context')
+@dataclass(frozen=True)
+class CallableCandidateFindingRenderer(CandidateFindingRendererABC[CandidateItemT]):
+    render: Callable[[IssueDetector, CandidateItemT], RefactorFinding]
+    def build(self, detector, candidate): return self.render(detector, candidate)
 
+def _candidatefindingrenderer_build_context(self, candidate: CandidateItemT) -> FindingBuildContext: return FindingBuildContext(compression_certificate=None if self._state[2] is None else self._state[2](candidate), metrics=None if self._state[3] is None else self._state[3](candidate), projection_evidence=None if self._state[4] is None else self._state[4](candidate), authority_evidence=None if self._state[5] is None else self._state[5](candidate))
+def _candidatefindingrenderer_build(self, detector: IssueDetector, candidate: CandidateItemT) -> RefactorFinding: return detector.build_finding(self._state[0](candidate), self._state[1](candidate), self.build_context(candidate))
+def CandidateFindingRenderer(summary: CandidateSummaryRenderer[CandidateItemT], evidence: CandidateEvidenceRenderer[CandidateItemT], compression_certificate: OptionalCandidateCompressionRenderer[CandidateItemT] = None, metrics: OptionalCandidateMetricsRenderer[CandidateItemT] = None, projection_evidence: OptionalCandidateValueRenderer[CandidateItemT] = None, authority_evidence: OptionalCandidateValueRenderer[CandidateItemT] = None) -> CandidateFindingRendererABC[CandidateItemT]: return CandidateFindingRendererABC[CandidateItemT](_state=(summary, evidence, compression_certificate, metrics, projection_evidence, authority_evidence), target_finding_type=RefactorFinding, _fn_build_context=_candidatefindingrenderer_build_context, _fn_build=_candidatefindingrenderer_build)
 def single_candidate_evidence(candidate: Any) -> tuple[SourceLocation, ...]:
     return (candidate.evidence,)
 
@@ -814,8 +810,7 @@ def _stable_context_signature_payload(value):
     if is_dataclass(value) and (not isinstance(value, type)): return (type(value).__module__, type(value).__qualname__, tuple(((f.name, _stable_context_signature_payload(getattr(value, f.name))) for f in fields(value))))
     if isinstance(value, Path): return value.as_posix()
     if isinstance(value, dict): return tuple(sorted(((_stable_context_signature_payload(k), _stable_context_signature_payload(v)) for k, v in value.items())))
-    if isinstance(value, (tuple, list, set, frozenset)): return tuple((_stable_context_signature_payload(item) for item in value))
-    return value
+    return tuple((_stable_context_signature_payload(item) for item in value)) if isinstance(value, (tuple, list, set, frozenset)) else value
 
 def _contextual_global_candidate_signature(detector_type: type[IssueDetector], candidates: Iterable) -> str:
     return _contextual_global_rows_digest(detector_type, ((repr(_stable_context_signature_payload(c)),) for c in candidates))
@@ -862,7 +857,10 @@ class CandidateCollectorScope(StrEnum):
 
     @classmethod
     def for_forwarding_base_name(cls, base_name: str) -> tuple[CandidateCollectorScope, ...]: return tuple((scope for scope in cls if scope.forwarding_detector_type.__name__ == base_name))
-CandidateCollectorBaseShape = declare_record('CandidateCollectorBaseShape', [('scope', 'CandidateCollectorScope'), ('uses_config', 'bool')])
+@dataclass(frozen=True)
+class CandidateCollectorBaseShape:
+    scope: CandidateCollectorScope
+    uses_config: bool
 
 def _parameterized_base_source(node: ast.AST) -> tuple[str, str] | None:
     if not isinstance(node, ast.Subscript) or (base_name := ClassSymbolResolutionAuthority.declared_base_name(node.value)) is None: return None
@@ -885,8 +883,7 @@ class CandidateCollectorBaseReference:
 
     @classmethod
     def require_for_target(cls, module: ParsedModule, node: ast.AST) -> None:
-        owner = next((a for a in (node, *module.syntax_index.parent_index.ancestors(node)) if isinstance(a, ast.ClassDef)), None)
-        if owner is None or len(owner.bases) != 1: raise ValueError('rewrite requires one nominal collector base')
+        if (owner := next((a for a in (node, *module.syntax_index.parent_index.ancestors(node)) if isinstance(a, ast.ClassDef)), None)) is None or len(owner.bases) != 1: raise ValueError('rewrite requires one nominal collector base')
         if (ref := cls.from_node(module, owner.bases[0], line=owner.lineno)) is None or ref.declaration is None:
             raise ValueError('source does not prove a nominal collector base')
 
@@ -919,8 +916,7 @@ class DerivedCandidateCollectorMixin(Generic[CandidateItemT]):
 
     @classmethod
     def forwarding_detector_type(cls) -> type[IssueDetector]:
-        detector_types = tuple((b for b in cls.__bases__ if isinstance(b, type) and issubclass(b, IssueDetector)))
-        if len(detector_types) != 1: raise TypeError(f'{cls.__name__} has {len(detector_types)} direct detector bases')
+        if len((detector_types := tuple((b for b in cls.__bases__ if isinstance(b, type) and issubclass(b, IssueDetector))))) != 1: raise TypeError(f'{cls.__name__} has {len(detector_types)} direct detector bases')
         return detector_types[0]
 
     @classmethod
@@ -928,9 +924,15 @@ class DerivedCandidateCollectorMixin(Generic[CandidateItemT]):
         detector_types = frozenset((b.forwarding_detector_type() for shape, b in cls.collector_base_types_by_shape().items() if shape.scope is scope))
         if len(detector_types) != 1: raise TypeError(f'Candidate collector scope {scope.value!r} resolves {len(detector_types)} forwarding detector types')
         return next(iter(detector_types))
-ModuleCollectorCandidateDetector = declare_member('ModuleCollectorCandidateDetector', (DerivedCandidateCollectorMixin[CandidateItemT], CandidateFindingDetector[CandidateItemT], Generic[CandidateItemT]), collector_scope=CandidateCollectorScope.MODULE, _candidate_items=lambda self, module, config: type(self).candidate_collector(module))
-ConfiguredModuleCollectorCandidateDetector = declare_member('ConfiguredModuleCollectorCandidateDetector', (DerivedCandidateCollectorMixin[CandidateItemT], CandidateFindingDetector[CandidateItemT], Generic[CandidateItemT]), collector_scope=CandidateCollectorScope.MODULE, collector_uses_config=True, _candidate_items=lambda self, module, config: type(self).candidate_collector(module, config))
-SourceModuleCollectorCandidateDetector = declare_member('SourceModuleCollectorCandidateDetector', (ModuleCollectorCandidateDetector[CandidateItemT], Generic[CandidateItemT]), detect_source=lambda self, module, syntax_index, config: None if (cands := type(self).source_candidate_collector(module, syntax_index, config)) is None else self._normalize_findings([self._finding_for_candidate(c) for c in cands], config))
+class ModuleCollectorCandidateDetector(DerivedCandidateCollectorMixin[CandidateItemT], CandidateFindingDetector[CandidateItemT], Generic[CandidateItemT]):
+    collector_scope = CandidateCollectorScope.MODULE
+    def _candidate_items(self, module, config): return type(self).candidate_collector(module)
+class ConfiguredModuleCollectorCandidateDetector(DerivedCandidateCollectorMixin[CandidateItemT], CandidateFindingDetector[CandidateItemT], Generic[CandidateItemT]):
+    collector_scope = CandidateCollectorScope.MODULE
+    collector_uses_config = True
+    def _candidate_items(self, module, config): return type(self).candidate_collector(module, config)
+class SourceModuleCollectorCandidateDetector(ModuleCollectorCandidateDetector[CandidateItemT], Generic[CandidateItemT]):
+    def detect_source(self, module, syntax_index, config): return None if (cands := type(self).source_candidate_collector(module, syntax_index, config)) is None else self._normalize_findings([self._finding_for_candidate(c) for c in cands], config)
 
 class CrossModuleCandidateDetector(ContextualGlobalCacheContract, IssueDetector, RenderedFindingMixin[CandidateItemT], Generic[CandidateItemT]):
 
@@ -951,8 +953,13 @@ class CrossModuleCandidateDetector(ContextualGlobalCacheContract, IssueDetector,
 
     @abstractmethod
     def _candidate_items(self, modules: ParsedModuleSet, config: DetectorConfig) -> Sequence[CandidateItemT]: raise NotImplementedError
-CrossModuleCollectorCandidateDetector = declare_member('CrossModuleCollectorCandidateDetector', (DerivedCandidateCollectorMixin[CandidateItemT], CrossModuleCandidateDetector[CandidateItemT], Generic[CandidateItemT]), collector_scope=CandidateCollectorScope.CROSS_MODULE, _candidate_items=lambda self, modules, config: type(self).candidate_collector(modules))
-ConfiguredCrossModuleCollectorCandidateDetector = declare_member('ConfiguredCrossModuleCollectorCandidateDetector', (DerivedCandidateCollectorMixin[CandidateItemT], CrossModuleCandidateDetector[CandidateItemT], Generic[CandidateItemT]), collector_scope=CandidateCollectorScope.CROSS_MODULE, collector_uses_config=True, _candidate_items=lambda self, modules, config: type(self).candidate_collector(modules, config))
+class CrossModuleCollectorCandidateDetector(DerivedCandidateCollectorMixin[CandidateItemT], CrossModuleCandidateDetector[CandidateItemT], Generic[CandidateItemT]):
+    collector_scope = CandidateCollectorScope.CROSS_MODULE
+    def _candidate_items(self, modules, config): return type(self).candidate_collector(modules)
+class ConfiguredCrossModuleCollectorCandidateDetector(DerivedCandidateCollectorMixin[CandidateItemT], CrossModuleCandidateDetector[CandidateItemT], Generic[CandidateItemT]):
+    collector_scope = CandidateCollectorScope.CROSS_MODULE
+    collector_uses_config = True
+    def _candidate_items(self, modules, config): return type(self).candidate_collector(modules, config)
 
 class CompactProjectionCandidateDetector(CompactModuleProjectionDetectorMixin[CompactProjectionItemT], CrossModuleCandidateDetector[CandidateItemT], Generic[CompactProjectionItemT, CandidateItemT]):
 
@@ -999,11 +1006,25 @@ class CompactContextCandidateDetector(CompactProjectionCandidateDetector[Compact
 
     @abstractmethod
     def _candidates_from_compact_context(self, context: CompactCandidateContextT, config: DetectorConfig) -> Sequence[CandidateItemT]: raise NotImplementedError
-CompactClassProjectionContextCandidateDetector = declare_member('CompactClassProjectionContextCandidateDetector', (CompactContextCandidateDetector[CompactModuleClassProjection, CompactCandidateContextT, CandidateItemT], Generic[CompactCandidateContextT, CandidateItemT]), module_projection_family=CompactModuleClassProjectionFamily, compact_shared_context_builder=staticmethod(CompactClassRepositoryContext.from_projections))
-CompactClassRepositoryCandidateDetector = declare_member('CompactClassRepositoryCandidateDetector', (CompactClassProjectionContextCandidateDetector[CompactClassRepositoryContext, CandidateItemT],), _compact_context_from_projections=classmethod(lambda cls, projections, config: CompactClassRepositoryContext.from_projections(projections, config)), _compact_context_from_shared=classmethod(lambda cls, context: CompactClassRepositoryContext.require(context)))
-SortedCandidateItemsMixin = declare_member('SortedCandidateItemsMixin', (DerivedCandidateCollectorMixin[CandidateItemT], Generic[CandidateItemT]), candidate_sort_key=None, _sorted_candidate_items=classmethod(lambda cls, items: items if cls.candidate_sort_key is None else sorted_tuple(items, key=cls.candidate_sort_key)))
-FlattenedModuleCollectorCandidateDetector = declare_member('FlattenedModuleCollectorCandidateDetector', (SortedCandidateItemsMixin[CandidateItemT], CrossModuleCandidateDetector[CandidateItemT], Generic[CandidateItemT]), collector_scope=CandidateCollectorScope.FLATTENED_MODULE, _candidate_items=lambda self, modules, config: type(self)._sorted_candidate_items(tuple((item for m in modules for item in type(self).candidate_collector(m)))))
-ConfiguredFlattenedModuleCollectorCandidateDetector = declare_member('ConfiguredFlattenedModuleCollectorCandidateDetector', (SortedCandidateItemsMixin[CandidateItemT], CrossModuleCandidateDetector[CandidateItemT], Generic[CandidateItemT]), collector_scope=CandidateCollectorScope.FLATTENED_MODULE, collector_uses_config=True, _candidate_items=lambda self, modules, config: type(self)._sorted_candidate_items(tuple((item for m in modules for item in type(self).candidate_collector(m, config)))))
+class CompactClassProjectionContextCandidateDetector(CompactContextCandidateDetector[CompactModuleClassProjection, CompactCandidateContextT, CandidateItemT], Generic[CompactCandidateContextT, CandidateItemT]):
+    module_projection_family = CompactModuleClassProjectionFamily
+    compact_shared_context_builder = staticmethod(CompactClassRepositoryContext.from_projections)
+class CompactClassRepositoryCandidateDetector(CompactClassProjectionContextCandidateDetector[CompactClassRepositoryContext, CandidateItemT]):
+    @classmethod
+    def _compact_context_from_projections(cls, projections, config): return CompactClassRepositoryContext.from_projections(projections, config)
+    @classmethod
+    def _compact_context_from_shared(cls, context): return CompactClassRepositoryContext.require(context)
+class SortedCandidateItemsMixin(DerivedCandidateCollectorMixin[CandidateItemT], Generic[CandidateItemT]):
+    candidate_sort_key = None
+    @classmethod
+    def _sorted_candidate_items(cls, items): return items if cls.candidate_sort_key is None else sorted_tuple(items, key=cls.candidate_sort_key)
+class FlattenedModuleCollectorCandidateDetector(SortedCandidateItemsMixin[CandidateItemT], CrossModuleCandidateDetector[CandidateItemT], Generic[CandidateItemT]):
+    collector_scope = CandidateCollectorScope.FLATTENED_MODULE
+    def _candidate_items(self, modules, config): return type(self)._sorted_candidate_items(tuple((item for m in modules for item in type(self).candidate_collector(m))))
+class ConfiguredFlattenedModuleCollectorCandidateDetector(SortedCandidateItemsMixin[CandidateItemT], CrossModuleCandidateDetector[CandidateItemT], Generic[CandidateItemT]):
+    collector_scope = CandidateCollectorScope.FLATTENED_MODULE
+    collector_uses_config = True
+    def _candidate_items(self, modules, config): return type(self)._sorted_candidate_items(tuple((item for m in modules for item in type(self).candidate_collector(m, config))))
 
 @dataclass(frozen=True)
 class DetectorDeclarationOptions(Generic[CandidateItemT]):
@@ -1078,8 +1099,7 @@ class DetectorDeclaration(Generic[CandidateItemT]):
 
 def _install_declared_detector(frame, candidate_type, finding_spec, renderer, detector_options) -> type[IssueDetector]:
     if frame is None: raise RuntimeError('declare_module_detector() requires a caller frame')
-    mod_name = frame.f_globals.get('__name__')
-    if not isinstance(mod_name, str): raise TypeError('detector module namespace requires string __name__')
+    if not isinstance((mod_name := frame.f_globals.get('__name__')), str): raise TypeError('detector module namespace requires string __name__')
     decl = DetectorDeclaration(candidate_type, finding_spec, renderer, mod_name, SourceLineReference.of_frame(frame), DetectorDeclarationOptions.from_kwargs(detector_options))
     return decl.install(frame.f_globals)
 
@@ -1120,10 +1140,8 @@ def _assigned_self_attr_from_param(node: NamedFunctionNode) -> dict[str, str]:
     param_names = {item.arg for item in (*node.args.posonlyargs, *node.args.args)}
     return {attr: val_name for sub in _walk_nodes(node) if (assign := as_ast(sub, ast.Assign)) is not None if (attr := _self_attr_name(single_assign_target(assign))) is not None if (val_name := name_id(assign.value)) in param_names}
 
-
 def _parameter_names(node: NamedFunctionNode) -> tuple[str, ...]:
     return tuple((a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs) if a.arg not in {'self', 'cls'}))
-
 
 def _shared_record_base_names(node: ast.ClassDef) -> tuple[str, ...]:
     return tuple((name for name in _declared_base_names(node) if name not in _IGNORED_ANCESTOR_NAMES))
@@ -1144,14 +1162,12 @@ def _module_level_named_values(module: ParsedModule) -> dict[str, tuple[int, ast
 def _module_level_named_sequences(module: ParsedModule) -> ModuleNamedSequenceMap:
     return {b.name: (b.line, tuple(b.value.elts)) for b in _module_named_value_bindings(module) if isinstance(b.value, (ast.Tuple, ast.List))}
 
-
 def _identifier_name_overlap(left_name: str, right_name: str) -> float:
     lt, rt = (CLASS_NAME_ALGEBRA.token_set(left_name), CLASS_NAME_ALGEBRA.token_set(right_name))
     return 0.0 if not lt or not rt else len(lt & rt) / float(min(len(lt), len(rt)))
 
 def _is_empty_dict_expr(node: ast.AST | None) -> bool:
-    if isinstance(node, ast.Dict): return not node.keys and (not node.values)
-    return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and (node.func.id == 'dict')
+    return not node.keys and (not node.values) if isinstance(node, ast.Dict) else isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and (node.func.id == 'dict')
 
 def _normalized_semantic_role_fields(field_names: tuple[str, ...]) -> NormalizedRoleFieldMap:
     role_to_fields: dict[SemanticFieldRole, set[str]] = defaultdict(set)
@@ -1166,12 +1182,10 @@ def _aliased_field_names_for_role(role: SemanticFieldRole, candidates: tuple[Wit
     return aliases if len(aliases) >= 2 else ()
 
 def _comparison_dispatch_case(test: ast.AST) -> tuple[str, str] | None:
-    if isinstance(test, ast.Compare) and len(test.ops) == 1 and (len(test.comparators) == 1) and isinstance(test.ops[0], (ast.Eq, ast.Is)): return (ast.unparse(test.left), ast.unparse(test.comparators[0]))
-    return None
+    return (ast.unparse(test.left), ast.unparse(test.comparators[0])) if isinstance(test, ast.Compare) and len(test.ops) == 1 and (len(test.comparators) == 1) and isinstance(test.ops[0], (ast.Eq, ast.Is)) else None
 
 def _single_return_case(statements: Sequence[ast.stmt]) -> tuple[ast.AST, int] | None:
-    trimmed = statements_without_docstring(list(statements))
-    if len(trimmed) == 1 and isinstance(trimmed[0], ast.Return) and (trimmed[0].value is not None): return (trimmed[0].value, trimmed[0].lineno)
+    if len((trimmed := statements_without_docstring(list(statements)))) == 1 and isinstance(trimmed[0], ast.Return) and (trimmed[0].value is not None): return (trimmed[0].value, trimmed[0].lineno)
     return None
 
 def _case_overlap_ratio(left: tuple[str, ...], right: tuple[str, ...]) -> float:
@@ -1202,7 +1216,12 @@ def _derive_builder_call_shapes(module: ParsedModule) -> tuple[BuilderCallShape,
         owner = qualname.rsplit('.', 1)[0] if '.' in qualname else None
         shapes.extend((s for n in walk_function_body_nodes(fn.body) if isinstance(n, ast.Call) if (s := _builder_call_shape(module, n, owner, fn.name, module_class_names)) is not None))
     return tuple(shapes)
-ModuleBuilderCallShapes = declare_record('ModuleBuilderCallShapes', [('shapes', 'tuple[BuilderCallShape, ...]')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, parsed_module: cls(_derive_builder_call_shapes(parsed_module))), 'calling': lambda self, callee_names: tuple((s for s in self.shapes if s.callee_name in callee_names))})
+@dataclass(frozen=True)
+class ModuleBuilderCallShapes(ParsedModuleFact):
+    shapes: tuple[BuilderCallShape, ...]
+    @classmethod
+    def derive(cls, parsed_module): return cls(_derive_builder_call_shapes(parsed_module))
+    def calling(self, callee_names): return tuple((s for s in self.shapes if s.callee_name in callee_names))
 
 def _module_builder_call_shapes(module: ParsedModule) -> tuple[BuilderCallShape, ...]:
     return module.fact(ModuleBuilderCallShapes).shapes
@@ -1212,8 +1231,7 @@ def _enum_projection_table_value_summary(value: ast.AST) -> str | None:
         if isinstance(value.body, ast.Attribute): return f'lambda ...: .{value.body.attr}'
         if isinstance(value.body, ast.Subscript): return 'lambda ...: [...]'
         if isinstance(value.body, ast.Name): return f'lambda ...: {value.body.id}'
-    if isinstance(value, ast.Attribute): return f'.{value.attr}'
-    return value.id if isinstance(value, ast.Name) else None
+    return f'.{value.attr}' if isinstance(value, ast.Attribute) else value.id if isinstance(value, ast.Name) else None
 
 def _residual_closed_axis_indirection_candidates_for_function(module: ParsedModule, qualname: str, function: NamedFunctionNode, table_by_name: dict[str, EnumProjectionTableCandidate]) -> Iterable[ResidualClosedAxisIndirectionCandidate]:
     axis_expressions_by_table: dict[str, set[str]] = defaultdict(set)
@@ -1231,8 +1249,7 @@ def _residual_closed_axis_indirection_candidates(module: ParsedModule) -> tuple[
     enum_members: dict[str, tuple[str, ...]] = {}
     for node in module.module.body:
         if not isinstance(node, ast.ClassDef) or not PYTHON_ENUM_BASE_AUTHORITY.matches_any(_declared_base_names(node)): continue
-        bindings = [(name, val is not None) for name, val in _direct_assignments(node).items()]
-        if len((members := PYTHON_ENUM_BASE_AUTHORITY.declared_member_names(bindings))) >= 2: enum_members[node.name] = members
+        if len((members := PYTHON_ENUM_BASE_AUTHORITY.declared_member_names([(name, val is not None) for name, val in _direct_assignments(node).items()]))) >= 2: enum_members[node.name] = members
     tables: list[EnumProjectionTableCandidate] = []
     for binding in _module_named_value_bindings(module):
         val = binding.value
@@ -1268,11 +1285,9 @@ def _comprehension_builder_names(module: ParsedModule, family_name: str) -> tupl
     builder_names: set[str] = set()
     for sub in module.syntax_index.breadth_first_nodes:
         if not isinstance(sub, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)) or len(sub.generators) != 1: continue
-        gen = sub.generators[0]
-        if gen.ifs or not isinstance(gen.iter, ast.Name) or gen.iter.id != family_name or (not isinstance(gen.target, ast.Name)): continue
+        if (gen := sub.generators[0]).ifs or not isinstance(gen.iter, ast.Name) or gen.iter.id != family_name or (not isinstance(gen.target, ast.Name)): continue
         var = gen.target.id
-        roots = (sub.key, sub.value) if isinstance(sub, ast.DictComp) else (sub.elt,)
-        for root in roots:
+        for root in (sub.key, sub.value) if isinstance(sub, ast.DictComp) else (sub.elt,):
             if root is None: continue
             for nested in _walk_nodes(root):
                 if isinstance(nested, ast.Call) and any((isinstance(n, ast.Name) and n.id == var for n in _walk_nodes(nested))):
@@ -1286,12 +1301,10 @@ def _derived_wrapper_spec_shadow_candidates(module: ParsedModule) -> tuple[Deriv
     for family_name, (family_line, elements) in sorted(named_sequences.items()):
         if len(elements) < 2 or not all((isinstance(el, ast.Call) for el in elements)): continue
         entry_calls = cast(tuple[ast.Call, ...], elements)
-        cnames = {ExpressionReference.decoded(el.func).terminal_name for el in entry_calls}
-        if len(cnames) != 1 or None in cnames: continue
+        if len((cnames := {ExpressionReference.decoded(el.func).terminal_name for el in entry_calls})) != 1 or None in cnames: continue
         kw_maps = [dict(CallKeywords.of(el.keywords).by_name) for el in entry_calls]
         if any((not km for km in kw_maps)): continue
-        common_kws = set.intersection(*(set(km) for km in kw_maps))
-        if not common_kws or not (builder_names := _comprehension_builder_names(module, family_name)): continue
+        if not (common_kws := set.intersection(*(set(km) for km in kw_maps))) or not (builder_names := _comprehension_builder_names(module, family_name)): continue
         for link_field in sorted(common_kws):
             ref_names = [ref.id for km in kw_maps if isinstance((ref := km[link_field]), ast.Name) and _is_upper_snake_identifier(ref.id)]
             if len(ref_names) != len(kw_maps) or len(set(ref_names)) < 2: continue
@@ -1326,8 +1339,7 @@ def _module_keyed_selection_helper_candidates(module: ParsedModule) -> tuple[Mod
     for node in module.module.body:
         if not isinstance(node, ast.ClassDef) or not _is_dataclass_class(node) or len((fnames := _class_annassign_target_names(node))) != 2 or (fnames[0] != 'key'): continue
         sel_field = fnames[1]
-        matching_helpers = [h for h in helper_shapes if h[1] == sel_field]
-        if not matching_helpers: continue
+        if not (matching_helpers := [h for h in helper_shapes if h[1] == sel_field]): continue
         rule_tables: list[str] = []
         index_tables: list[str] = []
         evidence = [SourceLocation(module.file_path, node.lineno, node.name)]
@@ -1344,8 +1356,24 @@ def _module_keyed_selection_helper_candidates(module: ParsedModule) -> tuple[Mod
                 evidence.append(SourceLocation(module.file_path, line, call_name))
         if len(index_tables) >= 2: candidates.append(ModuleKeyedSelectionHelperCandidate(file_path=module.file_path, line=node.lineno, rule_class_name=node.name, selected_field_name=sel_field, helper_function_name=matching_helpers[0][0], lookup_function_name=lookup_shapes[0][0], rule_table_names=tuple(rule_tables), index_table_names=tuple(index_tables), evidence_locations=tuple(evidence[:6])))
     return sorted_tuple(candidates, key=lambda item: (item.file_path, item.line, item.rule_class_name))
-_KeyedFamilyAxisSpec = declare_record('_KeyedFamilyAxisSpec', [('file_path', 'str'), ('line', 'int'), ('key_type_name', 'str'), ('case_names', 'tuple[str, ...]'), ('family_name', 'str'), ('family_label', 'str | None'), ('registry_key_attr_name', 'str')], namespace={'shares_family_label_with': lambda self, other: self.family_label is not None and self.family_label == other.family_label})
-_ManualSelectorAxisSpec = declare_record('_ManualSelectorAxisSpec', [('file_path', 'str'), ('line', 'int'), ('key_type_name', 'str'), ('case_names', 'tuple[str, ...]'), ('family_name', 'str'), ('selector_method_name', 'str')])
+@dataclass(frozen=True)
+class _KeyedFamilyAxisSpec:
+    file_path: str
+    line: int
+    key_type_name: str
+    case_names: tuple[str, ...]
+    family_name: str
+    family_label: str | None
+    registry_key_attr_name: str
+    def shares_family_label_with(self, other): return self.family_label is not None and self.family_label == other.family_label
+@dataclass(frozen=True)
+class _ManualSelectorAxisSpec:
+    file_path: str
+    line: int
+    key_type_name: str
+    case_names: tuple[str, ...]
+    family_name: str
+    selector_method_name: str
 
 @dataclass(frozen=True)
 class _KeyedTableAxisSpec:
@@ -1388,8 +1416,7 @@ def _parallel_keyed_table_and_family_candidates_from_specs(family_specs: Sequenc
     for ts in table_specs:
         for fs in by_file.get(ts.file_path, ()):
             if ts.key_type_name != fs.key_type_name or len((shared := sorted_tuple(set(ts.case_names) & set(fs.case_names)))) < 2 or _case_overlap_ratio(ts.case_names, fs.case_names) < 0.8 or (ts.name_overlap_with(fs.family_name) < 0.5): continue
-            key = (ts.file_path, ts.table_name, fs.family_name)
-            if key not in seen:
+            if (key := (ts.file_path, ts.table_name, fs.family_name)) not in seen:
                 seen.add(key)
                 candidates.append(ParallelKeyedTableAndFamilyCandidate(table=ts, family_name=fs.family_name, family_line=fs.line, shared_case_names=shared))
     return sorted_tuple(candidates, key=lambda item: (item.file_path, item.key_type_name, item.table_name, item.family_name))
@@ -1404,8 +1431,7 @@ def _parallel_keyed_axis_family_candidates_from_specs(specs: Sequence[_KeyedFami
             case_score = _case_overlap_ratio(left.case_names, right.case_names)
             name_score = _identifier_name_overlap(left.family_name, right.family_name)
             if not left.shares_family_label_with(right) and (case_score < 0.8 or name_score < 0.6): continue
-            key = (*sorted_tuple((left.family_name, right.family_name)), left.key_type_name)
-            if key not in seen:
+            if (key := (*sorted_tuple((left.family_name, right.family_name)), left.key_type_name)) not in seen:
                 seen.add(key)
                 candidates.append(ParallelKeyedAxisFamilyCandidate(key_type_name=left.key_type_name, left=KeyedAxisFamilySite(file_path=left.file_path, line=left.line, family_name=left.family_name, family_label=left.family_label), right=KeyedAxisFamilySite(file_path=right.file_path, line=right.line, family_name=right.family_name, family_label=right.family_label), shared_case_names=shared, case_overlap_ratio=case_score, name_overlap_ratio=name_score))
     return sorted_tuple(candidates, key=lambda item: (item.key_type_name, item.left.file_path, item.left.family_name, item.right.file_path, item.right.family_name))
@@ -1416,8 +1442,7 @@ def _cross_module_axis_shadow_family_candidates_from_specs(authoritative_specs: 
     for auth in authoritative_specs:
         for shad in shadow_specs:
             if auth.file_path == shad.file_path or auth.key_type_name != shad.key_type_name or len((shared := sorted_tuple(set(auth.case_names) & set(shad.case_names)))) < 2: continue
-            key = (auth.family_name, shad.family_name, auth.key_type_name)
-            if key not in seen:
+            if (key := (auth.family_name, shad.family_name, auth.key_type_name)) not in seen:
                 seen.add(key)
                 candidates.append(CrossModuleAxisShadowFamilyCandidate(key_type_name=auth.key_type_name, authoritative=AxisFamilySite(file_path=auth.file_path, line=auth.line, family_name=auth.family_name), shadow=AxisFamilySite(file_path=shad.file_path, line=shad.line, family_name=shad.family_name), selector_method_name=shad.selector_method_name, shared_case_names=shared))
     return sorted_tuple(candidates, key=lambda item: (item.key_type_name, item.authoritative.file_path, item.shadow.file_path))
@@ -1434,8 +1459,7 @@ def _residual_closed_axis_branching_candidates_from_compact_specs(projections: S
             for axis in fn.axes:
                 if not (specs := by_key.get(axis.key_type_name, ())) or any((s.file_path == fn.file_path for s in specs)): continue
                 if not (shared := sorted_tuple(set(axis.case_names) & {c for s in specs for c in s.case_names})): continue
-                ident = (fn.file_path, fn.qualname, axis.key_type_name)
-                if ident not in seen:
+                if (ident := (fn.file_path, fn.qualname, axis.key_type_name)) not in seen:
                     seen.add(ident)
                     candidates.append(ResidualClosedAxisBranchingCandidate(key_type_name=axis.key_type_name, file_path=fn.file_path, line=fn.line, qualname=fn.qualname, branch_site_count=axis.branch_site_count, case_names=shared, authoritative_families=sorted_tuple(((s.family_name, s.file_path, s.line) for s in specs))))
     return sorted_tuple(candidates, key=lambda item: (item.key_type_name, item.file_path, item.line, item.qualname))
@@ -1540,10 +1564,8 @@ def _registry_projection_policy_authority_candidates(surface_candidates: Sequenc
 
 def _manual_record_registration_shape(method: NamedFunctionNode) -> tuple[str, str, tuple[str, ...]] | None:
     if not _is_classmethod(method): return None
-    body = statements_without_docstring(list(method.body))
-    if len(body) < 2 or not isinstance(body[0], ast.If): return None
-    membership = ClsRegistryMembership.from_node(body[0].test)
-    if membership is None or membership.operator_type is not ast.In: return None
+    if len((body := statements_without_docstring(list(method.body)))) < 2 or not isinstance(body[0], ast.If): return None
+    if (membership := ClsRegistryMembership.from_node(body[0].test)) is None or membership.operator_type is not ast.In: return None
     key_expr = membership.key_expr
     assignment = next((stmt for stmt in body[1:] if RegistryLookupShape.key_expr_from_subscript(single_assign_target(stmt)) == key_expr), None)
     if (call := as_ast(assignment.value if assignment else None, ast.Call)) is None or ExpressionReference.decoded(call.func).terminal_name != 'cls': return None
@@ -1577,8 +1599,7 @@ def _returns_tuple_of_self_attributes(method: NamedFunctionNode) -> bool:
 def _same_type_constructor_method_names(node: ast.ClassDef, *, include_classmethods: bool, include_instance_methods: bool) -> tuple[str, ...]:
     names: list[str] = []
     for m in _class_methods(node):
-        is_cm = _is_classmethod(m)
-        if is_cm and (not include_classmethods) or (not is_cm and (not include_instance_methods)): continue
+        if (is_cm := _is_classmethod(m)) and (not include_classmethods) or (not is_cm and (not include_instance_methods)): continue
         accepted = ('cls', node.name) if is_cm else (node.name,)
         if (ret := _single_return_case(m.body)) is not None and isinstance(ret[0], ast.Call) and (ExpressionReference.decoded(ret[0].func).terminal_name in accepted): names.append(m.name)
     return sorted_tuple(set(names))
@@ -1650,10 +1671,9 @@ def _manual_fiber_tag_candidates(module: ParsedModule) -> tuple[ManualFiberTagCa
     candidates: list[ManualFiberTagCandidate] = []
     for node in module.module.body:
         if not isinstance(node, ast.ClassDef): continue
-        methods = {item.name: item for item in FunctionDefinition.within(node.body)}
+        methods = {item.name: item for item in ast_within(node.body, FunctionDefinition)}
         if (init_m := methods.get('__init__')) is None: continue
-        tag_names = tuple((attr for attr, param in _assigned_self_attr_from_param(init_m).items() if param in _TAG_PARAM_NAMES))
-        if not tag_names: continue
+        if not (tag_names := tuple((attr for attr, param in _assigned_self_attr_from_param(init_m).items() if param in _TAG_PARAM_NAMES))): continue
         assigned: list[str] = []
         for sub in _walk_nodes(init_m):
             if isinstance(sub, ast.Assign): assigned.extend((a for t in sub.targets if (a := _self_attr_name(t)) is not None))
@@ -1688,7 +1708,7 @@ def _structural_confusability_candidates_for_function(module: ParsedModule, qual
         if param in annotated: continue
         obs = sorted_tuple({n.func.attr for n in _walk_nodes(function) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name) and (n.func.value.id == param)})
         if len(obs) < 2: continue
-        confusable = tuple((n for n in class_nodes if set(obs) <= frozenset((item.name for item in FunctionDefinition.within(n.body)))))
+        confusable = tuple((n for n in class_nodes if set(obs) <= frozenset((item.name for item in ast_within(n.body, FunctionDefinition)))))
         if len(confusable) >= 2 and (not _shared_abstract_nominal_authority(confusable, class_lookup=class_lookup)):
             yield StructuralConfusabilityCandidate(file_path=module.file_path, line=function.lineno, subject_name=qualname, name_family=tuple((n.name for n in confusable)), parameter_name=param, observed_method_names=obs)
 
@@ -1706,10 +1726,8 @@ def _witness_carrier_family_candidates(module: ParsedModule) -> tuple[WitnessCar
     for _, items in sorted(grouped.items()):
         if len(items) < 3: continue
         ordered = sorted_tuple(items, key=lambda i: (i.line, i.class_name))
-        cnames = tuple((i.class_name for i in ordered))
-        if cnames in seen or set.intersection(*(set(c.base_names) for c in ordered)): continue
-        shared_roles = cast(tuple[SemanticFieldRole, ...], sorted_tuple(set.intersection(*(set(c.normalized_roles) for c in ordered))))
-        if len(shared_roles) < 3: continue
+        if (cnames := tuple((i.class_name for i in ordered))) in seen or set.intersection(*(set(c.base_names) for c in ordered)): continue
+        if len((shared_roles := cast(tuple[SemanticFieldRole, ...], sorted_tuple(set.intersection(*(set(c.normalized_roles) for c in ordered)))))) < 3: continue
         role_fields = tuple(((r, af) for r in SemanticFieldRole.mixin_roles() if (af := _aliased_field_names_for_role(r, ordered))))
         if role_fields:
             seen.add(cnames)
@@ -1736,11 +1754,31 @@ class ClassDefCollectedLineWitnessCandidate(LineWitnessCandidate):
 
     @classmethod
     def from_module(cls, module: ParsedModule) -> tuple[Self, ...]: return tuple((c for node in module.module.body if isinstance(node, ast.ClassDef) for c in cls.from_class(module, node)))
-EvidenceLocationsWitnessCandidate = declare_record('EvidenceLocationsWitnessCandidate', [('evidence_locations', 'tuple[SourceLocation, ...]')], _bases=(LineWitnessCandidate,), namespace={'evidence': AliasProperty[tuple[SourceLocation, ...]]('evidence_locations')})
-ClassLineWitnessCandidate = declare_record('ClassLineWitnessCandidate', [('class_name', 'str')], _bases=(LineWitnessCandidate,), namespace={'witness_name': AliasProperty[str]('class_name')})
-FunctionLineWitnessCandidate = declare_record('FunctionLineWitnessCandidate', [('function_name', 'str')], _bases=(LineWitnessCandidate,), namespace={'witness_name': AliasProperty[str]('function_name')})
-ClassMethodLineWitnessCandidate = declare_record('ClassMethodLineWitnessCandidate', [('class_name', 'str'), ('method_name', 'str')], _bases=(LineWitnessCandidate,), namespace={'symbol': property(lambda self: f'{self.class_name}.{self.method_name}'), 'witness_name': AliasProperty[str]('symbol')})
-WitnessCarrierCandidate = declare_record('WitnessCarrierCandidate', [('subject_name', 'str'), ('name_family', 'tuple[str, ...]')], _bases=(LineWitnessCandidate,), namespace={'witness_name': AliasProperty[str]('subject_name'), 'class_name': AliasProperty[str]('subject_name')})
+@dataclass(frozen=True)
+class EvidenceLocationsWitnessCandidate(LineWitnessCandidate):
+    evidence_locations: tuple[SourceLocation, ...]
+    evidence = AliasProperty[tuple[SourceLocation, ...]]('evidence_locations')
+@dataclass(frozen=True)
+class ClassLineWitnessCandidate(LineWitnessCandidate):
+    class_name: str
+    witness_name = AliasProperty[str]('class_name')
+@dataclass(frozen=True)
+class FunctionLineWitnessCandidate(LineWitnessCandidate):
+    function_name: str
+    witness_name = AliasProperty[str]('function_name')
+@dataclass(frozen=True)
+class ClassMethodLineWitnessCandidate(LineWitnessCandidate):
+    class_name: str
+    method_name: str
+    @property
+    def symbol(self): return f'{self.class_name}.{self.method_name}'
+    witness_name = AliasProperty[str]('symbol')
+@dataclass(frozen=True)
+class WitnessCarrierCandidate(LineWitnessCandidate):
+    subject_name: str
+    name_family: tuple[str, ...]
+    witness_name = AliasProperty[str]('subject_name')
+    class_name = AliasProperty[str]('subject_name')
 
 @dataclass(frozen=True)
 class LatentImplementationRosterCandidate(ClassLineWitnessCandidate):
@@ -1754,12 +1792,44 @@ class LatentImplementationRosterCandidate(ClassLineWitnessCandidate):
     def evidence_locations(self) -> tuple[SourceLocation, ...]:
         primary = cast(SourceLocation, self.evidence)
         return (primary,) if self.base_location is None else (primary, self.base_location)
-ManualConcreteSubclassRosterCandidate = declare_record('ManualConcreteSubclassRosterCandidate', [('registration_site', 'CompactManualSubclassRegistrationSite'), ('consumer_locations', 'tuple[SourceLocation, ...]'), ('concrete_class_names', 'tuple[str, ...]')], _bases=(ClassLineWitnessCandidate,), namespace={'registry_name': AliasProperty[str]('registration_site.registry_name'), 'consumer_names': property(lambda self: tuple((loc.symbol for loc in self.consumer_locations)))})
-PredicateSelectedConcreteFamilyCandidate = declare_record('PredicateSelectedConcreteFamilyCandidate', [('selector_method_name', 'str'), ('predicate_method_name', 'str'), ('context_param_name', 'str'), ('concrete_class_names', 'tuple[str, ...]')], _bases=(ClassLineWitnessCandidate,))
-FragmentedFamilyAuthorityCandidate = declare_record('FragmentedFamilyAuthorityCandidate', [('file_path', 'str'), ('mapping_names', 'tuple[str, ...]'), ('line_numbers', 'tuple[int, ...]'), ('key_family_name', 'str'), ('shared_keys', 'tuple[str, ...]'), ('total_keys', 'tuple[str, ...]')])
-FindingAssemblyPipelineCandidate = declare_record('FindingAssemblyPipelineCandidate', [('method_name', 'str'), ('candidate_source_name', 'str'), ('metrics_type_name', 'str | None')], _bases=(WitnessCarrierCandidate,))
-GuardedDelegatorCandidate = declare_record('GuardedDelegatorCandidate', [('method_name', 'str'), ('guard_role', 'str'), ('delegate_name', 'str'), ('scope_role', 'str')], _bases=(WitnessCarrierCandidate,))
-StructuralObservationPropertyCandidate = declare_record('StructuralObservationPropertyCandidate', [('property_name', 'str'), ('constructor_name', 'str')], _bases=(WitnessCarrierCandidate,), namespace={'keyword_names': AliasProperty[tuple[str, ...]]('name_family')})
+@dataclass(frozen=True)
+class ManualConcreteSubclassRosterCandidate(ClassLineWitnessCandidate):
+    registration_site: CompactManualSubclassRegistrationSite
+    consumer_locations: tuple[SourceLocation, ...]
+    concrete_class_names: tuple[str, ...]
+    registry_name = AliasProperty[str]('registration_site.registry_name')
+    @property
+    def consumer_names(self): return tuple((loc.symbol for loc in self.consumer_locations))
+@dataclass(frozen=True)
+class PredicateSelectedConcreteFamilyCandidate(ClassLineWitnessCandidate):
+    selector_method_name: str
+    predicate_method_name: str
+    context_param_name: str
+    concrete_class_names: tuple[str, ...]
+@dataclass(frozen=True)
+class FragmentedFamilyAuthorityCandidate:
+    file_path: str
+    mapping_names: tuple[str, ...]
+    line_numbers: tuple[int, ...]
+    key_family_name: str
+    shared_keys: tuple[str, ...]
+    total_keys: tuple[str, ...]
+@dataclass(frozen=True)
+class FindingAssemblyPipelineCandidate(WitnessCarrierCandidate):
+    method_name: str
+    candidate_source_name: str
+    metrics_type_name: str | None
+@dataclass(frozen=True)
+class GuardedDelegatorCandidate(WitnessCarrierCandidate):
+    method_name: str
+    guard_role: str
+    delegate_name: str
+    scope_role: str
+@dataclass(frozen=True)
+class StructuralObservationPropertyCandidate(WitnessCarrierCandidate):
+    property_name: str
+    constructor_name: str
+    keyword_names = AliasProperty[tuple[str, ...]]('name_family')
 
 @dataclass(frozen=True)
 class ClassLineNumbersGroup(RegistryProtocolMixin, ABC, metaclass=AutoRegisterMeta):
@@ -1779,19 +1849,95 @@ class ClassMethodFamilyCandidate(RegistryProtocolMixin, ABC, metaclass=AutoRegis
 
     @property
     def evidence(self) -> tuple[SourceLocation, ...]: return tuple((SourceLocation(self.file_path, line, f'{self.class_name}.{m}') for m, line in zip(self.method_names, self.line_numbers, strict=True)))
-PropertyAliasHookGroup = declare_record('PropertyAliasHookGroup', [('base_name', 'str'), ('property_name', 'str'), ('returned_attribute', 'str')], _bases=(ClassLineNumbersGroup,), namespace={'repeated_method_metrics': property(lambda self: RepeatedMethodMetrics.from_duplicate_family(duplicate_site_count=len(self.class_names), statement_count=1, class_count=len(self.class_names), method_symbols=tuple((f'{cn}.{self.property_name}' for cn in self.class_names))))})
-GuardedWrapperSpecPair = declare_record('GuardedWrapperSpecPair', [('file_path', 'str'), ('spec_name', 'str'), ('spec_line', 'int'), ('function_name', 'str'), ('function_line', 'int'), ('constructor_name', 'str'), ('node_types', 'tuple[str, ...]')])
-RepeatedBaseBundleCandidate = declare_record('RepeatedBaseBundleCandidate', [('base_names', 'tuple[str, ...]'), ('bundle_width', 'int'), ('class_count', 'int'), ('line_count', 'int')], _bases=(ClassLineNumbersGroup,))
-RegisteredUnionSurfaceCandidate = declare_record('RegisteredUnionSurfaceCandidate', [('owner_name', 'str'), ('accessor_name', 'str'), ('root_names', 'tuple[str, ...]')], _bases=(LineWitnessCandidate,))
-ConcreteTypeUnionContractCandidate = declare_record('ConcreteTypeUnionContractCandidate', [('function_name', 'str'), ('parameter_name', 'str'), ('member_type_names', 'tuple[str, ...]'), ('observed_attribute_names', 'tuple[str, ...]'), ('suggested_contract_name', 'str'), ('common_base_names', 'tuple[str, ...]')], _bases=(LineWitnessCandidate,))
-SelfReflectiveBuiltinCandidate = declare_record('SelfReflectiveBuiltinCandidate', [('method_name', 'str'), ('reflective_builtin', 'str')], _bases=(WitnessCarrierCandidate,))
-ReflectiveSelfAttributeCandidate = declare_record('ReflectiveSelfAttributeCandidate', [('attribute_name', 'str')], _bases=(SelfReflectiveBuiltinCandidate,))
-DynamicSelfFieldSelectionCandidate = declare_record('DynamicSelfFieldSelectionCandidate', [('selector_expression', 'str')], _bases=(SelfReflectiveBuiltinCandidate,))
-StringBackedReflectiveNominalLookupCandidate = declare_record('StringBackedReflectiveNominalLookupCandidate', [('method_name', 'str'), ('selector_attr_name', 'str'), ('lookup_kind', 'str'), ('receiver_expression', 'str'), ('concrete_class_names', 'tuple[str, ...]'), ('selector_values', 'tuple[str, ...]')], _bases=(ClassLineWitnessCandidate,))
-ConcreteConfigFieldProbeCandidate = declare_record('ConcreteConfigFieldProbeCandidate', [('method_name', 'str'), ('config_attr_name', 'str'), ('config_type_name', 'str'), ('missing_field_names', 'tuple[str, ...]'), ('probe_builtin_names', 'tuple[str, ...]')], _bases=(ClassLineWitnessCandidate,))
-EnumProjectionTableCandidate = declare_record('EnumProjectionTableCandidate', [('enum_name', 'str'), ('case_names', 'tuple[str, ...]'), ('table_name', 'str'), ('value_summaries', 'tuple[str, ...]')], _bases=(LineWitnessCandidate,), namespace={'witness_name': AliasProperty[str]('table_name')})
-ResidualClosedAxisIndirectionCandidate = declare_record('ResidualClosedAxisIndirectionCandidate', [('qualname', 'str'), ('table_name', 'str'), ('table_line', 'int'), ('enum_name', 'str'), ('table_case_names', 'tuple[str, ...]'), ('residual_case_names', 'tuple[str, ...]'), ('table_value_summaries', 'tuple[str, ...]')], _bases=(DispatchAxisExpression, LineWitnessCandidate), namespace={'evidence': property(lambda self: (SourceLocation(self.file_path, self.table_line, self.table_name), SourceLocation(self.file_path, self.line, self.qualname)))})
-DerivedWrapperSpecShadowCandidate = declare_record('DerivedWrapperSpecShadowCandidate', [('derived_family_name', 'str'), ('derived_constructor_name', 'str'), ('primary_family_name', 'str | None'), ('primary_constructor_name', 'str'), ('link_field_name', 'str'), ('primary_constant_names', 'tuple[str, ...]'), ('extra_field_names', 'tuple[str, ...]'), ('builder_names', 'tuple[str, ...]')], _bases=(EvidenceLocationsWitnessCandidate,), namespace={'witness_name': AliasProperty[str]('derived_family_name')})
+@dataclass(frozen=True)
+class PropertyAliasHookGroup(ClassLineNumbersGroup):
+    base_name: str
+    property_name: str
+    returned_attribute: str
+    @property
+    def repeated_method_metrics(self): return RepeatedMethodMetrics.from_duplicate_family(duplicate_site_count=len(self.class_names), statement_count=1, class_count=len(self.class_names), method_symbols=tuple((f'{cn}.{self.property_name}' for cn in self.class_names)))
+@dataclass(frozen=True)
+class GuardedWrapperSpecPair:
+    file_path: str
+    spec_name: str
+    spec_line: int
+    function_name: str
+    function_line: int
+    constructor_name: str
+    node_types: tuple[str, ...]
+@dataclass(frozen=True)
+class RepeatedBaseBundleCandidate(ClassLineNumbersGroup):
+    base_names: tuple[str, ...]
+    bundle_width: int
+    class_count: int
+    line_count: int
+@dataclass(frozen=True)
+class RegisteredUnionSurfaceCandidate(LineWitnessCandidate):
+    owner_name: str
+    accessor_name: str
+    root_names: tuple[str, ...]
+@dataclass(frozen=True)
+class ConcreteTypeUnionContractCandidate(LineWitnessCandidate):
+    function_name: str
+    parameter_name: str
+    member_type_names: tuple[str, ...]
+    observed_attribute_names: tuple[str, ...]
+    suggested_contract_name: str
+    common_base_names: tuple[str, ...]
+@dataclass(frozen=True)
+class SelfReflectiveBuiltinCandidate(WitnessCarrierCandidate):
+    method_name: str
+    reflective_builtin: str
+@dataclass(frozen=True)
+class ReflectiveSelfAttributeCandidate(SelfReflectiveBuiltinCandidate):
+    attribute_name: str
+@dataclass(frozen=True)
+class DynamicSelfFieldSelectionCandidate(SelfReflectiveBuiltinCandidate):
+    selector_expression: str
+@dataclass(frozen=True)
+class StringBackedReflectiveNominalLookupCandidate(ClassLineWitnessCandidate):
+    method_name: str
+    selector_attr_name: str
+    lookup_kind: str
+    receiver_expression: str
+    concrete_class_names: tuple[str, ...]
+    selector_values: tuple[str, ...]
+@dataclass(frozen=True)
+class ConcreteConfigFieldProbeCandidate(ClassLineWitnessCandidate):
+    method_name: str
+    config_attr_name: str
+    config_type_name: str
+    missing_field_names: tuple[str, ...]
+    probe_builtin_names: tuple[str, ...]
+@dataclass(frozen=True)
+class EnumProjectionTableCandidate(LineWitnessCandidate):
+    enum_name: str
+    case_names: tuple[str, ...]
+    table_name: str
+    value_summaries: tuple[str, ...]
+    witness_name = AliasProperty[str]('table_name')
+@dataclass(frozen=True)
+class ResidualClosedAxisIndirectionCandidate(DispatchAxisExpression, LineWitnessCandidate):
+    qualname: str
+    table_name: str
+    table_line: int
+    enum_name: str
+    table_case_names: tuple[str, ...]
+    residual_case_names: tuple[str, ...]
+    table_value_summaries: tuple[str, ...]
+    @property
+    def evidence(self): return (SourceLocation(self.file_path, self.table_line, self.table_name), SourceLocation(self.file_path, self.line, self.qualname))
+@dataclass(frozen=True)
+class DerivedWrapperSpecShadowCandidate(EvidenceLocationsWitnessCandidate):
+    derived_family_name: str
+    derived_constructor_name: str
+    primary_family_name: str | None
+    primary_constructor_name: str
+    link_field_name: str
+    primary_constant_names: tuple[str, ...]
+    extra_field_names: tuple[str, ...]
+    builder_names: tuple[str, ...]
+    witness_name = AliasProperty[str]('derived_family_name')
 
 class KeyedRecordInfrastructureCandidate(ABC):
 
@@ -1808,10 +1954,36 @@ class KeyedRecordInfrastructureCandidate(ABC):
     @property
     @abstractmethod
     def finding_metrics(self) -> MappingMetrics: raise NotImplementedError
-ModuleKeyedSelectionHelperCandidate = declare_record('ModuleKeyedSelectionHelperCandidate', [('rule_class_name', 'str'), ('selected_field_name', 'str'), ('helper_function_name', 'str'), ('lookup_function_name', 'str'), ('rule_table_names', 'tuple[str, ...]'), ('index_table_names', 'tuple[str, ...]')], _bases=(EvidenceLocationsWitnessCandidate, KeyedRecordInfrastructureCandidate), namespace={'witness_name': AliasProperty[str]('rule_class_name'), 'finding_summary': property(lambda self: f"`{self.rule_class_name}`, `{self.helper_function_name}`, and `{self.lookup_function_name}` implement a local keyed-selection substrate for {', '.join(self.rule_table_names[:4])} and indexes {', '.join(self.index_table_names[:4])}."), 'finding_evidence': AliasProperty[tuple[SourceLocation, ...]]('evidence'), 'finding_metrics': property(lambda self: MappingMetrics(mapping_site_count=len(self.rule_table_names), field_count=1, mapping_name=self.rule_class_name, field_names=(self.selected_field_name,), source_name=self.helper_function_name, identity_field_names=('key',)))})
-AxisFamilySite = declare_record('AxisFamilySite', [('family_name', 'str')], _bases=(LineWitnessCandidate,), namespace={'witness_name': AliasProperty[str]('family_name')})
-KeyedAxisFamilySite = declare_record('KeyedAxisFamilySite', [('family_label', 'str | None')], _bases=(AxisFamilySite,))
-CrossModuleAxisShadowFamilyCandidate = declare_record('CrossModuleAxisShadowFamilyCandidate', [('key_type_name', 'str'), ('authoritative', 'AxisFamilySite'), ('shadow', 'AxisFamilySite'), ('selector_method_name', 'str'), ('shared_case_names', 'tuple[str, ...]')], namespace={'evidence': property(lambda self: (self.authoritative.evidence, self.shadow.evidence))})
+@dataclass(frozen=True)
+class ModuleKeyedSelectionHelperCandidate(EvidenceLocationsWitnessCandidate, KeyedRecordInfrastructureCandidate):
+    rule_class_name: str
+    selected_field_name: str
+    helper_function_name: str
+    lookup_function_name: str
+    rule_table_names: tuple[str, ...]
+    index_table_names: tuple[str, ...]
+    witness_name = AliasProperty[str]('rule_class_name')
+    @property
+    def finding_summary(self): return f"`{self.rule_class_name}`, `{self.helper_function_name}`, and `{self.lookup_function_name}` implement a local keyed-selection substrate for {', '.join(self.rule_table_names[:4])} and indexes {', '.join(self.index_table_names[:4])}."
+    finding_evidence = AliasProperty[tuple[SourceLocation, ...]]('evidence')
+    @property
+    def finding_metrics(self): return MappingMetrics(mapping_site_count=len(self.rule_table_names), field_count=1, mapping_name=self.rule_class_name, field_names=(self.selected_field_name,), source_name=self.helper_function_name, identity_field_names=('key',))
+@dataclass(frozen=True)
+class AxisFamilySite(LineWitnessCandidate):
+    family_name: str
+    witness_name = AliasProperty[str]('family_name')
+@dataclass(frozen=True)
+class KeyedAxisFamilySite(AxisFamilySite):
+    family_label: str | None
+@dataclass(frozen=True)
+class CrossModuleAxisShadowFamilyCandidate:
+    key_type_name: str
+    authoritative: AxisFamilySite
+    shadow: AxisFamilySite
+    selector_method_name: str
+    shared_case_names: tuple[str, ...]
+    @property
+    def evidence(self): return (self.authoritative.evidence, self.shadow.evidence)
 
 @dataclass(frozen=True)
 class ResidualClosedAxisBranchingCandidate(LineWitnessCandidate):
@@ -1823,9 +1995,39 @@ class ResidualClosedAxisBranchingCandidate(LineWitnessCandidate):
 
     @property
     def evidence(self) -> tuple[SourceLocation, ...]: return (SourceLocation(self.file_path, self.line, self.qualname), *(SourceLocation(fp, ln, fn) for fn, fp, ln in self.authoritative_families))[:6]
-ParallelKeyedAxisFamilyCandidate = declare_record('ParallelKeyedAxisFamilyCandidate', [('key_type_name', 'str'), ('left', 'KeyedAxisFamilySite'), ('right', 'KeyedAxisFamilySite'), ('shared_case_names', 'tuple[str, ...]'), ('case_overlap_ratio', 'float'), ('name_overlap_ratio', 'float')], namespace={'evidence': property(lambda self: (self.left.evidence, self.right.evidence)), 'shared_family_label_clause': property(lambda self: f' Both declare family label `{self.left.family_label}`.' if self.left.family_label is not None and self.left.family_label == self.right.family_label else '')})
-ParallelKeyedTableAndFamilyCandidate = declare_record('ParallelKeyedTableAndFamilyCandidate', [('table', '_KeyedTableAxisSpec'), ('family_name', 'str'), ('family_line', 'int'), ('shared_case_names', 'tuple[str, ...]')], namespace={'value_shape_clause': property(lambda self: self.table.value_shape_clause()), 'evidence': property(lambda self: (SourceLocation(self.table.file_path, self.table.line, self.table.table_name), SourceLocation(self.table.file_path, self.family_line, self.family_name)))})
-DerivedQueryIndexCandidate = declare_record('DerivedQueryIndexCandidate', [('file_path', 'str'), ('function_names', 'tuple[str, ...]'), ('line_numbers', 'tuple[int, ...]'), ('source_expression', 'str'), ('query_key_names', 'tuple[str, ...]'), ('return_expressions', 'tuple[str, ...]'), ('exception_names', 'tuple[str, ...]')], namespace={'evidence_locations': property(lambda self: _zipped_evidence(self.file_path, self.line_numbers, self.function_names))})
+@dataclass(frozen=True)
+class ParallelKeyedAxisFamilyCandidate:
+    key_type_name: str
+    left: KeyedAxisFamilySite
+    right: KeyedAxisFamilySite
+    shared_case_names: tuple[str, ...]
+    case_overlap_ratio: float
+    name_overlap_ratio: float
+    @property
+    def evidence(self): return (self.left.evidence, self.right.evidence)
+    @property
+    def shared_family_label_clause(self): return f' Both declare family label `{self.left.family_label}`.' if self.left.family_label is not None and self.left.family_label == self.right.family_label else ''
+@dataclass(frozen=True)
+class ParallelKeyedTableAndFamilyCandidate:
+    table: _KeyedTableAxisSpec
+    family_name: str
+    family_line: int
+    shared_case_names: tuple[str, ...]
+    @property
+    def value_shape_clause(self): return self.table.value_shape_clause()
+    @property
+    def evidence(self): return (SourceLocation(self.table.file_path, self.table.line, self.table.table_name), SourceLocation(self.table.file_path, self.family_line, self.family_name))
+@dataclass(frozen=True)
+class DerivedQueryIndexCandidate:
+    file_path: str
+    function_names: tuple[str, ...]
+    line_numbers: tuple[int, ...]
+    source_expression: str
+    query_key_names: tuple[str, ...]
+    return_expressions: tuple[str, ...]
+    exception_names: tuple[str, ...]
+    @property
+    def evidence_locations(self): return _zipped_evidence(self.file_path, self.line_numbers, self.function_names)
 
 @dataclass(frozen=True)
 class RepeatedKeyedFamilyCandidate:
@@ -1858,7 +2060,14 @@ class KeyedRegistryAxisFact(SourceLineReference):
     def is_mature_injective(self) -> bool:
         return (proof := self.injectivity_proof) is not None and (not self.missing_maturity_signals) and proof.is_injective
 
-class KeyedRegistryFactCandidate(ABC):
+@dataclass(frozen=True)
+class KeyedRegistryFactCandidate(ClassLineWitnessCandidate, ABC):
+    key_type_name: str
+    registry_key_attr_name: str
+    lookup_method_names: tuple[str, ...]
+    registered_case_names: tuple[str, ...]
+    consumer_symbols: tuple[str, ...]
+    injectivity_proof: InjectiveTypeRegistryProof
 
     @classmethod
     @abstractmethod
@@ -1869,9 +2078,16 @@ class KeyedRegistryFactCandidate(ABC):
     def from_facts(cls, facts: Sequence[KeyedRegistryAxisFact]) -> tuple[Self, ...]:
         fnames = tuple((f.name for f in fields(cls)))
         return tuple((cls(**{name: getattr(fact, name) for name in fnames}) for fact in facts if cls.accepts_fact(fact)))
-_REGISTRY_FACT_FIELDS = [('key_type_name', 'str'), ('registry_key_attr_name', 'str'), ('lookup_method_names', 'tuple[str, ...]'), ('registered_case_names', 'tuple[str, ...]'), ('consumer_symbols', 'tuple[str, ...]'), ('injectivity_proof', 'InjectiveTypeRegistryProof')]
-InjectiveTypeRegistryCandidate = declare_record('InjectiveTypeRegistryCandidate', _REGISTRY_FACT_FIELDS, _bases=(KeyedRegistryFactCandidate, ClassLineWitnessCandidate), namespace={'accepts_fact': classmethod(lambda cls, fact: fact.is_mature_injective)})
-NonInjectiveTypeRegistryCandidate = declare_record('NonInjectiveTypeRegistryCandidate', _REGISTRY_FACT_FIELDS, _bases=(KeyedRegistryFactCandidate, ClassLineWitnessCandidate), namespace={'accepts_fact': classmethod(lambda cls, fact: (p := fact.injectivity_proof) is not None and (not p.is_injective))})
+
+@dataclass(frozen=True)
+class InjectiveTypeRegistryCandidate(KeyedRegistryFactCandidate):
+    @classmethod
+    def accepts_fact(cls, fact: KeyedRegistryAxisFact) -> bool: return fact.is_mature_injective
+
+@dataclass(frozen=True)
+class NonInjectiveTypeRegistryCandidate(KeyedRegistryFactCandidate):
+    @classmethod
+    def accepts_fact(cls, fact: KeyedRegistryAxisFact) -> bool: return (p := fact.injectivity_proof) is not None and not p.is_injective
 
 @dataclass(frozen=True)
 class RegistryProjectionSurfaceCandidate(LineWitnessCandidate):
@@ -1920,8 +2136,30 @@ class RegistryProjectionSurfaceCandidate(LineWitnessCandidate):
 
     @property
     def decompression_key(self) -> str: return '|'.join((self.registry_class_name, self.key_type_name, self.projection_policy_name, self.projection_target_name, self.materialization_rule.value))
-RegistryProjectionPolicyAuthorityCandidate = declare_record('RegistryProjectionPolicyAuthorityCandidate', [('registry_class_name', 'str'), ('key_type_name', 'str'), ('policy_hint', 'str'), ('surface_names', 'tuple[str, ...]'), ('surface_roles', 'tuple[RegistryProjectionRole, ...]'), ('projection_target_names', 'tuple[str, ...]'), ('materialization_rules', 'tuple[RegistryProjectionMaterialization, ...]'), ('decompression_keys', 'tuple[str, ...]'), ('file_paths', 'tuple[str, ...]'), ('line_numbers', 'tuple[int, ...]'), ('missing_key_names', 'tuple[str, ...]'), ('missing_type_names', 'tuple[str, ...]')], _bases=(LineWitnessCandidate,), namespace={'evidence_locations': property(lambda self: _multi_file_zipped_evidence(self.file_paths, self.line_numbers, self.surface_names))})
-ManualKeyedRecordTableClassCandidate = declare_record('ManualKeyedRecordTableClassCandidate', [('key_expr', 'str'), ('key_field_name', 'str'), ('constructor_field_names', 'tuple[str, ...]'), ('register_method_name', 'str'), ('lookup_method_name', 'str'), ('lookup_style', 'RegistryLookupStyle')], _bases=(ClassLineWitnessCandidate,))
+@dataclass(frozen=True)
+class RegistryProjectionPolicyAuthorityCandidate(LineWitnessCandidate):
+    registry_class_name: str
+    key_type_name: str
+    policy_hint: str
+    surface_names: tuple[str, ...]
+    surface_roles: tuple[RegistryProjectionRole, ...]
+    projection_target_names: tuple[str, ...]
+    materialization_rules: tuple[RegistryProjectionMaterialization, ...]
+    decompression_keys: tuple[str, ...]
+    file_paths: tuple[str, ...]
+    line_numbers: tuple[int, ...]
+    missing_key_names: tuple[str, ...]
+    missing_type_names: tuple[str, ...]
+    @property
+    def evidence_locations(self): return _multi_file_zipped_evidence(self.file_paths, self.line_numbers, self.surface_names)
+@dataclass(frozen=True)
+class ManualKeyedRecordTableClassCandidate(ClassLineWitnessCandidate):
+    key_expr: str
+    key_field_name: str
+    constructor_field_names: tuple[str, ...]
+    register_method_name: str
+    lookup_method_name: str
+    lookup_style: RegistryLookupStyle
 
 @dataclass(frozen=True)
 class ManualKeyedRecordTableGroupCandidate(KeyedRecordInfrastructureCandidate):
@@ -1940,14 +2178,84 @@ class ManualKeyedRecordTableGroupCandidate(KeyedRecordInfrastructureCandidate):
     def finding_metrics(self) -> MappingMetrics:
         fnames = sorted_tuple({i.key_field_name for i in self.classes})
         return MappingMetrics.from_field_names(mapping_site_count=len(self.classes), mapping_name='keyed_record_table', field_names=fnames, identity_field_names=fnames)
-ManualStructuralRecordMechanicsClassCandidate = declare_record('ManualStructuralRecordMechanicsClassCandidate', [('base_names', 'tuple[str, ...]'), ('validation_method_name', 'str'), ('projection_method_names', 'tuple[str, ...]'), ('roundtrip_method_names', 'tuple[str, ...]'), ('transform_method_names', 'tuple[str, ...]')], _bases=(ClassLineWitnessCandidate,), namespace={'method_names': property(lambda self: (self.validation_method_name, *self.projection_method_names, *self.roundtrip_method_names, *self.transform_method_names))})
-ManualStructuralRecordMechanicsGroupCandidate = declare_record('ManualStructuralRecordMechanicsGroupCandidate', [('file_path', 'str'), ('base_names', 'tuple[str, ...]'), ('classes', 'tuple[ManualStructuralRecordMechanicsClassCandidate, ...]')], namespace={'shared_method_names': property(lambda self: sorted_tuple({'validate'} | set.intersection(*(set(c.projection_method_names) for c in self.classes)) | set.intersection(*(set(c.roundtrip_method_names) for c in self.classes)))), 'transform_method_names': property(lambda self: sorted_tuple({m for c in self.classes for m in c.transform_method_names}))})
-ConcreteTypeCaseFunctionCandidate = declare_record('ConcreteTypeCaseFunctionCandidate', [('subject_expression', 'str'), ('subject_role', 'str'), ('concrete_class_names', 'tuple[str, ...]'), ('abstract_class_names', 'tuple[str, ...]'), ('union_alias_names', 'tuple[str, ...]'), ('case_site_count', 'int')], _bases=(FunctionLineWitnessCandidate,))
-RepeatedConcreteTypeCaseAnalysisCandidate = declare_record('RepeatedConcreteTypeCaseAnalysisCandidate', [('file_path', 'str'), ('functions', 'tuple[ConcreteTypeCaseFunctionCandidate, ...]'), ('abstract_base_names', 'tuple[str, ...]')], namespace={'subject_role': property(lambda self: self.functions[0].subject_role), 'concrete_class_names': property(lambda self: sorted_tuple({cn for f in self.functions for cn in f.concrete_class_names})), 'union_alias_names': property(lambda self: sorted_tuple({an for f in self.functions for an in f.union_alias_names})), 'evidence': property(lambda self: tuple((f.evidence for f in self.functions[:6])))})
-ImplicitSelfContractMixinCandidate = declare_record('ImplicitSelfContractMixinCandidate', [('mixin_name', 'str'), ('method_names', 'tuple[str, ...]'), ('method_lines', 'tuple[int, ...]'), ('cast_type_names', 'tuple[str, ...]'), ('consumer_class_names', 'tuple[str, ...]'), ('consumer_lines', 'tuple[int, ...]'), ('accessed_attribute_names', 'tuple[str, ...]')], _bases=(LineWitnessCandidate,), namespace={'evidence': property(lambda self: tuple([SourceLocation(self.file_path, self.line, self.mixin_name), *(SourceLocation(self.file_path, ln, f'{self.mixin_name}.{n}') for n, ln in zip(self.method_names, self.method_lines, strict=True)), *(SourceLocation(self.file_path, ln, cn) for cn, ln in zip(self.consumer_class_names, self.consumer_lines, strict=True))][:6]))})
-PipelineAssemblyStage = declare_record('PipelineAssemblyStage', [('kind', 'str'), ('callee_name', 'str'), ('output_arity', 'int'), ('arg_count', 'int'), ('keyword_names', 'tuple[str, ...]', ())], namespace={'shape_key': property(lambda self: (self.kind, self.callee_name, self.output_arity, self.arg_count, self.keyword_names))})
-ResultAssemblyPipelineFunction = declare_record('ResultAssemblyPipelineFunction', [('file_path', 'str'), ('qualname', 'str'), ('lineno', 'int'), ('stages', 'tuple[PipelineAssemblyStage, ...]')], namespace={'evidence': property(lambda self: SourceLocation(self.file_path, self.lineno, self.qualname))})
-RepeatedResultAssemblyPipelineCandidate = declare_record('RepeatedResultAssemblyPipelineCandidate', [('file_path', 'str'), ('shared_tail', 'tuple[PipelineAssemblyStage, ...]'), ('functions', 'tuple[ResultAssemblyPipelineFunction, ...]')], namespace={'summary_text': property(lambda self: f"Functions {', '.join((f.qualname for f in self.functions[:4]))} share the same result-assembly tail {', '.join((s.callee_name for s in self.shared_tail))} and differ only in their leading source stages."), 'candidate_evidence': property(lambda self: tuple((f.evidence for f in self.functions[:6]))), 'finding_metrics': property(lambda self: RepeatedMethodMetrics.from_duplicate_family(duplicate_site_count=len(self.functions), statement_count=len(self.shared_tail), class_count=len({f.qualname.split('.', 1)[0] for f in self.functions if '.' in f.qualname} or {self.functions[0].qualname}), method_symbols=tuple((f.qualname for f in self.functions)), shared_statement_texts=tuple((s.callee_name for s in self.shared_tail))))})
+@dataclass(frozen=True)
+class ManualStructuralRecordMechanicsClassCandidate(ClassLineWitnessCandidate):
+    base_names: tuple[str, ...]
+    validation_method_name: str
+    projection_method_names: tuple[str, ...]
+    roundtrip_method_names: tuple[str, ...]
+    transform_method_names: tuple[str, ...]
+    @property
+    def method_names(self): return (self.validation_method_name, *self.projection_method_names, *self.roundtrip_method_names, *self.transform_method_names)
+@dataclass(frozen=True)
+class ManualStructuralRecordMechanicsGroupCandidate:
+    file_path: str
+    base_names: tuple[str, ...]
+    classes: tuple[ManualStructuralRecordMechanicsClassCandidate, ...]
+    @property
+    def shared_method_names(self): return sorted_tuple({'validate'} | set.intersection(*(set(c.projection_method_names) for c in self.classes)) | set.intersection(*(set(c.roundtrip_method_names) for c in self.classes)))
+    @property
+    def transform_method_names(self): return sorted_tuple({m for c in self.classes for m in c.transform_method_names})
+@dataclass(frozen=True)
+class ConcreteTypeCaseFunctionCandidate(FunctionLineWitnessCandidate):
+    subject_expression: str
+    subject_role: str
+    concrete_class_names: tuple[str, ...]
+    abstract_class_names: tuple[str, ...]
+    union_alias_names: tuple[str, ...]
+    case_site_count: int
+@dataclass(frozen=True)
+class RepeatedConcreteTypeCaseAnalysisCandidate:
+    file_path: str
+    functions: tuple[ConcreteTypeCaseFunctionCandidate, ...]
+    abstract_base_names: tuple[str, ...]
+    @property
+    def subject_role(self): return self.functions[0].subject_role
+    @property
+    def concrete_class_names(self): return sorted_tuple({cn for f in self.functions for cn in f.concrete_class_names})
+    @property
+    def union_alias_names(self): return sorted_tuple({an for f in self.functions for an in f.union_alias_names})
+    @property
+    def evidence(self): return tuple((f.evidence for f in self.functions[:6]))
+@dataclass(frozen=True)
+class ImplicitSelfContractMixinCandidate(LineWitnessCandidate):
+    mixin_name: str
+    method_names: tuple[str, ...]
+    method_lines: tuple[int, ...]
+    cast_type_names: tuple[str, ...]
+    consumer_class_names: tuple[str, ...]
+    consumer_lines: tuple[int, ...]
+    accessed_attribute_names: tuple[str, ...]
+    @property
+    def evidence(self): return tuple([SourceLocation(self.file_path, self.line, self.mixin_name), *(SourceLocation(self.file_path, ln, f'{self.mixin_name}.{n}') for n, ln in zip(self.method_names, self.method_lines, strict=True)), *(SourceLocation(self.file_path, ln, cn) for cn, ln in zip(self.consumer_class_names, self.consumer_lines, strict=True))][:6])
+@dataclass(frozen=True)
+class PipelineAssemblyStage:
+    kind: str
+    callee_name: str
+    output_arity: int
+    arg_count: int
+    keyword_names: tuple[str, ...] = ()
+    @property
+    def shape_key(self): return (self.kind, self.callee_name, self.output_arity, self.arg_count, self.keyword_names)
+@dataclass(frozen=True)
+class ResultAssemblyPipelineFunction:
+    file_path: str
+    qualname: str
+    lineno: int
+    stages: tuple[PipelineAssemblyStage, ...]
+    @property
+    def evidence(self): return SourceLocation(self.file_path, self.lineno, self.qualname)
+@dataclass(frozen=True)
+class RepeatedResultAssemblyPipelineCandidate:
+    file_path: str
+    shared_tail: tuple[PipelineAssemblyStage, ...]
+    functions: tuple[ResultAssemblyPipelineFunction, ...]
+    @property
+    def summary_text(self): return f"Functions {', '.join((f.qualname for f in self.functions[:4]))} share the same result-assembly tail {', '.join((s.callee_name for s in self.shared_tail))} and differ only in their leading source stages."
+    @property
+    def candidate_evidence(self): return tuple((f.evidence for f in self.functions[:6]))
+    @property
+    def finding_metrics(self): return RepeatedMethodMetrics.from_duplicate_family(duplicate_site_count=len(self.functions), statement_count=len(self.shared_tail), class_count=len({f.qualname.split('.', 1)[0] for f in self.functions if '.' in f.qualname} or {self.functions[0].qualname}), method_symbols=tuple((f.qualname for f in self.functions)), shared_statement_texts=tuple((s.callee_name for s in self.shared_tail)))
 
 @dataclass(frozen=True)
 class CandidateCollectorBoilerplateCandidate(ClassMethodLineWitnessCandidate, ClassDefCollectedLineWitnessCandidate):
@@ -1994,8 +2302,19 @@ class CandidateCollectorBoilerplateCandidate(ClassMethodLineWitnessCandidate, Cl
     @property
     def recommended_base_type(self) -> type[DerivedCandidateCollectorMixin]: return DerivedCandidateCollectorMixin.collector_base_types_by_shape()[CandidateCollectorBaseShape(self.collector_scope, self.uses_config)]
     recommended_base_name = AliasProperty[str]('recommended_base_type.__name__')
-TypedCandidateCastBoilerplateCandidate = declare_record('TypedCandidateCastBoilerplateCandidate', [('parameter_name', 'str'), ('local_name', 'str'), ('candidate_type_name', 'str'), ('detector_base_name', 'str')], _bases=(ClassMethodLineWitnessCandidate,))
-FindingSpecConstructionCandidate = declare_record('FindingSpecConstructionCandidate', [('constructor_name', 'str'), ('recommended_builder_name', 'str'), ('redundant_keyword_names', 'tuple[str, ...]'), ('redundant_keyword_values', 'tuple[str, ...]')], _bases=(LineWitnessCandidate,), namespace={'witness_name': AliasProperty[str]('constructor_name')})
+@dataclass(frozen=True)
+class TypedCandidateCastBoilerplateCandidate(ClassMethodLineWitnessCandidate):
+    parameter_name: str
+    local_name: str
+    candidate_type_name: str
+    detector_base_name: str
+@dataclass(frozen=True)
+class FindingSpecConstructionCandidate(LineWitnessCandidate):
+    constructor_name: str
+    recommended_builder_name: str
+    redundant_keyword_names: tuple[str, ...]
+    redundant_keyword_values: tuple[str, ...]
+    witness_name = AliasProperty[str]('constructor_name')
 
 def _concrete_candidate_detector_base_name(module: ParsedModule, node: ast.ClassDef) -> str | None:
     if not any(((b := named_value_binding(s)) is not None and b.name == DetectorDeclaration.detector_id_field_name for s in node.body)): return None
@@ -2013,8 +2332,7 @@ class DirectBuildFindingRendererCandidate(ClassMethodLineWitnessCandidate, Class
     def build_call(method: ast.FunctionDef) -> ast.Call | None:
         if method.decorator_list or len(method.body) != 1 or method.args.posonlyargs or (method.args.vararg is not None) or (method.args.kwarg is not None) or method.args.kwonlyargs or method.args.defaults or method.args.kw_defaults or (len(method.args.args) != 2) or (method.args.args[0].arg != 'self'): return None
         call = return_call(method.body[0])
-        if call is not None and isinstance(call.func, ast.Attribute) and (call.func.attr == IssueDetector.build_finding.__name__) and (name_id(call.func.value) == 'self'): return call
-        return None
+        return call if call is not None and isinstance(call.func, ast.Attribute) and (call.func.attr == IssueDetector.build_finding.__name__) and (name_id(call.func.value) == 'self') else None
 
     @classmethod
     def from_class(cls, module: ParsedModule, node: ast.ClassDef) -> tuple[DirectBuildFindingRendererCandidate, ...]:
@@ -2037,8 +2355,7 @@ class DeclarativeDetectorClassCandidate(ClassLineWitnessCandidate, ClassDefColle
             if (binding := named_value_binding(stmt)) is None or not binding.record_unique_allowed_value(values, allowed): return None
         did_field = DetectorDeclaration.detector_id_field_name
         if not frozenset(DetectorDeclaration.required_class_shell_field_names()) <= values.keys(): return None
-        if did_field in values and (not (isinstance(values[did_field], ast.Constant) and values[did_field].value == _detector_id_value_from_class_name(node.name))): return None
-        return values
+        return None if did_field in values and (not (isinstance(values[did_field], ast.Constant) and values[did_field].value == _detector_id_value_from_class_name(node.name))) else values
 
     @classmethod
     def from_class(cls, module: ParsedModule, node: ast.ClassDef) -> tuple[DeclarativeDetectorClassCandidate, ...]:
@@ -2050,21 +2367,142 @@ class DeclarativeDetectorClassCandidate(ClassLineWitnessCandidate, ClassDefColle
                 if (ref := CandidateCollectorBaseReference.from_node(module, node.bases[0], line=node.lineno)) is None or not ref.is_candidate: return ()
                 return (cls(file_path=module.file_path, line=node.lineno, class_name=node.name, base_name=pb[0], candidate_type_name=pb[1], assignment_names=tuple(assign_vals), line_count=end_line - node.lineno + 1),)
         return ()
-StaticTypedObservationDetectorCandidate = declare_record('StaticTypedObservationDetectorCandidate', [('observation_family_name', 'str'), ('observation_type_name', 'str'), ('minimum_evidence_count', 'int'), ('summary_expression', 'str'), ('line_count', 'int')], _bases=(ClassLineWitnessCandidate,))
-CollectionProjectionPropertyFamilyCandidate = declare_record('CollectionProjectionPropertyFamilyCandidate', [('property_names', 'tuple[str, ...]'), ('line_numbers', 'tuple[int, ...]'), ('collection_name', 'str'), ('projected_attribute_names', 'tuple[str, ...]'), ('line_count', 'int')], _bases=(ClassLineWitnessCandidate,), namespace={'evidence_locations': property(lambda self: _zipped_evidence(self.file_path, self.line_numbers, self.property_names))})
-EnumMetadataTableCandidate = declare_record('EnumMetadataTableCandidate', [('table_name', 'str'), ('property_names', 'tuple[str, ...]'), ('case_count', 'int')], _bases=(ClassLineWitnessCandidate,))
-TupleIndexSemanticOpacityCandidate = declare_record('TupleIndexSemanticOpacityCandidate', [('index_expressions', 'tuple[str, ...]'), ('nested_index_count', 'int'), ('carrier_call_names', 'tuple[str, ...]')], _bases=(FunctionLineWitnessCandidate,))
-DataclassNamespaceCliMirrorCandidate = declare_record('DataclassNamespaceCliMirrorCandidate', [('argument_spec_name', 'str'), ('field_names', 'tuple[str, ...]'), ('cli_field_names', 'tuple[str, ...]'), ('from_namespace_line', 'int'), ('argument_spec_file_path', 'str'), ('argument_spec_line', 'int')], _bases=(ClassLineWitnessCandidate,))
-SchemaAccessorFamilyCandidate = declare_record('SchemaAccessorFamilyCandidate', [('line_numbers', 'tuple[int, ...]'), ('line_count', 'int'), ('compression_certificate', 'CompressionCertificate'), ('field_names', 'tuple[str, ...]'), ('enum_name', 'str'), ('method_names', 'tuple[str, ...]'), ('requirement_modes', 'tuple[str, ...]'), ('coercion_kinds', 'tuple[str, ...]')], _bases=(ClassLineWitnessCandidate,), namespace={'evidence_locations': property(lambda self: _zipped_evidence(self.file_path, self.line_numbers, self.method_names))})
-_METHOD_FAMILY_COMMON_FIELDS = [('line_numbers', 'tuple[int, ...]'), ('line_count', 'int'), ('compression_certificate', 'CompressionCertificate'), ('base_name', 'str'), ('class_names', 'tuple[str, ...]'), ('file_paths', 'tuple[str, ...]')]
-_METHOD_FAMILY_AGG_FIELDS = [*_METHOD_FAMILY_COMMON_FIELDS, ('method_names', 'tuple[str, ...]'), ('method_symbols', 'tuple[str, ...]'), ('lattice_node_count', 'int'), ('lattice_edge_count', 'int'), ('strict_subset_family_specs', 'tuple[str, ...]'), ('partial_overlap_family_specs', 'tuple[str, ...]'), ('shared_statement_count', 'int'), ('residue_declaration_count', 'int'), ('leaf_residue_names', 'tuple[str, ...]')]
-_RESIDUE_FIELDS = [('classvar_names', 'tuple[str, ...]'), ('property_hook_names', 'tuple[str, ...]'), ('behavior_hook_names', 'tuple[str, ...]'), ('shared_to_residue_ratio', 'float')]
-SemanticOverlapMethodCandidate = declare_record('SemanticOverlapMethodCandidate', [*_METHOD_FAMILY_COMMON_FIELDS, ('strict_subset_family_specs', 'tuple[str, ...]'), ('partial_overlap_family_specs', 'tuple[str, ...]'), ('lattice_node_count', 'int'), ('lattice_edge_count', 'int'), ('shared_statement_count', 'int'), ('residue_declaration_count', 'int'), ('leaf_residue_names', 'tuple[str, ...]'), *_RESIDUE_FIELDS, ('method_name', 'str'), ('varying_coordinate_count', 'int'), ('family_method_names', 'tuple[str, ...]')], _bases=(LineWitnessCandidate,), namespace={'evidence_locations': property(lambda self: _multi_file_zipped_evidence(self.file_paths, self.line_numbers, self.class_names))})
-SemanticOverlapMethodFamilyCandidate = declare_record('SemanticOverlapMethodFamilyCandidate', [*_METHOD_FAMILY_AGG_FIELDS, *_RESIDUE_FIELDS], _bases=(LineWitnessCandidate,), namespace={'evidence_locations': property(lambda self: _multi_file_zipped_evidence(self.file_paths, self.line_numbers, self.method_symbols))})
-OverlappingInheritanceFamiliesCandidate = declare_record('OverlappingInheritanceFamiliesCandidate', [*_METHOD_FAMILY_AGG_FIELDS, ('family_specs', 'tuple[str, ...]')], _bases=(LineWitnessCandidate,), namespace={'evidence_locations': property(lambda self: _multi_file_zipped_evidence(self.file_paths, self.line_numbers, self.method_symbols))})
-SemanticOverlapResidueAxisCandidate = declare_record('SemanticOverlapResidueAxisCandidate', [*_METHOD_FAMILY_COMMON_FIELDS, ('method_names', 'tuple[str, ...]'), ('method_symbols', 'tuple[str, ...]'), ('residue_kinds', 'tuple[Any, ...]'), ('residue_site_count', 'int')], _bases=(LineWitnessCandidate,), namespace={'evidence_locations': property(lambda self: _multi_file_zipped_evidence(self.file_paths, self.line_numbers, self.method_symbols)), 'residue_kind_names': property(lambda self: tuple((rk.value for rk in self.residue_kinds)))})
-ManualFiberTagCandidate = declare_record('ManualFiberTagCandidate', [('init_line', 'int'), ('method_name', 'str'), ('tag_name', 'str'), ('assigned_field_names', 'tuple[str, ...]')], _bases=(WitnessCarrierCandidate,), namespace={'method_line': AliasProperty[int]('line'), 'case_names': AliasProperty[tuple[str, ...]]('name_family')})
-StructuralConfusabilityCandidate = declare_record('StructuralConfusabilityCandidate', [('parameter_name', 'str'), ('observed_method_names', 'tuple[str, ...]')], _bases=(WitnessCarrierCandidate,), namespace={'class_names': AliasProperty[tuple[str, ...]]('name_family'), 'function_name': AliasProperty[str]('subject_name')})
-WitnessCarrierClassCandidate = declare_record('WitnessCarrierClassCandidate', [('base_names', 'tuple[str, ...]'), ('family_tokens', 'tuple[str, ...]'), ('normalized_roles', 'tuple[SemanticFieldRole, ...]'), ('normalized_role_fields', 'NormalizedRoleFieldMap')], _bases=(WitnessCarrierCandidate,), namespace={'field_names': AliasProperty[tuple[str, ...]]('name_family')})
-WitnessCarrierFamilyCandidate = declare_record('WitnessCarrierFamilyCandidate', [('shared_role_names', 'tuple[SemanticFieldRole, ...]'), ('role_field_names', 'tuple[tuple[SemanticFieldRole, tuple[str, ...]], ...]')], _bases=(ClassLineNumbersGroup,), namespace={'summary_text': property(lambda self: f"Frozen carrier classes {', '.join(self.class_names)} repeat semantic roles {tuple((r.value for r in self.shared_role_names))} under renamed fields; establish one nominal carrier root and compose {'; '.join((f'{r.require_mixin_name()} for {fn}' for r, fn in self.role_field_names))} through MRO."), 'candidate_evidence': property(lambda self: self.evidence_for_file(self.file_path)), 'finding_metrics': property(lambda self: WitnessCarrierMetrics(class_count=len(self.class_names), shared_role_count=len(self.shared_role_names), class_names=self.class_names, shared_role_names=tuple((r.value for r in self.shared_role_names))))})
+@dataclass(frozen=True)
+class StaticTypedObservationDetectorCandidate(ClassLineWitnessCandidate):
+    observation_family_name: str
+    observation_type_name: str
+    minimum_evidence_count: int
+    summary_expression: str
+    line_count: int
+@dataclass(frozen=True)
+class CollectionProjectionPropertyFamilyCandidate(ClassLineWitnessCandidate):
+    property_names: tuple[str, ...]
+    line_numbers: tuple[int, ...]
+    collection_name: str
+    projected_attribute_names: tuple[str, ...]
+    line_count: int
+    @property
+    def evidence_locations(self): return _zipped_evidence(self.file_path, self.line_numbers, self.property_names)
+@dataclass(frozen=True)
+class EnumMetadataTableCandidate(ClassLineWitnessCandidate):
+    table_name: str
+    property_names: tuple[str, ...]
+    case_count: int
+@dataclass(frozen=True)
+class TupleIndexSemanticOpacityCandidate(FunctionLineWitnessCandidate):
+    index_expressions: tuple[str, ...]
+    nested_index_count: int
+    carrier_call_names: tuple[str, ...]
+@dataclass(frozen=True)
+class DataclassNamespaceCliMirrorCandidate(ClassLineWitnessCandidate):
+    argument_spec_name: str
+    field_names: tuple[str, ...]
+    cli_field_names: tuple[str, ...]
+    from_namespace_line: int
+    argument_spec_file_path: str
+    argument_spec_line: int
+@dataclass(frozen=True)
+class SchemaAccessorFamilyCandidate(ClassLineWitnessCandidate):
+    line_numbers: tuple[int, ...]
+    line_count: int
+    compression_certificate: CompressionCertificate
+    field_names: tuple[str, ...]
+    enum_name: str
+    method_names: tuple[str, ...]
+    requirement_modes: tuple[str, ...]
+    coercion_kinds: tuple[str, ...]
+    @property
+    def evidence_locations(self): return _zipped_evidence(self.file_path, self.line_numbers, self.method_names)
+@dataclass(frozen=True)
+class _MethodFamilyCandidateBase(LineWitnessCandidate):
+    line_numbers: tuple[int, ...]
+    line_count: int
+    compression_certificate: CompressionCertificate
+    base_name: str
+    class_names: tuple[str, ...]
+    file_paths: tuple[str, ...]
+
+@dataclass(frozen=True)
+class _MethodFamilyAggBase(_MethodFamilyCandidateBase):
+    method_names: tuple[str, ...]
+    method_symbols: tuple[str, ...]
+    lattice_node_count: int
+    lattice_edge_count: int
+    strict_subset_family_specs: tuple[str, ...]
+    partial_overlap_family_specs: tuple[str, ...]
+    shared_statement_count: int
+    residue_declaration_count: int
+    leaf_residue_names: tuple[str, ...]
+    @property
+    def evidence_locations(self) -> tuple[SourceLocation, ...]: return _multi_file_zipped_evidence(self.file_paths, self.line_numbers, self.method_symbols)
+
+@dataclass(frozen=True)
+class SemanticOverlapMethodCandidate(_MethodFamilyCandidateBase):
+    strict_subset_family_specs: tuple[str, ...]
+    partial_overlap_family_specs: tuple[str, ...]
+    lattice_node_count: int
+    lattice_edge_count: int
+    shared_statement_count: int
+    residue_declaration_count: int
+    leaf_residue_names: tuple[str, ...]
+    classvar_names: tuple[str, ...]
+    property_hook_names: tuple[str, ...]
+    behavior_hook_names: tuple[str, ...]
+    shared_to_residue_ratio: float
+    method_name: str
+    varying_coordinate_count: int
+    family_method_names: tuple[str, ...]
+    @property
+    def evidence_locations(self) -> tuple[SourceLocation, ...]: return _multi_file_zipped_evidence(self.file_paths, self.line_numbers, self.class_names)
+
+@dataclass(frozen=True)
+class SemanticOverlapMethodFamilyCandidate(_MethodFamilyAggBase):
+    classvar_names: tuple[str, ...]
+    property_hook_names: tuple[str, ...]
+    behavior_hook_names: tuple[str, ...]
+    shared_to_residue_ratio: float
+
+@dataclass(frozen=True)
+class OverlappingInheritanceFamiliesCandidate(_MethodFamilyAggBase):
+    family_specs: tuple[str, ...]
+
+@dataclass(frozen=True)
+class SemanticOverlapResidueAxisCandidate(_MethodFamilyCandidateBase):
+    method_names: tuple[str, ...]
+    method_symbols: tuple[str, ...]
+    residue_kinds: tuple[Any, ...]
+    residue_site_count: int
+    @property
+    def evidence_locations(self) -> tuple[SourceLocation, ...]: return _multi_file_zipped_evidence(self.file_paths, self.line_numbers, self.method_symbols)
+@dataclass(frozen=True)
+class ManualFiberTagCandidate(WitnessCarrierCandidate):
+    init_line: int
+    method_name: str
+    tag_name: str
+    assigned_field_names: tuple[str, ...]
+    method_line = AliasProperty[int]('line')
+    case_names = AliasProperty[tuple[str, ...]]('name_family')
+@dataclass(frozen=True)
+class StructuralConfusabilityCandidate(WitnessCarrierCandidate):
+    parameter_name: str
+    observed_method_names: tuple[str, ...]
+    class_names = AliasProperty[tuple[str, ...]]('name_family')
+    function_name = AliasProperty[str]('subject_name')
+@dataclass(frozen=True)
+class WitnessCarrierClassCandidate(WitnessCarrierCandidate):
+    base_names: tuple[str, ...]
+    family_tokens: tuple[str, ...]
+    normalized_roles: tuple[SemanticFieldRole, ...]
+    normalized_role_fields: NormalizedRoleFieldMap
+    field_names = AliasProperty[tuple[str, ...]]('name_family')
+@dataclass(frozen=True)
+class WitnessCarrierFamilyCandidate(ClassLineNumbersGroup):
+    shared_role_names: tuple[SemanticFieldRole, ...]
+    role_field_names: tuple[tuple[SemanticFieldRole, tuple[str, ...]], ...]
+    @property
+    def summary_text(self): return f"Frozen carrier classes {', '.join(self.class_names)} repeat semantic roles {tuple((r.value for r in self.shared_role_names))} under renamed fields; establish one nominal carrier root and compose {'; '.join((f'{r.require_mixin_name()} for {fn}' for r, fn in self.role_field_names))} through MRO."
+    @property
+    def candidate_evidence(self): return self.evidence_for_file(self.file_path)
+    @property
+    def finding_metrics(self): return WitnessCarrierMetrics(class_count=len(self.class_names), shared_role_count=len(self.shared_role_names), class_names=self.class_names, shared_role_names=tuple((r.value for r in self.shared_role_names)))
 __all__ = tuple((name for name in globals() if not name.startswith('__')))

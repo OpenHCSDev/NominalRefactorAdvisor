@@ -1,6 +1,6 @@
 from __future__ import annotations
+from nominal_refactor_advisor.captured_reference import CapturedReferenceViolation
 from nominal_refactor_advisor.captured_reference import CapturedReferenceRejection
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from abc import abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -18,7 +18,10 @@ from nominal_refactor_advisor.json_reports import json_report_object
 from nominal_refactor_advisor.needed_input import NeedsInput
 from nominal_refactor_advisor.semantic_descent import AuthorityClaim
 SourceReproofValueT = TypeVar('SourceReproofValueT')
-ReproofCauseDiagnostic = declare_record('ReproofCauseDiagnostic', [('violation', 'CapturedReferenceViolation | None'), ('message', 'str')], _bases=(CodemodPayloadRecord,))
+@dataclass(frozen=True)
+class ReproofCauseDiagnostic(CodemodPayloadRecord):
+    violation: CapturedReferenceViolation | None
+    message: str
 
 @dataclass(frozen=True)
 class SourceReproofDiagnostic(SourceRewriteTargetPreflightDetail):
@@ -65,7 +68,9 @@ class SourceReprovedOperation(RefactorRecipeOperation):
         return stopped
     @abstractmethod
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]: raise NotImplementedError
-RepositorySourceReprovedOperation = declare_record('RepositorySourceReprovedOperation', [('source_dependency_scope', 'ClassVar[CodemodSourceDependencyScope]', CodemodSourceDependencyScope.REPOSITORY)], _bases=(SourceReprovedOperation,), kw_only=True)
+@dataclass(frozen=True, kw_only=True)
+class RepositorySourceReprovedOperation(SourceReprovedOperation):
+    source_dependency_scope: ClassVar[CodemodSourceDependencyScope] = CodemodSourceDependencyScope.REPOSITORY
 
 @dataclass(frozen=True, kw_only=True)
 class DerivationBackedReprovedOperationABC(RepositorySourceReprovedOperation):

@@ -12,12 +12,10 @@ from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
 from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from nominal_refactor_advisor.codemod_arguments import BindLeadingArgArguments
 from nominal_refactor_advisor.dependency_invalidation import SourceDependencyGraph
 from nominal_refactor_advisor.ghost_telemetry import GhostHitRecord, GhostTelemetryStore
 from nominal_refactor_advisor.git_changes import changed_python_paths
-from nominal_refactor_advisor.query_ast_probes import _constant_str_values
 from nominal_refactor_advisor.query_callers import CallerEdge, DefaultFactoryEdge, ReportedKind, StaticCallers, TypedReceiverEdge
 from nominal_refactor_advisor.query_cross_repo import with_sibling_field_uses
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
@@ -26,12 +24,16 @@ from nominal_refactor_advisor.query_records import AccessMode, CallSiteTuple, Ca
 from nominal_refactor_advisor.query_report_rows import CallSiteRow, QueryReportRow, TextReportRow
 from nominal_refactor_advisor.query_stale_references import SourceMemberReadCoverage, StaleReferences
 from nominal_refactor_advisor.query_verbs.base import IndexRepoMap, MergedSiblingsQueryVerbMixin, SubtreeScoped, SubtreeScopedQueryVerb, _BatchTargetQueryVerb, _FileTargetQueryVerb
-from nominal_refactor_advisor.query_verbs.sinks import _InterproceduralCallResolver, _ProcSinkCategory, _resolve_entrypoint_scopes
+from nominal_refactor_advisor.query_verbs.sinks import _InterproceduralCallResolver, _resolve_entrypoint_scopes
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 from pathlib import Path
 from typing import ClassVar
 
-_EntryPoint = declare_record('_EntryPoint', [('scope', 'str'), ('how', 'str'), ('location', 'str')])
+@dataclass(frozen=True)
+class _EntryPoint:
+    scope: str
+    how: str
+    location: str
 class _EntryPointKind(ABC, metaclass=AutoRegisterMeta):
     __registry__: ClassVar[dict[str, type[_EntryPointKind]]]
     __registry_key__: ClassVar[str] = 'label'
@@ -41,7 +43,6 @@ class _EntryPointKind(ABC, metaclass=AutoRegisterMeta):
     @classmethod
     @abstractmethod
     def found_among(cls, index: RepositoryQueryIndex, own_modules: Sequence[tuple[str, Path]]) -> Iterator[_EntryPoint]: pass
-def _string_argument(call: ast.Call, position: int) -> str: return ''.join((text for argument in ExpressionReference.decoded(call).arguments[position:position + 1] for text in _constant_str_values(argument)))
 @dataclass(frozen=True)
 class _SiteSyntax:
     calls_by_line: dict[str, dict[int, tuple[ast.Call, ...]]] = field(default_factory=dict)
@@ -51,7 +52,6 @@ class _SiteSyntax:
             for call in iter_ast_nodes(ast.parse(Path(src_path).read_text(encoding='utf-8', errors='replace')), ast.Call): grouped[call.lineno].append(call)
             self.calls_by_line[src_path] = {lineno: tuple(calls) for lineno, calls in grouped.items()}
         return tuple((call for call in self.calls_by_line[src_path].get(line, ()) if ExpressionReference.decoded(call).called_name == name))
-    def called_on_the_spot(self, src_path: str, call: ast.Call) -> bool: return any((other.func is call for other in self.calls_by_line[src_path].get(call.lineno, ())))
 @dataclass(frozen=True)
 class _OpenProbe:
     index: RepositoryQueryIndex
@@ -62,26 +62,40 @@ class _OpenProbe:
     def callees(self, src_path: str, site: CallSiteTuple) -> frozenset[str]:
         leaf, _dotted, line, _scope, _loop, expr = site
         return frozenset((edge.callee for edge in self.callers.edges_by_site.get((src_path, line), ()) if edge.callee.rsplit('.', 1)[-1] == leaf or edge.expr == expr))
-_TargetView = declare_record('_TargetView', [('reacher_leaves', 'frozenset[str]'), ('escapes', 'tuple[str, ...]')])
+@dataclass(frozen=True)
+class _TargetView:
+    reacher_leaves: frozenset[str]
+    escapes: tuple[str, ...]
 class _OpenEdgeKind(ReportedKind, metaclass=AutoRegisterMeta):
     @classmethod
     @abstractmethod
     def matches(cls, src_path: str, site: CallSiteTuple, probe: _OpenProbe) -> bool: pass
     @classmethod
     def applies(cls, src_path: str, site: CallSiteTuple, view: _TargetView, probe: _OpenProbe) -> bool: return True
-_GetattrOpen = declare_member('_GetattrOpen', (_OpenEdgeKind,), label='getattr', meaning='a member fetched by name and called where it is fetched (`getattr(obj, name)(...)`); a literal name counts only when it names a method that reaches the target. A fetched member bound to a name and called later is a callable-value site', matches=classmethod(lambda cls, src_path, site, probe: site[1] in {'getattr', 'builtins.getattr'} and any((probe.syntax.called_on_the_spot(src_path, call) for call in probe.syntax.calls(src_path, site[2], 'getattr')))), applies=classmethod(lambda cls, src_path, site, view, probe: any((_string_argument(call, 1) in {'', *view.reacher_leaves} for call in probe.syntax.calls(src_path, site[2], 'getattr')))))
-_ComputedImportOpen = declare_member('_ComputedImportOpen', (_OpenEdgeKind,), label='computed-import', meaning='a module named by a value computed at run time (a literal name is a static import)', matches=classmethod(lambda cls, src_path, site, probe: site[0] in {'import_module', '__import__'} and any((not _string_argument(call, 0) for call in probe.syntax.calls(src_path, site[2], site[0])))))
-_SubprocessOpen = declare_member('_SubprocessOpen', (_OpenEdgeKind,), label='subprocess', meaning="starts another process; that process's own entry point is reported on its own", matches=classmethod(lambda cls, src_path, site, probe: bool(_ProcSinkCategory.matched_category(site[0], site[1], site[5]))))
-_OpenSite = declare_record('_OpenSite', [('kind', 'str'), ('via', 'tuple[str, ...]')], _bases=(CallSiteRow,))
+@dataclass(frozen=True)
+class _OpenSite(CallSiteRow):
+    kind: str
+    via: tuple[str, ...]
 class _ReachStatus(ABC, metaclass=AutoRegisterMeta):
     __registry__: ClassVar[dict[str, type[_ReachStatus]]]
     __registry_key__: ClassVar[str] = 'label'
     label: ClassVar[str]
     rank: ClassVar[int]
-_Reaches = declare_member('_Reaches', (_ReachStatus,), label='REACHES', rank=0)
-_Open = declare_member('_Open', (_ReachStatus,), label='OPEN', rank=1)
-_DoesNotReach = declare_member('_DoesNotReach', (_ReachStatus,), label='DOES NOT REACH', rank=2)
-_EntryVerdict = declare_record('_EntryVerdict', [('entry', '_EntryPoint'), ('status', 'type[_ReachStatus]'), ('chain', 'tuple[CallerEdge, ...]'), ('open_sites', 'tuple[_OpenSite, ...]')])
+class _Reaches(_ReachStatus):
+    label = 'REACHES'
+    rank = 0
+class _Open(_ReachStatus):
+    label = 'OPEN'
+    rank = 1
+class _DoesNotReach(_ReachStatus):
+    label = 'DOES NOT REACH'
+    rank = 2
+@dataclass(frozen=True)
+class _EntryVerdict:
+    entry: _EntryPoint
+    status: type[_ReachStatus]
+    chain: tuple[CallerEdge, ...]
+    open_sites: tuple[_OpenSite, ...]
 @dataclass(frozen=True)
 class _EntryReach:
     entry: _EntryPoint
@@ -228,9 +242,43 @@ _DEFAULT_MIN_OVERLAP = 0.5
 _DEFAULT_MIN_SHARED = 2
 _DEFAULT_MAX_DEPTH = 4
 _DEFAULT_GIT_COMMITS = 15
-EntryPointCandidate = declare_record('EntryPointCandidate', [('entry_id', 'str'), ('group_id', 'str'), ('label', 'str'), ('scopes', 'tuple[str, ...]'), ('location', 'str'), ('rel_path', 'str'), ('kind', 'str')], slots=True)
-_FileGitTouchProfile = declare_record('_FileGitTouchProfile', [('rel_path', 'str'), ('total_commits', 'int'), ('feature_commits', 'int'), ('mechanical_commits', 'int'), ('last_feature_ts', 'int'), ('last_commit_ts', 'int'), ('first_commit_ts', 'int'), ('last_feature_subject', 'str')], slots=True, namespace={'only_mechanical_recently': property(lambda self: self.total_commits > 0 and self.feature_commits == 0), 'activity_ts': property(lambda self: self.last_feature_ts or self.first_commit_ts or self.last_commit_ts)})
-_SupersededPair = declare_record('_SupersededPair', [('group_id', 'str'), ('older', 'EntryPointCandidate'), ('newer', 'EntryPointCandidate'), ('older_git', '_FileGitTouchProfile'), ('newer_git', '_FileGitTouchProfile'), ('overlap_containment', 'float'), ('jaccard', 'float'), ('shared_callees', 'tuple[str, ...]'), ('older_size', 'int'), ('newer_size', 'int'), ('superseded_signal', 'bool'), ('cross_repo', 'bool', False)], slots=True)
+@dataclass(frozen=True, slots=True)
+class EntryPointCandidate:
+    entry_id: str
+    group_id: str
+    label: str
+    scopes: tuple[str, ...]
+    location: str
+    rel_path: str
+    kind: str
+@dataclass(frozen=True, slots=True)
+class _FileGitTouchProfile:
+    rel_path: str
+    total_commits: int
+    feature_commits: int
+    mechanical_commits: int
+    last_feature_ts: int
+    last_commit_ts: int
+    first_commit_ts: int
+    last_feature_subject: str
+    @property
+    def only_mechanical_recently(self): return self.total_commits > 0 and self.feature_commits == 0
+    @property
+    def activity_ts(self): return self.last_feature_ts or self.first_commit_ts or self.last_commit_ts
+@dataclass(frozen=True, slots=True)
+class _SupersededPair:
+    group_id: str
+    older: EntryPointCandidate
+    newer: EntryPointCandidate
+    older_git: _FileGitTouchProfile
+    newer_git: _FileGitTouchProfile
+    overlap_containment: float
+    jaccard: float
+    shared_callees: tuple[str, ...]
+    older_size: int
+    newer_size: int
+    superseded_signal: bool
+    cross_repo: bool = False
 def _mro_records(index: RepositoryQueryIndex, class_fqn: str) -> tuple[QueryClassRecord, ...]: return tuple((rec for fqn in index.c3_mro(class_fqn) if (rec := index.classes_by_fqn.get(fqn)) is not None))
 def _extract_attr_literal(cls_rec: QueryClassRecord, attr_names: Sequence[str]) -> str:
     for attr in attr_names:
@@ -460,17 +508,24 @@ class AffectedQueryVerb(SubtreeScopedQueryVerb):
         return QueryResult.from_lines([cls.heading(index, args) + f' since {args.diff_base}', f"  changed modules ({len(changed)}): {', '.join(changed) or '(none)'}", f'  affected ({len(affected)}):', *(f"    {path}  via {' -> '.join(chain(module))}" for path, module in affected), '  not seen: code reached by subprocess, a computed importlib name or an entry point', *([] if index.include_tests else ['  tests are not indexed: pass --include-tests to select test modules'])], {'root': str(index.root), 'diff_base': args.diff_base, 'changed_modules': changed, 'affected': [{'path': path, 'module': module, 'chain': chain(module)} for path, module in affected]})
 _DEFAULT_MIN_METHODS = 4
 _DEFAULT_MIN_CALL_SITES = 3
-DerivedPair = declare_record('DerivedPair', [('answering', 'str'), ('answered_from', 'str')], namespace={'text': property(lambda self: f'{self.answering} answers from {self.answered_from}')})
+@dataclass(frozen=True)
+class DerivedPair:
+    answering: str
+    answered_from: str
+    @property
+    def text(self): return f'{self.answering} answers from {self.answered_from}'
 @dataclass(frozen=True)
 class WrapperPair(DerivedPair):
     fallback: str
     @property
     def text(self) -> str: return f'{super().text}: {self.fallback}'
-BoundArgumentFamily = declare_record('BoundArgumentFamily', [('owner', 'str'), ('parameter', 'str'), ('methods', 'tuple[str, ...]'), ('introducers', 'tuple[str, ...]'), ('co_calls', 'tuple[str, ...]'), ('derived_pairs', 'tuple[DerivedPair, ...]'), ('wrapper_pairs', 'tuple[WrapperPair, ...]'), ('codemod_hint', 'str')], _bases=(TextReportRow,), namespace={'strength': property(lambda self: (len(self.wrapper_pairs), len(self.co_calls), len(self.derived_pairs), len(self.methods))), 'lines': lambda self: [f"  {self.owner.rsplit('.', 1)[-1]} [{self.location}]: {len(self.methods)} methods take `{self.parameter}` first; {len(self.co_calls)} co-call scope(s), {len(self.derived_pairs)} derived pair(s), {len(self.wrapper_pairs)} wrapper pair(s)", f"    methods: {', '.join(self.methods)}", *([f"    introduced across: {', '.join(self.introducers)}"] if len(self.introducers) > 1 else []), *(f'    co-call  {co_call}' for co_call in self.co_calls), *(f'    wrapper  {pair.text}' for pair in self.wrapper_pairs), *(f'    derived  {pair.text}' for pair in self.derived_pairs if DerivedPair(pair.answering, pair.answered_from) not in {DerivedPair(w.answering, w.answered_from) for w in self.wrapper_pairs}), f'    Next: {self.codemod_hint}']})
+def _boundargumentfamily_strength(self): return (len(self._state[6]), len(self._state[4]), len(self._state[5]), len(self._state[2]))
+def _boundargumentfamily_lines(self): return [f"  {self._state[0].rsplit('.', 1)[-1]} [{self.location}]: {len(self._state[2])} methods take `{self._state[1]}` first; {len(self._state[4])} co-call scope(s), {len(self._state[5])} derived pair(s), {len(self._state[6])} wrapper pair(s)", f"    methods: {', '.join(self._state[2])}", *([f"    introduced across: {', '.join(self._state[3])}"] if len(self._state[3]) > 1 else []), *(f'    co-call  {co_call}' for co_call in self._state[4]), *(f'    wrapper  {pair.text}' for pair in self._state[6]), *(f'    derived  {pair.text}' for pair in self._state[5] if DerivedPair(pair.answering, pair.answered_from) not in {DerivedPair(w.answering, w.answered_from) for w in self._state[6]}), f'    Next: {self._state[7]}']
+def BoundArgumentFamily(location, owner: str, parameter: str, methods: tuple[str, ...], introducers: tuple[str, ...], co_calls: tuple[str, ...], derived_pairs: tuple[DerivedPair, ...], wrapper_pairs: tuple[WrapperPair, ...], codemod_hint: str) -> TextReportRow: return TextReportRow(location=location, _state=(owner, parameter, methods, introducers, co_calls, derived_pairs, wrapper_pairs, codemod_hint), _fn_strength=_boundargumentfamily_strength, _fn_lines=_boundargumentfamily_lines)
 def _bound_argument_families_introducer(index: RepositoryQueryIndex, method_fqn: str) -> str:
     cls, _, name = method_fqn.rpartition('.')
     return next((f'{ancestor}.{name}' for ancestor in reversed(index.c3_mro(cls)) if (record := index.classes_by_fqn.get(ancestor)) is not None and any((member[0] == name for member in record.members))), method_fqn)
-def bound_argument_families_families(_wrapper_index: RepositoryQueryIndex, min_methods: int) -> list[BoundArgumentFamily]:
+def bound_argument_families_families(_wrapper_index: RepositoryQueryIndex, min_methods: int) -> list[TextReportRow]:
     index = _wrapper_index
     introduced: dict[tuple[str, str], dict[str, tuple[str, str]]] = defaultdict(dict)
     for _func_fqn, (_leading, _annotation_2) in _wrapper_index.leading_params.items():
@@ -696,10 +751,28 @@ class _GhostPathRow(ABC):
     def age_text(self) -> str: ...
     @abstractmethod
     def _telemetry_json(self) -> dict[str, object]: ...
-_NeverHitGhostRow = declare_record('_NeverHitGhostRow', [('status_label', 'ClassVar[str]', 'NEVER_HIT'), ('sort_rank', 'ClassVar[int]', 1)], _bases=(_GhostPathRow,), slots=True, namespace={'age_text': lambda self: '0 hits', '_telemetry_json': lambda self: {'hit_count': 0, 'last_hit_ts': 0.0, 'days_since_hit': None}})
-_ObservedGhostRow = declare_record('_ObservedGhostRow', [('hit', 'GhostHitRecord'), ('days_since_hit', 'float')], _bases=(_GhostPathRow,), slots=True, namespace={'sort_key': lambda self: (self.sort_rank, -self.days_since_hit, self.path_id), 'age_text': lambda self: f'{self.days_since_hit:.1f}d ago ({('never' if self.hit.last_hit_ts <= 0.0 else datetime.fromtimestamp(self.hit.last_hit_ts, tz=timezone.utc).strftime('%Y-%m-%d %H:%M UTC'))}, hits={self.hit.hit_count})', '_telemetry_json': lambda self: {'hit_count': self.hit.hit_count, 'last_hit_ts': self.hit.last_hit_ts, 'days_since_hit': round(self.days_since_hit, 3)}})
-_StaleGhostRow = declare_record('_StaleGhostRow', [('status_label', 'ClassVar[str]', 'STALE'), ('sort_rank', 'ClassVar[int]', 0)], _bases=(_ObservedGhostRow,), slots=True)
-_ActiveGhostRow = declare_record('_ActiveGhostRow', [('status_label', 'ClassVar[str]', 'ACTIVE'), ('sort_rank', 'ClassVar[int]', 2)], _bases=(_ObservedGhostRow,), slots=True, namespace={'included': lambda self, *, include_hit: include_hit})
+@dataclass(frozen=True, slots=True)
+class _NeverHitGhostRow(_GhostPathRow):
+    status_label: ClassVar[str] = 'NEVER_HIT'
+    sort_rank: ClassVar[int] = 1
+    def age_text(self): return '0 hits'
+    def _telemetry_json(self): return {'hit_count': 0, 'last_hit_ts': 0.0, 'days_since_hit': None}
+@dataclass(frozen=True, slots=True)
+class _ObservedGhostRow(_GhostPathRow):
+    hit: GhostHitRecord
+    days_since_hit: float
+    def sort_key(self): return (self.sort_rank, -self.days_since_hit, self.path_id)
+    def age_text(self): return f"{self.days_since_hit:.1f}d ago ({('never' if self.hit.last_hit_ts <= 0.0 else datetime.fromtimestamp(self.hit.last_hit_ts, tz=timezone.utc).strftime('%Y-%m-%d %H:%M UTC'))}, hits={self.hit.hit_count})"
+    def _telemetry_json(self): return {'hit_count': self.hit.hit_count, 'last_hit_ts': self.hit.last_hit_ts, 'days_since_hit': round(self.days_since_hit, 3)}
+@dataclass(frozen=True, slots=True)
+class _StaleGhostRow(_ObservedGhostRow):
+    status_label: ClassVar[str] = 'STALE'
+    sort_rank: ClassVar[int] = 0
+@dataclass(frozen=True, slots=True)
+class _ActiveGhostRow(_ObservedGhostRow):
+    status_label: ClassVar[str] = 'ACTIVE'
+    sort_rank: ClassVar[int] = 2
+    def included(self, *, include_hit): return include_hit
 def _observed_row(*, path_id: str, kind: str, location: str, hit: GhostHitRecord, now: float, unused_days: float) -> _ObservedGhostRow: return (_StaleGhostRow if (days := max(0.0, (now - hit.last_hit_ts) / _SECONDS_PER_DAY)) >= unused_days else _ActiveGhostRow)(path_id=path_id, kind=kind, location=location, hit=hit, days_since_hit=days)
 class GhostPathsQueryVerb(SubtreeScopedQueryVerb):
     verb_name = 'ghost-paths'
@@ -753,8 +826,25 @@ class GhostPathsQueryVerb(SubtreeScopedQueryVerb):
             lines.append(f'  note: telemetry window ({window_days:.1f}d) is shorter than --unused-days ({unused_days:g}d); NEVER_HIT rows need {unused_days - window_days:.1f}d more observation.')
         lines.extend((row.render_line() for row in shown))
         return QueryResult.from_lines(lines, {'root': str(index.root), 'repo': repo_label, 'db_path': str(store.db_path), 'unused_days': unused_days, 'observation_window_days': round(window_days, 3), 'recorded_id_count': len(hits_by_id), 'stale_count': stale_count, 'never_hit_count': never_count, 'active_count': active_count, 'rows': [row.to_json() for row in shown]})
-_ImpactMethodRow = declare_record('_ImpactMethodRow', [('role', 'str'), ('class_fqn', 'str'), ('class_short', 'str'), ('file', 'str'), ('line', 'int'), ('signature', 'str'), ('is_abstract', 'bool')], namespace={'format_lines': lambda self: (f"  [{self.role:<8s}] {self.class_short}  ({self.file}:{self.line}){(' [abstract]' if self.is_abstract else '')}", f'             {self.signature}')})
-_ImpactCallerRow = declare_record('_ImpactCallerRow', [('file', 'str'), ('line', 'int'), ('scope', 'str'), ('receiver_type', 'str'), ('receiver_short', 'str'), ('expr', 'str')], namespace={'format_line': lambda self: f'  {self.file}:{self.line}  in {self.scope}  [{self.receiver_short}]  :: {self.expr}'})
+@dataclass(frozen=True)
+class _ImpactMethodRow:
+    role: str
+    class_fqn: str
+    class_short: str
+    file: str
+    line: int
+    signature: str
+    is_abstract: bool
+    def format_lines(self): return (f"  [{self.role:<8s}] {self.class_short}  ({self.file}:{self.line}){(' [abstract]' if self.is_abstract else '')}", f'             {self.signature}')
+@dataclass(frozen=True)
+class _ImpactCallerRow:
+    file: str
+    line: int
+    scope: str
+    receiver_type: str
+    receiver_short: str
+    expr: str
+    def format_line(self): return f'  {self.file}:{self.line}  in {self.scope}  [{self.receiver_short}]  :: {self.expr}'
 def _find_declared_member(cls_rec: QueryClassRecord, member_name: str) -> ClassMemberTuple | None: return next((member for member in cls_rec.members if member[0] == member_name), None)
 def _member_row(index: RepositoryQueryIndex, cls_rec: QueryClassRecord, member: ClassMemberTuple, role: str) -> _ImpactMethodRow:
     return _ImpactMethodRow(role=role, class_fqn=cls_rec.fqn, class_short=cls_rec.short_name, file=index.relpath(index.module_source_path(cls_rec.owner_module)), line=member[2], signature=member[3], is_abstract=bool(member[4]))
@@ -827,7 +917,10 @@ _STOP_WORDS = frozenset({'the', 'and', 'for', 'with', 'from', 'into', 'that', 't
 _IDENTIFIER_PARTS = re.compile('[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\\d+')
 def terms(text: str) -> frozenset[str]: return frozenset((_trimmed(part.lower()) for part in _IDENTIFIER_PARTS.findall(text) if len(part) >= 3 and part.lower() not in _STOP_WORDS))
 def _trimmed(word: str) -> str: return word[:-1] if len(word) > 3 and word.endswith('s') else word
-_Evidence = declare_record('_Evidence', [('weight', 'int'), ('where', 'str')])
+@dataclass(frozen=True)
+class _Evidence:
+    weight: int
+    where: str
 @dataclass
 class OwnerCandidate:
     fqn: str
@@ -888,9 +981,20 @@ class OwnersQueryVerb(SubtreeScopedQueryVerb):
             lines.extend((f"    {owner}: {', '.join((c.fqn.rsplit('.', 1)[-1] for c in members))}" for owner, members in by_class.items()))
         if not ranked: lines.append('  no function or method matches any word; nothing owns this yet')
         return QueryResult.from_lines(lines, {'intent': args.intent, 'words': words, 'candidates': [{'fqn': candidate.fqn, 'location': candidate.location, 'class': candidate.owner_class, 'matched': {word: evidence.where for word, evidence in candidate.evidence.items()}} for candidate in ranked]})
-ProducerReportRow = declare_record('ProducerReportRow', [('name', 'str')], _bases=(QueryReportRow,))
-OwnedFactoryRow = declare_record('OwnedFactoryRow', [('kind', 'str'), ('owner', 'str'), ('signature', 'str'), ('caller_count', 'int'), ('consumer_modules', 'tuple[str, ...]')], _bases=(ProducerReportRow,))
-ExternalProducerRow = declare_record('ExternalProducerRow', [('signature', 'str'), ('called_factories', 'tuple[str, ...]')], _bases=(ProducerReportRow,))
+@dataclass(frozen=True)
+class ProducerReportRow(QueryReportRow):
+    name: str
+@dataclass(frozen=True)
+class OwnedFactoryRow(ProducerReportRow):
+    kind: str
+    owner: str
+    signature: str
+    caller_count: int
+    consumer_modules: tuple[str, ...]
+@dataclass(frozen=True)
+class ExternalProducerRow(ProducerReportRow):
+    signature: str
+    called_factories: tuple[str, ...]
 def _return_annotation_names_type(signature: str, type_short_name: str) -> bool: return False if '->' not in signature else False if not (ret_part := signature.rsplit('->', 1)[-1].strip()) else type_short_name in re.findall('[A-Za-z_][A-Za-z0-9_]*', ret_part)
 class ProducersQueryVerb(SubtreeScoped):
     verb_name = 'producers'

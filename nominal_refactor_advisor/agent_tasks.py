@@ -1,8 +1,16 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from dataclasses import dataclass
 from collections.abc import Iterable
-AgentTask = declare_record('AgentTask', [('question', 'str'), ('command', 'str')], namespace={'line': lambda self, width: f'  {self.question:<{width}}  {self.command}'})
-AgentTaskSection = declare_record('AgentTaskSection', [('heading', 'str'), ('tasks', 'tuple[AgentTask, ...]')], namespace={'render': lambda self, width: '\n'.join((self.heading, *(task.line(width) for task in self.tasks)))})
+@dataclass(frozen=True)
+class AgentTask:
+    question: str
+    command: str
+    def line(self, width): return f'  {self.question:<{width}}  {self.command}'
+@dataclass(frozen=True)
+class AgentTaskSection:
+    heading: str
+    tasks: tuple[AgentTask, ...]
+    def render(self, width): return '\n'.join((self.heading, *(task.line(width) for task in self.tasks)))
 FILE_CONTEXT = AgentTask('Before editing a file', 'nra query file-context path/to/file.py')
 CLASS_SHAPE = AgentTask('What is this class? MRO, overrides, subclasses', 'nra query mro ClassName')
 FIND_SYMBOL = AgentTask('Where is X, who calls it, show its source', 'nra query symbol Class.method --source')

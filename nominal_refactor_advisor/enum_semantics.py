@@ -1,6 +1,5 @@
 from __future__ import annotations
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from abc import ABC, abstractmethod
 from collections.abc import Hashable, Iterable, Mapping
@@ -49,7 +48,10 @@ class PythonEnumAliasMemberValue(PythonEnumMemberValueABC):
     def native_value(self, base: PythonEnumBaseKind, name: str, count: int, previous_values: tuple[object, ...], values_by_name: Mapping[str, object]) -> object:
         try: return values_by_name[self.member_name]
         except KeyError as error: raise ValueError(f'Enum alias {self.member_name!r} has no preceding member') from error
-PythonEnumMemberDeclaration = declare_record('PythonEnumMemberDeclaration', [('name', 'str'), ('value', 'PythonEnumMemberValueABC')], slots=True)
+@dataclass(frozen=True, slots=True)
+class PythonEnumMemberDeclaration:
+    name: str
+    value: PythonEnumMemberValueABC
 
 class PythonEnumDeclarationFacet(ABC):
     __slots__ = ()

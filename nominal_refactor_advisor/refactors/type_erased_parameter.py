@@ -1,6 +1,6 @@
 from __future__ import annotations
+from typing import ClassVar
 from typing import TypeAlias
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -13,7 +13,18 @@ from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, Sou
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 FunctionNode: TypeAlias = ast.FunctionDef | ast.AsyncFunctionDef
 _ERASED_TYPE_NAMES = frozenset({'object', 'Any'})
-TypeErasedParameterSite = declare_record('TypeErasedParameterSite', [('file_path', 'str'), ('function_symbol', 'str'), ('function', 'FunctionNode'), ('param_name', 'str'), ('annotation', 'ast.expr'), ('assert_stmt', 'ast.Assert'), ('asserted_type_expr', 'ast.expr'), ('asserted_type_source', 'str'), ('resolved_class_symbol', 'str'), ('enclosing_class_symbol', 'str | None')])
+@dataclass(frozen=True)
+class TypeErasedParameterSite:
+    file_path: str
+    function_symbol: str
+    function: FunctionNode
+    param_name: str
+    annotation: ast.expr
+    assert_stmt: ast.Assert
+    asserted_type_expr: ast.expr
+    asserted_type_source: str
+    resolved_class_symbol: str
+    enclosing_class_symbol: str | None
 
 def _annotation_is_erased(annotation: ast.expr | None) -> bool:
     match annotation:
@@ -93,5 +104,11 @@ class TightenTypeErasedParameterProof:
         return cls(site=site, span_replacements=(SourceTextSpanReplacement.from_offsets(start_offset=ann_start, end_offset=ann_end, replacement_source=site.asserted_type_source), _full_line_delete_replacement(geometry, site.assert_stmt, site.function)))
     def render_edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]: return (SourceTextGeometry(snapshot.sources_by_file_path[self.site.file_path]).nominal_edit(file_path=self.site.file_path, replacements=self.span_replacements, rationale=rationale),)
     def rationale(self) -> str: return f'Tighten `{self.site.function_symbol}` parameter `{self.site.param_name}` to `{self.site.asserted_type_source}` and remove redundant `assert isinstance`.'
-TightenTypeErasedParameterOperation = declare_record('TightenTypeErasedParameterOperation', [('operation_key_value', 'ClassVar[str]', 'tighten_type_erased_parameter'), ('target', 'SourceRewriteTarget'), ('param_name', 'str'), ('assert_line', 'int')], _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'source_edits_from_snapshot': lambda self, snapshot: (proof := TightenTypeErasedParameterProof.proved(snapshot, self.target, self.param_name, self.assert_line)).render_edits(snapshot, self.rationale_text(proof.rationale()))})
+@dataclass(frozen=True, kw_only=True)
+class TightenTypeErasedParameterOperation(RepositorySourceReprovedOperation):
+    operation_key_value: ClassVar[str] = 'tighten_type_erased_parameter'
+    target: SourceRewriteTarget
+    param_name: str
+    assert_line: int
+    def source_edits_from_snapshot(self, snapshot): return (proof := TightenTypeErasedParameterProof.proved(snapshot, self.target, self.param_name, self.assert_line)).render_edits(snapshot, self.rationale_text(proof.rationale()))
 __all__ = ('TightenTypeErasedParameterOperation', 'TightenTypeErasedParameterProof', 'TypeErasedParameterFindingRecipeSynthesizer', 'TypeErasedParameterSite', 'find_type_erased_parameters_in_module')

@@ -30,8 +30,7 @@ def _find_duplicate_class_pair(body: Sequence[ast.stmt], shadowed_line: int, liv
         if stmt.lineno == shadowed_line: first = (idx, stmt)
         elif stmt.lineno == live_line: second = (idx, stmt)
         if (nested := _find_duplicate_class_pair(stmt.body, shadowed_line, live_line)) is not None: return nested
-    if first is None or second is None or first[0] >= second[0] or first[1].name != second[1].name: return None
-    return (body, first[0], first[1], second[0], second[1])
+    return None if first is None or second is None or first[0] >= second[0] or (first[1].name != second[1].name) else (body, first[0], first[1], second[0], second[1])
 
 def _statement_deletion_edit(file_path: str, source: str, stmt: ast.stmt, *, enclosing_body: Sequence[ast.stmt], rationale: str) -> SourceSpanEdit:
     span = SourceTextGeometry(source).node_line_span(SourceNodeSpan(stmt, Include))

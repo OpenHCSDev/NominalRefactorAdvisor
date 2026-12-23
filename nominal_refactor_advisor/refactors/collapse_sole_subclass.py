@@ -12,8 +12,7 @@ from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOpe
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit, SourceTextGeometry
-from nominal_refactor_advisor.declaration_authority_rename import DeclarationRedirectProof
-from nominal_refactor_advisor.foreign_family import AttributeAccess, FunctionDefinition
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.refactors.class_overlap import ClassReferenceSites, OverlapClass
@@ -195,7 +194,7 @@ def _child_identity_refusals(snapshot: CodemodSourceSnapshot, base: OverlapClass
             continue
         resolver = snapshot.class_reference_resolver_for_module(parsed).reference_resolution
         si = parsed.syntax_index
-        for access in AttributeAccess.within(si.depth_first_nodes[pos] for pos in si.node_indices_by_type.get(ast.Attribute, ())):
+        for access in ast_within((si.depth_first_nodes[pos] for pos in si.node_indices_by_type.get(ast.Attribute, ())), ast.Attribute):
             if access.attr in NAME_READS and resolver.symbol_for_node(access.value) == child_sym:
                 refusals.append(f'{parsed.file_path}:{access.value.lineno} reads `{ast.unparse(access.value)}.{access.attr}`')
     # 4. Check pickling protocol on child or base ancestors
@@ -335,7 +334,7 @@ class CollapseSoleSubclassOperation(ClassRedirectOperationABC):
         # Check child does not define __init_subclass__ or semantic boundary decorators or metaclass/splat keywords
         child_members = _declared_member_names(child.node)
         NeedsInput.fail_if('__init_subclass__' in child_members, f'`{child.qualname}` defines `__init_subclass__`; cannot fold upward.', NeededInput.PROOF)
-        for st in FunctionDefinition.within(child.node.body):
+        for st in ast_within(child.node.body, FunctionDefinition):
             for dec in st.decorator_list:
                 if (leaf := _decorator_leaf_name(dec)) in _SEMANTIC_BOUNDARY_MEMBER_DECORATORS:
                     raise NeedsInput(f'`{child.qualname}.{st.name}` declares `@{leaf}`; cannot fold upward.', NeededInput.PROOF)

@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
+from nominal_refactor_advisor.models import RefactorFinding
 import ast
 from dataclasses import dataclass
 from typing import TypeAlias, TypeVar
@@ -8,21 +8,19 @@ from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorCo
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_target_selectors import SourceIndexTargetSelector
 from nominal_refactor_advisor.source_index import AstTargetDigest
-ProductFieldValue = declare_record('ProductFieldValue', [('field_name', 'str'), ('value_node', 'ast.expr')])
-ReturnFieldValue = declare_record('ReturnFieldValue', _bases=(ProductFieldValue,))
-ReturnDictFieldValue = declare_record('ReturnDictFieldValue', _bases=(ReturnFieldValue,))
+@dataclass(frozen=True)
+class ProductFieldValue:
+    field_name: str
+    value_node: ast.expr
 
 @dataclass(frozen=True)
-class FunctionProjectionTarget:
+class ResolvedFunctionProjectionTarget:
     source_path: str
     function_qualname: str
     @property
     def owner_qualname(self) -> str | None:
         owner_qualname, separator, _member_name = self.function_qualname.rpartition('.')
         return owner_qualname if separator else None
-
-@dataclass(frozen=True)
-class ResolvedFunctionProjectionTarget(FunctionProjectionTarget):
     target: AstTargetDigest
     node: ast.FunctionDef | ast.AsyncFunctionDef
     @staticmethod
@@ -55,13 +53,26 @@ class FunctionReturnProjectionTarget(ResolvedFunctionProjectionTarget):
     def from_return_location(context: CodemodSelectorContext, *, source_path: str, function_qualname: str, line: int) -> FunctionReturnProjectionTarget | None:
         if (function := ResolvedFunctionProjectionTarget.from_function_identity(context, source_path=source_path, function_qualname=function_qualname)) is None: return None
         return None if len((matches := tuple((child for child in walk_function_body_nodes(function.node.body) if isinstance(child, ast.Return) and child.lineno == line)))) != 1 else FunctionReturnProjectionTarget(source_path=function.source_path, function_qualname=function.function_qualname, target=function.target, node=function.node, return_node=matches[0])
-ProjectionTargetT = TypeVar('ProjectionTargetT', bound=FunctionProjectionTarget)
-DictProjectionTarget = declare_record('DictProjectionTarget', [('statement_node', 'ast.Return | ast.Assign | ast.AnnAssign'), ('dict_node', 'ast.Dict'), ('field_values', 'tuple[ReturnDictFieldValue, ...]')], _bases=(ResolvedFunctionProjectionTarget,))
-ReturnDictProjectionTarget = declare_record('ReturnDictProjectionTarget', [('return_node', 'ast.Return')], _bases=(DictProjectionTarget,))
-ReturnKeyValueSequenceFieldValue = declare_record('ReturnKeyValueSequenceFieldValue', [('element_node', 'ast.Tuple | ast.List')], _bases=(ReturnFieldValue,))
-ReturnKeyValueSequenceProjectionTarget = declare_record('ReturnKeyValueSequenceProjectionTarget', [('sequence_node', 'ast.Tuple | ast.List'), ('field_values', 'tuple[ReturnKeyValueSequenceFieldValue, ...]')], _bases=(FunctionReturnProjectionTarget,))
+ProjectionTargetT = TypeVar('ProjectionTargetT', bound=ResolvedFunctionProjectionTarget)
+@dataclass(frozen=True)
+class DictProjectionTarget(ResolvedFunctionProjectionTarget):
+    statement_node: ast.Return | ast.Assign | ast.AnnAssign
+    dict_node: ast.Dict
+    field_values: tuple[ProductFieldValue, ...]
+@dataclass(frozen=True)
+class ReturnDictProjectionTarget(DictProjectionTarget):
+    return_node: ast.Return
+@dataclass(frozen=True)
+class ReturnKeyValueSequenceFieldValue(ProductFieldValue):
+    element_node: ast.Tuple | ast.List
+@dataclass(frozen=True)
+class ReturnKeyValueSequenceProjectionTarget(FunctionReturnProjectionTarget):
+    sequence_node: ast.Tuple | ast.List
+    field_values: tuple[ReturnKeyValueSequenceFieldValue, ...]
 ReturnCollectionProjectionTarget: TypeAlias = DictProjectionTarget | ReturnKeyValueSequenceProjectionTarget
-ReturnDictFieldValueExtractor = declare_member('ReturnDictFieldValueExtractor', _annotations={'finding': 'RefactorFinding'}, field_values=lambda self, dict_node: return_dict_projection_target_authority_field_values(dict_node, self.finding.metrics.plan_field_names), string_key_value=staticmethod(lambda node: return_dict_projection_target_authority_string_key_value(node)))
+class ReturnDictFieldValueExtractor:
+    finding: RefactorFinding
+    def field_values(self, dict_node): return return_dict_projection_target_authority_field_values(dict_node, self.finding.metrics.plan_field_names)
 
 def return_dict_projection_target_authority_from_function_location(context: CodemodSelectorContext, *, source_path: str, function_qualname: str, line: int, field_names: tuple[str, ...]) -> ReturnDictProjectionTarget | None:
     return None if (function_return := FunctionReturnProjectionTarget.from_return_location(context, source_path=source_path, function_qualname=function_qualname, line=line)) is None or not isinstance(function_return.return_node.value, ast.Dict) else return_dict_projection_target_authority_from_return_node(function_return, function_return.return_node, field_names)
@@ -86,9 +97,9 @@ def from_statement_node(function: ResolvedFunctionProjectionTarget, statement: a
     field_values = return_dict_projection_target_authority_field_values(dict_node, field_names)
     return None if frozenset((field.field_name for field in field_values)) != frozenset(field_names) else DictProjectionTarget(source_path=function.source_path, function_qualname=function.function_qualname, target=function.target, node=function.node, statement_node=statement, dict_node=dict_node, field_values=field_values)
 
-def return_dict_projection_target_authority_field_values(dict_node: ast.Dict, field_names: tuple[str, ...]) -> tuple[ReturnDictFieldValue, ...]:
+def return_dict_projection_target_authority_field_values(dict_node: ast.Dict, field_names: tuple[str, ...]) -> tuple[ProductFieldValue, ...]:
     selected_field_names = frozenset(field_names)
-    return tuple((ReturnDictFieldValue(field_name=field_name, value_node=value_node) for key_node, value_node in zip(dict_node.keys, dict_node.values, strict=True) if (field_name := return_dict_projection_target_authority_string_key_value(key_node)) in selected_field_names))
+    return tuple((ProductFieldValue(field_name=field_name, value_node=value_node) for key_node, value_node in zip(dict_node.keys, dict_node.values, strict=True) if (field_name := return_dict_projection_target_authority_string_key_value(key_node)) in selected_field_names))
 
 def return_dict_projection_target_authority_string_key_value(node: ast.expr | None) -> str | None: return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 

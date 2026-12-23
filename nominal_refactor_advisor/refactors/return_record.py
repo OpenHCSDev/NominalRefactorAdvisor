@@ -20,8 +20,7 @@ def _call_target_name(node: ast.AST) -> str | None:
     return None
 
 def _tuple_elements(node: ast.AST) -> tuple[ast.expr, ...] | None:
-    if isinstance(node, ast.Tuple): return tuple(node.elts)
-    return None
+    return tuple(node.elts) if isinstance(node, ast.Tuple) else None
 
 def _walk_same_scope(node: ast.AST) -> Iterable[ast.AST]:
     stack: list[ast.AST] = list(ast.iter_child_nodes(node))
@@ -60,8 +59,7 @@ def _import_insert_offset(module: ast.Module, geometry: SourceTextGeometry) -> i
     return end
 
 def _as_matching_call(node: ast.AST, target_fn_name: str) -> ast.Call | None:
-    if isinstance(node, ast.Call): return node if _call_target_name(node.func) == target_fn_name else None
-    return None
+    return (node if _call_target_name(node.func) == target_fn_name else None) if isinstance(node, ast.Call) else None
 
 def _unpack_call_assign(stmt: ast.AST, target_fn_name: str) -> tuple[ast.Assign, tuple[str, ...], ast.Call] | None:
     if isinstance(stmt, ast.Assign):
@@ -124,7 +122,6 @@ def _rewrite_caller_scope(*, scope_node: ast.FunctionDef | ast.AsyncFunctionDef,
     return replacements
 
 def _annotation_is_nullable(annotation_text: str) -> bool: return True if (normalized := annotation_text.strip()) == 'None' or normalized.startswith(('Optional[', 'typing.Optional[')) else len((parts := [part.strip() for part in normalized.split('|')])) > 1 and 'None' in parts
-
 
 @dataclass(frozen=True, kw_only=True)
 class IntroduceReturnRecordOperation(RepositorySourceReprovedOperation):

@@ -1,12 +1,11 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, fields
 from functools import cached_property
 from typing import ClassVar, Generic, Self, cast
 from nominal_refactor_advisor.ast_field_decoders import ParameterAnnotations, declared_annotations
-from nominal_refactor_advisor.refactors.function_projection_targets import DictProjectionTarget, ProjectionTargetT, ResolvedFunctionProjectionTarget, ReturnCollectionProjectionTarget, ReturnFieldValue, ReturnKeyValueSequenceProjectionTarget
+from nominal_refactor_advisor.refactors.function_projection_targets import DictProjectionTarget, ProjectionTargetT, ResolvedFunctionProjectionTarget, ReturnCollectionProjectionTarget, ProductFieldValue, ReturnKeyValueSequenceProjectionTarget
 from nominal_refactor_advisor.assignment_projection import SingleAssignmentAndValueNameProjection
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ROOT_NAME_PROJECTION, walk_function_body_nodes
@@ -106,15 +105,15 @@ class DataclassAuthorityReferenceProof:
 class DataclassInstanceFieldProjection:
     owner_node: ast.expr
     @classmethod
-    def from_field_values(cls, authority: DataclassPayloadAuthorityTarget, field_values: tuple[ReturnFieldValue, ...]) -> DataclassInstanceFieldProjection | None:
+    def from_field_values(cls, authority: DataclassPayloadAuthorityTarget, field_values: tuple[ProductFieldValue, ...]) -> DataclassInstanceFieldProjection | None:
         if tuple((field.field_name for field in field_values)) != authority.field_names or (resolved := cls.from_field_values_with_overrides(authority, field_values)) is None: return None
         projection, override_values = resolved
         return None if override_values else projection
     @classmethod
-    def from_field_values_with_overrides(cls, authority: DataclassPayloadAuthorityTarget, field_values: tuple[ReturnFieldValue, ...]) -> tuple[DataclassInstanceFieldProjection, tuple[ReturnFieldValue, ...]] | None:
+    def from_field_values_with_overrides(cls, authority: DataclassPayloadAuthorityTarget, field_values: tuple[ProductFieldValue, ...]) -> tuple[DataclassInstanceFieldProjection, tuple[ProductFieldValue, ...]] | None:
         if not field_values or len(field_values) != len(authority.field_names) or frozenset((field.field_name for field in field_values)) != frozenset(authority.field_names): return None
         owner_nodes: list[ast.expr] = []
-        override_values: list[ReturnFieldValue] = []
+        override_values: list[ProductFieldValue] = []
         for field_value in field_values:
             if isinstance((value_node := field_value.value_node), ast.Attribute) and value_node.attr == field_value.field_name and cls.is_stable_owner_path(value_node.value): owner_nodes.append(value_node.value)
             else: override_values.append(field_value)
@@ -152,7 +151,7 @@ class DataclassInstanceFieldProjection:
         return None if projection.owner_qualname is None or len((target_ids := SourceIndexTargetSelector(node_kinds=(AstTargetNodeKind.CLASS,), file_paths=(projection.source_path,), qualnames=(projection.owner_qualname,)).target_ids(context))) != 1 else node if isinstance((node := context.ast_target_nodes_by_id.get(target_ids[0])), ast.ClassDef) else None
 
 @dataclass(frozen=True)
-class DataclassInstanceFieldRunProjection:
+class ReorderedDataclassPayloadProjection:
     instance: DataclassInstanceFieldProjection
     first_key_node: ast.expr
     last_value_node: ast.expr
@@ -160,12 +159,15 @@ class DataclassInstanceFieldRunProjection:
     override_entries: tuple[tuple[ast.expr | None, ast.expr], ...] = ()
     leading_entries: tuple[tuple[ast.expr | None, ast.expr], ...] = ()
     comprehension_prefix: ClassVar[str] = '**'
-    def replacement_span(self, geometry: SourceTextGeometry) -> SourceTextSpan | None:
-        first = geometry.node_offsets(self.first_key_node)
-        last = geometry.node_offsets(self.last_value_node)
-        return None if first is None or last is None else SourceTextSpan(start_offset=first[0], end_offset=last[1])
+    def render_replacement_source(self, geometry: SourceTextGeometry, authority: DataclassPayloadAuthorityTarget, dataclasses_reference: DataclassesModuleReference, owner_source: str) -> str | None:
+        if (offsets := geometry.node_offsets(self.dict_node)) is None: return None
+        line_prefix = geometry.source[geometry.source.rfind('\n', 0, offsets[0]) + 1:offsets[0]]
+        outer_indent = ' ' * (len(line_prefix) - len(line_prefix.lstrip(' ')))
+        entry_indent = f'{outer_indent}    '
+        return None if (body := self._render_entries(geometry, authority, dataclasses_reference, owner_source, entry_indent)) is None else f'{{\n{entry_indent}{body},\n{outer_indent}}}'
+    def replacement_span(self, geometry): return None if (offsets := geometry.node_offsets(self.dict_node)) is None else SourceTextSpan(start_offset=offsets[0], end_offset=offsets[1])
     @classmethod
-    def from_targets(cls, authority: DataclassPayloadAuthorityTarget, projection: DictProjectionTarget) -> DataclassInstanceFieldRunProjection | None:
+    def from_targets(cls, authority: DataclassPayloadAuthorityTarget, projection: DictProjectionTarget) -> ReorderedDataclassPayloadProjection | None:
         if (resolved := DataclassInstanceFieldProjection.from_field_values_with_overrides(authority, projection.field_values)) is None: return None
         instance, override_values = resolved
         selected_value_ids = frozenset((id(field.value_node) for field in projection.field_values))
@@ -192,8 +194,7 @@ class DataclassInstanceFieldRunProjection:
             if id((value_node := projection.dict_node.values[index])) not in override_value_ids: continue
             if not isinstance((key_node := projection.dict_node.keys[index]), ast.expr): return None
             override_entries.append((key_node, value_node))
-        return (WholeDataclassPayloadProjection if not override_entries and len(projection.field_values) == len(projection.dict_node.values) else cls)(instance=instance, first_key_node=first_key_node, last_value_node=projection.dict_node.values[matched_indices[-1]], dict_node=projection.dict_node, override_entries=tuple(override_entries))
-    def render_replacement_source(self, geometry: SourceTextGeometry, authority: DataclassPayloadAuthorityTarget, dataclasses_reference: DataclassesModuleReference, owner_source: str) -> str | None: return self._render_entries(geometry, authority, dataclasses_reference, owner_source, ' ' * self.first_key_node.col_offset)
+        return (ReorderedDataclassPayloadProjection if not override_entries and len(projection.field_values) == len(projection.dict_node.values) else cls)(instance=instance, first_key_node=first_key_node, last_value_node=projection.dict_node.values[matched_indices[-1]], dict_node=projection.dict_node, override_entries=tuple(override_entries))
     def _render_entries(self, geometry: SourceTextGeometry, authority: DataclassPayloadAuthorityTarget, dataclasses_reference: DataclassesModuleReference, owner_source: str, indentation: str) -> str | None:
         continuation_indentation = f'{indentation}    '
         nested_indentation = f'{continuation_indentation}    '
@@ -218,18 +219,6 @@ class DataclassInstanceFieldRunProjection:
                     parts.append(f'{indentation}{key_source}: {value_source}')
         return ',\n'.join(parts)
 
-WholeDataclassPayloadProjection = declare_record('WholeDataclassPayloadProjection', [('comprehension_prefix', 'ClassVar[str]', '')], _bases=(DataclassInstanceFieldRunProjection,), namespace={'replacement_span': lambda self, geometry: None if (offsets := geometry.node_offsets(self.dict_node)) is None else SourceTextSpan(start_offset=offsets[0], end_offset=offsets[1])})
-
-@dataclass(frozen=True)
-class ReorderedDataclassPayloadProjection(WholeDataclassPayloadProjection):
-    comprehension_prefix: ClassVar[str] = '**'
-    def render_replacement_source(self, geometry: SourceTextGeometry, authority: DataclassPayloadAuthorityTarget, dataclasses_reference: DataclassesModuleReference, owner_source: str) -> str | None:
-        if (offsets := geometry.node_offsets(self.dict_node)) is None: return None
-        line_prefix = geometry.source[geometry.source.rfind('\n', 0, offsets[0]) + 1:offsets[0]]
-        outer_indent = ' ' * (len(line_prefix) - len(line_prefix.lstrip(' ')))
-        entry_indent = f'{outer_indent}    '
-        return None if (body := self._render_entries(geometry, authority, dataclasses_reference, owner_source, entry_indent)) is None else f'{{\n{entry_indent}{body},\n{outer_indent}}}'
-
 @dataclass(frozen=True)
 class DataclassKeyValueElementRunProjection:
     instance: DataclassInstanceFieldProjection
@@ -246,46 +235,8 @@ class DataclassKeyValueElementRunProjection:
         return None if not isinstance(first_element, ast.Tuple | ast.List) or not isinstance(last_element, ast.Tuple | ast.List) else cls(instance=instance, first_element_node=first_element, last_element_node=last_element)
 
 @dataclass(frozen=True)
-class DataclassFieldNameCollectionProjectionTarget(ResolvedFunctionProjectionTarget):
+class DataclassFieldNameValuePairsProjectionTarget(ResolvedFunctionProjectionTarget):
     collection_node: ast.Tuple | ast.List
-    @classmethod
-    def candidates_from_function(cls, function: ResolvedFunctionProjectionTarget, authority: DataclassPayloadAuthorityTarget, *, context: CodemodSelectorContext | None=None, authority_import_source: str | None=None) -> tuple[DataclassFieldNameCollectionProjectionTarget, ...]:
-        candidates: list[DataclassFieldNameCollectionProjectionTarget] = []
-        for statement in walk_function_body_nodes(function.node.body):
-            if (collection := cls.statement_collection(statement)) is None: continue
-            if cls.string_elements(collection) == authority.field_names:
-                candidates.append(cls(source_path=function.source_path, function_qualname=function.function_qualname, target=function.target, node=function.node, collection_node=collection))
-                continue
-            if context is not None and (pair_candidate := DataclassFieldNameValuePairsProjectionTarget.from_collection(context=context, function=function, authority=authority, collection=collection, authority_import_source=authority_import_source)) is not None:
-                candidates.append(pair_candidate)
-        return tuple(candidates)
-    @staticmethod
-    def statement_collection(statement: ast.AST) -> ast.Tuple | ast.List | None: return statement.iter if isinstance(statement, ast.For) and isinstance(statement.iter, ast.Tuple | ast.List) else pair[1] if (pair := SingleAssignmentAndValueNameProjection(statement).pair) is not None and isinstance(pair[1], ast.Tuple | ast.List) else None
-    @classmethod
-    def from_binding_location(cls, context: CodemodSelectorContext, *, source_path: str, binding_name: str, line: int, field_names: frozenset[str]) -> DataclassFieldNameCollectionProjectionTarget | None:
-        if (function := ResolvedFunctionProjectionTarget.from_source_line(context, source_path=source_path, line=line)) is None: return None
-        targets: list[DataclassFieldNameCollectionProjectionTarget] = []
-        for statement in ast.walk(function.node):
-            for collection in cls.bound_collection(statement, binding_name, line):
-                if len(collection.elts) == len(field_names) and frozenset(cls.string_elements(collection)) == field_names:
-                    targets.append(cls(source_path=function.source_path, function_qualname=function.function_qualname, target=function.target, node=function.node, collection_node=collection))
-                    continue
-                if (pair_names := DataclassFieldNameValuePairsProjectionTarget.pair_field_names(collection)) is not None and len(pair_names) == len(field_names) and (frozenset(pair_names) == field_names):
-                    targets.append(DataclassFieldNameValuePairsProjectionTarget(source_path=function.source_path, function_qualname=function.function_qualname, target=function.target, node=function.node, collection_node=collection, owner_source=''))
-        return None if len(targets) != 1 else targets[0]
-    @staticmethod
-    def bound_collection(statement: ast.AST, binding_name: str, line: int) -> tuple[ast.Tuple | ast.List, ...]:
-        return () if not isinstance(statement, ast.stmt) or statement.lineno != line else (statement.iter,) if isinstance(statement, ast.For) and isinstance(statement.iter, ast.Tuple | ast.List) else () if (pair := SingleAssignmentAndValueNameProjection(statement).pair) is None or pair[0] != binding_name or (not isinstance(pair[1], ast.Tuple | ast.List)) else (pair[1],)
-    @staticmethod
-    def string_elements(collection: ast.Tuple | ast.List) -> tuple[str, ...]: return () if not all((isinstance(element, ast.Constant) and isinstance(element.value, str) for element in collection.elts)) else tuple((cast(str, cast(ast.Constant, element).value) for element in collection.elts))
-    def derived_source(self, dataclasses_reference: DataclassesModuleReference, authority: DataclassPayloadAuthorityTarget) -> str:
-        field_projection = f'field.name for field in {dataclasses_reference.expression}.fields({authority.name})'
-        return f'tuple({field_projection})' if isinstance(self.collection_node, ast.Tuple) else f'[{field_projection}]'
-    @property
-    def field_names(self) -> tuple[str, ...]: return self.string_elements(self.collection_node)
-
-@dataclass(frozen=True)
-class DataclassFieldNameValuePairsProjectionTarget(DataclassFieldNameCollectionProjectionTarget):
     owner_source: str
     @staticmethod
     def pair_elements(collection: ast.Tuple | ast.List) -> tuple[tuple[str, ast.expr], ...] | None:
@@ -310,13 +261,43 @@ class DataclassFieldNameValuePairsProjectionTarget(DataclassFieldNameCollectionP
         return f'tuple({pair_projection})' if isinstance(self.collection_node, ast.Tuple) else f'[{pair_projection}]'
     @property
     def field_names(self) -> tuple[str, ...]: return self.pair_field_names(self.collection_node) or ()
+    @classmethod
+    def candidates_from_function(cls, function: ResolvedFunctionProjectionTarget, authority: DataclassPayloadAuthorityTarget, *, context: CodemodSelectorContext | None=None, authority_import_source: str | None=None) -> tuple[DataclassFieldNameValuePairsProjectionTarget, ...]:
+        candidates: list[DataclassFieldNameValuePairsProjectionTarget] = []
+        for statement in walk_function_body_nodes(function.node.body):
+            if (collection := cls.statement_collection(statement)) is None: continue
+            if cls.string_elements(collection) == authority.field_names:
+                candidates.append(cls(source_path=function.source_path, function_qualname=function.function_qualname, target=function.target, node=function.node, collection_node=collection))
+                continue
+            if context is not None and (pair_candidate := DataclassFieldNameValuePairsProjectionTarget.from_collection(context=context, function=function, authority=authority, collection=collection, authority_import_source=authority_import_source)) is not None:
+                candidates.append(pair_candidate)
+        return tuple(candidates)
+    @staticmethod
+    def statement_collection(statement: ast.AST) -> ast.Tuple | ast.List | None: return statement.iter if isinstance(statement, ast.For) and isinstance(statement.iter, ast.Tuple | ast.List) else pair[1] if (pair := SingleAssignmentAndValueNameProjection(statement).pair) is not None and isinstance(pair[1], ast.Tuple | ast.List) else None
+    @classmethod
+    def from_binding_location(cls, context: CodemodSelectorContext, *, source_path: str, binding_name: str, line: int, field_names: frozenset[str]) -> DataclassFieldNameValuePairsProjectionTarget | None:
+        if (function := ResolvedFunctionProjectionTarget.from_source_line(context, source_path=source_path, line=line)) is None: return None
+        targets: list[DataclassFieldNameValuePairsProjectionTarget] = []
+        for statement in ast.walk(function.node):
+            for collection in cls.bound_collection(statement, binding_name, line):
+                if len(collection.elts) == len(field_names) and frozenset(cls.string_elements(collection)) == field_names:
+                    targets.append(cls(source_path=function.source_path, function_qualname=function.function_qualname, target=function.target, node=function.node, collection_node=collection))
+                    continue
+                if (pair_names := DataclassFieldNameValuePairsProjectionTarget.pair_field_names(collection)) is not None and len(pair_names) == len(field_names) and (frozenset(pair_names) == field_names):
+                    targets.append(DataclassFieldNameValuePairsProjectionTarget(source_path=function.source_path, function_qualname=function.function_qualname, target=function.target, node=function.node, collection_node=collection, owner_source=''))
+        return None if len(targets) != 1 else targets[0]
+    @staticmethod
+    def bound_collection(statement: ast.AST, binding_name: str, line: int) -> tuple[ast.Tuple | ast.List, ...]:
+        return () if not isinstance(statement, ast.stmt) or statement.lineno != line else (statement.iter,) if isinstance(statement, ast.For) and isinstance(statement.iter, ast.Tuple | ast.List) else () if (pair := SingleAssignmentAndValueNameProjection(statement).pair) is None or pair[0] != binding_name or (not isinstance(pair[1], ast.Tuple | ast.List)) else (pair[1],)
+    @staticmethod
+    def string_elements(collection: ast.Tuple | ast.List) -> tuple[str, ...]: return () if not all((isinstance(element, ast.Constant) and isinstance(element.value, str) for element in collection.elts)) else tuple((cast(str, cast(ast.Constant, element).value) for element in collection.elts))
 
 @dataclass(frozen=True)
 class DataclassesModuleReference:
     expression: str
     import_source: str | None
     @classmethod
-    def from_projection(cls, context: CodemodSelectorContext, projection: ReturnCollectionProjectionTarget | DataclassFieldNameCollectionProjectionTarget) -> DataclassesModuleReference | None:
+    def from_projection(cls, context: CodemodSelectorContext, projection: ReturnCollectionProjectionTarget | DataclassFieldNameValuePairsProjectionTarget) -> DataclassesModuleReference | None:
         module = context.module_nodes_by_file_path.get(projection.source_path)
         source = context.sources_by_file_path.get(projection.source_path)
         return None if module is None or source is None or len((imported_aliases := tuple((ImportBoundNameProjection(statement).alias_bound_name(alias) for statement in module.body if isinstance(statement, ast.Import) for alias in statement.names if alias.name == 'dataclasses')))) > 1 or ((expression := (imported_aliases[0] if imported_aliases else 'dataclasses')) in FunctionBindingProjection.from_function(projection.node).local_names) else cls(expression=expression, import_source=None) if imported_aliases else None if expression in ModuleSymbolTable(file_path=projection.source_path, source=source, module=module).available_names else cls(expression=expression, import_source='import dataclasses')
@@ -383,7 +364,7 @@ class DataclassProjectionBoundary:
         return cls(authority=authority, function=function, authority_import_source=ClassAuthorityReferenceProof.from_context(context, authority, function.source_path).required_import_source(context))
     def require_existing_runtime_authority(self, context, cls):
         if self.authority_import_source is not None: raise ValueError('Dataclass field-name projection requires an existing runtime authority reference')
-        if len((candidates := DataclassFieldNameCollectionProjectionTarget.candidates_from_function(self.function, self.authority, context=context, authority_import_source=self.authority_import_source))) != 1:
+        if len((candidates := DataclassFieldNameValuePairsProjectionTarget.candidates_from_function(self.function, self.authority, context=context, authority_import_source=self.authority_import_source))) != 1:
             raise ValueError(f'Dataclass authority and projection function must expose exactly one exhaustive field-name collection; found {len(candidates)}')
         if (dataclasses_reference := DataclassesModuleReference.from_projection(context, (projection := candidates[0]))) is None:
             raise ValueError('Dataclass field-name projection has no collision-free dataclasses reference')

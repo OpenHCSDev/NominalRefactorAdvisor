@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.ast_tools import collected_family
 import ast
 import sys
 import types
@@ -7,13 +7,12 @@ from dataclasses import dataclass
 from functools import cache, cached_property
 from typing import Self
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
-from nominal_refactor_advisor.ast_tools import FocusedSiteModuleFamilyMixin, ParsedModule
+from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority, CompactNominalBinding, ModuleNominalBindingSnapshotPolicy
 from nominal_refactor_advisor.codemod_foreign_adapter_source import AdapterPropertyBodies
-from nominal_refactor_advisor.codemod_foreign_family_source import ForeignFamilyReference, SourceRewriteAuthority
+from nominal_refactor_advisor.codemod_foreign_family_source import ImportedClassReference, SourceRewriteAuthority
 from nominal_refactor_advisor.codemod_source_edits import SourceTextSpan, SourceTextSpanReplacement
 from nominal_refactor_advisor.declared_family import ForeignAdapter
-from nominal_refactor_advisor.observation_families import ShapeFamily
 from nominal_refactor_advisor.observation_shapes import ForeignFamilySiteModule, StaticProjectionSiteShape
 
 @cache
@@ -45,7 +44,12 @@ def named_bindings(parsed_module: ParsedModule) -> dict[str, CompactNominalBindi
 def star_imported_modules(parsed_module: ParsedModule) -> tuple[str, ...]:
     package = parsed_module.module_path_identity.package_parts
     return tuple(('.'.join((*package[:len(package) - statement.level + 1 if statement.level else 0], *filter(None, [statement.module]))) for statement in ast.walk(parsed_module.module) if isinstance(statement, ast.ImportFrom) and any((alias.name == '*' for alias in statement.names))))
-StaticProjectionSite = declare_record('StaticProjectionSite', [('call', 'ast.Call'), ('argument', 'ast.expr'), ('question', 'str'), ('name', 'str')])
+@dataclass(frozen=True)
+class StaticProjectionSite:
+    call: ast.Call
+    argument: ast.expr
+    question: str
+    name: str
 
 @dataclass(frozen=True)
 class StaticProjectionSites:
@@ -88,7 +92,7 @@ class StaticProjectionSites:
 @dataclass(frozen=True)
 class StaticProjectionAuthority(SourceRewriteAuthority):
     projection: StaticProjection
-    family: ForeignFamilyReference
+    family: ImportedClassReference
     @cached_property
     def found(self) -> StaticProjectionSites: return StaticProjectionSites(self.parsed_module, self.projection)
     @cached_property
@@ -166,22 +170,21 @@ def _module_may_bind_loaded_projection(parsed_module: ParsedModule, families: tu
                 for case in cases: pending.extend(case.body)
     return has_loaded_module_alias and has_attribute_assign
 
-class StaticProjectionCallModuleFamily(FocusedSiteModuleFamilyMixin, ShapeFamily[ForeignFamilySiteModule]):
-    item_type = ForeignFamilySiteModule
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[ForeignFamilySiteModule]:
-        if not (projections := cls.loaded_projections(parsed_module)): return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
-        matched_nodes: list[tuple[ast.Call | ast.ImportFrom, str, str]] = []
-        for projection in projections:
-            found = StaticProjectionSites(parsed_module, projection)
-            family_path = projection.family.import_path()
-            projector_name = found.projector_name
-            matched_nodes.extend(((site.call, family_path, projector_name) for site in found.sites))
-            matched_nodes.extend(((import_stmt, family_path, projector_name) for import_stmt in found.unused_import_statements))
-        if not matched_nodes: return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
-        index = parsed_module.syntax_index
-        node_indices = {statement: node_index for node_index, statement in index.indexed_nodes_of_type(ast.Call)} | {statement: node_index for node_index, statement in index.indexed_nodes_of_type(ast.ImportFrom)}
-        return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=tuple(sorted([StaticProjectionSiteShape(file_path=parsed_module.file_path, lineno=node.lineno, symbol=index.lexical_symbol(node_indices[node]), family=family_path, projector=projector_name) for node, family_path, projector_name in matched_nodes], key=lambda shape: shape.lineno)))]
-    @staticmethod
-    def loaded_projections(parsed_module: ParsedModule) -> tuple[StaticProjection, ...]:
-        return () if not (families := ForeignAdapter.concrete_families()) or not _module_may_bind_loaded_projection(parsed_module, families) else tuple({projection.projector: projection for projection in map(StaticProjection.declared_for, sorted({binding.qualified_name for binding in named_bindings(parsed_module).values()})) if projection is not None}.values())
+def _static_projection_call_module_family_collect(parsed_module: ParsedModule) -> list[ForeignFamilySiteModule]:
+    if not (projections := _static_projection_call_module_family_loaded_projections(parsed_module)):
+        return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
+    matched_nodes: list[tuple[ast.Call | ast.ImportFrom, str, str]] = []
+    for projection in projections:
+        found = StaticProjectionSites(parsed_module, projection)
+        family_path = projection.family.import_path()
+        projector_name = found.projector_name
+        matched_nodes.extend(((site.call, family_path, projector_name) for site in found.sites))
+        matched_nodes.extend(((import_stmt, family_path, projector_name) for import_stmt in found.unused_import_statements))
+    if not matched_nodes:
+        return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
+    index = parsed_module.syntax_index
+    node_indices = {statement: node_index for node_index, statement in index.indexed_nodes_of_type(ast.Call)} | {statement: node_index for node_index, statement in index.indexed_nodes_of_type(ast.ImportFrom)}
+    return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=tuple(sorted([StaticProjectionSiteShape(file_path=parsed_module.file_path, lineno=node.lineno, symbol=index.lexical_symbol(node_indices[node]), family=family_path, projector=projector_name) for node, family_path, projector_name in matched_nodes], key=lambda shape: shape.lineno)))]
+def _static_projection_call_module_family_loaded_projections(parsed_module: ParsedModule) -> tuple[StaticProjection, ...]:
+    return () if not (families := ForeignAdapter.concrete_families()) or not _module_may_bind_loaded_projection(parsed_module, families) else tuple({projection.projector: projection for projection in map(StaticProjection.declared_for, sorted({binding.qualified_name for binding in named_bindings(parsed_module).values()})) if projection is not None}.values())
+StaticProjectionCallModuleFamily = collected_family('StaticProjectionCallModuleFamily', _static_projection_call_module_family_collect, item_type=ForeignFamilySiteModule, focused_report_local_only=True)

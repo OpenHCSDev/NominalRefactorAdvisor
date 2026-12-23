@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
+from typing import ClassVar
 import ast
 from abc import ABC, abstractmethod
 from collections.abc import Iterator, Mapping, Iterable
@@ -48,8 +48,16 @@ _DATACLASS_FIELD_FN_NAME = dataclass_field.__name__
 _DATACLASS_FIELD_PARAMS = tuple(inspect.signature(dataclass_field).parameters)
 _DATACLASS_DEFAULT_KEYWORDS = frozenset(_DATACLASS_FIELD_PARAMS[:2])
 _DATACLASS_KW_ONLY_KEYWORD = _DATACLASS_FIELD_PARAMS[-1]
-_DeclaredFieldSpec = declare_record('_DeclaredFieldSpec', [('has_default', 'bool'), ('annotation', 'str'), ('value_expr', 'str | None')])
-_EffectiveDataclassField = declare_record('_EffectiveDataclassField', [('name', 'str'), ('role', 'str'), ('binding', 'str')], _bases=(_DeclaredFieldSpec,))
+@dataclass(frozen=True)
+class _DeclaredFieldSpec:
+    has_default: bool
+    annotation: str
+    value_expr: str | None
+@dataclass(frozen=True)
+class _EffectiveDataclassField(_DeclaredFieldSpec):
+    name: str
+    role: str
+    binding: str
 
 def _field_call_default_probe_fn(value: ast.expr) -> tuple[bool, str | None]:
     has_default = True
@@ -189,8 +197,7 @@ def _delete_comma_item_span(source: str, start: int, end: int, container_start: 
         return (start, after)
     before = start
     while before > container_start and source[before - 1] in ' \t\r\n': before -= 1
-    if before > container_start and source[before - 1] == ',': return (before - 1, end)
-    return (start, end)
+    return (before - 1, end) if before > container_start and source[before - 1] == ',' else (start, end)
 
 @dataclass(frozen=True)
 class _DynamicFactoryClassTarget:
@@ -323,9 +330,14 @@ def _mixin_provides_member(snapshot: CodemodSourceSnapshot, mixin_class: Resolve
     for ancestor_symbol in snapshot.required_class_family_index.ancestor_symbols(mixin_symbol):
         if (ancestor_body := verdicts.bodies.classes_by_symbol.get(ancestor_symbol)) is not None and member_name in ancestor_body.member_binding_names: return True
     return False
-MixinPlacement = declare_member('MixinPlacement', (ABC,), _annotations={'label': 'ClassVar[str]', 'rank': 'ClassVar[int]'}, placed=staticmethod(abstractmethod(lambda mixin, kept: None)), ordered=classmethod(lambda cls: tuple(sorted(cls.__subclasses__(), key=lambda member: member.rank))))
-LeadingPlacement = declare_member('LeadingPlacement', (MixinPlacement,), label='leading', rank=0, placed=staticmethod(lambda mixin, kept: (mixin, *kept)))
-TrailingPlacement = declare_member('TrailingPlacement', (MixinPlacement,), label='trailing', rank=1, placed=staticmethod(lambda mixin, kept: (*kept, mixin)))
+class MixinPlacement(ABC):
+    label: ClassVar[str]
+    rank: ClassVar[int]
+    @staticmethod
+    @abstractmethod
+    def placed(mixin, kept): return None
+    @classmethod
+    def ordered(cls): return tuple(sorted(cls.__subclasses__(), key=lambda member: member.rank))
 
 class MemberResolver:
     def __init__(self, snapshot: CodemodSourceSnapshot) -> None: self._verdicts = snapshot.class_overlap_verdicts
@@ -365,7 +377,10 @@ def _winner_reads_described(_snapshot: CodemodSourceSnapshot, _adopter: Resolved
     reason = _winner_reads_resolving(_snapshot, _adopter, _lineage, _proofs, _resolving, member)[0]
     read_reason = reason[:-len(_NARROW_RECEIVER_SUFFIX)] if reason.endswith(_NARROW_RECEIVER_SUFFIX) else reason
     return f"{member!r} ({(f'{transition}; resolved through the MRO: {read_reason}' if transition else f'resolved through the MRO: {read_reason}')})"
-_SelfAttributeRead = declare_record('_SelfAttributeRead', [('attr', 'str'), ('lineno', 'int')])
+@dataclass(frozen=True)
+class _SelfAttributeRead:
+    attr: str
+    lineno: int
 _NON_INSTANCE_METHOD_DECORATORS = frozenset({'staticmethod', 'classmethod', 'abstractmethod'})
 _DYNAMIC_GETATTR_MEMBERS = frozenset({'__getattr__', '__getattribute__'})
 _SELF_SETATTR_CALLEES = frozenset({'setattr', 'object.__setattr__'})
@@ -383,9 +398,7 @@ def _self_parameter_name(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str | 
     return positional[0].arg if (positional := (*node.args.posonlyargs, *node.args.args)) else None
 
 def _string_literals(expr: ast.expr) -> list[str]:
-    if isinstance(expr, ast.Constant) and type(expr.value) is str: return [expr.value]
-    if isinstance(expr, (ast.Tuple, ast.List, ast.Set)): return [s for elt in expr.elts for s in _string_literals(elt)]
-    return []
+    return [expr.value] if isinstance(expr, ast.Constant) and type(expr.value) is str else [s for elt in expr.elts for s in _string_literals(elt)] if isinstance(expr, (ast.Tuple, ast.List, ast.Set)) else []
 
 def _single_string_literal(expr: ast.expr) -> str | None:
     vals = _string_literals(expr)

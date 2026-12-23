@@ -10,7 +10,6 @@ from nominal_refactor_advisor.assignment_projection import SingleAssignmentAndVa
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations, end_column_offsets, end_line_numbers, optional_values, statement_start_line, variadic_parameters
 from nominal_refactor_advisor.ast_projection import CallKeywords, LOOP_STATEMENT_NODES, StatementValue
 from nominal_refactor_advisor.ast_tools import statements_without_docstring, walk_function_body_nodes
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.class_families.parsed_index import IndexedClass
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
 from nominal_refactor_advisor.codemod import NominalConstructorCall
@@ -40,8 +39,12 @@ from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
 from nominal_refactor_advisor.source_index import AstTargetDigest
 from typing import Self, cast
 
-DataclassConstructorFieldArgument = declare_record('DataclassConstructorFieldArgument', _bases=(ProductFieldValue,))
-DataclassConstructorProjectionTarget = declare_record('DataclassConstructorProjectionTarget', [('constructor', 'NominalConstructorCall'), ('field_arguments', 'tuple[DataclassConstructorFieldArgument, ...]'), ('remaining_keywords', 'tuple[ast.keyword, ...]')], _bases=(ResolvedFunctionProjectionTarget,), namespace={'call_node': AliasProperty[ast.Call]('constructor.call_node')})
+@dataclass(frozen=True)
+class DataclassConstructorProjectionTarget(ResolvedFunctionProjectionTarget):
+    constructor: NominalConstructorCall
+    field_arguments: tuple[ProductFieldValue, ...]
+    remaining_keywords: tuple[ast.keyword, ...]
+    call_node = AliasProperty[ast.Call]('constructor.call_node')
 @dataclass(frozen=True)
 class DataclassConstructorProjectionMethod:
     node: ast.FunctionDef
@@ -67,7 +70,11 @@ class DataclassConstructorProjectionMethod:
         return bool((keyword := constructor.keyword_argument(field_name)) is not None and isinstance(keyword.value, ast.Attribute) and isinstance(keyword.value.value, ast.Name) and (keyword.value.value.id == receiver_name) and (keyword.value.attr == field_name))
     @staticmethod
     def keyword_forwards_parameter(constructor: NominalConstructorCall, parameter_name: str) -> bool: return bool((keyword := constructor.keyword_argument(parameter_name)) is not None and isinstance(keyword.value, ast.Name) and (keyword.value.id == parameter_name))
-DataclassConstructorProjectionCandidate = declare_record('DataclassConstructorProjectionCandidate', [('projection', 'DataclassConstructorProjectionTarget'), ('authority_method', 'DataclassConstructorProjectionMethod'), ('source_replacement', 'SourceTextReplacement')])
+@dataclass(frozen=True)
+class DataclassConstructorProjectionCandidate:
+    projection: DataclassConstructorProjectionTarget
+    authority_method: DataclassConstructorProjectionMethod
+    source_replacement: SourceTextReplacement
 @dataclass(frozen=True)
 class DataclassConstructorProjectionDerivation(SourceDerivedDataclassProjection[DataclassConstructorProjectionTarget]):
     authority_method: DataclassConstructorProjectionMethod
@@ -84,7 +91,7 @@ class DataclassConstructorProjectionDerivation(SourceDerivedDataclassProjection[
         if (constructor := NominalConstructorCall.from_context(context, boundary.function.source_path, boundary.function.node, call_node)) is None: return None
         field_name_set = frozenset(boundary.authority.field_names)
         if tuple((name for name in constructor.keyword_names if name in field_name_set)) != boundary.authority.field_names: return None
-        field_arguments = tuple((DataclassConstructorFieldArgument(field_name=field_name, value_node=constructor.required_keyword_argument(field_name).value) for field_name in boundary.authority.field_names))
+        field_arguments = tuple((ProductFieldValue(field_name=field_name, value_node=constructor.required_keyword_argument(field_name).value) for field_name in boundary.authority.field_names))
         remaining_keywords = tuple((keyword for keyword in constructor.keyword_arguments if keyword.arg not in field_name_set))
         if not cls.remaining_values_are_post_construction_safe(boundary.function, remaining_keywords) or len((authority_methods := DataclassConstructorProjectionMethod.candidates_from_authority(context, boundary.authority, constructor.constructor_symbol, tuple((cast(str, keyword.arg) for keyword in remaining_keywords))))) != 1:
             return None
@@ -100,7 +107,9 @@ class DataclassConstructorProjectionDerivation(SourceDerivedDataclassProjection[
         if (offsets := (geometry := SourceTextGeometry(source)).node_offsets(projection.call_node)) is None or (replacement_span := SourceTextSpan.from_offsets(offsets)).contains_comment(source): return None
         replacement_call = ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id=authority.name, ctx=ast.Load()), args=[], keywords=[ast.keyword(arg=field.field_name, value=copy.deepcopy(field.value_node)) for field in projection.field_arguments]), attr=authority_method.method_name, ctx=ast.Load()), args=[], keywords=[copy.deepcopy(keyword) for keyword in projection.remaining_keywords])
         return replacement_span.replacement(source, PythonExpressionSourceFormatter().replacement_source(ast.fix_missing_locations(replacement_call), line_prefix=geometry.line_indent(replacement_span.start_offset)))
-DeriveDataclassConstructorProjectionOperation = declare_record('DeriveDataclassConstructorProjectionOperation', _bases=(SourceDerivedDataclassProjectionOperation[DataclassConstructorProjectionTarget],), kw_only=True, namespace={'derivation_cls': DataclassConstructorProjectionDerivation})
+@dataclass(frozen=True, kw_only=True)
+class DeriveDataclassConstructorProjectionOperation(SourceDerivedDataclassProjectionOperation[DataclassConstructorProjectionTarget]):
+    derivation_cls = DataclassConstructorProjectionDerivation
 @dataclass(frozen=True, kw_only=True)
 class DataclassConstructorProjectionMappingRecipeBuilder(DataclassAuthorityMappingRecipeBuilder[ResolvedFunctionProjectionTarget, SourceDerivedDataclassProjectionRecipeParts[DataclassConstructorProjectionTarget]], ConstructorKwargCarrierProjectionConcept):
     finding: RefactorFinding
@@ -113,7 +122,12 @@ class DataclassConstructorProjectionMappingRecipeBuilder(DataclassAuthorityMappi
         field_names = frozenset(self.finding.metrics.plan_field_names)
         return any((field_names <= frozenset(CallKeywords.of(call.keywords).names) for call in ast.walk(function_return.return_node.value) if isinstance(call, ast.Call)))
     def projection_target(self, seed: SemanticMirrorRecipeSeedLocations, source_path: str) -> ResolvedFunctionProjectionTarget | None: return FunctionReturnProjectionTarget.from_return_location(self, source_path=source_path, function_qualname=seed.projection.subject_symbol, line=seed.projection.line)
-DataclassKeyValueSequenceProjectionCandidate = declare_record('DataclassKeyValueSequenceProjectionCandidate', [('projection', 'ReturnKeyValueSequenceProjectionTarget'), ('element_run', 'DataclassKeyValueElementRunProjection'), ('dataclasses_reference', 'DataclassesModuleReference'), ('source_replacement', 'SourceTextReplacement')])
+@dataclass(frozen=True)
+class DataclassKeyValueSequenceProjectionCandidate:
+    projection: ReturnKeyValueSequenceProjectionTarget
+    element_run: DataclassKeyValueElementRunProjection
+    dataclasses_reference: DataclassesModuleReference
+    source_replacement: SourceTextReplacement
 @dataclass(frozen=True)
 class DataclassKeyValueSequenceProjectionDerivation(SourceDerivedDataclassProjection[ReturnKeyValueSequenceProjectionTarget]):
     element_run: DataclassKeyValueElementRunProjection
@@ -148,7 +162,9 @@ class DataclassKeyValueSequenceProjectionDerivation(SourceDerivedDataclassProjec
         nested_indentation = f'{continuation_indentation}    '
         value_indentation = f'{nested_indentation}    '
         return replacement_span.replacement(source, f"*(\n{continuation_indentation}(\n{nested_indentation}field.name,\n{nested_indentation}getattr(\n{value_indentation}{owner_source},\n{value_indentation}field.name,\n{nested_indentation})\n{continuation_indentation})\n{continuation_indentation}for field in {dataclasses_reference.expression}.fields(\n{nested_indentation}{authority.name}\n{continuation_indentation})\n{indentation}){('' if has_trailing_comma else ',')}")
-DeriveDataclassKeyValueSequenceProjectionOperation = declare_record('DeriveDataclassKeyValueSequenceProjectionOperation', _bases=(SourceDerivedDataclassProjectionOperation[ReturnKeyValueSequenceProjectionTarget],), kw_only=True, namespace={'derivation_cls': DataclassKeyValueSequenceProjectionDerivation})
+@dataclass(frozen=True, kw_only=True)
+class DeriveDataclassKeyValueSequenceProjectionOperation(SourceDerivedDataclassProjectionOperation[ReturnKeyValueSequenceProjectionTarget]):
+    derivation_cls = DataclassKeyValueSequenceProjectionDerivation
 @dataclass(frozen=True, kw_only=True)
 class DataclassKeyValueSequenceProjectionMappingRecipeBuilder(DataclassAuthorityMappingRecipeBuilder[ReturnKeyValueSequenceProjectionTarget, SourceDerivedDataclassProjectionRecipeParts[ReturnKeyValueSequenceProjectionTarget]], DataclassPayloadProjectionConcept):
     finding: RefactorFinding
@@ -366,7 +382,10 @@ class FlattenTupleReturnOperation(RepositorySourceReprovedOperation):
             return
         if isinstance(parent, ast.Starred) and parent.value is call_node: return
         raise ValueError(f"{use.where} reads `{self.method_name}` in a context this operation cannot rewrite: {type(parent).__name__} at line {getattr(parent, 'lineno', '?')}")
-HoistedAttribute = declare_record('HoistedAttribute', [('name', 'str'), ('statements', 'tuple[ast.Assign | ast.AnnAssign, ...]')])
+@dataclass(frozen=True)
+class HoistedAttribute:
+    name: str
+    statements: tuple[ast.Assign | ast.AnnAssign, ...]
 @dataclass(frozen=True)
 class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
     site: ClassFamilyCollectionSite
@@ -457,8 +476,7 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
             statements = tuple(attributes.get(name) for attributes in declared)
             if any(statement is None for statement in statements): continue
             if name.startswith("__"): continue
-            keys = {cls.declaration_key(statement) for statement in statements}
-            if len(keys) != 1: continue
+            if len((keys := {cls.declaration_key(statement) for statement in statements})) != 1: continue
             if name not in slots and any(
                 name in attributes and cls.declaration_key(attributes[name]) in keys
                 for attributes in outside
@@ -549,20 +567,9 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
         replacement = f'{indent}{name}: {ast.unparse(statement.annotation)} = {value}' if isinstance(statement, ast.AnnAssign) else f'{indent}{name} = {value}'
         edits.append(SourceSpanReplacement(file_path=self.module_path, span=SourceLineSpan(statement.lineno, statement.end_lineno or statement.lineno), replacement_lines=self.physical((replacement,)), rationale=rationale))
         return tuple(edits)
-DeclareSubsetFamilyBaseOperation = declare_record('DeclareSubsetFamilyBaseOperation', [('base_name', 'str'), ('docstring', 'str')], _bases=(SourceDerivedAuthorityProjectionOperation,), kw_only=True, namespace={'source_edits_from_snapshot': lambda self, snapshot: (move := self.required_move(snapshot)).source_edits(self.rationale_text(f'Declare `{self.base_name}` for the members `{SingleAssignmentAndValueNameProjection(move.statement).required_name}` names.')), 'required_move': lambda self, context: SubsetFamilyBase.from_context(context, self.target, self.projection_target, self.base_name, self.docstring)})
-class SubsetFamilyBaseRecipeBuilder(ClassFamilyCollectionSemanticMirrorRecipeBuilder):
-    @classmethod
-    def for_finding(cls, finding: RefactorFinding, context: CodemodSelectorContext) -> Self | None: return None if cls._base_pick_for(finding) is None else cls._from_context(finding, context)
-    @cached_property
-    def base_operation(self) -> DeclareSubsetFamilyBaseOperation | None:
-        pick = self.base_pick
-        return None if self.targets is None or pick is None else DeclareSubsetFamilyBaseOperation(target=SourceRewriteTarget(target_id=self.targets.authority.target_id), projection_target=SourceRewriteTarget(target_id=self.projection_target_id), base_name=pick.name, docstring=pick.judgement)
-    @cached_property
-    def refusal(self) -> ValueError | None:
-        if (operation := self.base_operation) is None: return ValueError('semantic mirror finding does not resolve one class authority and one projection module')
-        try: operation.required_move(self)
-        except ValueError as error: return error
-        return None
-    def recipe(self) -> RefactorRecipe | None:
-        return None if (operation := self.base_operation) is None or self.targets is None or self.refusal is not None else RefactorRecipe(recipe_id=f'{self.finding.stable_id}-declare-subset-family-base', reason="Declare the roster's members as a base of their own.").with_authority_claim(ast_target_authority_claim_from_target(self.targets.authority, authority_kind=SemanticAuthorityKind.CLASS_FAMILY)).with_operation(operation)
-    def rejection_reason(self) -> str: return 'subset family base is available' if self.refusal is None else str(self.refusal)
+@dataclass(frozen=True, kw_only=True)
+class DeclareSubsetFamilyBaseOperation(SourceDerivedAuthorityProjectionOperation):
+    base_name: str
+    docstring: str
+    def source_edits_from_snapshot(self, snapshot): return (move := self.required_move(snapshot)).source_edits(self.rationale_text(f'Declare `{self.base_name}` for the members `{SingleAssignmentAndValueNameProjection(move.statement).required_name}` names.'))
+    def required_move(self, context): return SubsetFamilyBase.from_context(context, self.target, self.projection_target, self.base_name, self.docstring)

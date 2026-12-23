@@ -1,17 +1,17 @@
 from __future__ import annotations
+from dataclasses import dataclass
 import ast
 from collections import defaultdict
 from collections.abc import Callable
 from pathlib import Path
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
 from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.detectors._base import CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, DetectorConfig, PerModuleIssueDetector, finding_spec_template
-from nominal_refactor_advisor.foreign_family import StatementBlock
+from nominal_refactor_advisor.foreign_family import StatementBlock, ast_within
 from nominal_refactor_advisor.models import RefactorFinding, SilentExceptionFallbackMetrics
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.patterns import PatternId
@@ -167,7 +167,7 @@ class EmbeddedCodeLiteralDetector(PerModuleIssueDetector, SourceDesignLeadRecipe
     finding_spec = finding_spec_template(PatternId.EMBEDDED_CODE_LITERAL, 'Embedded foreign code literal belongs in an owned source file (BOUND-5)', 'Non-Python code inside a large Python string literal is invisible to linters, syntax checkers, and static analysis, and duplicates Python domain labels/contracts by hand.', 'a checked asset file (`.html`, `.mjs`, `.sh`, `.sql`) loaded from package data', 'non-docstring multiline string literal with >= 20 lines or >= 1500 characters containing foreign code markers', (CapabilityTag.PROVENANCE,), (ObservationTag.SEMANTIC_STRING_LITERAL,))
     def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
         index = module.syntax_index
-        docstrings = frozenset((id(first.value) for node in ast.walk(module.module) for first in (s for b in StatementBlock.within((node,)) for s in b.body[:1]) if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str)))
+        docstrings = frozenset((id(first.value) for node in ast.walk(module.module) for first in (s for b in ast_within((node,), StatementBlock) for s in b.body[:1]) if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str)))
         joined_child_ids = {id(part) for _ni, joined in index.indexed_nodes_of_type(ast.JoinedStr) for part in joined.values}
         findings: list[RefactorFinding] = []
         for ni, node in sorted((*index.indexed_nodes_of_type(ast.Constant), *index.indexed_nodes_of_type(ast.JoinedStr))):
@@ -213,7 +213,12 @@ class SilentExceptionFallbackDetector(SilentExceptionFallbackFindingRecipeSynthe
         index = module.syntax_index
         return [self.build_finding(f'`{(sym := index.lexical_symbol(ni))}` silently swallows failures via {desc}; declare the capability or let the error fail loud.', (SourceLocation(module.file_path, handler.lineno, sym),), metrics=SilentExceptionFallbackMetrics(handler_signature=desc)) for ni, handler in index.indexed_nodes_of_type(ast.ExceptHandler) if (desc := _silent_exception_description(handler)) is not None]
 
-ClonedDeclaredFamilyCandidate = declare_record('ClonedDeclaredFamilyCandidate', [('family_name', 'str'), ('roots', 'tuple[CompactIndexedClass, ...]')], namespace={'evidence': property(lambda self: tuple((SourceLocation(r.file_path, r.line, r.qualname) for r in self.roots)))})
+@dataclass(frozen=True)
+class ClonedDeclaredFamilyCandidate:
+    family_name: str
+    roots: tuple[CompactIndexedClass, ...]
+    @property
+    def evidence(self): return tuple((SourceLocation(r.file_path, r.line, r.qualname) for r in self.roots))
 
 class ClonedDeclaredFamilyDetector(CompactClassRepositoryCandidateDetector[ClonedDeclaredFamilyCandidate], SourceDesignLeadRecipeSynthesizer):
     source_change_reason = 'consolidate the parallel `DeclaredFamily` roots onto one authoritative declaration and import it from every consumer module'
@@ -285,6 +290,5 @@ class ManualWireCodecDetector(FindingEvidenceActionKeysMixin, SourceContextFindi
         snapshot = context.execution_snapshot()
         target = SourceRewriteTarget.from_evidence(snapshot.source_index, finding.evidence[0])
         proof = _prove_manual_wire_codec(snapshot, target, m.group(2))
-        op = DeriveWireRecordOperation(target=target, method_name=m.group(2))
-        return self.prove_operation_for_finding(finding, snapshot, op, proof.rationale())
+        return self.prove_operation_for_finding(finding, snapshot, DeriveWireRecordOperation(target=target, method_name=m.group(2)), proof.rationale())
 __all__ = ('ClonedDeclaredFamilyCandidate', 'ClonedDeclaredFamilyDetector', 'EmbeddedCodeLiteralDetector', 'ManualWireCodecDetector', 'SilentExceptionFallbackDetector', 'SilentMissingPathFallbackDetector', 'SubclassLookupFamilyDetector')

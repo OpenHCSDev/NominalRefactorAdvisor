@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from typing import ClassVar
 import ast
 from collections import defaultdict
 from dataclasses import dataclass
@@ -123,7 +123,13 @@ class ReuseModuleExpressionConstantProof:
             edits.append(geometry.nominal_edit(file_path=file_path, replacements=tuple((SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=self.constant_name) for start, end in (geometry.required_node_offsets(node) for node in nodes))), rationale=rationale))
         edits.extend(self.import_edits)
         return tuple(edits)
-ReuseModuleExpressionConstantOperation = declare_record('ReuseModuleExpressionConstantOperation', [('operation_key_value', 'ClassVar[str]', 'reuse_module_expression_constant'), ('owner_file_path', 'str'), ('constant_name', 'str'), ('expression_key', 'str')], _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'source_edits_from_snapshot': lambda self, snapshot: (proof := ReuseModuleExpressionConstantProof.proved(snapshot, self.owner_file_path, self.constant_name, self.expression_key)).edits(snapshot, self.rationale_text(proof.rationale()))})
+@dataclass(frozen=True, kw_only=True)
+class ReuseModuleExpressionConstantOperation(RepositorySourceReprovedOperation):
+    operation_key_value: ClassVar[str] = 'reuse_module_expression_constant'
+    owner_file_path: str
+    constant_name: str
+    expression_key: str
+    def source_edits_from_snapshot(self, snapshot): return (proof := ReuseModuleExpressionConstantProof.proved(snapshot, self.owner_file_path, self.constant_name, self.expression_key)).edits(snapshot, self.rationale_text(proof.rationale()))
 
 class RepeatedModuleExpressionFindingRecipeSynthesizer(FindingEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer, NominalBoundaryConcept):
     requires_evidence = True

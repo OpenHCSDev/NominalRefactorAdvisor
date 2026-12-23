@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member
 from abc import abstractmethod
 from collections.abc import Callable
 from pathlib import Path
@@ -7,7 +6,7 @@ from typing import ClassVar
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSet, ScanCache
 from nominal_refactor_advisor.carrier_collapse import ClosedCarrierCollapseComponent
 from nominal_refactor_advisor.carrier_expansion import DeclaredCarrierExpansionBuilder
-from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassHeader, CompactModuleClassProjectionFamily
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassProjectionFamily, CompactModuleClassProjection
 from nominal_refactor_advisor.refactors.carrier_collapse import CarrierCollapseOperationABC, CollapseClosedParameterConveyorOperation, CollapseDeclaredCarrierExpansionOperation
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.models import ParameterThreadMetrics, RefactorFinding
@@ -34,10 +33,10 @@ def _cached_focused_product_flow_modules(modules: ParsedModuleSet, target_names:
 
 @ScanCache.cached_for_families(CompactProductFlowModuleProjectionFamily)
 def _header_import_bindings_by_module(modules: ParsedModuleSet) -> dict[str, tuple[frozenset[str], dict[str, frozenset[str]]]]:
-    headers = CompactModuleClassHeader.from_modules(modules.modules)
+    headers = CompactModuleClassProjection.from_modules(modules.modules)
     resident = ResidentRepoStore.is_enabled()
     digest: str | None = None
-    if resident and ((digest := CompactModuleClassHeader.headers_content_digest(modules.modules, ParsedModule.first_family_cache_dir(modules.modules))) is not None and (cached := ResidentRepoStore.get_module_class_headers('import_bindings', digest)) is not None):
+    if resident and ((digest := CompactModuleClassProjection.headers_content_digest(modules.modules, ParsedModule.first_family_cache_dir(modules.modules))) is not None and (cached := ResidentRepoStore.get_module_class_headers('import_bindings', digest)) is not None):
         return cached
     bindings = CompactProductFlowRepository.import_bindings_from_headers(headers, frozenset((m.module_name for m in modules)))
     if digest is not None: ResidentRepoStore.put_module_class_headers('import_bindings', digest, bindings)
@@ -74,5 +73,14 @@ class CarrierCollapseCandidateDetector(FindingEvidenceActionKeysMixin, SourceCon
         authority_target = context.required_class_target_for_authority_evidence(authority_location)
         operation = type(self).carrier_collapse_operation(SourceRewriteTarget(target_id=authority_target.target_id))
         return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason='Replace the complete flat parameter component with its existing nominal carrier.').with_authority_claim(ast_target_authority_claim_from_target(authority_target, authority_kind=SemanticAuthorityKind.DATACLASS_SCHEMA)).with_operation(operation))
-ClosedParameterConveyorDetector = declare_member('ClosedParameterConveyorDetector', (CarrierCollapseCandidateDetector,), finding_spec=high_confidence_certified_spec(PatternId.AUTHORITATIVE_CONTEXT, 'Closed parameter conveyor should use its existing nominal carrier', 'A complete private call family repeatedly transports every field of one existing product authority while the product is already constructed at its roots. The proven component can carry that authority directly without preserving parallel flat parameters.', 'one existing nominal carrier across the complete participating call family', 'every product field is transported injectively through one closed call component', (CapabilityTag.AUTHORITATIVE_MAPPING, CapabilityTag.PROVENANCE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.DATAFLOW_ROOT, ObservationTag.KEYWORD_MAPPING)), carrier_collapse_operation=classmethod(lambda cls, target: CollapseClosedParameterConveyorOperation(target=target)), _proven_components=lambda self, repository: ClosedParameterConveyorComponentBuilder(repository).proven_components())
-DeclaredCarrierExpansionDetector = declare_member('DeclaredCarrierExpansionDetector', (CarrierCollapseCandidateDetector,), include_return_factories=True, finding_spec=high_confidence_certified_spec(PatternId.AUTHORITATIVE_CONTEXT, 'Declared carrier expansion should preserve its nominal carrier', 'A complete private call family expands every field of one product authority from a value whose declared result type already proves that carrier. The proven component can preserve the carrier through every call instead of recreating a parallel flat parameter surface.', 'one declared nominal carrier across the complete participating call family', 'every carrier field is projected injectively through one closed call component', (CapabilityTag.AUTHORITATIVE_MAPPING, CapabilityTag.PROVENANCE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.DATAFLOW_ROOT, ObservationTag.KEYWORD_MAPPING)), carrier_collapse_operation=classmethod(lambda cls, target: CollapseDeclaredCarrierExpansionOperation(target=target)), _proven_components=lambda self, repository: DeclaredCarrierExpansionBuilder(repository).proven_components())
+class ClosedParameterConveyorDetector(CarrierCollapseCandidateDetector):
+    finding_spec = high_confidence_certified_spec(PatternId.AUTHORITATIVE_CONTEXT, 'Closed parameter conveyor should use its existing nominal carrier', 'A complete private call family repeatedly transports every field of one existing product authority while the product is already constructed at its roots. The proven component can carry that authority directly without preserving parallel flat parameters.', 'one existing nominal carrier across the complete participating call family', 'every product field is transported injectively through one closed call component', (CapabilityTag.AUTHORITATIVE_MAPPING, CapabilityTag.PROVENANCE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.DATAFLOW_ROOT, ObservationTag.KEYWORD_MAPPING))
+    @classmethod
+    def carrier_collapse_operation(cls, target): return CollapseClosedParameterConveyorOperation(target=target)
+    def _proven_components(self, repository): return ClosedParameterConveyorComponentBuilder(repository).proven_components()
+class DeclaredCarrierExpansionDetector(CarrierCollapseCandidateDetector):
+    include_return_factories = True
+    finding_spec = high_confidence_certified_spec(PatternId.AUTHORITATIVE_CONTEXT, 'Declared carrier expansion should preserve its nominal carrier', 'A complete private call family expands every field of one product authority from a value whose declared result type already proves that carrier. The proven component can preserve the carrier through every call instead of recreating a parallel flat parameter surface.', 'one declared nominal carrier across the complete participating call family', 'every carrier field is projected injectively through one closed call component', (CapabilityTag.AUTHORITATIVE_MAPPING, CapabilityTag.PROVENANCE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.DATAFLOW_ROOT, ObservationTag.KEYWORD_MAPPING))
+    @classmethod
+    def carrier_collapse_operation(cls, target): return CollapseDeclaredCarrierExpansionOperation(target=target)
+    def _proven_components(self, repository): return DeclaredCarrierExpansionBuilder(repository).proven_components()

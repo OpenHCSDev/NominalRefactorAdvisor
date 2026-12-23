@@ -22,7 +22,7 @@ from nominal_refactor_advisor.class_index import CompactModuleClassProjection, C
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
 from nominal_refactor_advisor.compound_classitis import find_wrapper_tower_candidates, split_camel_tokens
 from nominal_refactor_advisor.declared_family import DeclaredFamily
-from nominal_refactor_advisor.foreign_family import FunctionDefinition, NameExpression
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.query import QueryProgress
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
@@ -934,8 +934,8 @@ def _find_dead_private_methods(ctx: _LeverageContext, subtrees: Sequence[str], *
         if mn in str_refs: continue
         abs_path = str(index.module_source_path(c.owner_module))
         if (cls_node := _load_class_nodes_by_line(abs_path, ast_cache)[1].get(c.start_line)) is None: continue
-        fn = next((f for f in FunctionDefinition.within(cls_node.body) if f.name == mn), None)
-        if fn is None or any(len((ns := tuple(NameExpression.within((d,))))) != 1 or ns[0].id not in _METHOD_DECORATORS for d in fn.decorator_list): continue
+        fn = next((f for f in ast_within(cls_node.body, FunctionDefinition) if f.name == mn), None)
+        if fn is None or any(len((ns := tuple(ast_within((d,), ast.Name)))) != 1 or ns[0].id not in _METHOD_DECORATORS for d in fn.decorator_list): continue
         mloc = max((fn.end_lineno or fn.lineno) - fn.lineno + 1, 1)
         rows.append(_CollapseRow(f'{rel}:{ml}', -mloc, 0, abs_path, f'nra codemod delete-member --root {index.root} {rel} {c.local_qualname} {mn}', ('delete-member', abs_path, c.local_qualname, mn), c.fqn, c.local_qualname, extra={'member_name': mn, 'method_loc': mloc}))
     rows.sort(key=lambda r: (r.estimated_net_loc, r.location))

@@ -1,6 +1,6 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
-from nominal_refactor_advisor.query_compilation import ModuleSummaryPreparation, ForeignSyntaxSkip, ModuleSummary
+from nominal_refactor_advisor.query_compilation import ForeignSyntaxSkip, ModuleSummary
+from nominal_refactor_advisor.query_compilation import PositionedModuleSummary
 import ast
 import contextlib
 import hashlib
@@ -29,7 +29,7 @@ from nominal_refactor_advisor.python_module_identity import PythonModulePathIden
 from nominal_refactor_advisor.query_ast import member_source_spans
 from nominal_refactor_advisor.query_external import ExternalModuleClasses, ExternalModuleSource
 from nominal_refactor_advisor.resident_store import ResidentRepoStore
-from nominal_refactor_advisor.query_records import AccessMode, WriteAccess, CallSiteTuple, ClassMemberTuple, FieldAccessTuple, QueryClassRecord, QueryModuleRecord, QuerySymbolRecord, ReferenceSiteTuple, ResolvedFieldAccessTuple, SELF_TYPE_SENTINEL, _CALLABLE_MEMBER_KINDS, iterated_type, mapping_value_type, _CLASS_FACTORY_METHOD_PREFIXES, _EXTERNAL_BASE_SKIP_NAMES, _FAMILY_ITER_METHOD_NAMES, _declared_words, _suggest_close_names
+from nominal_refactor_advisor.query_records import AccessMode, WriteAccess, CallSiteTuple, ClassMemberTuple, FieldAccessTuple, QueryClassRecord, QueryModuleRecord, QuerySymbolRecord, ReferenceSiteTuple, ResolvedFieldAccessTuple, SELF_TYPE_SENTINEL, _CALLABLE_MEMBER_KINDS, _CLASS_FACTORY_METHOD_PREFIXES, _EXTERNAL_BASE_SKIP_NAMES, _FAMILY_ITER_METHOD_NAMES, _declared_words, _suggest_close_names
 from nominal_refactor_advisor.query_summary_cache import CapturedSourceQuerySource, _CachedModuleSummaries, _CapturedQuerySource, _CapturedSourceTextBase, _DiskQuerySource, _ModuleSummaries, _QuerySource, _RecordedQuerySource
 from nominal_refactor_advisor.query_syntax import QuerySourceText, QuerySourceSnapshot
 from nominal_refactor_advisor.source_identity import PythonSourcePathDiscovery, PythonSourcePathPolicy, SourceRoot
@@ -42,9 +42,6 @@ class _ContainerHop(ABC, metaclass=AutoRegisterMeta):
     @staticmethod
     @abstractmethod
     def through(elem: str) -> tuple[str, str]: pass
-_IndexHop = declare_member('_IndexHop', (_ContainerHop,), token='[]', through=staticmethod(lambda elem: (mapping_value_type(elem), '')))
-_IterateHop = declare_member('_IterateHop', (_ContainerHop,), token='*', through=staticmethod(lambda elem: (iterated_type(elem), '')))
-_ValuesViewHop = declare_member('_ValuesViewHop', (_ContainerHop,), token='values', through=staticmethod(lambda elem: ('', mapping_value_type(elem))))
 
 @dataclass(frozen=True, slots=True)
 class QueryResult:
@@ -77,38 +74,34 @@ class QueryResult:
     def from_batch(cls, root: Path, targets: Sequence[str], results: Sequence[QueryResult]) -> QueryResult:
         return cls(text='\n\n'.join((res.text for res in results)), json_payload={'root': str(root), 'targets': list(targets), 'results': [{'target': target, 'exit_code': res.exit_code, 'result': res.json_payload} for target, res in zip(targets, results, strict=True)]}, exit_code=max((res.exit_code for res in results), default=0))
 
+@dataclass(frozen=True, kw_only=True)
 class _ReceiverClassification(ABC):
-    match_label: ClassVar[str]
-    @classmethod
-    @abstractmethod
-    def record_member_ref(cls, item: tuple[str, int, str, str, str, str], *, typed_refs: list[tuple[str, int, str, str, str, str]], untyped_refs: list[tuple[str, int, str, str, str, str]], other_typed_refs: list[tuple[str, int, str, str, str, str]], other_receiver_counts: Counter[str]) -> None: ...
-    @classmethod
-    @abstractmethod
-    def record_field_site(cls, *, src_path: str, lineno: int, scope: str, mode: str, owner_hint: str, loop_depth: int, receiver_type: str, recv_short: str, by_mode: dict[str, list[tuple[str, int, str, str, int, str]]], untyped_sites: list[tuple[str, int, str, str, str, int]], other_receiver_counts: Counter[str]) -> None: ...
-    @classmethod
+    match_label: str | None = None
+    _fn_record_member_ref: object = None
+    _fn_record_field_site: object = None
+    _fn_record_external_site: object = None
+    def record_member_ref(cls, item: tuple[str, int, str, str, str, str], *, typed_refs: list[tuple[str, int, str, str, str, str]], untyped_refs: list[tuple[str, int, str, str, str, str]], other_typed_refs: list[tuple[str, int, str, str, str, str]], other_receiver_counts: Counter[str]) -> None: return cls._fn_record_member_ref(cls, item, typed_refs=typed_refs, untyped_refs=untyped_refs, other_typed_refs=other_typed_refs, other_receiver_counts=other_receiver_counts)
+    def record_field_site(cls, *, src_path: str, lineno: int, scope: str, mode: str, owner_hint: str, loop_depth: int, receiver_type: str, recv_short: str, by_mode: dict[str, list[tuple[str, int, str, str, int, str]]], untyped_sites: list[tuple[str, int, str, str, str, int]], other_receiver_counts: Counter[str]) -> None: return cls._fn_record_field_site(cls, src_path=src_path, lineno=lineno, scope=scope, mode=mode, owner_hint=owner_hint, loop_depth=loop_depth, receiver_type=receiver_type, recv_short=recv_short, by_mode=by_mode, untyped_sites=untyped_sites, other_receiver_counts=other_receiver_counts)
     def record_external_site(cls, *, src_path: str, lineno: int, scope: str, mode: str, owner_hint: str, receiver_type: str, m_name: str, ext_base_short: str, index: RepositoryQueryIndex, seen_sites: set[tuple[str, int, str]], call_expr_by_site: Mapping[tuple[str, int], str], sites_by_family: dict[str, list[tuple[str, int, str, str, str, str]]], excluded_counter: list[int]) -> None:
+        if cls._fn_record_external_site is not None: return cls._fn_record_external_site(cls, src_path=src_path, lineno=lineno, scope=scope, mode=mode, owner_hint=owner_hint, receiver_type=receiver_type, m_name=m_name, ext_base_short=ext_base_short, index=index, seen_sites=seen_sites, call_expr_by_site=call_expr_by_site, sites_by_family=sites_by_family, excluded_counter=excluded_counter)
         if (site_key := (src_path, lineno, owner_hint)) in seen_sites: return
         seen_sites.add(site_key)
         expr = call_expr_by_site.get((src_path, lineno), f'{owner_hint}.{m_name}')
         sites_by_family[index.root_family_for_receiver(receiver_type, ext_base_short=ext_base_short)].append((src_path, lineno, scope, mode, expr, receiver_type))
-_TypedMatchReceiver = declare_member('_TypedMatchReceiver', (_ReceiverClassification,), match_label='typed_match', record_member_ref=classmethod(lambda cls, item, *, typed_refs, untyped_refs, other_typed_refs, other_receiver_counts: (typed_refs.append(item), None)[1]), record_field_site=classmethod(lambda cls, *, src_path, lineno, scope, mode, owner_hint, loop_depth, receiver_type, recv_short, by_mode, untyped_sites, other_receiver_counts: (by_mode[mode].append((src_path, lineno, scope, owner_hint, loop_depth, receiver_type)), None)[1]))
-_UntypedReceiver = declare_member('_UntypedReceiver', (_ReceiverClassification,), match_label='untyped', record_member_ref=classmethod(lambda cls, item, *, typed_refs, untyped_refs, other_typed_refs, other_receiver_counts: (untyped_refs.append(item), None)[1]), record_field_site=classmethod(lambda cls, *, src_path, lineno, scope, mode, owner_hint, loop_depth, receiver_type, recv_short, by_mode, untyped_sites, other_receiver_counts: (untyped_sites.append((src_path, lineno, scope, mode, owner_hint, loop_depth)), None)[1]))
+    def __call__(self): return self
+_TypedMatchReceiver = _ReceiverClassification(match_label='typed_match', _fn_record_member_ref=lambda cls, item, *, typed_refs, untyped_refs, other_typed_refs, other_receiver_counts: (typed_refs.append(item), None)[1], _fn_record_field_site=lambda cls, *, src_path, lineno, scope, mode, owner_hint, loop_depth, receiver_type, recv_short, by_mode, untyped_sites, other_receiver_counts: (by_mode[mode].append((src_path, lineno, scope, owner_hint, loop_depth, receiver_type)), None)[1])
+_UntypedReceiver = _ReceiverClassification(match_label='untyped', _fn_record_member_ref=lambda cls, item, *, typed_refs, untyped_refs, other_typed_refs, other_receiver_counts: (untyped_refs.append(item), None)[1], _fn_record_field_site=lambda cls, *, src_path, lineno, scope, mode, owner_hint, loop_depth, receiver_type, recv_short, by_mode, untyped_sites, other_receiver_counts: (untyped_sites.append((src_path, lineno, scope, mode, owner_hint, loop_depth)), None)[1])
 
-class _OtherTypedReceiver(_ReceiverClassification):
-    match_label = 'other_typed'
-    @classmethod
-    def record_member_ref(cls, item: tuple[str, int, str, str, str, str], *, typed_refs: list[tuple[str, int, str, str, str, str]], untyped_refs: list[tuple[str, int, str, str, str, str]], other_typed_refs: list[tuple[str, int, str, str, str, str]], other_receiver_counts: Counter[str]) -> None:
-        other_typed_refs.append(item)
-        other_receiver_counts[item[5].rsplit('.', 1)[-1]] += 1
-    @classmethod
-    def record_field_site(cls, *, src_path: str, lineno: int, scope: str, mode: str, owner_hint: str, loop_depth: int, receiver_type: str, recv_short: str, by_mode: dict[str, list[tuple[str, int, str, str, int, str]]], untyped_sites: list[tuple[str, int, str, str, str, int]], other_receiver_counts: Counter[str]) -> None:
-        del (src_path, lineno, scope, mode, owner_hint, loop_depth, receiver_type, by_mode, untyped_sites)
-        other_receiver_counts[recv_short] += 1
-    @classmethod
-    def record_external_site(cls, *, src_path: str, lineno: int, scope: str, mode: str, owner_hint: str, receiver_type: str, m_name: str, ext_base_short: str, index: RepositoryQueryIndex, seen_sites: set[tuple[str, int, str]], call_expr_by_site: Mapping[tuple[str, int], str], sites_by_family: dict[str, list[tuple[str, int, str, str, str, str]]], excluded_counter: list[int]) -> None:
-        del (src_path, lineno, scope, mode, owner_hint, receiver_type, m_name, ext_base_short, index, seen_sites, call_expr_by_site, sites_by_family)
-        excluded_counter[0] += 1
-
+def __othertypedreceiver_record_member_ref(cls, item: tuple[str, int, str, str, str, str], *, typed_refs: list[tuple[str, int, str, str, str, str]], untyped_refs: list[tuple[str, int, str, str, str, str]], other_typed_refs: list[tuple[str, int, str, str, str, str]], other_receiver_counts: Counter[str]) -> None:
+    other_typed_refs.append(item)
+    other_receiver_counts[item[5].rsplit('.', 1)[-1]] += 1
+def __othertypedreceiver_record_field_site(cls, *, src_path: str, lineno: int, scope: str, mode: str, owner_hint: str, loop_depth: int, receiver_type: str, recv_short: str, by_mode: dict[str, list[tuple[str, int, str, str, int, str]]], untyped_sites: list[tuple[str, int, str, str, str, int]], other_receiver_counts: Counter[str]) -> None:
+    del (src_path, lineno, scope, mode, owner_hint, loop_depth, receiver_type, by_mode, untyped_sites)
+    other_receiver_counts[recv_short] += 1
+def __othertypedreceiver_record_external_site(cls, *, src_path: str, lineno: int, scope: str, mode: str, owner_hint: str, receiver_type: str, m_name: str, ext_base_short: str, index: RepositoryQueryIndex, seen_sites: set[tuple[str, int, str]], call_expr_by_site: Mapping[tuple[str, int], str], sites_by_family: dict[str, list[tuple[str, int, str, str, str, str]]], excluded_counter: list[int]) -> None:
+    del (src_path, lineno, scope, mode, owner_hint, receiver_type, m_name, ext_base_short, index, seen_sites, call_expr_by_site, sites_by_family)
+    excluded_counter[0] += 1
+_OtherTypedReceiver = _ReceiverClassification(match_label='other_typed', _fn_record_member_ref=__othertypedreceiver_record_member_ref, _fn_record_field_site=__othertypedreceiver_record_field_site, _fn_record_external_site=__othertypedreceiver_record_external_site)
 def _c3_merge_checked(sequences: list[list[str]]) -> tuple[tuple[str, ...] | None, tuple[str, ...]]:
     result: list[str] = []
     seqs = [list(s) for s in sequences if s]
@@ -160,11 +153,22 @@ def _tarjan_sccs(nodes: Sequence[str], edges: Mapping[str, Iterable[str]]) -> li
     for node in sorted(nodes):
         if node not in indices: _strongconnect(node)
     return sccs
-_QueryIndexScope = declare_record('_QueryIndexScope', [('root', 'Path'), ('include_tests', 'bool')])
+@dataclass(frozen=True)
+class _QueryIndexScope:
+    root: Path
+    include_tests: bool
 _STDLIB_NO_INIT_BASES: frozenset[str] = frozenset({'builtins.object', 'object', 'abc.ABC', 'ABC', 'typing.Generic', 'Generic'})
 _DATACLASS_FIELD_PREFIXES: tuple[str, ...] = ('default=', 'default_factory=', 'init=', 'repr=', 'hash=', 'compare=', 'metadata=', 'kw_only=', 'doc=')
-DataclassInitSignature = declare_record('DataclassInitSignature', [('owner_fqn', 'str'), ('accepted_keywords', 'frozenset[str]'), ('required_params', 'tuple[tuple[str, bool, int | None], ...]')], namespace={'unsatisfied_required': lambda self, required, keywords, positional_count: tuple((param_name for param_name, _is_kw_only, pos_index in required if param_name not in keywords and (not (pos_index is not None and pos_index < positional_count))))})
-QueryIndexIdentity = declare_record('QueryIndexIdentity', [('modules_digest', 'str'), ('readers_digest', 'str')], _bases=(_QueryIndexScope,))
+@dataclass(frozen=True)
+class DataclassInitSignature:
+    owner_fqn: str
+    accepted_keywords: frozenset[str]
+    required_params: tuple[tuple[str, bool, int | None], ...]
+    def unsatisfied_required(self, required, keywords, positional_count): return tuple((param_name for param_name, _is_kw_only, pos_index in required if param_name not in keywords and (not (pos_index is not None and pos_index < positional_count))))
+@dataclass(frozen=True)
+class QueryIndexIdentity(_QueryIndexScope):
+    modules_digest: str
+    readers_digest: str
 
 @dataclass(frozen=True)
 class QueryRetentionPolicy:
@@ -237,11 +241,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
         hasher = hashlib.blake2s(digest_size=16)
         for mod_record in self.modules:
             hasher.update(self._cached_shard_digest('hhier', mod_record.source_path, self._module_source_digest(mod_record.source_path), self._class_hierarchy_payload(mod_record, self.relpath(mod_record.source_path))))
-        return hasher.hexdigest()
-    def classes_digest(self) -> str:
-        hasher = hashlib.blake2s(digest_size=16)
-        for mod_record in self.modules:
-            hasher.update(self._cached_shard_digest('hmod', mod_record.source_path, self._module_source_digest(mod_record.source_path), (mod_record.import_name, self.relpath(mod_record.source_path), mod_record.classes, mod_record.symbols, mod_record.type_aliases, mod_record.marker_classes, mod_record.rosters, mod_record.func_return_types, mod_record.param_signatures, mod_record.signatures, mod_record.constructions, mod_record.receiver_constructions, mod_record.super_calls)))
         return hasher.hexdigest()
     def class_members_digest(self) -> str:
         hasher = hashlib.blake2s(digest_size=16)
@@ -355,7 +354,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
         with suspend_cyclic_gc():
             bound_records: list[QueryModuleRecord] = []
             bound_summaries: dict[str, ModuleSummary] = {}
-            pending_pairs: list[tuple[_QuerySource, ModuleSummaryPreparation]] = []
+            pending_pairs: list[tuple[_QuerySource, PositionedModuleSummary]] = []
             pre_mod: list[bytes] = []
             pre_refs: dict[str, bytes] = {}
             pre_fields: dict[str, bytes] = {}
@@ -686,8 +685,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
                 member_votes: dict[tuple[str, str], set[str]] = defaultdict(set)
                 for target_key, attr_name, value_key in all_member_bindings:
                     if not (target_cls := (self._resolve_class_fqn(target_type) if (target_type := self._resolve_chain(target_key, settled.get, members)) else '')): continue
-                    val_type = self._resolve_chain(value_key, settled.get, members)
-                    member_votes[target_cls, attr_name].add(val_type)
+                    member_votes[target_cls, attr_name].add(self._resolve_chain(value_key, settled.get, members))
                 for (cls_fqn, attr_name), types in member_votes.items():
                     if len(types) == 1 and (only := next(iter(types))): settled_members.setdefault(cls_fqn, {})[attr_name] = only
             if settled == params and settled_members == members: break
@@ -1010,8 +1008,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
         queue: deque[str] = deque([fqn])
         result: list[QueryClassRecord] = []
         while queue:
-            cur = queue.popleft()
-            for sub in self.direct_subclasses.get(cur, ()):
+            for sub in self.direct_subclasses.get(queue.popleft(), ()):
                 if sub.fqn not in seen:
                     seen.add(sub.fqn)
                     result.append(sub)

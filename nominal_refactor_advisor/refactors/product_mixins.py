@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -18,8 +17,17 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.owner_candidates import _PLACEHOLDER_MIXIN_DOCSTRING_RE, _concatenated_block_mixin_name
 from nominal_refactor_advisor.product_factorization import CrossingGapCertificate, certify_crossing_gap
 from nominal_refactor_advisor.refactors.class_overlap import ComposeExistingClassOperation, MixinCreation, changed_source_edits, in_order_states, relocation_to, source_rewrite_target
-ProductAxisGeometry = declare_record('ProductAxisGeometry', [('anchor', 'SourceRewriteTarget'), ('member_names', 'tuple[str, ...]'), ('composers', 'tuple[SourceRewriteTarget, ...]')], _bases=(CodemodPayloadRecord,), kw_only=True)
-ProductMixinAxisSpec = declare_record('ProductMixinAxisSpec', [('mixin_name', 'str'), ('docstring', 'str'), ('home_module', 'str | None', None)], _bases=(ProductAxisGeometry,), kw_only=True, namespace={'relocation_steps': lambda self, snapshot, after_create, mixin_target: ((), mixin_target) if self.home_module is None or self.home_module == snapshot.parsed_module_for_source_path(self.anchor.file_path).module_name else (((move := relocation_to(after_create, mixin_target, self.home_module, (mixin_target.qualname,))),), SourceRewriteTarget(file_path=move.destination_path, qualname=mixin_target.qualname))})
+@dataclass(frozen=True, kw_only=True)
+class ProductAxisGeometry(CodemodPayloadRecord):
+    anchor: SourceRewriteTarget
+    member_names: tuple[str, ...]
+    composers: tuple[SourceRewriteTarget, ...]
+@dataclass(frozen=True, kw_only=True)
+class ProductMixinAxisSpec(ProductAxisGeometry):
+    mixin_name: str
+    docstring: str
+    home_module: str | None = None
+    def relocation_steps(self, snapshot, after_create, mixin_target): return ((), mixin_target) if self.home_module is None or self.home_module == snapshot.parsed_module_for_source_path(self.anchor.file_path).module_name else (((move := relocation_to(after_create, mixin_target, self.home_module, (mixin_target.qualname,))),), SourceRewriteTarget(file_path=move.destination_path, qualname=mixin_target.qualname))
 
 @dataclass(frozen=True)
 class ProductMixinFactorizationProof:
@@ -72,8 +80,7 @@ class ProductMixinFactorizationProof:
         recipe_id = 'factor-product-' + '-'.join((axis.mixin_name for axis in axis_tuple))
         current = snapshot
         for axis in axis_tuple:
-            _composer_symbols = tuple(sorted(axis_extents[axis.mixin_name]))
-            creation = MixinCreation.require_for_composers(current, axis.anchor, axis.member_names, axis.mixin_name, axis.docstring, _composer_symbols)
+            creation = MixinCreation.require_for_composers(current, axis.anchor, axis.member_names, axis.mixin_name, axis.docstring, tuple(sorted(axis_extents[axis.mixin_name])))
             edits = creation.source_edits(creation.documentation.rationale(f"Declare {', '.join(axis.member_names)} once on `{axis.mixin_name}`."))
             after_create = current if not edits else current.with_virtual_sources(current.validate_rewrites(NominalEditBatch(current, edits).planned_rewrites))
             qualname = '.'.join((*creation.anchor.qualname.split('.')[:-1], axis.mixin_name))
@@ -92,7 +99,12 @@ class FactorProductMixinsOperation(RepositorySourceReprovedOperation):
         snapshot = context.execution_snapshot()
         first = self.axes[0]
         return (ast_target_authority_claim_from_target(MixinCreation.require_for_composers(snapshot, first.anchor, first.member_names, first.mixin_name, first.docstring, tuple((ResolvedClassTarget.from_rewrite_target(snapshot, composer).required_symbol(snapshot) for composer in first.composers))).anchor, authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)
-DiscoveredProductAxis = declare_record('DiscoveredProductAxis', [('composer_symbols', 'tuple[str, ...]'), ('has_method', 'bool'), ('recommended_home_module', 'str | None', None)], _bases=(ProductAxisGeometry,), kw_only=True, namespace={'hint_description': lambda self: f"members={list(self.member_names)} ({len(self.composers)} classes{(f', home_module={self.recommended_home_module!r}' if self.recommended_home_module is not None else '')})"})
+@dataclass(frozen=True, kw_only=True)
+class DiscoveredProductAxis(ProductAxisGeometry):
+    composer_symbols: tuple[str, ...]
+    has_method: bool
+    recommended_home_module: str | None = None
+    def hint_description(self): return f"members={list(self.member_names)} ({len(self.composers)} classes{(f', home_module={self.recommended_home_module!r}' if self.recommended_home_module is not None else '')})"
 
 @dataclass(frozen=True)
 class ProductFactorizationPlan:

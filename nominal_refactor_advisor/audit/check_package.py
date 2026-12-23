@@ -1,90 +1,71 @@
-"""Check a plan package before handing it to agents, then zip it.
-
-  check_package.py DIR [--zip OUT.zip]
-
-Runs every check: links (relative .md links and anchors resolve), leaks (compatibility
-language that is not prohibiting it; a heuristic, so read each line), consistency (the
-shared-abstractions table agrees with every surface header), style (em dashes).
-Exits 1 when any check fails; lines needing review do not fail the run.
-"""
+"""Check a plan package before handing it to agents, then zip it."""
 from __future__ import annotations
 import argparse
 from pathlib import Path
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import re
 import zipfile
-from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from functools import cached_property
-from typing import ClassVar, Iterator, TypeVar
-from nominal_refactor_advisor.audit.family import Family
+
+_LINK_RE = re.compile(r'\]\(([^)#\s]+\.md)(?:#([a-z0-9-]+))?\)')
+_SURFACE_ID_RE = re.compile(r'([A-Z]+\d+[a-z]?)[-_]')
+_ABS_ROW_RE = re.compile(r'^\| \[(A\d+)\]\([^)]*\) \|[^|]*\|([^|]*)\|[^|]*\|([^|]*)\|', re.M)
+_LEAK_SUSPECT = re.compile(r'backward|compat\w*|legacy|fallback|byte-identical|read identically|keep reading|remain readable|for now|follow-up|to be safe|first phase|phase 1', re.I)
+_LEAK_PROHIBITS = re.compile(r'\b(no|never|not|delete[sd]?|without|revoked|forbid\w*|zero|none|remove[sd]?|ends?|nothing|cannot|there is no|instead of|replac\w*)\b|by another name', re.I)
+_HEDGE_RE = re.compile(r'\bprovisional\b|not (independently )?verified|\bunverified\b|do not (claim|interpret|label|treat)|not (yet )?(an? )?(admitted|proof|proven|established|validated|validation|result)\b|remains? (to be|open|unproven|unverified)|\btentative\b|should not be (read|interpreted|taken)|no (run|claim|result) (here )?(establishes|proves|implies)|cannot yet|it is possible that', re.I)
 
 def anchor(heading: str) -> str: return re.sub('[^a-z0-9 -]', '', heading.lower()).strip().replace(' ', '-')
-Link = declare_record('Link', [('source', 'str'), ('target', 'str'), ('fragment', 'str')])
-Document = declare_record('Document', [('name', 'str'), ('text', 'str'), ('link_pattern', 'ClassVar[re.Pattern]', re.compile('\\]\\(([^)#\\s]+\\.md)(?:#([a-z0-9-]+))?\\)'))], namespace={'claims': classmethod(lambda cls, name: False), 'anchors': cached_property(lambda self: frozenset((anchor(h) for h in re.findall('^#{1,4} (.+)$', self.text, re.M)))), 'links': cached_property(lambda self: tuple((Link(self.name, target, fragment) for target, fragment in self.link_pattern.findall(self.text))))})
-@dataclass(frozen=True)
-class SurfaceDocument(Document):
-    id_pattern: ClassVar[re.Pattern] = re.compile('([A-Z]+\\d+[a-z]?)[-_]')
-    @classmethod
-    def claims(cls, name: str) -> bool: return bool(cls.id_pattern.match(name))
-    @property
-    def surface_id(self) -> str:
-        match self.id_pattern.match(self.name):
-            case re.Match() as found: return found.group(1)
-        raise ValueError(f'{self.name} is not named by a surface ID')
-    @cached_property
-    def declared_abstractions(self) -> frozenset[str] | None: return None if (header := next((line for line in self.text.splitlines() if line.startswith('**Shared abstractions**')), None)) is None else frozenset(re.findall('\\[(A\\d+)\\]', header))
-AbstractionsDocument = declare_record('AbstractionsDocument', [('row_pattern', 'ClassVar[re.Pattern]', re.compile('^\\| \\[(A\\d+)\\]\\([^)]*\\) \\|[^|]*\\|([^|]*)\\|[^|]*\\|([^|]*)\\|', re.M))], _bases=(Document,), namespace={'claims': classmethod(lambda cls, name: bool(re.search('shared.abstractions', name, re.I))), 'surfaces_by_abstraction': cached_property(lambda self: {row.group(1): frozenset(re.findall('\\b([A-Z]+\\d+)\\b', row.group(2) + ' ' + row.group(3))) for row in self.row_pattern.finditer(self.text)})})
-D = TypeVar('D', bound=Document)
-DOCUMENT_KINDS: tuple[type[Document], ...] = (AbstractionsDocument, SurfaceDocument)
+
 @dataclass(frozen=True)
 class PlanPackage:
     root: Path
-    documents: tuple[Document, ...]
+    docs: dict[str, str]
     @classmethod
-    def load(cls, root: Path) -> PlanPackage:
-        def document(path: Path) -> Document: return next((kind for kind in DOCUMENT_KINDS if kind.claims(path.name)), Document)(path.name, path.read_text())
-        return cls(root, tuple((document(path) for path in sorted(root.glob('*.md')))))
-    def named(self, name: str) -> Document | None: return next((d for d in self.documents if d.name == name), None)
-    def of_kind(self, kind: type[D]) -> tuple[D, ...]: return tuple((d for d in self.documents if isinstance(d, kind)))
+    def load(cls, root: Path) -> PlanPackage: return cls(root, {p.name: p.read_text() for p in sorted(root.glob('*.md'))})
     def zip(self, out: Path) -> int:
-        ordered = sorted(self.documents, key=lambda d: (d.name != 'README.md', d.name))
+        ordered = sorted(self.docs, key=lambda n: (n != 'README.md', n))
         with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as archive:
-            for document in ordered: archive.write(self.root / document.name, f'{self.root.name}/{document.name}')
+            for name in ordered: archive.write(self.root / name, f'{self.root.name}/{name}')
         return len(ordered)
-CheckResult = declare_member('CheckResult', (ABC,), _annotations={'fails': 'ClassVar[bool]'}, fails=False, render=abstractmethod(lambda self, check: None))
-Passed = declare_member('Passed', (CheckResult,), render=lambda self, check: f'{check}: OK')
-NeedsReview = declare_record('NeedsReview', [('lines', 'tuple[str, ...]')], _bases=(CheckResult,), namespace={'render': lambda self, check: '\n'.join([f'{check}: {len(self.lines)} lines to review', *(f'    {line}' for line in self.lines[:30])])})
-Failed = declare_record('Failed', [('problems', 'tuple[str, ...]')], _bases=(CheckResult,), namespace={'fails': True, 'render': lambda self, check: '\n'.join([f'{check}: {len(self.problems)} FAILED', *(f'    {p}' for p in self.problems)])})
-Check = declare_member('Check', (Family, ABC), _kwds={'root': True, 'affix': 'Check'}, run=abstractmethod(lambda self, package: None))
-class LinksCheck(Check):
-    def run(self, package: PlanPackage) -> CheckResult: return Failed(problems) if (problems := tuple(self._broken(package))) else Passed()
-    @staticmethod
-    def _broken(package: PlanPackage) -> Iterator[str]:
-        for document in package.documents:
-            for link in document.links:
-                if (target := package.named(link.target)) is None: yield f'{link.source}: missing file {link.target}'
-                elif link.fragment and link.fragment not in target.anchors: yield f'{link.source}: missing anchor {link.target}#{link.fragment}'
-LeaksCheck = declare_member('LeaksCheck', (Check,), _annotations={'suspect': 'ClassVar[re.Pattern]', 'prohibits': 'ClassVar[re.Pattern]'}, suspect=re.compile('backward|compat\\w*|legacy|fallback|byte-identical|read identically|keep reading|remain readable|for now|follow-up|to be safe|first phase|phase 1', re.I), prohibits=re.compile('\\b(no|never|not|delete[sd]?|without|revoked|forbid\\w*|zero|none|remove[sd]?|ends?|nothing|cannot|there is no|instead of|replac\\w*)\\b|by another name', re.I), run=lambda self, package: NeedsReview(lines) if (lines := tuple((f'{d.name}:{number}: {line.strip()[:110]}' for d in package.documents for number, line in enumerate(d.text.splitlines(), 1) if self.suspect.search(line) and (not self.prohibits.search(line))))) else Passed())
-class ConsistencyCheck(Check):
-    def run(self, package: PlanPackage) -> CheckResult:
-        match package.of_kind(AbstractionsDocument):
-            case []: return Passed()
-            case [table, *_]: pass
-        declared = {s.surface_id: s.declared_abstractions for s in package.of_kind(SurfaceDocument) if s.declared_abstractions is not None}
-        problems = [f'{abstraction}: table says {sorted(expected)}, headers say {sorted(headers)}' for abstraction, table_surfaces in table.surfaces_by_abstraction.items() if (expected := (table_surfaces & declared.keys())) != (headers := frozenset((surface for surface, abstractions in declared.items() if abstraction in abstractions)))]
-        return Failed(tuple(problems)) if problems else Passed()
-HedgeCheck = declare_member('HedgeCheck', (Check,), _annotations={'hedges': 'ClassVar[re.Pattern]'}, hedges=re.compile('\\bprovisional\\b|not (independently )?verified|\\bunverified\\b|do not (claim|interpret|label|treat)|not (yet )?(an? )?(admitted|proof|proven|established|validated|validation|result)\\b|remains? (to be|open|unproven|unverified)|\\btentative\\b|should not be (read|interpreted|taken)|no (run|claim|result) (here )?(establishes|proves|implies)|cannot yet|it is possible that', re.I), run=lambda self, package: NeedsReview(lines) if (lines := tuple((f'{d.name}:{n}: {line.strip()[:110]}' for d in package.documents if d.name != 'README.md' for n, line in enumerate(d.text.splitlines(), 1) if self.hedges.search(line)))) else Passed())
-StyleCheck = declare_member('StyleCheck', (Check,), run=lambda self, package: NeedsReview(lines) if (lines := tuple((f'{d.name}:{n}' for d in package.documents for n, line in enumerate(d.text.splitlines(), 1) if '—' in line))) else Passed())
+
+def _check_links(pkg: PlanPackage) -> tuple[bool, str]:
+    anchors = {n: frozenset(anchor(h) for h in re.findall('^#{1,4} (.+)$', t, re.M)) for n, t in pkg.docs.items()}
+    probs = [f'{n}: missing file {tgt}' if tgt not in pkg.docs else f'{n}: missing anchor {tgt}#{frag}'
+             for n, t in pkg.docs.items() for tgt, frag in _LINK_RE.findall(t)
+             if tgt not in pkg.docs or (frag and frag not in anchors[tgt])]
+    return (True, '\n'.join([f'links: {len(probs)} FAILED', *(f'    {p}' for p in probs)])) if probs else (False, 'links: OK')
+
+def _check_leaks(pkg: PlanPackage) -> tuple[bool, str]:
+    lines = [f'{n}:{i}: {l.strip()[:110]}' for n, t in pkg.docs.items() for i, l in enumerate(t.splitlines(), 1) if _LEAK_SUSPECT.search(l) and not _LEAK_PROHIBITS.search(l)]
+    return (False, '\n'.join([f'leaks: {len(lines)} lines to review', *(f'    {l}' for l in lines[:30])]) if lines else 'leaks: OK')
+
+def _check_consistency(pkg: PlanPackage) -> tuple[bool, str]:
+    table_text = next((t for n, t in pkg.docs.items() if re.search('shared.abstractions', n, re.I)), None)
+    if table_text is None: return (False, 'consistency: OK')
+    by_abs = {r.group(1): frozenset(re.findall(r'\b([A-Z]+\d+)\b', r.group(2) + ' ' + r.group(3))) for r in _ABS_ROW_RE.finditer(table_text)}
+    declared = {}
+    for n, t in pkg.docs.items():
+        if (m := _SURFACE_ID_RE.match(n)) and (hdr := next((l for l in t.splitlines() if l.startswith('**Shared abstractions**')), None)) is not None:
+            declared[m.group(1)] = frozenset(re.findall(r'\[(A\d+)\]', hdr))
+    probs = [f'{a}: table says {sorted(exp)}, headers say {sorted(hdrs)}' for a, ts in by_abs.items()
+             if (exp := ts & declared.keys()) != (hdrs := frozenset(s for s, ab in declared.items() if a in ab))]
+    return (True, '\n'.join([f'consistency: {len(probs)} FAILED', *(f'    {p}' for p in probs)])) if probs else (False, 'consistency: OK')
+
+def _check_hedge(pkg: PlanPackage) -> tuple[bool, str]:
+    lines = [f'{n}:{i}: {l.strip()[:110]}' for n, t in pkg.docs.items() if n != 'README.md' for i, l in enumerate(t.splitlines(), 1) if _HEDGE_RE.search(l)]
+    return (False, '\n'.join([f'hedge: {len(lines)} lines to review', *(f'    {l}' for l in lines[:30])]) if lines else 'hedge: OK')
+
+def _check_style(pkg: PlanPackage) -> tuple[bool, str]:
+    lines = [f'{n}:{i}' for n, t in pkg.docs.items() for i, l in enumerate(t.splitlines(), 1) if '—' in l]
+    return (False, '\n'.join([f'style: {len(lines)} lines to review', *(f'    {l}' for l in lines[:30])]) if lines else 'style: OK')
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('dir', type=Path)
     ap.add_argument('--zip', type=Path)
     args = ap.parse_args()
-    package = PlanPackage.load(args.dir)
-    results = {check: check().run(package) for check in Check.members()}
-    for check, result in results.items(): print(result.render(check.family_name))
-    if args.zip: print(f'zipped {package.zip(args.zip)} files to {args.zip}')
-    return 1 if any((result.fails for result in results.values())) else 0
+    pkg = PlanPackage.load(args.dir)
+    results = [fn(pkg) for fn in (_check_links, _check_leaks, _check_consistency, _check_hedge, _check_style)]
+    for _, rendered in results: print(rendered)
+    if args.zip: print(f'zipped {pkg.zip(args.zip)} files to {args.zip}')
+    return 1 if any(failed for failed, _ in results) else 0
 if __name__ == '__main__': raise SystemExit(main())

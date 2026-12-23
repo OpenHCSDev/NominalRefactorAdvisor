@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import argparse
 import hashlib
 import json
@@ -83,14 +82,43 @@ class _ConvergenceRelation(ABC, metaclass=AutoRegisterMeta):
     @classmethod
     def included_under(cls, *, convergent_only: bool) -> bool: return True
 
-_ConvergentCallersRelation = declare_member('_ConvergentCallersRelation', (_ConvergenceRelation,), relation_name='convergent_callers', label='CONVERGENT CALLERS', rank=0)
-_SameOwnerRelation = declare_member('_SameOwnerRelation', (_ConvergenceRelation,), relation_name='same_owner', label='SAME CLASS/MODULE', rank=1)
-_SiblingSubpackagesRelation = declare_member('_SiblingSubpackagesRelation', (_ConvergenceRelation,), relation_name='sibling_subpackages', label='SIBLING SUBPACKAGES', rank=2)
-_DisjointRelation = declare_member('_DisjointRelation', (_ConvergenceRelation,), relation_name='disjoint', label='DISJOINT', rank=3, included_under=classmethod(lambda cls, *, convergent_only: not convergent_only))
+class _ConvergentCallersRelation(_ConvergenceRelation):
+    relation_name = 'convergent_callers'
+    label = 'CONVERGENT CALLERS'
+    rank = 0
+class _SameOwnerRelation(_ConvergenceRelation):
+    relation_name = 'same_owner'
+    label = 'SAME CLASS/MODULE'
+    rank = 1
+class _SiblingSubpackagesRelation(_ConvergenceRelation):
+    relation_name = 'sibling_subpackages'
+    label = 'SIBLING SUBPACKAGES'
+    rank = 2
+class _DisjointRelation(_ConvergenceRelation):
+    relation_name = 'disjoint'
+    label = 'DISJOINT'
+    rank = 3
+    @classmethod
+    def included_under(cls, *, convergent_only): return not convergent_only
 
-_ClusterRow = declare_record('_ClusterRow', _bases=(QueryReportRow, ABC), namespace={'member_keys': abstractmethod(lambda self: None)})
+@dataclass(frozen=True)
+class _ClusterRow(QueryReportRow, ABC):
+    @abstractmethod
+    def member_keys(self): return None
 
-_ParallelMethodCluster = declare_record('_ParallelMethodCluster', [('method', 'str'), ('params', 'tuple[str, ...]'), ('member_count', 'int'), ('module_count', 'int'), ('members', 'tuple[tuple[str, str], ...]'), ('shared_consumers', 'tuple[str, ...]'), ('avg_body_similarity', 'float'), ('codemod_hint', 'str')], _bases=(_ClusterRow,), namespace={'member_keys': lambda self: frozenset((f'{cls_fqn}.{self.method}' for cls_fqn, _loc in self.members)), 'estimated_removable_loc': property(lambda self: max(4, round(self.avg_body_similarity * 12)) * max(self.member_count - 1, 1))})
+@dataclass(frozen=True)
+class _ParallelMethodCluster(_ClusterRow):
+    method: str
+    params: tuple[str, ...]
+    member_count: int
+    module_count: int
+    members: tuple[tuple[str, str], ...]
+    shared_consumers: tuple[str, ...]
+    avg_body_similarity: float
+    codemod_hint: str
+    def member_keys(self): return frozenset((f'{cls_fqn}.{self.method}' for cls_fqn, _loc in self.members))
+    @property
+    def estimated_removable_loc(self): return max(4, round(self.avg_body_similarity * 12)) * max(self.member_count - 1, 1)
 
 @dataclass(frozen=True)
 class _ScopeMotifProfile:
@@ -144,7 +172,15 @@ class _MotifClusterRow(_ClusterRow):
             return f"downstream effects=[{eff_label}]; candidate shared statement region ({', '.join(self.region_match.member_spans[:3])}): region match alone does not prove net deletion — verify parent/hooks/state diff and measured net LOC before unifying (Thm 4.7)" if has_proved_region else 'downstream effects=[none] (effect metadata only — no proved shared statement region; verify matching bindings before unifying, Thm 4.8)' if not reached else f'downstream effects=[{eff_label}] (effect metadata only — touching {eff_label} without a shared statement region does not prove one role, Thm 4.8)'
         return f"""downstream differs ({'; '.join((f"{'.'.join(scope_fqn.split('.')[-2:])} -> {', '.join(sorted(reached)) or 'none'}" for scope_fqn, reached in effects.items()))}): check whether these are distinct identities (Thm 4.8)"""
 
-_MotifEdge = declare_record('_MotifEdge', [('score', 'float'), ('shared_count', 'int'), ('idx_a', 'int'), ('idx_b', 'int'), ('crosses_modules', 'bool'), ('sole_loop_kernel', 'str', '')], namespace={'seed_order': lambda self: (not self.sole_loop_kernel, -self.score, -self.shared_count, self.idx_a, self.idx_b)})
+@dataclass(frozen=True)
+class _MotifEdge:
+    score: float
+    shared_count: int
+    idx_a: int
+    idx_b: int
+    crosses_modules: bool
+    sole_loop_kernel: str = ''
+    def seed_order(self): return (not self.sole_loop_kernel, -self.score, -self.shared_count, self.idx_a, self.idx_b)
 
 class _MotifEdgeScope(ABC, metaclass=AutoRegisterMeta):
     __registry__: ClassVar[dict[str, type[_MotifEdgeScope]]]
@@ -154,8 +190,14 @@ class _MotifEdgeScope(ABC, metaclass=AutoRegisterMeta):
     @abstractmethod
     def admits(cls, edge: _MotifEdge) -> bool: ...
 
-_AnyModuleEdgeScope = declare_member('_AnyModuleEdgeScope', (_MotifEdgeScope,), scope_name='any_module', admits=classmethod(lambda cls, edge: True))
-_CrossModuleEdgeScope = declare_member('_CrossModuleEdgeScope', (_MotifEdgeScope,), scope_name='cross_module', admits=classmethod(lambda cls, edge: edge.crosses_modules))
+class _AnyModuleEdgeScope(_MotifEdgeScope):
+    scope_name = 'any_module'
+    @classmethod
+    def admits(cls, edge): return True
+class _CrossModuleEdgeScope(_MotifEdgeScope):
+    scope_name = 'cross_module'
+    @classmethod
+    def admits(cls, edge): return edge.crosses_modules
 _MIN_SHARED_LOOP_OPS = 3
 _DOWNSTREAM_DEPTH = 3
 """Call-graph hops Track B follows from each member to the side effects its result reaches."""
@@ -347,7 +389,6 @@ def _score_motif_pair(prof_a: _ScopeMotifProfile, prof_b: _ScopeMotifProfile, *,
         min_bg_len = min(len_bg_a, len_bg_b)
         contain_score = 0.85 * (0.72 * (dot / smaller_norm_sq if smaller_norm_sq > 0.0 else 0.0) + 0.28 * (shared_bg / min_bg_len if min_bg_len > 0 else 0.0))
     return (max(sym_score, contain_score), shared_count)
-
 
 def _find_parallel_motif_clusters(index: RepositoryQueryIndex, subtrees: Sequence[str], *, target_filter: str, min_ops: int, min_similarity: float, min_cluster: int, convergent_only: bool, edge_scope: type[_MotifEdgeScope], profiles: Sequence[_ScopeMotifProfile] | None=None, locator_cache: dict[str, tuple[str, _CallableMap]] | None=None, cache_dir: Path | None=None) -> list[_MotifClusterRow]:
     if (n_scopes := len((profiles := (list(profiles) if profiles is not None else _extract_scope_motifs(index, subtrees, min_ops=min_ops))))) < 2: return []

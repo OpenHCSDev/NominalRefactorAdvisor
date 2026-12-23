@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import atexit
 import hashlib
@@ -40,7 +39,6 @@ def declaration_implementation_module_names(declarations: Iterable[type[object]]
 _PACKAGE_ROOT = Path(__file__).resolve().parent
 _PACKAGE_PREFIX = __package__ or 'nominal_refactor_advisor'
 
-
 def _declaration_cache_key(declaration_tuple: tuple[type[object], ...], package_root: Path, package_prefix: str) -> str | None:
     if not declaration_tuple: return None
     resolved_root = package_root.resolve()
@@ -71,8 +69,7 @@ class _DeclarationIdentityDiskCache:
         if module_name == self._package_prefix:
             candidates: tuple[Path, ...] = (self._package_root / '__init__.py',)
         elif module_name.startswith(f'{self._package_prefix}.'):
-            rel_parts = module_name[len(self._package_prefix) + 1:].split('.')
-            base = self._package_root.joinpath(*rel_parts)
+            base = self._package_root.joinpath(*module_name[len(self._package_prefix) + 1:].split('.'))
             candidates = (base.with_suffix('.py'), base / '__init__.py')
         else:
             self._module_digests[module_name] = None
@@ -152,8 +149,14 @@ class _ImplementationDependencyTraversal:
         return graph.module_names(reached)
 
 class AnswerDeclaration: pass
-AnswerFreeDeclaration = declare_member('AnswerFreeDeclaration', contributes_to=staticmethod(lambda owner: not issubclass(owner, AnswerFreeDeclaration) or issubclass(owner, AnswerDeclaration)))
-_DependencyNode = declare_record('_DependencyNode', [('value', 'object'), ('module_names', 'tuple[str, ...]'), ('dependencies', 'tuple[object, ...]')], slots=True)
+class AnswerFreeDeclaration:
+    @staticmethod
+    def contributes_to(owner): return not issubclass(owner, AnswerFreeDeclaration) or issubclass(owner, AnswerDeclaration)
+@dataclass(frozen=True, slots=True)
+class _DependencyNode:
+    value: object
+    module_names: tuple[str, ...]
+    dependencies: tuple[object, ...]
 
 @dataclass
 class _DependencyGraph:

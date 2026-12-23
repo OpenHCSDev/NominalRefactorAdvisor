@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import enum
 import importlib
@@ -18,15 +17,23 @@ from nominal_refactor_advisor.audit.dispatch import TypeTests
 from nominal_refactor_advisor.audit.project import Project
 from nominal_refactor_advisor.audit.gate import Counts, InventoryMeasure, PerFileMeasure
 from nominal_refactor_advisor.audit.repository import ChangedPaths
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 
 class IdentityReading: """How one literal string stands for an identity instead of a typed reference."""
 
-NamedDeclaration = declare_member('NamedDeclaration', (IdentityReading,))
-ComparedKind = declare_member('ComparedKind', (IdentityReading,))
-NamedAccess = declare_member('NamedAccess', (IdentityReading,))
-IdentitySite = declare_record('IdentitySite', [('line', 'int'), ('spelling', 'str'), ('reading', 'type[IdentityReading]'), ('target', 'str')])
-ModuleDeclarations = declare_record('ModuleDeclarations', [('functions', 'tuple[str, ...]'), ('classes', 'tuple[tuple[str, tuple[str, ...]], ...]')])
+class NamedDeclaration(IdentityReading): pass
+class ComparedKind(IdentityReading): pass
+class NamedAccess(IdentityReading): pass
+@dataclass(frozen=True)
+class IdentitySite:
+    line: int
+    spelling: str
+    reading: type[IdentityReading]
+    target: str
+@dataclass(frozen=True)
+class ModuleDeclarations:
+    functions: tuple[str, ...]
+    classes: tuple[tuple[str, tuple[str, ...]], ...]
 
 class DeclaredPositions(MroDispatch):
     def __init__(self) -> None:
@@ -111,7 +118,7 @@ class DeclaredSpellings:
     @classmethod
     def declarations(cls, repo: Project, path: str, source: bytes) -> ModuleDeclarations:
         tree = ast.parse(source, path)
-        functions = (node.name for node in FunctionDefinition.within(tree.body))
+        functions = (node.name for node in ast_within(tree.body, FunctionDefinition))
         classes = (node for node in ast.walk(tree) if isinstance(node, ast.ClassDef))
         return ModuleDeclarations(tuple(filter(cls.multiword, functions)), tuple(((node.name, tuple((base.id if isinstance(base, ast.Name) else base.attr for base in node.bases if isinstance(base, (ast.Name, ast.Attribute))))) for node in classes)))
     @classmethod
@@ -177,7 +184,11 @@ class DeclaredSpellings:
         return sorted(found.values(), key=lambda site: site.line)
     def kind(self, node: ast.AST) -> bool: return isinstance(node, ast.Constant) and isinstance(node.value, str) and (self.kind_spelling.fullmatch(node.value) is not None)
 
-ProductionInventoryMeasure = declare_member('ProductionInventoryMeasure', (InventoryMeasure[ModuleDeclarations],), inventory=classmethod(lambda cls, repo, ref, root: repo.production_paths(ref)), reading=DeclaredSpellings.declarations, align=PerFileMeasure.align)
+class ProductionInventoryMeasure(InventoryMeasure[ModuleDeclarations]):
+    @classmethod
+    def inventory(cls, repo, ref, root): return repo.production_paths(ref)
+    reading = DeclaredSpellings.declarations
+    align = PerFileMeasure.align
 
 class StringIdentity(ProductionInventoryMeasure):
     @classmethod

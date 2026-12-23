@@ -17,7 +17,6 @@ creation code reads its own bases refuses (`ClassCreationProof.dropping`,
 `BasesReaders`), as dropping a restated base does.
 """
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 from abc import ABC, ABCMeta, abstractmethod
 from collections import deque
@@ -26,7 +25,7 @@ from dataclasses import dataclass, replace
 from typing import Self
 from metaclass_registry.declared_family import DeclaredFamily, FamilyMeta
 from nominal_refactor_advisor.ast_tools import ParsedModule, is_docstring_statement
-from nominal_refactor_advisor.foreign_family import ImportFromStatement
+from nominal_refactor_advisor.foreign_family import ast_within
 from nominal_refactor_advisor.class_creation_store import ABSTRACT_HOOKS_META, module_callees, unwrap_cast
 from nominal_refactor_advisor.class_mro import NativeMroBase
 from nominal_refactor_advisor.class_symbols import referenced_bases
@@ -123,16 +122,24 @@ def _dotted_name_parts(expr: ast.expr) -> tuple[str, ...]:
                 parts.append(attr)
                 cur = inner
             case _: return ()
-DirectBaseIntrospectionSite = declare_record('DirectBaseIntrospectionSite', [('lineno', 'int'), ('snippet', 'str'), ('reason', 'str')], _bases=(ABC,), slots=True, namespace={'matched_bundle_symbols': abstractmethod(lambda self, *, readers, parsed, bundle, lineage_by_base: None), 'record_query_targets': abstractmethod(lambda self, *, resolve_parts, probed, cls_probed_roots: None)})
-
 @dataclass(frozen=True, slots=True)
-class ExplicitTargetIntrospectionSite(DirectBaseIntrospectionSite):
-    target_expr: ast.expr
-    target_parts: tuple[str, ...]
-    def matched_bundle_symbols(self, *, readers: BasesReaders, parsed: ParsedModule, bundle: frozenset[str], lineage_by_base: Mapping[str, frozenset[str]]) -> tuple[str, ...]: return (resolved,) if (resolved := readers.named(parsed, self.target_expr)) is not None and resolved in bundle else ()
-    def record_query_targets(self, *, resolve_parts: Callable[[tuple[str, ...]], str | None], probed: set[str], cls_probed_roots: set[str]) -> None:
-        if (fqn := resolve_parts(self.target_parts)) is not None: probed.add(fqn)
-EnclosingClassIntrospectionSite = declare_record('EnclosingClassIntrospectionSite', [('enclosing_class', 'str')], _bases=(DirectBaseIntrospectionSite,), slots=True, namespace={'matched_bundle_symbols': lambda self, *, readers, parsed, bundle, lineage_by_base: tuple((sym for sym, lineage in lineage_by_base.items() if self.enclosing_class in lineage)), 'record_query_targets': lambda self, *, resolve_parts, probed, cls_probed_roots: (cls_probed_roots.add(self.enclosing_class), None)[1]})
+class DirectBaseIntrospectionSite(ABC):
+    lineno: int
+    snippet: str
+    reason: str
+    _state: tuple[object, ...] = ()
+    _fn_matched_bundle_symbols: object = None
+    _fn_record_query_targets: object = None
+    def matched_bundle_symbols(self, *, readers, parsed, bundle, lineage_by_base): return self._fn_matched_bundle_symbols(self, readers=readers, parsed=parsed, bundle=bundle, lineage_by_base=lineage_by_base)
+    def record_query_targets(self, *, resolve_parts, probed, cls_probed_roots): return self._fn_record_query_targets(self, resolve_parts=resolve_parts, probed=probed, cls_probed_roots=cls_probed_roots)
+
+def _explicittargetintrospectionsite_matched_bundle_symbols(self, *, readers: BasesReaders, parsed: ParsedModule, bundle: frozenset[str], lineage_by_base: Mapping[str, frozenset[str]]) -> tuple[str, ...]: return (resolved,) if (resolved := readers.named(parsed, self._state[0])) is not None and resolved in bundle else ()
+def _explicittargetintrospectionsite_record_query_targets(self, *, resolve_parts: Callable[[tuple[str, ...]], str | None], probed: set[str], cls_probed_roots: set[str]) -> None:
+    if (fqn := resolve_parts(self._state[1])) is not None: probed.add(fqn)
+def ExplicitTargetIntrospectionSite(lineno, snippet, reason, target_expr: ast.expr, target_parts: tuple[str, ...]) -> DirectBaseIntrospectionSite: return DirectBaseIntrospectionSite(lineno=lineno, snippet=snippet, reason=reason, _state=(target_expr, target_parts), _fn_matched_bundle_symbols=_explicittargetintrospectionsite_matched_bundle_symbols, _fn_record_query_targets=_explicittargetintrospectionsite_record_query_targets)
+def _enclosingclassintrospectionsite_matched_bundle_symbols(self, *, readers, parsed, bundle, lineage_by_base): return tuple((sym for sym, lineage in lineage_by_base.items() if self._state[0] in lineage))
+def _enclosingclassintrospectionsite_record_query_targets(self, *, resolve_parts, probed, cls_probed_roots): return (cls_probed_roots.add(self._state[0]), None)[1]
+def EnclosingClassIntrospectionSite(lineno, snippet, reason, enclosing_class: str) -> DirectBaseIntrospectionSite: return DirectBaseIntrospectionSite(lineno=lineno, snippet=snippet, reason=reason, _state=(enclosing_class,), _fn_matched_bundle_symbols=_enclosingclassintrospectionsite_matched_bundle_symbols, _fn_record_query_targets=_enclosingclassintrospectionsite_record_query_targets)
 
 def _is_recursive_subclasses_walker(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     sub_calls, calls_self, while_sub = 0, False, False
@@ -195,7 +202,12 @@ def _direct_base_introspection_refusals(snapshot: CodemodSourceSnapshot, bundle:
                 base_name = sym.rpartition('.')[2]
                 refusals.append(NeedsInput(f'{parsed.file_path}:{site.lineno} `{site.snippet}` {site.reason} for `{base_name}`; composing `{base_name}` into a composite base would hijack or replace its direct subclasses', NeededInput.PROOF))
     return refusals
-CompositeGlobalParameter = declare_record('CompositeGlobalParameter', [('symbol', 'str'), ('module', 'ParsedModule')], namespace={'name': property(lambda self: self.symbol.rpartition('.')[2])})
+@dataclass(frozen=True)
+class CompositeGlobalParameter:
+    symbol: str
+    module: ParsedModule
+    @property
+    def name(self): return self.symbol.rpartition('.')[2]
 
 @dataclass(frozen=True)
 class CompositeGenericLayout:
@@ -247,9 +259,7 @@ class CompositeGenericLayout:
             node = nodes[symbol]
             if parameters:
                 NeedsInput.fail_if(not isinstance(node, ast.Subscript), 'A parameterized base lost its source subscript', NeededInput.PROOF)
-                base = ClassHeaderSpanSourceAuthority.item_source_in(source, node.value)
-                names = (parameter.rpartition('.')[2] for parameter in parameters)
-                spellings.append(f"{base}[{', '.join(names)}]")
+                spellings.append(f"{ClassHeaderSpanSourceAuthority.item_source_in(source, node.value)}[{', '.join((parameter.rpartition('.')[2] for parameter in parameters))}]")
             else: spellings.append(ClassHeaderSpanSourceAuthority.item_source_in(source, node))
         return tuple(spellings)
     def import_edits(self, snapshot: CodemodSourceSnapshot, anchor: OverlapClass, composite_name: str) -> tuple[NominalSourceEdit, ...]:
@@ -296,7 +306,7 @@ class BaseBundle:
             for listed in listed_by_class[1:]: layout.arguments_for(listed, bundle)
             return GenericBaseBundle(classes, orders[0])
         return cls(classes, orders[0])
-    def declaration_operation_type(self) -> type[DeclareCompositeOperation]: return DeclareCompositeOperation
+    def declaration_operation_type(self) -> type[DeclareGenericCompositeOperation]: return DeclareGenericCompositeOperation
     def require_inert_creation(self, snapshot: CodemodSourceSnapshot, *, composite_name: str='') -> None:
         verdicts = snapshot.class_overlap_verdicts
         lineage = frozenset((symbol for base in self.order for symbol in verdicts.linearized(base)))
@@ -312,18 +322,18 @@ class BaseBundle:
     @property
     def anchor(self) -> OverlapClass: return min((each for each in self.sources if each.file_path == self.sources[0].file_path), key=lambda each: each.header_line)
     def shared_metaclass_keyword(self, snapshot: CodemodSourceSnapshot) -> str: return '' if '' in (unique := frozenset((_explicit_metaclass_identity(each) for each in self.sources))) or len(unique) != 1 else _explicit_metaclass_keyword_text(snapshot, self.anchor)
-_OverlapClassFamilyOperation = declare_record('_OverlapClassFamilyOperation', _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'current_source_authority_claims': lambda self, context: (ast_target_authority_claim_from_target(OverlapClass.require(context.execution_snapshot(), self.target), authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)})
+@dataclass(frozen=True, kw_only=True)
+class _OverlapClassFamilyOperation(RepositorySourceReprovedOperation):
+    def current_source_authority_claims(self, context): return (ast_target_authority_claim_from_target(OverlapClass.require(context.execution_snapshot(), self.target), authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)
 
 @dataclass(frozen=True, kw_only=True)
-class DeclareCompositeOperation(_OverlapClassFamilyOperation):
+class DeclareGenericCompositeOperation(_OverlapClassFamilyOperation):
     bases: tuple[str, ...]
     composite_name: str
     docstring: str
     metaclass_keyword: str = ''
-    def base_spellings(self, snapshot: CodemodSourceSnapshot, listed: ListedBases, source: str) -> tuple[str, ...]:
-        nodes = dict(zip(listed.symbols, listed.nodes, strict=True))
-        return tuple((ClassHeaderSpanSourceAuthority.item_source_in(source, nodes[symbol]) for symbol in self.bases))
-    def parameter_import_edits(self, snapshot: CodemodSourceSnapshot, anchor: OverlapClass) -> tuple[NominalSourceEdit, ...]: return ()
+    def base_spellings(self, snapshot, listed, source): return CompositeGenericLayout.of(snapshot, listed, frozenset(self.bases)).base_spellings(listed, source)
+    def parameter_import_edits(self, snapshot, anchor): return CompositeGenericLayout.of(snapshot, ListedBases.of(snapshot, anchor), frozenset(self.bases)).import_edits(snapshot, anchor, self.composite_name)
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         anchor = OverlapClass.require(snapshot, self.target)
         source = snapshot.sources_by_file_path[anchor.file_path]
@@ -334,8 +344,8 @@ class DeclareCompositeOperation(_OverlapClassFamilyOperation):
         verdicts = snapshot.class_overlap_verdicts
         creation_keywords = _composite_creation_keywords(snapshot, self.bases, frozenset((symbol for base in self.bases for symbol in verdicts.linearized(base))))
         return (*self.parameter_import_edits(snapshot, anchor), SourceInsertion(file_path=anchor.file_path, insertion_line=first_line, inserted_lines=(f"{indentation}class {self.composite_name}({', '.join((*spelled, *((self.metaclass_keyword,) if self.metaclass_keyword else ()), *(f'{keyword}=None' for keyword in creation_keywords)))}):\n", f'{indentation}    """{self.docstring}"""\n', '\n\n'), rationale=self.rationale_text(f"Declare `{self.composite_name}` composing {', '.join(spelled)}.")))
-DeclareGenericCompositeOperation = declare_record('DeclareGenericCompositeOperation', _bases=(DeclareCompositeOperation,), kw_only=True, namespace={'base_spellings': lambda self, snapshot, listed, source: CompositeGenericLayout.of(snapshot, listed, frozenset(self.bases)).base_spellings(listed, source), 'parameter_import_edits': lambda self, snapshot, anchor: CompositeGenericLayout.of(snapshot, ListedBases.of(snapshot, anchor), frozenset(self.bases)).import_edits(snapshot, anchor, self.composite_name)})
-GenericBaseBundle = declare_member('GenericBaseBundle', (BaseBundle,), declaration_operation_type=lambda self: DeclareGenericCompositeOperation)
+class GenericBaseBundle(BaseBundle):
+    def declaration_operation_type(self): return DeclareGenericCompositeOperation
 
 @dataclass(frozen=True)
 class CompositeSlot:
@@ -493,9 +503,27 @@ class RebaseOntoCompositeOperation(_OverlapClassFamilyOperation):
             header_lines = header.with_items(slot.items, tuple((item for kw, item in zip(owner.node.keywords, header.keyword_items) if kw.arg != 'metaclass')))
         else: header_lines = header.with_base_items(slot.items)
         return (*(() if composite.file_path == owner.file_path else owner_import(snapshot, composite, owner, rationale).edits()), *header.source_edits(header_lines, file_path=owner.file_path, rationale=rationale), *obsolete_import_edits(snapshot, owner.file_path, replaced, rationale))
-_CompositePlacement = declare_member('_CompositePlacement', (ABC,), destination_path=property(abstractmethod(lambda self: None)), relocation=property(abstractmethod(lambda self: None)), steps=abstractmethod(lambda self, declaration, rebases: None))
-_InPlaceComposite = declare_record('_InPlaceComposite', [('file_path', 'str')], _bases=(_CompositePlacement,), namespace={'destination_path': AliasProperty[str]('file_path'), 'relocation': ConstantProperty[None](None), 'steps': lambda self, declaration, rebases: (declaration, *rebases)})
-_RelocatedComposite = declare_record('_RelocatedComposite', [('move', 'RelocateSymbolsToModuleOperation | RelocateSymbolsToNewModuleOperation')], _bases=(_CompositePlacement,), namespace={'destination_path': AliasProperty[str]('move.destination_path'), 'relocation': AliasProperty[RelocateSymbolsToModuleOperation | RelocateSymbolsToNewModuleOperation]('move'), 'steps': lambda self, declaration, rebases: (declaration, self.move, *rebases)})
+class _CompositePlacement(ABC):
+    @property
+    @abstractmethod
+    def destination_path(self): return None
+    @property
+    @abstractmethod
+    def relocation(self): return None
+    @abstractmethod
+    def steps(self, declaration, rebases): return None
+@dataclass(frozen=True)
+class _InPlaceComposite(_CompositePlacement):
+    file_path: str
+    destination_path = AliasProperty[str]('file_path')
+    relocation = ConstantProperty[None](None)
+    def steps(self, declaration, rebases): return (declaration, *rebases)
+@dataclass(frozen=True)
+class _RelocatedComposite(_CompositePlacement):
+    move: RelocateSymbolsToModuleOperation | RelocateSymbolsToNewModuleOperation
+    destination_path = AliasProperty[str]('move.destination_path')
+    relocation = AliasProperty[RelocateSymbolsToModuleOperation | RelocateSymbolsToNewModuleOperation]('move')
+    def steps(self, declaration, rebases): return (declaration, self.move, *rebases)
 
 @dataclass(frozen=True, kw_only=True)
 class ComposeBasesOperation(RelocationStep, RepositorySourceReprovedOperation):
@@ -506,7 +534,7 @@ class ComposeBasesOperation(RelocationStep, RepositorySourceReprovedOperation):
     home_module: str
     partial: bool = False
     def bundle(self, snapshot: CodemodSourceSnapshot) -> BaseBundle: return snapshot.retained_operation_derivation((self, ComposeBasesOperation.bundle), lambda: BaseBundle.require(snapshot, self.sources, self.bases))
-    def declaration(self, snapshot: CodemodSourceSnapshot) -> DeclareCompositeOperation:
+    def declaration(self, snapshot: CodemodSourceSnapshot) -> DeclareGenericCompositeOperation:
         bundle = self.bundle(snapshot)
         anchor = bundle.anchor
         return bundle.declaration_operation_type()(target=SourceRewriteTarget.for_symbol(anchor.file_path, anchor.qualname), bases=bundle.order, composite_name=self.composite_name, docstring=self.docstring, metaclass_keyword=bundle.shared_metaclass_keyword(snapshot))
@@ -991,7 +1019,7 @@ def _init_subclass_safe_for_empty_composite(snapshot: CodemodSourceSnapshot, res
         cls_node, cls_mod = _located
         methods.extend(((cls_node.name, stmt) for stmt in cls_node.body if isinstance(stmt, ast.FunctionDef) and stmt.name not in _CREATION_HOOK_METHOD_NAMES))
         if (indexed := _verdicts.ancestor(mro_sym)) is not None: mro_queue.extend((base_sym for ref in indexed.base_references if (base_sym := '.'.join(ref.resolved_parts)) and base_sym not in mro_seen))
-        imported_symbols = {alias.asname or alias.name: f'{imp.module}.{alias.name}' for imp in ImportFromStatement.within(cls_mod.module.body) if imp.module and imp.level == 0 for alias in imp.names}
+        imported_symbols = {alias.asname or alias.name: f'{imp.module}.{alias.name}' for imp in ast_within(cls_mod.module.body, ast.ImportFrom) if imp.module and imp.level == 0 for alias in imp.names}
         for base_expr in cls_node.bases:
             match base_expr:
                 case ast.Subscript(value=ast.Name(id=base_name)) | ast.Name(id=base_name):

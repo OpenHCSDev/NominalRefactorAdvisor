@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member
 import ast
 from abc import ABC
 from collections.abc import Iterable, Iterator, Mapping
@@ -10,7 +9,12 @@ from metaclass_registry import AutoRegisterMeta
 DECLARED_NAME = 'declared_name'
 'The class keyword and class attribute through which a scanned repository\'s\ndeclared families (agent-comms ``DeclaredFamily``) spell each member: the\nheader writes ``declared_name="text"`` and readers ask ``Member.declared_name``.'
 
-DeclaredFamily = declare_member('DeclaredFamily', _annotations={'declaration_marker': 'ClassVar[str]'}, concrete_families=classmethod(lambda cls: tuple((family for family in tuple((descendant for child in cls.__subclasses__() for descendant in (child, *child.concrete_families()))) if cls.declaration_marker in vars(family)))), import_path=classmethod(lambda cls: f'{cls.__module__}.{cls.__qualname__}'))
+class DeclaredFamily:
+    declaration_marker: ClassVar[str]
+    @classmethod
+    def concrete_families(cls): return tuple((family for family in tuple((descendant for child in cls.__subclasses__() for descendant in (child, *child.concrete_families()))) if cls.declaration_marker in vars(family)))
+    @classmethod
+    def import_path(cls): return f'{cls.__module__}.{cls.__qualname__}'
 
 class ForeignTypeRegistration:
     adapts: ClassVar[type | None] = None

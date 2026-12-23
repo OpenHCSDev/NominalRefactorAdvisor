@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
+from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from dataclasses import dataclass
 from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
@@ -9,7 +9,8 @@ from nominal_refactor_advisor.semantic_descent import AuthorityClaim, AuthorityC
 from nominal_refactor_advisor.source_index import AstTargetDigest, SourceIndex
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CertificationLevel, ConfidenceLevel
-AuthorityClaimPayload = declare_member('AuthorityClaimPayload', field_name='authority_claims')
+class AuthorityClaimPayload:
+    field_name = 'authority_claims'
 file_path: str = '<codemod-plan>'
 line: int = 0
 
@@ -22,10 +23,22 @@ def unresolved_resolution(recipe_id: str, resolution: AuthorityClaimResolution) 
 
 def _finding(*, recipe_id: str, claimed_symbol: str, summary: str, evidence_symbol: str) -> RefactorFinding:
     return RefactorFinding(pattern_id=PatternId.AUTHORITATIVE_SCHEMA, title='Unresolved authority claim', why='Authority-routing refactor plans must prove the named authority against the source graph or explicitly declare the new boundary.', capability_gap='proof-carrying authority claim resolved by source-index target or declare_authority operation', relation_context='codemod plan asserts an authority boundary without an actionable source proof edge', confidence=ConfidenceLevel.HIGH, certification=CertificationLevel.CERTIFIED, detector_id=authority_claim_preflight_finding_detector_id, summary=summary, evidence=(authority_claim(recipe_id, evidence_symbol),))
-SourceCreationConflictPreflightDetail = declare_record('SourceCreationConflictPreflightDetail', [('duplicate_source_paths', 'tuple[str, ...]'), ('existing_source_paths', 'tuple[str, ...]')], _bases=(CodemodPayloadRecord,))
-AuthorityClaimContextPreflightDetail = declare_record('AuthorityClaimContextPreflightDetail', [('recipe_id', 'str')], _bases=(CodemodPayloadRecord,))
-AuthorityClaimDeclarationPreflightDetail = declare_record('AuthorityClaimDeclarationPreflightDetail', [('recipe_id', 'str'), ('declaration_preflight', 'CodemodOperationPreflightReport')], _bases=(DataclassJsonReport,))
-AuthorityClaimResolutionPreflightDetail = declare_record('AuthorityClaimResolutionPreflightDetail', [('recipe_id', 'str'), ('resolutions', 'tuple[AuthorityClaimResolution, ...]'), ('findings', 'tuple[RefactorFinding, ...]')], _bases=(DataclassJsonReport,))
+@dataclass(frozen=True)
+class SourceCreationConflictPreflightDetail(CodemodPayloadRecord):
+    duplicate_source_paths: tuple[str, ...]
+    existing_source_paths: tuple[str, ...]
+@dataclass(frozen=True)
+class AuthorityClaimContextPreflightDetail(CodemodPayloadRecord):
+    recipe_id: str
+@dataclass(frozen=True)
+class AuthorityClaimDeclarationPreflightDetail(DataclassJsonReport):
+    recipe_id: str
+    declaration_preflight: CodemodOperationPreflightReport
+@dataclass(frozen=True)
+class AuthorityClaimResolutionPreflightDetail(DataclassJsonReport):
+    recipe_id: str
+    resolutions: tuple[AuthorityClaimResolution, ...]
+    findings: tuple[RefactorFinding, ...]
 
 def ast_target_authority_claim_from_target(target: AstTargetDigest, *, authority_kind: SemanticAuthorityKind | None=None) -> AuthorityClaim: return AuthorityClaim(claimed_symbol=target.name, authority_kind=authority_kind, file_path=target.file_path, qualname=target.qualname, authority_id=target.target_id)
 

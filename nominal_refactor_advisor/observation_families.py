@@ -1,9 +1,9 @@
 from __future__ import annotations
+from nominal_refactor_advisor.ast_tools import collected_family
 from nominal_refactor_advisor.ast_projection import visit_children, ExpressionReference
-from nominal_refactor_advisor.class_families.declarative import declare_member
 import ast
 import builtins
-from abc import ABC, abstractmethod
+from abc import abstractmethod
 from collections.abc import Iterator, Mapping, Sequence
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -14,38 +14,57 @@ from nominal_refactor_advisor.ast_tools import AstNameFamily, AutoRegisteredModu
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.class_index import CompactModuleClassProjection, ModuleImportBindings, ModuleNominalBindingAuthority, NominalReferences, ModuleNominalBindingSnapshot, module_import_names, import_aliases_map, CLASS_METHOD_DECORATOR, STATIC_METHOD_DECORATOR
 from nominal_refactor_advisor.declared_family import DECLARED_NAME
-from nominal_refactor_advisor.foreign_family import AssignmentStatement, FunctionDefinition
+from nominal_refactor_advisor.foreign_family import AssignmentStatement, FunctionDefinition, ast_within
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY, ImportBoundNameProjection, ScopeBindingCollector
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.export_tools import PublicExportPolicy, derive_public_exports
 from nominal_refactor_advisor.native_syntax import NativePythonSyntaxIndex
-from nominal_refactor_advisor.observation_shapes import BuilderCallShape, DynamicMethodInjectionObservation, FieldObservation, ClassIdentityTestShape, DeclaredNameTestShape, ForeignSubject, BinaryOperandSubject, ForeignUnionSubject, ForeignObjectProducerSubject, NoBranchSubject, OwnClassBoundaryCoercerSubject, SubjectReading, TypeTestModule, TypeTestShape, LiteralDispatchObservation, LiteralKind, ModuleExpressionShape, RegistrationShape, SentinelTypeObservation
+from nominal_refactor_advisor.observation_shapes import BuilderCallShape, DynamicMethodInjectionObservation, FieldObservation, DeclaredNameTestShape, ForeignSubject, BinaryOperandSubject, ForeignUnionSubject, ForeignObjectProducerSubject, NoBranchSubject, OwnClassBoundaryCoercerSubject, SubjectReading, TypeTestModule, TypeTestShape, LiteralDispatchObservation, LiteralKind, ModuleExpressionShape, RegistrationShape, SentinelTypeObservation
 from nominal_refactor_advisor.annotation_semantics import NominalAnnotationSourceAuthority
 FamilyItemT = TypeVar('FamilyItemT')
-ObservationFamily = declare_member('ObservationFamily', (CollectedFamily[FamilyItemT], Generic[FamilyItemT]), _registry_root=True)
-ShapeFamily = declare_member('ShapeFamily', (CollectedFamily[FamilyItemT], Generic[FamilyItemT]), _registry_root=True)
-_TypedLiteralKindContract = declare_member('_TypedLiteralKindContract', _annotations={'literal_kind': 'ClassVar[LiteralKind]'})
-TypedLiteralObservationFamily = declare_member('TypedLiteralObservationFamily', (_TypedLiteralKindContract, ObservationFamily[LiteralDispatchObservation]), _annotations={'spec_root': 'ClassVar[type[AutoRegisteredModuleShapeSpec[LiteralDispatchObservation]]]'}, _registry_skip=True, item_type=LiteralDispatchObservation, collect=classmethod(lambda cls, parsed_module: cls.spec_root().collect(parsed_module)))
-BuilderCallShapeSpec = declare_member('BuilderCallShapeSpec', (ContextHelperShapeSpec[BuilderCallShape],), node_type=ast.Call, shape_helper=staticmethod(_builder_call_shape))
+class ObservationFamily(CollectedFamily[FamilyItemT], Generic[FamilyItemT]):
+    _registry_root = True
+class ShapeFamily(CollectedFamily[FamilyItemT], Generic[FamilyItemT]):
+    _registry_root = True
+class _TypedLiteralKindContract:
+    literal_kind: ClassVar[LiteralKind]
+class TypedLiteralObservationFamily(_TypedLiteralKindContract, ObservationFamily[LiteralDispatchObservation]):
+    spec_root: ClassVar[type[AutoRegisteredModuleShapeSpec[LiteralDispatchObservation]]]
+    _registry_skip = True
+    item_type = LiteralDispatchObservation
+    @classmethod
+    def collect(cls, parsed_module): return cls.spec_root().collect(parsed_module)
+class BuilderCallShapeSpec(ContextHelperShapeSpec[BuilderCallShape]):
+    node_type = ast.Call
+    shape_helper = staticmethod(_builder_call_shape)
 _BUILDER_CALL_SHAPE_SPEC = BuilderCallShapeSpec()
 
-FunctionAcceptanceMixin = declare_member('FunctionAcceptanceMixin', (ABC,), accepts_function=lambda self, function, observation: True)
-ShapeHelperBackedSpec = declare_member('ShapeHelperBackedSpec', (Generic[FamilyItemT], ABC), _annotations={'shape_helper': 'ClassVar[Callable[..., ShapeEmission[FamilyItemT] | None]]'}, wrap_helper_result=staticmethod(lambda value: value))
-HelperBackedFunctionObservationSpec = declare_member('HelperBackedFunctionObservationSpec', (FunctionAcceptanceMixin, ShapeHelperBackedSpec[FamilyItemT], FunctionObservationSpec[FamilyItemT], Generic[FamilyItemT]), build_from_function=lambda self, parsed_module, function, observation: None if not self.accepts_function(function, observation) else type(self).wrap_helper_result(type(self).shape_helper(parsed_module, function)))
-ClassNamedFunctionHelperObservationSpec = declare_member('ClassNamedFunctionHelperObservationSpec', (ShapeHelperBackedSpec[FamilyItemT], FunctionObservationSpec[FamilyItemT], Generic[FamilyItemT]), build_from_function=lambda self, parsed_module, function, observation: observation.emit_class_function(self, parsed_module, function), build_scoped_function=lambda self, parsed_module, function, observation: None if (class_name := observation.class_name) is None else type(self).wrap_helper_result(type(self).shape_helper(parsed_module, class_name, function)))
-SentinelTypeObservationSpec = declare_member('SentinelTypeObservationSpec', (AutoRegisteredModuleShapeSpec[SentinelTypeObservation],), _registry_root=True)
-SentinelTypeAssignmentObservationSpec = declare_member('SentinelTypeAssignmentObservationSpec', (SentinelTypeObservationSpec, ObservationShapeSpec[SentinelTypeObservation]), node_types=property(lambda self: (ast.Assign,)), build_from_observation=lambda self, parsed_module, observation: None if not isinstance((node := observation.node), ast.Assign) else observation.emit_module_assign(self, parsed_module, node), build_scoped_assign=lambda self, parsed_module, node, observation: _sentinel_type_observation(parsed_module, node))
-DynamicMethodInjectionObservationSpec = declare_member('DynamicMethodInjectionObservationSpec', (AutoRegisteredModuleShapeSpec[DynamicMethodInjectionObservation], HelperBackedFunctionObservationSpec[DynamicMethodInjectionObservation]), _registry_root=True, shape_helper=staticmethod(_dynamic_method_injection_observations))
-SentinelTypeUsageObservationSpec = declare_member('SentinelTypeUsageObservationSpec', (SentinelTypeObservationSpec,), collect=lambda self, parsed_module: list(_sentinel_type_usage_observations(parsed_module)))
+class SentinelTypeObservationSpec(AutoRegisteredModuleShapeSpec[SentinelTypeObservation]):
+    _registry_root = True
+class SentinelTypeAssignmentObservationSpec(SentinelTypeObservationSpec, ObservationShapeSpec[SentinelTypeObservation]):
+    @property
+    def node_types(self): return (ast.Assign,)
+    def build_from_observation(self, parsed_module, observation): return None if not isinstance((node := observation.node), ast.Assign) else observation.emit_module_assign(self, parsed_module, node)
+    def build_scoped_assign(self, parsed_module, node, observation): return _sentinel_type_observation(parsed_module, node)
+class DynamicMethodInjectionObservationSpec(AutoRegisteredModuleShapeSpec[DynamicMethodInjectionObservation], FunctionObservationSpec[FamilyItemT]):
+    _registry_root = True
+    shape_helper = staticmethod(_dynamic_method_injection_observations)
+    def build_from_function(self, parsed_module, function, observation): return None if not self.accepts_function(function, observation) else type(self).wrap_helper_result(type(self).shape_helper(parsed_module, function))
+    def accepts_function(self, function, observation): return True
+    @staticmethod
+    def wrap_helper_result(value): return value
+class SentinelTypeUsageObservationSpec(SentinelTypeObservationSpec):
+    def collect(self, parsed_module): return list(_sentinel_type_usage_observations(parsed_module))
 
 class TypedLiteralObservationSpec(_TypedLiteralKindContract, AutoRegisteredModuleShapeSpec[LiteralDispatchObservation]):
     _registry_skip = True
     _kind_collector: ClassVar[Callable[[ParsedModule, LiteralKind], Sequence[LiteralDispatchObservation]]]
     def collect(self, parsed_module: ParsedModule) -> list[LiteralDispatchObservation]: return list(type(self)._kind_collector(parsed_module, type(self).literal_kind))
 
-LiteralDispatchObservationSpec = declare_member('LiteralDispatchObservationSpec', (TypedLiteralObservationSpec,), _registry_root=True, _kind_collector=staticmethod(_literal_dispatch_observations_for_kind))
-InlineLiteralDispatchObservationSpec = declare_member('InlineLiteralDispatchObservationSpec', (TypedLiteralObservationSpec,), _registry_root=True, _kind_collector=staticmethod(_inline_literal_dispatch_observations_for_kind))
+class LiteralDispatchObservationSpec(TypedLiteralObservationSpec):
+    _registry_root = True
+    _kind_collector = staticmethod(_literal_dispatch_observations_for_kind)
 _NATIVE_REGISTRATION_QUERY = '\n(class_definition name: (identifier) @class_name)\n(assignment\n    left: (subscript) @target\n    right: (identifier) @assigned_class) @assignment\n((call\n    function: (attribute attribute: (identifier) @method)\n    arguments: (argument_list . (identifier) @called_class)) @call\n    (#any-of? @method "register" "add" "register_class" "register_type"))\n((decorated_definition\n    (decorator (call function: (identifier) @decorator_method))\n    definition: (class_definition)) @decorated\n    (#any-of? @decorator_method\n        "register" "add" "register_class" "register_type" "auto_register"))\n((decorated_definition\n    (decorator\n        (call function: (attribute attribute: (identifier) @decorator_method)))\n    definition: (class_definition)) @decorated\n    (#any-of? @decorator_method\n        "register" "add" "register_class" "register_type" "auto_register"))\n'
 
 def _native_registration_shapes(
@@ -65,10 +84,7 @@ def _native_registration_shapes(
             captures.get("assignment", ()),
             key=lambda node: node.start_byte,
         ):
-            statement = syntax_index.statement_for(syntax_node)
-            if not isinstance(statement, ast.Assign) or not isinstance(
-                statement.value, ast.Name
-            ):
+            if not isinstance((statement := syntax_index.statement_for(syntax_node)), ast.Assign) or not isinstance(statement.value, ast.Name):
                 return None
             if statement.value.id not in class_names: continue
             for target in statement.targets:
@@ -99,14 +115,13 @@ def _native_registration_shapes(
             class_name = _class_name_from_expr(node.args[0], known_class_family)
             registry_name = ExpressionReference.decoded(node.func.value).terminal_name
             if class_name is None or registry_name is None: continue
-            key_source = node.args[1] if len(node.args) >= 2 else node.args[0]
             calls.append(
                 RegistrationShape.from_registration_call(
                     source_module,  # type: ignore[arg-type]
                     node,
                     registry_name,
                     class_name,
-                    root_agnostic_expression_fingerprint(key_source),
+                    root_agnostic_expression_fingerprint((node.args[1] if len(node.args) >= 2 else node.args[0])),
                 )
             )
         decorators: list[RegistrationShape] = []
@@ -118,8 +133,7 @@ def _native_registration_shapes(
             decorated_nodes.values(),
             key=lambda node: (node.start_point.row, node.start_byte),
         ):
-            statement = syntax_index.statement_for(syntax_node)
-            if not isinstance(statement, ast.ClassDef): return None
+            if not isinstance((statement := syntax_index.statement_for(syntax_node)), ast.ClassDef): return None
             for decorator in statement.decorator_list:
                 if not (
                     isinstance(decorator, ast.Call)
@@ -128,10 +142,7 @@ def _native_registration_shapes(
                     and decorator.args
                 ):
                     continue
-                registry_name = ExpressionReference.decoded(
-                    decorator.args[0]
-                ).terminal_name
-                if registry_name is None: continue
+                if (registry_name := ExpressionReference.decoded(decorator.args[0]).terminal_name) is None: continue
                 key_expression = (
                     decorator.args[1]
                     if len(decorator.args) >= 2
@@ -166,17 +177,24 @@ def _native_registration_shapes(
         return [*assignments, *calls, *decorators, *factory_shapes]
     except (SyntaxError, UnicodeDecodeError, ValueError, TypeError): return None
 
-StringLiteralDispatchObservationSpec = declare_member('StringLiteralDispatchObservationSpec', (LiteralDispatchObservationSpec,), literal_kind=LiteralKind.STRING)
-NumericLiteralDispatchObservationSpec = declare_member('NumericLiteralDispatchObservationSpec', (LiteralDispatchObservationSpec,), literal_kind=LiteralKind.NUMERIC)
-InlineStringLiteralDispatchObservationSpec = declare_member('InlineStringLiteralDispatchObservationSpec', (InlineLiteralDispatchObservationSpec,), literal_kind=LiteralKind.STRING)
-RegistrationShapeSpec = declare_member('RegistrationShapeSpec', (AutoRegisteredModuleShapeSpec[RegistrationShape],), _registry_root=True)
+class StringLiteralDispatchObservationSpec(LiteralDispatchObservationSpec):
+    literal_kind = LiteralKind.STRING
+class NumericLiteralDispatchObservationSpec(LiteralDispatchObservationSpec):
+    literal_kind = LiteralKind.NUMERIC
+class InlineStringLiteralDispatchObservationSpec(TypedLiteralObservationSpec):
+    literal_kind = LiteralKind.STRING
+    _registry_root = True
+    _kind_collector = staticmethod(_inline_literal_dispatch_observations_for_kind)
+class RegistrationShapeSpec(AutoRegisteredModuleShapeSpec[RegistrationShape]):
+    _registry_root = True
 
 class KnownClassFamilyShapeSpec(RegistrationShapeSpec):
     def collect(self, parsed_module: ParsedModule) -> list[RegistrationShape]: return self.collect_with_known_class_family(parsed_module, _known_class_family(parsed_module))
     @abstractmethod
     def collect_with_known_class_family(self, parsed_module: ParsedModule, known_class_family: AstNameFamily) -> list[RegistrationShape]: raise NotImplementedError
 
-AssignmentRegistrationShapeSpec = declare_member('AssignmentRegistrationShapeSpec', (KnownClassFamilyShapeSpec,), collect_with_known_class_family=lambda self, parsed_module, known_class_family: [RegistrationShape.from_assignment(parsed_module, node, registry_name, key_fingerprint) for _node_index, node in parsed_module.syntax_index.indexed_nodes_of_type(ast.Assign) if not (not isinstance(node.value, ast.Name) or known_class_family.matching_name(node.value) is None) for target in node.targets if (registry_name := ExpressionReference.decoded(target).terminal_name) is not None if (key_fingerprint := _registration_key_fingerprint(target)) is not None])
+class AssignmentRegistrationShapeSpec(KnownClassFamilyShapeSpec):
+    def collect_with_known_class_family(self, parsed_module, known_class_family): return [RegistrationShape.from_assignment(parsed_module, node, registry_name, key_fingerprint) for _node_index, node in parsed_module.syntax_index.indexed_nodes_of_type(ast.Assign) if not (not isinstance(node.value, ast.Name) or known_class_family.matching_name(node.value) is None) for target in node.targets if (registry_name := ExpressionReference.decoded(target).terminal_name) is not None if (key_fingerprint := _registration_key_fingerprint(target)) is not None]
 
 class CallRegistrationShapeSpec(KnownClassFamilyShapeSpec):
     def collect_with_known_class_family(self, parsed_module: ParsedModule, known_class_family: AstNameFamily) -> list[RegistrationShape]:
@@ -187,7 +205,8 @@ class CallRegistrationShapeSpec(KnownClassFamilyShapeSpec):
             shapes.append(RegistrationShape.from_registration_call(parsed_module, node, registry_name, class_name, root_agnostic_expression_fingerprint(node.args[1] if len(node.args) >= 2 else node.args[0])))
         return shapes
 
-DecoratorRegistrationShapeSpec = declare_member('DecoratorRegistrationShapeSpec', (RegistrationShapeSpec,), collect=lambda self, parsed_module: [RegistrationShape.from_decorator(parsed_module, node, decorator, registry_name, root_agnostic_expression_fingerprint(decorator.args[1] if len(decorator.args) >= 2 else ast.Constant(value=node.name))) for node, decorator, _matched_name in _iter_class_decorator_family_calls(parsed_module, REGISTRATION_DECORATOR_FAMILY) if decorator.args if (registry_name := ExpressionReference.decoded(decorator.args[0]).terminal_name) is not None])
+class DecoratorRegistrationShapeSpec(RegistrationShapeSpec):
+    def collect(self, parsed_module): return [RegistrationShape.from_decorator(parsed_module, node, decorator, registry_name, root_agnostic_expression_fingerprint(decorator.args[1] if len(decorator.args) >= 2 else ast.Constant(value=node.name))) for node, decorator, _matched_name in _iter_class_decorator_family_calls(parsed_module, REGISTRATION_DECORATOR_FAMILY) if decorator.args if (registry_name := ExpressionReference.decoded(decorator.args[0]).terminal_name) is not None]
 
 @dataclass(frozen=True)
 class RegistryMutatingDecoratorFactory:
@@ -217,22 +236,38 @@ def _empty_registry_declaration_name(statement: ast.stmt) -> str | None:
         case ast.AnnAssign(target=ast.Name(id=name), value=ast.Dict(keys=[])): return name
         case _: return None
 
-FactoryDecoratorRegistrationShapeSpec = declare_member('FactoryDecoratorRegistrationShapeSpec', (RegistrationShapeSpec,), collect=lambda self, parsed_module: list(_factory_decorator_registration_shapes(parsed_module, parsed_module.module.body)))
-FieldObservationSpec = declare_member('FieldObservationSpec', (AutoRegisteredModuleShapeSpec[FieldObservation],), _registry_root=True)
+class FactoryDecoratorRegistrationShapeSpec(RegistrationShapeSpec):
+    def collect(self, parsed_module): return list(_factory_decorator_registration_shapes(parsed_module, parsed_module.module.body))
+class FieldObservationSpec(AutoRegisteredModuleShapeSpec[FieldObservation]):
+    _registry_root = True
 
 class ClassObservationSpec(FieldObservationSpec):
     def collect(self, parsed_module: ParsedModule) -> list[FieldObservation]: return [_item for class_observation in CLASS_OBSERVATION_PROJECTION.project(parsed_module) for _item in self.collect_for_class(parsed_module, class_observation)]
     @abstractmethod
     def collect_for_class(self, parsed_module: ParsedModule, class_observation: ClassAstObservation) -> list[FieldObservation]: raise NotImplementedError
 
-DataclassBodyFieldObservationSpec = declare_member('DataclassBodyFieldObservationSpec', (ClassObservationSpec,), collect_for_class=lambda self, parsed_module, class_observation: [field_observation for stmt in class_observation.node.body if not (isinstance(stmt, ast.FunctionDef) and stmt.name == '__init__') if (field_observation := _class_body_field_observation(parsed_module, class_observation.node.name, class_observation.is_dataclass_family, stmt)) is not None])
-InitAssignmentFieldObservationSpec = declare_member('InitAssignmentFieldObservationSpec', (ClassObservationSpec,), collect_for_class=lambda self, parsed_module, class_observation: [_item for stmt in class_observation.node.body if not (not isinstance(stmt, ast.FunctionDef) or stmt.name != '__init__') for _item in _init_field_observations(parsed_module, class_observation.node.name, class_observation.is_dataclass_family, stmt)])
-BuilderCallShapeFamily = declare_member('BuilderCallShapeFamily', (SingleSpecCollectedFamily[BuilderCallShape], ShapeFamily[BuilderCallShape]), item_type=BuilderCallShape, spec=_BUILDER_CALL_SHAPE_SPEC)
-SentinelTypeObservationFamily = declare_member('SentinelTypeObservationFamily', (RegisteredSpecCollectedFamily[SentinelTypeObservation], ObservationFamily[SentinelTypeObservation]), item_type=SentinelTypeObservation, spec_root=SentinelTypeObservationSpec)
-DynamicMethodInjectionObservationFamily = declare_member('DynamicMethodInjectionObservationFamily', (RegisteredSpecCollectedFamily[DynamicMethodInjectionObservation], ObservationFamily[DynamicMethodInjectionObservation]), item_type=DynamicMethodInjectionObservation, spec_root=DynamicMethodInjectionObservationSpec)
-StringLiteralDispatchObservationFamily = declare_member('StringLiteralDispatchObservationFamily', (TypedLiteralObservationFamily,), spec_root=StringLiteralDispatchObservationSpec, literal_kind=StringLiteralDispatchObservationSpec.literal_kind)
-NumericLiteralDispatchObservationFamily = declare_member('NumericLiteralDispatchObservationFamily', (TypedLiteralObservationFamily,), spec_root=NumericLiteralDispatchObservationSpec, literal_kind=NumericLiteralDispatchObservationSpec.literal_kind)
-InlineStringLiteralDispatchObservationFamily = declare_member('InlineStringLiteralDispatchObservationFamily', (TypedLiteralObservationFamily,), spec_root=InlineStringLiteralDispatchObservationSpec, literal_kind=InlineStringLiteralDispatchObservationSpec.literal_kind)
+class DataclassBodyFieldObservationSpec(ClassObservationSpec):
+    def collect_for_class(self, parsed_module, class_observation): return [field_observation for stmt in class_observation.node.body if not (isinstance(stmt, ast.FunctionDef) and stmt.name == '__init__') if (field_observation := _class_body_field_observation(parsed_module, class_observation.node.name, class_observation.is_dataclass_family, stmt)) is not None]
+class InitAssignmentFieldObservationSpec(ClassObservationSpec):
+    def collect_for_class(self, parsed_module, class_observation): return [_item for stmt in class_observation.node.body if not (not isinstance(stmt, ast.FunctionDef) or stmt.name != '__init__') for _item in _init_field_observations(parsed_module, class_observation.node.name, class_observation.is_dataclass_family, stmt)]
+class BuilderCallShapeFamily(SingleSpecCollectedFamily[BuilderCallShape], ShapeFamily[BuilderCallShape]):
+    item_type = BuilderCallShape
+    spec = _BUILDER_CALL_SHAPE_SPEC
+class SentinelTypeObservationFamily(RegisteredSpecCollectedFamily[SentinelTypeObservation], ObservationFamily[SentinelTypeObservation]):
+    item_type = SentinelTypeObservation
+    spec_root = SentinelTypeObservationSpec
+class DynamicMethodInjectionObservationFamily(RegisteredSpecCollectedFamily[DynamicMethodInjectionObservation], ObservationFamily[DynamicMethodInjectionObservation]):
+    item_type = DynamicMethodInjectionObservation
+    spec_root = DynamicMethodInjectionObservationSpec
+class StringLiteralDispatchObservationFamily(TypedLiteralObservationFamily):
+    spec_root = StringLiteralDispatchObservationSpec
+    literal_kind = StringLiteralDispatchObservationSpec.literal_kind
+class NumericLiteralDispatchObservationFamily(TypedLiteralObservationFamily):
+    spec_root = NumericLiteralDispatchObservationSpec
+    literal_kind = NumericLiteralDispatchObservationSpec.literal_kind
+class InlineStringLiteralDispatchObservationFamily(TypedLiteralObservationFamily):
+    spec_root = InlineStringLiteralDispatchObservationSpec
+    literal_kind = InlineStringLiteralDispatchObservationSpec.literal_kind
 
 def _reads_only_modules(node: ast.AST, module_names: frozenset[str]) -> bool:
     match node:
@@ -277,7 +312,9 @@ def _module_expression_shapes(parsed_module: ParsedModule) -> list[ModuleExpress
         shapes.append(ModuleExpressionShape(file_path=parsed_module.file_path, lineno=node.lineno, symbol=index.lexical_symbol(node_index), expression_key=ast.dump(node, include_attributes=False), expression_text=ast.unparse(node)))
     return shapes
 
-ModuleExpressionShapeFamily = declare_member('ModuleExpressionShapeFamily', (ShapeFamily[ModuleExpressionShape],), item_type=ModuleExpressionShape, report_presence_predicate=staticmethod(lambda items, config: bool(items)), collect=classmethod(lambda cls, parsed_module: _module_expression_shapes(parsed_module)))
+def _module_expression_shape_family_collect(parsed_module):
+    return _module_expression_shapes(parsed_module)
+ModuleExpressionShapeFamily = collected_family('ModuleExpressionShapeFamily', _module_expression_shape_family_collect, item_type=ModuleExpressionShape)
 
 @dataclass(frozen=True)
 class TypeArgumentResolver:
@@ -293,7 +330,7 @@ class TypeArgumentResolver:
         return self._subject_bindings[key]
     def expression_ancestors(self, expression: ast.expr) -> tuple[ast.AST, ...]: return tuple(reversed(tuple(self._ancestors(self.parsed_module.syntax_index.parent_by_node, expression))))
     def local_assignment_at(self, read: ast.Name, ancestors: Sequence[ast.AST]) -> AssignmentStatement | None:
-        return None if not LEXICAL_SCOPE_BINDING_AUTHORITY.bound_once(read, ancestors) or not (functions := tuple(FunctionDefinition.within(ancestors))) or read.id in LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names((function := functions[-1])) else None if len((preceding := tuple((node for node in self.subject_bindings(function).binding_nodes.get(read.id, ()) if LEXICAL_SCOPE_BINDING_AUTHORITY.reaches(node, read, ()))))) != 1 else self.simple_assignment_for(preceding[0])
+        return None if not LEXICAL_SCOPE_BINDING_AUTHORITY.bound_once(read, ancestors) or not (functions := tuple(ast_within(ancestors, FunctionDefinition))) or read.id in LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names((function := functions[-1])) else None if len((preceding := tuple((node for node in self.subject_bindings(function).binding_nodes.get(read.id, ()) if LEXICAL_SCOPE_BINDING_AUTHORITY.reaches(node, read, ()))))) != 1 else self.simple_assignment_for(preceding[0])
     def simple_assignment_for(self, binding: ast.AST) -> AssignmentStatement | None: return assignment if (assignment := AssignmentStatement.decoded(self.parsed_module.syntax_index.parent_by_node.get(binding))) is not None and assignment.targets == (binding,) else None
     @cached_property
     def module_bindings(self) -> ScopeBindingCollector:
@@ -338,7 +375,7 @@ class TypeArgumentResolver:
         return None if not (parts := ExpressionReference.decoded(member).attribute_chain) or parts[0] in scope.shadowed else '.'.join((scope.imported[parts[0]], *parts[1:])) if parts[0] in scope.imported else next(iter(NominalReferences.of((self.snapshot.reference_for(parts),)).bound_names), None)
     def qualified_class_at(self, member: ast.expr, ancestors: Sequence[ast.AST]) -> str | None: return self.qualified_name(member, self.scope_at(ancestors))
     def scope_at(self, ancestors: Sequence[ast.AST]) -> EnclosingScope:
-        if not (functions := tuple(FunctionDefinition.within(ancestors))): return _EMPTY_ENCLOSING_SCOPE
+        if not (functions := tuple(ast_within(ancestors, FunctionDefinition))): return _EMPTY_ENCLOSING_SCOPE
         key = tuple((id(function) for function in functions))
         if (cached := self._scope_cache.get(key)) is not None: return cached
         scope = EnclosingScope.at_functions(functions, self.parsed_module.module_path_identity, self._function_bindings_cache)
@@ -377,7 +414,7 @@ class EnclosingScope:
         resolved = {name: qualified for name, (qualified, *rest) in imports.items() if not rest and qualified is not None and (name not in shadowed)}
         return cls(frozenset(shadowed | imports.keys() - resolved.keys()), resolved)
     @classmethod
-    def at(cls, ancestors: Sequence[ast.AST], module_identity: PythonModulePathIdentity) -> EnclosingScope: return cls.at_functions(tuple(FunctionDefinition.within(ancestors)), module_identity)
+    def at(cls, ancestors: Sequence[ast.AST], module_identity: PythonModulePathIdentity) -> EnclosingScope: return cls.at_functions(tuple(ast_within(ancestors, FunctionDefinition)), module_identity)
     def hides(self, name: str) -> bool: return name in self.shadowed or name in self.imported
 
 _EMPTY_ENCLOSING_SCOPE = EnclosingScope(frozenset(), {})
@@ -398,8 +435,7 @@ def _unwrap_union_alternatives(annotation: ast.expr, is_union_form: Callable[[as
         match node:
             case ast.BinOp(left=left, op=ast.BitOr(), right=right): return (*alternatives(left), *alternatives(right))
             case ast.Subscript(value=form, slice=argument) if is_union_form(form):
-                members = argument.elts if isinstance(argument, ast.Tuple) else (argument,)
-                return tuple((alternative for member in members for alternative in alternatives(member)))
+                return tuple((alternative for member in (argument.elts if isinstance(argument, ast.Tuple) else (argument,)) for alternative in alternatives(member)))
             case ast.Constant(value=None): return ()
             case ast.Name(id=name):
                 if (expanded := expand_alias(name)) is not None: return alternatives(expanded)
@@ -487,9 +523,7 @@ def _extract_unwrapped_call(expr: ast.expr) -> ast.Call | None:
 def _extract_bound_iter(holder: ast.AST, child: ast.AST, target_name: str) -> ast.expr | None:
     if isinstance(holder, (ast.For, ast.AsyncFor)):
         return holder.iter if ExpressionReference.decoded(holder.target).identifier == target_name and any((statement is child for statement in holder.body)) else None
-    if isinstance(holder, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-        return next((g.iter for g in holder.generators if ExpressionReference.decoded(g.target).identifier == target_name), None)
-    return None
+    return next((g.iter for g in holder.generators if ExpressionReference.decoded(g.target).identifier == target_name), None) if isinstance(holder, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)) else None
 
 def _local_object_bindings_visitor(_roots, target_name: str):
     (call_assign_values): list[ast.Call] = []
@@ -520,7 +554,7 @@ def _local_object_bindings_visitor(_roots, target_name: str):
     return (other_binding_count, call_assign_values)
 
 def _module_function_returns_object(resolver: TypeArgumentResolver, func_name: str) -> bool | None:
-    return None if len((bindings := resolver.module_bindings.binding_nodes.get(func_name, ()))) != 1 else next((any((_is_object_annotation(annotation, resolver, ()) for annotation in declared_annotations(function))) for function in FunctionDefinition.within(bindings)), None)
+    return None if len((bindings := resolver.module_bindings.binding_nodes.get(func_name, ()))) != 1 else next((any((_is_object_annotation(annotation, resolver, ()) for annotation in declared_annotations(function))) for function in ast_within(bindings, FunctionDefinition)), None)
 
 @lru_cache(maxsize=256)
 def _installed_function_returns_object(qualified_name: str) -> bool:
@@ -545,7 +579,7 @@ def _rebound_or_local_object_reading(subject: ast.Name, ancestors: Sequence[ast.
             for call in ExpressionReference.decoded(value).calls:
                 if _callee_returns_object(call, resolver, ancestors): return ForeignSubject()
                 if (producers := _object_producer_names(call, resolver)): return ForeignObjectProducerSubject(producers)
-    if not (functions := tuple(FunctionDefinition.within(ancestors))): return None
+    if not (functions := tuple(ast_within(ancestors, FunctionDefinition))): return None
     enclosing = functions[-1]
     if (param_annotation := LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(enclosing, subject.id)) is None or not _is_object_annotation(param_annotation, resolver, ancestors[:next((i for i, node in enumerate(ancestors) if node is enclosing))]):
         return None
@@ -621,8 +655,7 @@ def _own_class_boundary_coercer_reading(function: ast.FunctionDef | ast.AsyncFun
 
 def _binary_operand_reading(function: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda, subject: ast.Name, outside: Sequence[ast.AST], resolver: TypeArgumentResolver) -> SubjectReading:
     if isinstance(function, ast.Lambda) or len(outside) != 2: return SubjectReading()
-    owner = outside[-1]
-    if not isinstance(owner, ast.ClassDef) or subject.id not in [argument.arg for argument in (*function.args.posonlyargs, *function.args.args)][1:]: return SubjectReading()
+    if not isinstance((owner := outside[-1]), ast.ClassDef) or subject.id not in [argument.arg for argument in (*function.args.posonlyargs, *function.args.args)][1:]: return SubjectReading()
     scope = resolver.scope_at(outside)
     if isinstance((annotation := LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(function, subject.id)), ast.Constant) and isinstance(annotation.value, str):
         try: annotation = ast.parse(annotation.value, mode='eval').body
@@ -642,14 +675,14 @@ def type_test_shapes(parsed_module: ParsedModule) -> Iterator[TypeTestShape]:
         match comparison:
             case ast.Compare(left=ast.Call(func=func, args=[subject], keywords=[]), comparators=[kind]) if BuiltinCallName.TYPE.is_callee(func):
                 shape_type: type[TypeTestShape] = TypeTestShape
-            case ast.Compare(left=subject, ops=[ast.Is() | ast.IsNot()], comparators=[ast.Name() | ast.Attribute() as kind]): shape_type = ClassIdentityTestShape
+            case ast.Compare(left=subject, ops=[ast.Is() | ast.IsNot()], comparators=[ast.Name() | ast.Attribute() as kind]): shape_type = DeclaredNameTestShape
             case ast.Compare(left=subject, ops=[ast.Eq() | ast.NotEq()], comparators=[ast.Attribute(attr=spelling, value=kind)]) if spelling == DECLARED_NAME: shape_type = DeclaredNameTestShape
             case ast.Compare(left=ast.Attribute(attr=spelling, value=kind), ops=[ast.Eq() | ast.NotEq()], comparators=[subject]) if spelling == DECLARED_NAME: shape_type = DeclaredNameTestShape
             case ast.Compare(left=subject, ops=[ast.In() | ast.NotIn()], comparators=[ast.Tuple(elts=[_, *_] as members)]) if all((isinstance(member, ast.Attribute) and member.attr == DECLARED_NAME for member in members)):
                 kind = ast.Tuple(elts=[member.value for member in members], ctx=ast.Load())
                 shape_type = DeclaredNameTestShape
             case ast.Compare(left=subject, ops=[ast.In() | ast.NotIn()], comparators=[ast.Tuple(elts=[_, *_] as members) as kind]) if all((isinstance(member, ast.Name | ast.Attribute) for member in members)):
-                shape_type = ClassIdentityTestShape
+                shape_type = DeclaredNameTestShape
             case _: continue
         if (names := resolver.qualified_names(kind, resolver.scope_at(index.ancestor_nodes(node_index)))) is not None:
             yield shape_type(file_path=parsed_module.file_path, lineno=comparison.lineno, symbol=index.lexical_symbol(node_index), group=ast.dump(subject), detail=names, reading=_subject_reading(subject, (*index.ancestor_nodes(node_index), comparison), resolver))
@@ -657,8 +690,17 @@ def type_test_shapes(parsed_module: ParsedModule) -> Iterator[TypeTestShape]:
         if (arguments := BuiltinCallName.type_test_arguments(node)) is not None and (names := resolver.qualified_names(arguments[1], resolver.scope_at(index.ancestor_nodes(node_index)))) is not None:
             yield TypeTestShape(file_path=parsed_module.file_path, lineno=node.lineno, symbol=index.lexical_symbol(node_index), group=ast.dump(arguments[0]), detail=names, reading=_subject_reading(arguments[0], (*index.ancestor_nodes(node_index), node), resolver))
 
-TypeTestModuleFamily = declare_member('TypeTestModuleFamily', (ShapeFamily[TypeTestModule],), item_type=TypeTestModule, collect=classmethod(lambda cls, parsed_module: [TypeTestModule(module_name=parsed_module.module_name, sites=tuple(type_test_shapes(parsed_module)))]))
-RegistrationShapeFamily = declare_member('RegistrationShapeFamily', (RegisteredSpecCollectedFamily[RegistrationShape], ShapeFamily[RegistrationShape]), item_type=RegistrationShape, spec_root=RegistrationShapeSpec, source_collector=staticmethod(_native_registration_shapes), report_presence_predicate=staticmethod(lambda items, config: bool(items)))
-FieldObservationFamily = declare_member('FieldObservationFamily', (RegisteredSpecCollectedFamily[FieldObservation], ObservationFamily[FieldObservation]), item_type=FieldObservation, spec_root=FieldObservationSpec)
+def _type_test_module_family_collect(parsed_module):
+    return [TypeTestModule(module_name=parsed_module.module_name, sites=tuple(type_test_shapes(parsed_module)))]
+TypeTestModuleFamily = collected_family('TypeTestModuleFamily', _type_test_module_family_collect, item_type=TypeTestModule)
+class RegistrationShapeFamily(RegisteredSpecCollectedFamily[RegistrationShape], ShapeFamily[RegistrationShape]):
+    item_type = RegistrationShape
+    spec_root = RegistrationShapeSpec
+    source_collector = staticmethod(_native_registration_shapes)
+    @staticmethod
+    def report_presence_predicate(items, config): return bool(items)
+class FieldObservationFamily(RegisteredSpecCollectedFamily[FieldObservation], ObservationFamily[FieldObservation]):
+    item_type = FieldObservation
+    spec_root = FieldObservationSpec
 _PUBLIC_EXPORT_POLICY = PublicExportPolicy(module_name=__name__, root_types=tuple(SharedRegistryRootBase.__subclasses__()), explicit_names=frozenset({AutoRegisteredModuleShapeSpec.__name__}))
 __all__ = derive_public_exports(globals(), _PUBLIC_EXPORT_POLICY)

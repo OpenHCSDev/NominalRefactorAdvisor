@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import sys
 from collections import defaultdict, deque
@@ -11,8 +10,19 @@ from nominal_refactor_advisor.query_index import RepositoryQueryIndex, _tarjan_s
 from nominal_refactor_advisor.query_records import ImportEdgeTuple
 from nominal_refactor_advisor.stratum_contract import StratumGraph, module_matches_prefix
 _STDLIB_ROOTS: frozenset[str] = frozenset(sys.stdlib_module_names) | frozenset(sys.builtin_module_names)
-SymbolNode = declare_record('SymbolNode', [('fqn', 'str'), ('module_name', 'str'), ('symbol_name', 'str'), ('file_path', 'str'), ('line', 'int'), ('decl_kind', 'str')], slots=True)
-SymbolEdge = declare_record('SymbolEdge', [('source', 'str'), ('target', 'str'), ('kind', 'str')], slots=True)
+@dataclass(frozen=True, slots=True)
+class SymbolNode:
+    fqn: str
+    module_name: str
+    symbol_name: str
+    file_path: str
+    line: int
+    decl_kind: str
+@dataclass(frozen=True, slots=True)
+class SymbolEdge:
+    source: str
+    target: str
+    kind: str
 
 @dataclass(frozen=True)
 class CycleClassification:
@@ -22,11 +32,54 @@ class CycleClassification:
     cross_module_symbol_edges: tuple[SymbolEdge, ...]
     def summary_line(self) -> str:
         return f'co-location cycle ONLY (symbol graph across {len(self.file_scc)} files is a DAG — split unrelated strata sharing a file or __init__.py)' if self.is_colocation_only else f"TRUE semantic symbol cycle ({len(self.semantic_symbol_sccs)} symbol SCC(s): {'; '.join((' <-> '.join(scc[:4]) + (f' (+{len(scc) - 4})' if len(scc) > 4 else '') for scc in self.semantic_symbol_sccs[:3]))})"
-ModuleBridgeSummary = declare_record('ModuleBridgeSummary', [('module_name', 'str'), ('file_path', 'str'), ('clean_symbols', 'tuple[str, ...]'), ('bridge_symbols', 'tuple[str, ...]'), ('bridge_reasons', 'Mapping[str, tuple[str, ...]]')], namespace={'total_symbols': property(lambda self: len(self.clean_symbols) + len(self.bridge_symbols))})
-SymbolStratumBounds = declare_record('SymbolStratumBounds', [('symbol', 'SymbolNode'), ('declared_stratum', 'str | None'), ('min_legal_strata', 'tuple[str, ...]'), ('max_caller_strata', 'tuple[str, ...]'), ('feasible_strata', 'tuple[str, ...]'), ('transitive_dep_strata', 'frozenset[str]'), ('transitive_caller_strata', 'frozenset[str]'), ('transitive_external_roots', 'frozenset[str]'), ('is_inverted', 'bool'), ('is_misplaced', 'bool')])
-InversionSeam = declare_record('InversionSeam', [('symbol', 'SymbolNode'), ('crossing_targets', 'tuple[str, ...]'), ('forbidden_externals', 'tuple[str, ...]'), ('lower_callers', 'tuple[str, ...]')])
-BoundaryPlan = declare_record('BoundaryPlan', [('lower_label', 'str'), ('upper_label', 'str'), ('forbid_externals', 'tuple[str, ...]'), ('pure_hoists', 'tuple[ModuleBridgeSummary, ...]'), ('mixed_file_splits', 'tuple[ModuleBridgeSummary, ...]'), ('inversion_seams', 'tuple[InversionSeam, ...]'), ('bridge_modules_in_lower', 'tuple[ModuleBridgeSummary, ...]'), ('colocation_cycles', 'tuple[CycleClassification, ...]'), ('semantic_cycles', 'tuple[CycleClassification, ...]')], namespace={'to_json_dict': lambda self: {'lower': self.lower_label, 'upper': self.upper_label, 'forbid_externals': list(self.forbid_externals), 'pure_hoists': [{'module': m.module_name, 'file': m.file_path, 'symbol_count': m.total_symbols, 'symbols': list(m.clean_symbols)} for m in self.pure_hoists], 'mixed_file_splits': [{'module': m.module_name, 'file': m.file_path, 'clean_count': len(m.clean_symbols), 'total_count': m.total_symbols, 'clean_symbols': list(m.clean_symbols), 'upper_symbols': list(m.bridge_symbols), 'bridge_reasons': {k: list(v) for k, v in m.bridge_reasons.items()}} for m in self.mixed_file_splits], 'bridge_modules_in_lower': [{'module': m.module_name, 'file': m.file_path, 'clean_count': len(m.clean_symbols), 'total_count': m.total_symbols, 'bridge_symbols': list(m.bridge_symbols), 'bridge_reasons': {k: list(v) for k, v in m.bridge_reasons.items()}} for m in self.bridge_modules_in_lower], 'inversion_seams': [{'symbol': s.symbol.fqn, 'file': s.symbol.file_path, 'line': s.symbol.line, 'crossing_targets': list(s.crossing_targets), 'forbidden_externals': list(s.forbidden_externals), 'lower_callers': list(s.lower_callers)} for s in self.inversion_seams], 'colocation_cycles': [list(c.file_scc) for c in self.colocation_cycles], 'semantic_cycles': [{'file_scc': list(c.file_scc), 'symbol_sccs': [list(scc) for scc in c.semantic_symbol_sccs]} for c in self.semantic_cycles]}})
-_ModuleGraphInput = declare_record('_ModuleGraphInput', [('import_name', 'str'), ('file_path', 'str'), ('import_edges', 'tuple[ImportEdgeTuple, ...]'), ('top_import_bindings', 'tuple[tuple[str, str], ...]'), ('type_checking_imports', 'tuple[str, ...]'), ('symbol_local_imports', 'tuple[tuple[str, str], ...]'), ('symbols', 'tuple[tuple[str, int, str, tuple[str, ...]], ...]')], slots=True)
+@dataclass(frozen=True)
+class ModuleBridgeSummary:
+    module_name: str
+    file_path: str
+    clean_symbols: tuple[str, ...]
+    bridge_symbols: tuple[str, ...]
+    bridge_reasons: Mapping[str, tuple[str, ...]]
+    @property
+    def total_symbols(self): return len(self.clean_symbols) + len(self.bridge_symbols)
+@dataclass(frozen=True)
+class SymbolStratumBounds:
+    symbol: SymbolNode
+    declared_stratum: str | None
+    min_legal_strata: tuple[str, ...]
+    max_caller_strata: tuple[str, ...]
+    feasible_strata: tuple[str, ...]
+    transitive_dep_strata: frozenset[str]
+    transitive_caller_strata: frozenset[str]
+    transitive_external_roots: frozenset[str]
+    is_inverted: bool
+    is_misplaced: bool
+@dataclass(frozen=True)
+class InversionSeam:
+    symbol: SymbolNode
+    crossing_targets: tuple[str, ...]
+    forbidden_externals: tuple[str, ...]
+    lower_callers: tuple[str, ...]
+@dataclass(frozen=True)
+class BoundaryPlan:
+    lower_label: str
+    upper_label: str
+    forbid_externals: tuple[str, ...]
+    pure_hoists: tuple[ModuleBridgeSummary, ...]
+    mixed_file_splits: tuple[ModuleBridgeSummary, ...]
+    inversion_seams: tuple[InversionSeam, ...]
+    bridge_modules_in_lower: tuple[ModuleBridgeSummary, ...]
+    colocation_cycles: tuple[CycleClassification, ...]
+    semantic_cycles: tuple[CycleClassification, ...]
+    def to_json_dict(self): return {'lower': self.lower_label, 'upper': self.upper_label, 'forbid_externals': list(self.forbid_externals), 'pure_hoists': [{'module': m.module_name, 'file': m.file_path, 'symbol_count': m.total_symbols, 'symbols': list(m.clean_symbols)} for m in self.pure_hoists], 'mixed_file_splits': [{'module': m.module_name, 'file': m.file_path, 'clean_count': len(m.clean_symbols), 'total_count': m.total_symbols, 'clean_symbols': list(m.clean_symbols), 'upper_symbols': list(m.bridge_symbols), 'bridge_reasons': {k: list(v) for k, v in m.bridge_reasons.items()}} for m in self.mixed_file_splits], 'bridge_modules_in_lower': [{'module': m.module_name, 'file': m.file_path, 'clean_count': len(m.clean_symbols), 'total_count': m.total_symbols, 'bridge_symbols': list(m.bridge_symbols), 'bridge_reasons': {k: list(v) for k, v in m.bridge_reasons.items()}} for m in self.bridge_modules_in_lower], 'inversion_seams': [{'symbol': s.symbol.fqn, 'file': s.symbol.file_path, 'line': s.symbol.line, 'crossing_targets': list(s.crossing_targets), 'forbidden_externals': list(s.forbidden_externals), 'lower_callers': list(s.lower_callers)} for s in self.inversion_seams], 'colocation_cycles': [list(c.file_scc) for c in self.colocation_cycles], 'semantic_cycles': [{'file_scc': list(c.file_scc), 'symbol_sccs': [list(scc) for scc in c.semantic_symbol_sccs]} for c in self.semantic_cycles]}
+@dataclass(frozen=True, slots=True)
+class _ModuleGraphInput:
+    import_name: str
+    file_path: str
+    import_edges: tuple[ImportEdgeTuple, ...]
+    top_import_bindings: tuple[tuple[str, str], ...]
+    type_checking_imports: tuple[str, ...]
+    symbol_local_imports: tuple[tuple[str, str], ...]
+    symbols: tuple[tuple[str, int, str, tuple[str, ...]], ...]
 
 class SymbolDependencyGraph:
     def __init__(self, nodes: Mapping[str, SymbolNode], symbols_by_module: Mapping[str, tuple[str, ...]], module_paths: Mapping[str, str], outgoing_edges: Mapping[str, tuple[SymbolEdge, ...]], incoming_edges: Mapping[str, tuple[SymbolEdge, ...]], module_deps_by_symbol: Mapping[str, tuple[tuple[str, str], ...]], direct_external_roots: Mapping[str, frozenset[str]], module_import_edges: Mapping[str, tuple[ImportEdgeTuple, ...]], module_type_checking_imports: Mapping[str, frozenset[str]]) -> None:

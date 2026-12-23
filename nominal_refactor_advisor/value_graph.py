@@ -64,8 +64,7 @@ def _dataclass_slot_setter(cls: type) -> Callable[[object, tuple[object, ...]], 
         else: descriptors.append(found)
     if has_missing_descriptor:
         if any(('__dict__' in owner.__dict__ for owner in cls.__mro__)) and (not descriptors):
-            n = len(names)
-            if n == 0:
+            if (n := len(names)) == 0:
                 return lambda obj, state: None
             ns: dict[str, object] = {f'k{i}': k for i, k in enumerate(names)}
             body = '; '.join(f'd[k{i}] = state[{i}]' for i in range(n))
@@ -74,8 +73,7 @@ def _dataclass_slot_setter(cls: type) -> Callable[[object, tuple[object, ...]], 
         def _fallback_setstate(obj: object, state: tuple[object, ...], _names: tuple[str, ...]=names) -> None:
             for field_name, value in zip(_names, state, strict=True): object.__setattr__(obj, field_name, value)
         return _fallback_setstate
-    n = len(descriptors)
-    if n == 0:
+    if (n := len(descriptors)) == 0:
         def _set0(obj: object, state: tuple[object, ...]) -> None:
             if state: raise ValueError(f'Expected 0 slot values, got {len(state)}')
         return _set0

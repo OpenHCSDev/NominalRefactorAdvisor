@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping
@@ -13,9 +12,18 @@ _STDLIB_TYPE_MODULE_ROOTS: frozenset[str] = frozenset({'abc', 'builtins', 'colle
 _MARKER_BASE_NAMES: frozenset[str] = frozenset({'ABC', 'object'})
 _EMPTY_NAME_MAP: Mapping[str, frozenset[str]] = {}
 _BARE_OR_STAR_PENALTY = 999
-ModuleLightweightDeclarations = declare_record('ModuleLightweightDeclarations', [('type_aliases', 'tuple[str, ...]'), ('marker_classes', 'tuple[str, ...]')], slots=True)
-ImportEdgeRecord = declare_record('ImportEdgeRecord', [('target', 'str'), ('lineno', 'int'), ('members', 'tuple[str, ...]')], slots=True)
-TopLevelImportEdge = declare_record('TopLevelImportEdge', [('is_import_from', 'bool')], _bases=(ImportEdgeRecord,), slots=True)
+@dataclass(frozen=True, slots=True)
+class ModuleLightweightDeclarations:
+    type_aliases: tuple[str, ...]
+    marker_classes: tuple[str, ...]
+@dataclass(frozen=True, slots=True)
+class ImportEdgeRecord:
+    target: str
+    lineno: int
+    members: tuple[str, ...]
+@dataclass(frozen=True, slots=True)
+class TopLevelImportEdge(ImportEdgeRecord):
+    is_import_from: bool
 
 @dataclass(frozen=True, slots=True)
 class CycleCutEdge(ImportEdgeRecord):

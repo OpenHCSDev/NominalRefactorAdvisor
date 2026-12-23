@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import hashlib
 from dataclasses import dataclass
 from types import FrameType
@@ -19,8 +18,18 @@ class SourceLineReference:
     @classmethod
     def of_frame(cls, frame: FrameType) -> Self: return cls(frame.f_code.co_filename, frame.f_lineno)
 
-EvidenceSymbol = declare_record('EvidenceSymbol', [('value', 'str')], _bases=(SemanticRecord,), slots=True, namespace={'subject': property(lambda self: self.value.split(':', 1)[0])})
-SourceLocation = declare_record('SourceLocation', [('symbol', 'str')], _bases=(SourceLineReference, SemanticRecord), slots=True, namespace={'subject_symbol': property(lambda self: EvidenceSymbol(self.symbol).subject), 'subject_key': property(lambda self: f'{checkout_identity_text(self.file_path)}::{self.symbol}')})
+@dataclass(frozen=True, slots=True)
+class EvidenceSymbol(SemanticRecord):
+    value: str
+    @property
+    def subject(self): return self.value.split(':', 1)[0]
+@dataclass(frozen=True, slots=True)
+class SourceLocation(SourceLineReference, SemanticRecord):
+    symbol: str
+    @property
+    def subject_symbol(self): return EvidenceSymbol(self.symbol).subject
+    @property
+    def subject_key(self): return f'{checkout_identity_text(self.file_path)}::{self.symbol}'
 
 @sheddable_lru_cache(maxsize=16384)
 def stable_source_location_id(source_location: SourceLocation) -> str: return hashlib.blake2s(f'{checkout_identity_text(source_location.file_path)}:{source_location.line}:{source_location.symbol}'.encode('utf-8'), digest_size=5).hexdigest()

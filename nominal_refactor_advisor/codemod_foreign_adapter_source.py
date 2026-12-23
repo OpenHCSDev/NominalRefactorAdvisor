@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.ast_tools import collected_family
 import ast
 import inspect
 import re
@@ -8,19 +8,22 @@ from copy import deepcopy
 from dataclasses import dataclass
 from functools import cache, cached_property
 from typing import Self
-from nominal_refactor_advisor.ast_tools import FocusedSiteModuleFamilyMixin, ParsedModule, rewrite_ast
+from nominal_refactor_advisor.ast_tools import ParsedModule, rewrite_ast
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.refactors.cases_family import body_without_docstring
-from nominal_refactor_advisor.codemod_foreign_family_source import FunctionNode, FunctionRewriteAuthority, ForeignFamilyReference
+from nominal_refactor_advisor.codemod_foreign_family_source import FunctionNode, FunctionRewriteAuthority, ImportedClassReference
 from nominal_refactor_advisor.codemod_source_edits import SourceTextSpan, SourceTextSpanReplacement
 from nominal_refactor_advisor.declared_family import ForeignAdapter
 from nominal_refactor_advisor.foreign_family import AssignmentStatement
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
-from nominal_refactor_advisor.observation_families import ShapeFamily, TypeArgumentResolver
+from nominal_refactor_advisor.observation_families import TypeArgumentResolver
 from nominal_refactor_advisor.observation_shapes import ForeignFamilySiteModule, ForeignFamilySiteShape
 
 def qualified_name(foreign: type) -> str: return f'{foreign.__module__}.{foreign.__qualname__}'
-PropertyBody = declare_record('PropertyBody', [('expression', 'ast.expr'), ('receiver', 'str')])
+@dataclass(frozen=True)
+class PropertyBody:
+    expression: ast.expr
+    receiver: str
 
 @cache
 def property_body(adapter: type[ForeignAdapter], name: str) -> PropertyBody | None:
@@ -30,7 +33,14 @@ def property_body(adapter: type[ForeignAdapter], name: str) -> PropertyBody | No
     match (declaration, body_without_docstring(declaration.body)):
         case [ast.FunctionDef(args=ast.arguments(args=[receiver, *_])), [ast.Return(value=ast.expr() as expression)]]: return PropertyBody(expression, receiver.arg)
     return None
-AdapterPropertyBodies = declare_record('AdapterPropertyBodies', [('family', 'type[ForeignAdapter]')], namespace={'property_names': cached_property(lambda self: tuple(sorted({name for adapter in self.family.adapters() for klass in adapter.__mro__[:adapter.__mro__.index(self.family) + 1] for name, declared in vars(klass).items() if isinstance(declared, property)}))), 'adapters_by_name': cached_property(lambda self: {qualified_name(foreign): adapter for foreign, adapter in self.family.__registry__.items()}), 'implements': lambda self, class_name, name, subject, expression: False if (body := property_body(self.adapters_by_name[class_name], name)) is None else ast.dump(rewrite_ast(deepcopy(expression), lambda n: ast.Attribute(value=ast.Name(id=body.receiver, ctx=ast.Load()), attr='node', ctx=ast.Load()) if isinstance(n, ast.Name) and n.id == subject else None)) == ast.dump(body.expression)})
+@dataclass(frozen=True)
+class AdapterPropertyBodies:
+    family: type[ForeignAdapter]
+    @cached_property
+    def property_names(self): return tuple(sorted({name for adapter in self.family.adapters() for klass in adapter.__mro__[:adapter.__mro__.index(self.family) + 1] for name, declared in vars(klass).items() if isinstance(declared, property)}))
+    @cached_property
+    def adapters_by_name(self): return {qualified_name(foreign): adapter for foreign, adapter in self.family.__registry__.items()}
+    def implements(self, class_name, name, subject, expression): return False if (body := property_body(self.adapters_by_name[class_name], name)) is None else ast.dump(rewrite_ast(deepcopy(expression), lambda n: ast.Attribute(value=ast.Name(id=body.receiver, ctx=ast.Load()), attr='node', ctx=ast.Load()) if isinstance(n, ast.Name) and n.id == subject else None)) == ast.dump(body.expression)
 
 @cache
 def _adapter_property_bodies(family: type[ForeignAdapter]) -> AdapterPropertyBodies: return AdapterPropertyBodies(family)
@@ -151,7 +161,7 @@ class FreshNames:
 
 @dataclass(frozen=True)
 class AdapterBindChainAuthority(FunctionRewriteAuthority):
-    reference: ForeignFamilyReference
+    reference: ImportedClassReference
     rewrite_name = 'Adapter folding'
     @cached_property
     def folds(self) -> tuple[AdapterFold, ...]: return tuple((fold for fold in (AdapterFold.proving(chain, self.reference.family) for chain in BindChain.in_scope(self.function, TypeArgumentResolver(self.parsed_module)) if chain.conjunct_free) if fold is not None))
@@ -204,65 +214,76 @@ def _structural_conjunct_free_chain(head: ast.If) -> tuple[str, tuple[tuple[ast.
         break
     return None if len(arms) < 2 else (subject, tuple(arms), guard)
 
-class ForeignAdapterBindChainModuleFamily(FocusedSiteModuleFamilyMixin, ShapeFamily[ForeignFamilySiteModule]):
-    item_type = ForeignFamilySiteModule
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[ForeignFamilySiteModule]:
-        if 'isinstance' not in parsed_module.source or not (families_by_members := _adapter_families_by_members(ForeignAdapter.concrete_families())):
-            return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
-        candidates: list[tuple[ast.If, str, tuple[tuple[ast.expr, tuple[tuple[str, ast.expr], ...]], ...], ast.stmt | None, tuple[FunctionNode, ...]]] = []
-        enclosing: list[FunctionNode] = []
-        def _walk_statements(statements: list[ast.stmt]) -> None:
-            for statement in statements:
-                match statement:
-                    case ast.FunctionDef(body=body) | ast.AsyncFunctionDef(body=body):
-                        enclosing.append(statement)
-                        _walk_statements(body)
-                        enclosing.pop()
-                    case ast.ClassDef(body=body): _walk_statements(body)
-                    case ast.If(body=body, orelse=orelse):
-                        if enclosing and (structural := _structural_conjunct_free_chain(statement)) is not None:
-                            subject, arms, guard = structural
-                            candidates.append((statement, subject, arms, guard, tuple(reversed(enclosing))))
-                        _walk_statements(body)
-                        tail_orelse = orelse
-                        while True:
-                            match tail_orelse:
-                                case [ast.If(col_offset=tail_col, body=tail_body, orelse=next_orelse)] if tail_col == statement.col_offset:
-                                    _walk_statements(tail_body)
-                                    tail_orelse = next_orelse
-                                case _: break
-                        if tail_orelse: _walk_statements(tail_orelse)
-                    case ast.For(body=body, orelse=orelse) | ast.AsyncFor(body=body, orelse=orelse) | ast.While(body=body, orelse=orelse):
-                        _walk_statements(body)
-                        if orelse: _walk_statements(orelse)
-                    case ast.With(body=body) | ast.AsyncWith(body=body): _walk_statements(body)
-                    case ast.Try(body=body, handlers=handlers, orelse=orelse, finalbody=finalbody) | ast.TryStar(body=body, handlers=handlers, orelse=orelse, finalbody=finalbody):
-                        _walk_statements(body)
-                        for handler in handlers: _walk_statements(handler.body)
-                        if orelse: _walk_statements(orelse)
-                        if finalbody: _walk_statements(finalbody)
-                    case ast.Match(cases=cases):
-                        for case in cases: _walk_statements(case.body)
-        _walk_statements(parsed_module.module.body)
-        if not candidates: return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
-        resolver = TypeArgumentResolver(parsed_module)
-        matched_sites: list[tuple[ast.If, str]] = []
-        for statement, subject, raw_arms, guard, ancestors in candidates:
-            scope = resolver.scope_at(ancestors)
-            resolved_arms: list[BindArm] = []
-            tested_list: list[str] = []
-            ok = True
-            for type_argument, bindings in raw_arms:
-                if (classes := resolver.qualified_names(type_argument, scope)) is None:
-                    ok = False
-                    break
-                resolved_arms.append(BindArm(classes, bindings, ()))
-                tested_list.extend(classes)
-            if not ok or len((tested_set := frozenset(tested_list))) != len(tested_list) or (not (matching_families := families_by_members.get(tested_set))): continue
-            chain = BindChain(statement, subject, tuple(resolved_arms), guard)
-            matched_sites.extend(((statement, family.import_path()) for family in matching_families if AdapterFold.proving(chain, family) is not None))
-        if not matched_sites: return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
-        index = parsed_module.syntax_index
-        node_indices = {statement: node_index for node_index, statement in index.indexed_nodes_of_type(ast.If)}
-        return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=tuple(sorted(set([ForeignFamilySiteShape(file_path=parsed_module.file_path, lineno=statement.lineno, symbol=index.lexical_symbol(node_indices[statement]), family=family_path) for statement, family_path in matched_sites]), key=lambda shape: shape.lineno)))]
+def _foreign_adapter_bind_chain_module_family_collect(parsed_module: ParsedModule) -> list[ForeignFamilySiteModule]:
+    if 'isinstance' not in parsed_module.source or not (families_by_members := _adapter_families_by_members(ForeignAdapter.concrete_families())):
+        return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
+    candidates: list[tuple[ast.If, str, tuple[tuple[ast.expr, tuple[tuple[str, ast.expr], ...]], ...], ast.stmt | None, tuple[FunctionNode, ...]]] = []
+    enclosing: list[FunctionNode] = []
+
+    def _walk_statements(statements: list[ast.stmt]) -> None:
+        for statement in statements:
+            match statement:
+                case ast.FunctionDef(body=body) | ast.AsyncFunctionDef(body=body):
+                    enclosing.append(statement)
+                    _walk_statements(body)
+                    enclosing.pop()
+                case ast.ClassDef(body=body):
+                    _walk_statements(body)
+                case ast.If(body=body, orelse=orelse):
+                    if enclosing and (structural := _structural_conjunct_free_chain(statement)) is not None:
+                        subject, arms, guard = structural
+                        candidates.append((statement, subject, arms, guard, tuple(reversed(enclosing))))
+                    _walk_statements(body)
+                    tail_orelse = orelse
+                    while True:
+                        match tail_orelse:
+                            case [ast.If(col_offset=tail_col, body=tail_body, orelse=next_orelse)] if tail_col == statement.col_offset:
+                                _walk_statements(tail_body)
+                                tail_orelse = next_orelse
+                            case _:
+                                break
+                    if tail_orelse:
+                        _walk_statements(tail_orelse)
+                case ast.For(body=body, orelse=orelse) | ast.AsyncFor(body=body, orelse=orelse) | ast.While(body=body, orelse=orelse):
+                    _walk_statements(body)
+                    if orelse:
+                        _walk_statements(orelse)
+                case ast.With(body=body) | ast.AsyncWith(body=body):
+                    _walk_statements(body)
+                case ast.Try(body=body, handlers=handlers, orelse=orelse, finalbody=finalbody) | ast.TryStar(body=body, handlers=handlers, orelse=orelse, finalbody=finalbody):
+                    _walk_statements(body)
+                    for handler in handlers:
+                        _walk_statements(handler.body)
+                    if orelse:
+                        _walk_statements(orelse)
+                    if finalbody:
+                        _walk_statements(finalbody)
+                case ast.Match(cases=cases):
+                    for case in cases:
+                        _walk_statements(case.body)
+    _walk_statements(parsed_module.module.body)
+    if not candidates:
+        return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
+    resolver = TypeArgumentResolver(parsed_module)
+    matched_sites: list[tuple[ast.If, str]] = []
+    for statement, subject, raw_arms, guard, ancestors in candidates:
+        scope = resolver.scope_at(ancestors)
+        resolved_arms: list[BindArm] = []
+        tested_list: list[str] = []
+        ok = True
+        for type_argument, bindings in raw_arms:
+            if (classes := resolver.qualified_names(type_argument, scope)) is None:
+                ok = False
+                break
+            resolved_arms.append(BindArm(classes, bindings, ()))
+            tested_list.extend(classes)
+        if not ok or len((tested_set := frozenset(tested_list))) != len(tested_list) or (not (matching_families := families_by_members.get(tested_set))):
+            continue
+        chain = BindChain(statement, subject, tuple(resolved_arms), guard)
+        matched_sites.extend(((statement, family.import_path()) for family in matching_families if AdapterFold.proving(chain, family) is not None))
+    if not matched_sites:
+        return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
+    index = parsed_module.syntax_index
+    node_indices = {statement: node_index for node_index, statement in index.indexed_nodes_of_type(ast.If)}
+    return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=tuple(sorted(set([ForeignFamilySiteShape(file_path=parsed_module.file_path, lineno=statement.lineno, symbol=index.lexical_symbol(node_indices[statement]), family=family_path) for statement, family_path in matched_sites]), key=lambda shape: shape.lineno)))]
+ForeignAdapterBindChainModuleFamily = collected_family('ForeignAdapterBindChainModuleFamily', _foreign_adapter_bind_chain_module_family_collect, item_type=ForeignFamilySiteModule, focused_report_local_only=True)

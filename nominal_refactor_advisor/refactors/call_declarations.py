@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from dataclasses import dataclass
 from typing import cast
@@ -25,7 +24,12 @@ class ModuleCallDeclaration:
     @property
     def positional_argument_qualnames(self) -> tuple[str | None, ...]: return tuple((ExpressionReference.decoded(argument).qualified_name for argument in self.call.args))
 
-ModuleCallDeclarationSelector = declare_record('ModuleCallDeclarationSelector', [('callee_qualname', 'str'), ('positional_argument_prefix', 'tuple[str, ...]', ())], _bases=(CodemodPayloadRecord,), namespace={'declarations': lambda self, module: tuple((declaration for statement in module.body if (declaration := ModuleCallDeclaration.from_statement(statement)) is not None and self.matches(declaration))), 'matches': lambda self, declaration: declaration.callee_qualname == self.callee_qualname and declaration.positional_argument_qualnames[:len(self.positional_argument_prefix)] == self.positional_argument_prefix})
+@dataclass(frozen=True)
+class ModuleCallDeclarationSelector(CodemodPayloadRecord):
+    callee_qualname: str
+    positional_argument_prefix: tuple[str, ...] = ()
+    def declarations(self, module): return tuple((declaration for statement in module.body if (declaration := ModuleCallDeclaration.from_statement(statement)) is not None and self.matches(declaration)))
+    def matches(self, declaration): return declaration.callee_qualname == self.callee_qualname and declaration.positional_argument_qualnames[:len(self.positional_argument_prefix)] == self.positional_argument_prefix
 
 @dataclass(frozen=True, kw_only=True)
 class DeleteModuleCallDeclarationsOperation(RefactorRecipeOperation):

@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import re
 import typing
@@ -27,7 +26,14 @@ class TypeQualifier(Enum):
     def qualified_names(self) -> frozenset[str]: return frozenset((f'{module}.{self.value}' for module in TYPING_MODULES))
     @classmethod
     def qualifies(cls, qualified: str) -> bool: return any((qualified in qualifier.qualified_names for qualifier in cls))
-ClassVarAnnotationAuthority = declare_record('ClassVarAnnotationAuthority', [('root_name', 'str', TypeQualifier.CLASS_VARIABLE.value)], namespace={'matches': lambda self, annotation: self.annotation_root_name(annotation) == self.root_name, 'matches_source': lambda self, annotation_source: self.annotation_source_root_name(annotation_source) == self.root_name, 'annotation_root_name': lambda self, annotation: annotation.id if isinstance(annotation, ast.Name) else annotation.attr if isinstance(annotation, ast.Attribute) else self.annotation_root_name(annotation.value) if isinstance(annotation, ast.Subscript) else None, 'annotation_source_root_name': staticmethod(lambda annotation_source: annotation_source.partition('[')[0].strip().rsplit('.', maxsplit=1)[-1])})
+@dataclass(frozen=True)
+class ClassVarAnnotationAuthority:
+    root_name: str = TypeQualifier.CLASS_VARIABLE.value
+    def matches(self, annotation): return self.annotation_root_name(annotation) == self.root_name
+    def matches_source(self, annotation_source): return self.annotation_source_root_name(annotation_source) == self.root_name
+    def annotation_root_name(self, annotation): return annotation.id if isinstance(annotation, ast.Name) else annotation.attr if isinstance(annotation, ast.Attribute) else self.annotation_root_name(annotation.value) if isinstance(annotation, ast.Subscript) else None
+    @staticmethod
+    def annotation_source_root_name(annotation_source): return annotation_source.partition('[')[0].strip().rsplit('.', maxsplit=1)[-1]
 CLASSVAR_ANNOTATION_AUTHORITY = ClassVarAnnotationAuthority()
 
 @dataclass(frozen=True)
@@ -71,7 +77,10 @@ def _ast_annotation_allows_callable(node: ast.AST) -> bool:
             parameters = _StringizedAnnotationLiteralCollector._subscript_parameters(node.slice)
             return bool(parameters) and _ast_annotation_allows_callable(parameters[0]) if root_name in _StringizedAnnotationLiteralCollector._TYPE_THEN_VALUE_PARAMETER_ROOTS else any((_ast_annotation_allows_callable(part) for part in parameters)) if root_name in _TRANSPARENT_CALLABLE_WRAPPER_ROOTS else False
         case _: return False
-ModuleNameReferenceScope = declare_record('ModuleNameReferenceScope', [('owner_classes', 'tuple[ast.ClassDef, ...]')], namespace={'resolves_module_name': lambda self, name, self_binding_owner: all((owner is self_binding_owner or name not in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(owner.body) for owner in self.owner_classes))})
+@dataclass(frozen=True)
+class ModuleNameReferenceScope:
+    owner_classes: tuple[ast.ClassDef, ...]
+    def resolves_module_name(self, name, self_binding_owner): return all((owner is self_binding_owner or name not in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(owner.body) for owner in self.owner_classes))
 
 @dataclass(frozen=True)
 class StringizedAnnotationSurface(ModuleNameReferenceScope):

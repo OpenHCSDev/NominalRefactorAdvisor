@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import hashlib
 from collections import defaultdict
@@ -13,9 +12,11 @@ from nominal_refactor_advisor.cache_checkout import checkout_relative_path, chec
 from nominal_refactor_advisor.case_root import Case
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.semantic_algebra import DirectedGraph
+class _DualMethod:
+    def __init__(self, fn): self._fn = fn
+    def __get__(self, obj, owner=None): return self._fn.__get__(owner if obj is None else obj)
 
 def _terminal_name(expr: ast.expr) -> str | None: return ExpressionReference.decoded(expr).terminal_name
-
 
 def _loaded_names(node: ast.AST) -> frozenset[str]: return frozenset((name for child in ast.walk(node) if (name := ExpressionReference.decoded(child).terminal_name) is not None))
 
@@ -34,16 +35,27 @@ def _reduce_import_time_code(node: ast.AST) -> ast.AST:
                 fields[field_name] = new_list
             else: fields[field_name] = old_val
         elif isinstance(old_val, ast.AST):
-            new_val = _reduce_import_time_code(old_val)
-            if new_val is not old_val: changed = True
+            if (new_val := _reduce_import_time_code(old_val)) is not old_val: changed = True
             fields[field_name] = new_val
         else: fields[field_name] = old_val
     return type(node)(**fields) if changed else node
-_ModuleDeltaAccumulator = declare_record('_ModuleDeltaAccumulator', [('classes', 'set[str]', field(default_factory=set)), ('members', 'set[str]', field(default_factory=set)), ('top_level', 'set[str]', field(default_factory=set)), ('interface_names', 'set[str]', field(default_factory=set)), ('changed_unannotated', 'set[str]', field(default_factory=set)), ('has_side_effect', 'bool', False), ('has_non_function_change', 'bool', False)], frozen=False)
-_TrackedUsageUnit = declare_member('_TrackedUsageUnit', collect_used_key=classmethod(lambda cls, key, target: (target.append(key), None)[1]), is_selected_by_reads=classmethod(lambda cls, key, qualified, path, reads: key in reads.used))
+@dataclass
+class _ModuleDeltaAccumulator:
+    classes: set[str] = field(default_factory=set)
+    members: set[str] = field(default_factory=set)
+    top_level: set[str] = field(default_factory=set)
+    interface_names: set[str] = field(default_factory=set)
+    changed_unannotated: set[str] = field(default_factory=set)
+    has_side_effect: bool = False
+    has_non_function_change: bool = False
+class _TrackedUsageUnit:
+    @classmethod
+    def collect_used_key(cls, key, target): return (target.append(key), None)[1]
+    @classmethod
+    def is_selected_by_reads(cls, key, qualified, path, reads): return key in reads.used
 
 class DeclarationUnit(Case):
-    @classmethod
+    @_DualMethod
     def key(cls, qualified: str) -> str: return f'{cls.value}:{qualified}'
     @staticmethod
     def qualified(key: str) -> str:
@@ -82,15 +94,19 @@ class ClassHeaderUnit(_TrackedUsageUnit, DeclarationUnit):
         acc.classes.add(qualified)
         acc.top_level.add(qualified.split('.', 1)[0])
 
+@dataclass(frozen=True, kw_only=True)
 class _ClassMemberDeclarationUnit(_TrackedUsageUnit, DeclarationUnit):
     @classmethod
     def classify_delta(cls, qualified: str, acc: _ModuleDeltaAccumulator, unannotated_pool: frozenset[str]) -> None:
         super().classify_delta(qualified, acc, unannotated_pool)
         if '.' in qualified: acc.classes.add(qualified.rsplit('.', 1)[0])
         acc.members.add(qualified.rsplit('.', 1)[-1])
-MemberUnit = declare_member('MemberUnit', (_ClassMemberDeclarationUnit,), value='member')
-FieldUnit = declare_member('FieldUnit', (_ClassMemberDeclarationUnit,), value='field')
-FamilyUnit = declare_member('FamilyUnit', (_TrackedUsageUnit, DeclarationUnit), value='family')
+    value: object | None = None
+    def __call__(self): return self
+MemberUnit = _ClassMemberDeclarationUnit(value='member')
+FieldUnit = _ClassMemberDeclarationUnit(value='field')
+class FamilyUnit(_TrackedUsageUnit, DeclarationUnit):
+    value = 'family'
 
 class SideEffectUnit(DeclarationUnit):
     value = 'side_effect'
@@ -98,7 +114,8 @@ class SideEffectUnit(DeclarationUnit):
     def classify_delta(cls, qualified: str, acc: _ModuleDeltaAccumulator, unannotated_pool: frozenset[str]) -> None:
         super().classify_delta(qualified, acc, unannotated_pool)
         acc.has_side_effect = True
-WholeModuleUnit = declare_member('WholeModuleUnit', (DeclarationUnit,), value='whole_module')
+class WholeModuleUnit(DeclarationUnit):
+    value = 'whole_module'
 
 @dataclass(frozen=True)
 class ModuleDeclarationUnits:

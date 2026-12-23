@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import re
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -7,7 +6,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path, PurePosixPath
 from nominal_refactor_advisor.ast_tools import CompactModuleIdentity, DomainSourcePathPolicy, ParsedModule, PythonSourcePathDiscovery, PythonSourcePathPolicy
-from nominal_refactor_advisor.class_index import CompactModuleClassHeader
+from nominal_refactor_advisor.class_index import CompactModuleClassProjection
 from nominal_refactor_advisor.codemod_import_bindings import DirectModuleImportBindingIdentity
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
@@ -50,10 +49,10 @@ class DestinationTable:
     def from_texts(cls, texts: Iterable[str]) -> DestinationTable: return cls(tuple((DestinationRow(match['package'], match['owners']) for text in texts for line in text.splitlines() if (match := _ROW.match(line)) is not None)))
     @property
     def reads_classes(self) -> bool: return any((row.owner_words() for row in self.rows))
-    def module_headers(self, modules: Sequence[ParsedModule], class_headers: Callable[[Sequence[ParsedModule]], Sequence[CompactModuleClassHeader]]) -> Sequence[CompactModuleIdentity]: return class_headers(modules) if self.reads_classes else tuple((CompactModuleIdentity(module.module_name, module.file_path) for module in modules))
+    def module_headers(self, modules: Sequence[ParsedModule], class_headers: Callable[[Sequence[ParsedModule]], Sequence[CompactModuleClassProjection]]) -> Sequence[CompactModuleIdentity]: return class_headers(modules) if self.reads_classes else tuple((CompactModuleIdentity(module.module_name, module.file_path) for module in modules))
     @staticmethod
-    def class_declarations(modules: Iterable[CompactModuleClassHeader]) -> dict[str, list[tuple[str, CompactModuleClassHeader]]]:
-        declaring: dict[str, list[tuple[str, CompactModuleClassHeader]]] = {}
+    def class_declarations(modules: Iterable[CompactModuleClassProjection]) -> dict[str, list[tuple[str, CompactModuleClassProjection]]]:
+        declaring: dict[str, list[tuple[str, CompactModuleClassProjection]]] = {}
         for module in modules:
             package = '.'.join(module.module_name.split('.')[1:-1])
             for declared in module.classes:
@@ -61,7 +60,7 @@ class DestinationTable:
         return declaring
     def scan_domain(self, policy: PythonSourcePathPolicy, roots: tuple[Path, ...]) -> PythonSourcePathPolicy: return policy if not self.rows else TableDomain(self, policy, roots).policy()
     def destinations(self, modules: Iterable[CompactModuleIdentity]) -> tuple[FlatModuleDestination, ...]:
-        modules_by_root: dict[str, list[CompactModuleClassHeader]] = {}
+        modules_by_root: dict[str, list[CompactModuleClassProjection]] = {}
         packages_by_root: dict[str, set[str]] = {}
         for module in modules:
             if len((parts := module.module_name.split('.'))) >= 2: packages_by_root.setdefault(parts[0], set()).add(parts[1])
@@ -86,10 +85,10 @@ class DestinationTable:
         return tuple(('/'.join(parts[:depth]) for depth in range(len(parts) - 1, -1, -1)))
     @staticmethod
     def level_of(module: CompactModuleIdentity) -> str: return '/'.join(module.module_name.split('.')[1:-1])
-    def root_destinations(self, flat_modules: tuple[CompactModuleClassHeader, ...], root_modules: tuple[CompactModuleClassHeader, ...]) -> tuple[FlatModuleDestination, ...]:
+    def root_destinations(self, flat_modules: tuple[CompactModuleClassProjection, ...], root_modules: tuple[CompactModuleClassProjection, ...]) -> tuple[FlatModuleDestination, ...]:
         by_level = {(self.level_of(module), PurePosixPath(module.file_path).stem): module for module in flat_modules}
         flat_paths = {module.file_path for module in flat_modules}
-        def flat(row: DestinationRow, name: str) -> CompactModuleClassHeader | None: return next((by_level[level, name] for level in self.ancestors(row.package) if (level, name) in by_level), None)
+        def flat(row: DestinationRow, name: str) -> CompactModuleClassProjection | None: return next((by_level[level, name] for level in self.ancestors(row.package) if (level, name) in by_level), None)
         declaring = self.class_declarations(root_modules) if self.reads_classes else {}
         packaged = {'.'.join(module.module_name.split('.')[1:]).replace('.', '/') for module in root_modules}
         stray = {PurePosixPath(module.file_path).stem: '.'.join(module.module_name.split('.')[1:]).replace('.', '/') + '.py' for module in root_modules if module.file_path not in flat_paths}
@@ -185,7 +184,14 @@ class TableDomain:
     def policy(self) -> DomainSourcePathPolicy:
         stems = tuple((seed.stem.encode() for seed in self.seeds))
         return DomainSourcePathPolicy(include_tests=self.policy_base.include_tests, admitted=frozenset((path for path, text in self.candidates.items() if any((stem in text for stem in stems)))) | self.import_closure | self.packages)
-FlatModuleDestination = declare_record('FlatModuleDestination', [('source_path', 'str'), ('destination_path', 'str'), ('cluster_paths', 'tuple[str, ...]'), ('cluster_destination_paths', 'tuple[str, ...]'), ('cluster_merge_source_paths', 'tuple[str, ...]')], namespace={'metrics': lambda self: PackageDestinationMetrics(destination_path=self.destination_path, cluster_paths=self.cluster_paths, cluster_destination_paths=self.cluster_destination_paths, cluster_merge_source_paths=self.cluster_merge_source_paths)})
+@dataclass(frozen=True)
+class FlatModuleDestination:
+    source_path: str
+    destination_path: str
+    cluster_paths: tuple[str, ...]
+    cluster_destination_paths: tuple[str, ...]
+    cluster_merge_source_paths: tuple[str, ...]
+    def metrics(self): return PackageDestinationMetrics(destination_path=self.destination_path, cluster_paths=self.cluster_paths, cluster_destination_paths=self.cluster_destination_paths, cluster_merge_source_paths=self.cluster_merge_source_paths)
 
 @dataclass(frozen=True)
 class ClusterLayers:

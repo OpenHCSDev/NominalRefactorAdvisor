@@ -14,8 +14,7 @@ def _collect_remaining_name_refs(tree: ast.AST, *, target_names: frozenset[str],
     remaining_attribute_refs = False
     stack: list[ast.AST] = [tree]
     while stack:
-        node = stack.pop()
-        if id(node) in excluded_node_ids or isinstance(node, (ast.Import, ast.ImportFrom)): continue
+        if id((node := stack.pop())) in excluded_node_ids or isinstance(node, (ast.Import, ast.ImportFrom)): continue
         if isinstance(node, ast.Name):
             if node.id in target_names: remaining.add(node.id)
         elif isinstance(node, ast.Attribute):

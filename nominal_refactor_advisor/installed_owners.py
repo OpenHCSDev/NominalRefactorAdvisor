@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import hashlib
 import json
@@ -12,7 +11,7 @@ from importlib import metadata
 from pathlib import Path
 from nominal_refactor_advisor.cache_paths import AdvisorCacheLayout
 from nominal_refactor_advisor.class_creation_store import CreatedClassStore
-from nominal_refactor_advisor.class_index import CompactModuleClassHeader
+from nominal_refactor_advisor.class_index import CompactModuleClassProjection
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.owner_candidates import OwnerCandidate, OwnerCost, OwnerReceiptKind
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
@@ -94,6 +93,8 @@ class RegistrationRole(AttributedStrEnum):
 class OwnerPackagesDeclaration:
     packages: tuple[str, ...] = ()
     premise = ConstantProperty[str]('owner-packages: not declared')
+    _state: tuple[object, ...] = ()
+    _fn_premise: object = None
     @staticmethod
     def declared_for(source: Path) -> OwnerPackagesDeclaration: return OwnerPackagesDeclaration() if (pyproject := DeclaredRoot.nearest_pyproject(source)) is None else OwnerPackagesDeclaration.read(pyproject, (status := pyproject.stat()).st_mtime_ns, status.st_size)
     @staticmethod
@@ -102,9 +103,27 @@ class OwnerPackagesDeclaration:
         match tomllib.loads((content := pyproject.read_bytes()).decode()):
             case {'tool': {'nominal-refactor-advisor': {'owner-packages': list(names)}}}: return DeclaredOwnerPackages(tuple(sorted({str(name) for name in names})), str(pyproject), hashlib.sha256(content).hexdigest())
         return OwnerPackagesDeclaration()
-DeclaredOwnerPackages = declare_record('DeclaredOwnerPackages', [('pyproject', 'str', ''), ('digest', 'str', '')], _bases=(OwnerPackagesDeclaration,), namespace={'premise': property(lambda self: f'owner-packages {list(self.packages)} declared in {self.pyproject} (sha256 {self.digest[:12]})')})
-InstalledRegistrationOwner = declare_record('InstalledRegistrationOwner', [('distribution', 'str'), ('version', 'str'), ('record_digest', 'str'), ('symbol', 'str'), ('file_path', 'str'), ('line', 'int'), ('role', 'RegistrationRole')], namespace={'receipt': property(lambda self: f'`{self.symbol}` ({self.distribution} {self.version}, RECORD sha256 {self.record_digest[:12]}) {self.role.receipt_text}, read from {self.file_path}:{self.line}')})
-InstalledOwner = declare_record('InstalledOwner', [('installed', 'InstalledRegistrationOwner')], _bases=(OwnerCandidate,), kw_only=True, namespace={'subject': property(lambda self: (self.installed.symbol,)), 'describe': lambda self: f'inherit or compose installed {self.installed.receipt}'})
+    @property
+    def premise(self): return self._fn_premise(self)
+def _declaredownerpackages_premise(self): return f'owner-packages {list(self.packages)} declared in {self._state[0]} (sha256 {self._state[1][:12]})'
+def DeclaredOwnerPackages(packages=(), pyproject: str = '', digest: str = '') -> OwnerPackagesDeclaration: return OwnerPackagesDeclaration(packages=packages, _state=(pyproject, digest), _fn_premise=_declaredownerpackages_premise)
+@dataclass(frozen=True)
+class InstalledRegistrationOwner:
+    distribution: str
+    version: str
+    record_digest: str
+    symbol: str
+    file_path: str
+    line: int
+    role: RegistrationRole
+    @property
+    def receipt(self): return f'`{self.symbol}` ({self.distribution} {self.version}, RECORD sha256 {self.record_digest[:12]}) {self.role.receipt_text}, read from {self.file_path}:{self.line}'
+@dataclass(frozen=True, kw_only=True)
+class InstalledOwner(OwnerCandidate):
+    installed: InstalledRegistrationOwner
+    @property
+    def subject(self): return (self.installed.symbol,)
+    def describe(self): return f'inherit or compose installed {self.installed.receipt}'
 
 @dataclass(frozen=True)
 class InstalledDistributionOwners:
@@ -185,7 +204,7 @@ class RegistrationOwners:
     @classmethod
     def for_scan(cls, imported_top_levels: Iterable[str], source: Path) -> RegistrationOwners: return _registration_owners_for_key(frozenset(imported_top_levels), DeclaredRoot.nearest_pyproject(source))
     @classmethod
-    def for_package(cls, projections: Iterable[CompactModuleClassHeader], module_name: str, source: Path) -> RegistrationOwners:
+    def for_package(cls, projections: Iterable[CompactModuleClassProjection], module_name: str, source: Path) -> RegistrationOwners:
         projections = tuple(projections)
         package = module_name.split('.')[0]
         return cls.for_scan({target.split('.')[0] for projection in projections if projection.module_name.split('.')[0] == package for _local, target in projection.import_aliases} - {projection.module_name.split('.')[0] for projection in projections}, source)

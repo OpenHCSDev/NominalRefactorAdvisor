@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -10,12 +9,23 @@ from nominal_refactor_advisor.class_symbols import _terminal_reference_name, ite
 from nominal_refactor_advisor.class_syntax_facets import CompactSourceLocation, _trim_leading_docstring
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.enum_semantics import PYTHON_ENUM_BASE_AUTHORITY
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.registry_identity import REGISTRY_ATTRIBUTE_NAME, REGISTRY_KEY_ATTRIBUTE_NAME
 from nominal_refactor_advisor.resident_store import SingletonValue
 from nominal_refactor_advisor.value_expression import CompactValueExpression
-CompactManualSubclassRegistrationSite = declare_record('CompactManualSubclassRegistrationSite', [('registry_name', 'str'), ('guard_summary', 'str | None'), ('selector_attr_name', 'str | None'), ('requires_concrete_subclass', 'bool')], namespace={'selects_descendant': lambda self, direct_non_none_assignment_names, is_abstract: self.selector_attr_name in direct_non_none_assignment_names if self.selector_attr_name is not None else not is_abstract if self.requires_concrete_subclass else True})
-CompactManualSubclassRosterRoot = declare_record('CompactManualSubclassRosterRoot', [('class_symbol', 'str'), ('init_subclass_line', 'int'), ('registration_sites', 'tuple[CompactManualSubclassRegistrationSite, ...]'), ('consumer_locations', 'tuple[tuple[str, int, str, str], ...]')])
+@dataclass(frozen=True)
+class CompactManualSubclassRegistrationSite:
+    registry_name: str
+    guard_summary: str | None
+    selector_attr_name: str | None
+    requires_concrete_subclass: bool
+    def selects_descendant(self, direct_non_none_assignment_names, is_abstract): return self.selector_attr_name in direct_non_none_assignment_names if self.selector_attr_name is not None else not is_abstract if self.requires_concrete_subclass else True
+@dataclass(frozen=True)
+class CompactManualSubclassRosterRoot:
+    class_symbol: str
+    init_subclass_line: int
+    registration_sites: tuple[CompactManualSubclassRegistrationSite, ...]
+    consumer_locations: tuple[tuple[str, int, str, str], ...]
 
 class SelectionGuardKind(StrEnum):
     EMPTY = 'empty'
@@ -31,11 +41,16 @@ class SelectionGuardKind(StrEnum):
         operator = node.ops[0]
         comparator = node.comparators[0].value
         return cls.NOT_EXACTLY_ONE if isinstance(operator, ast.NotEq) and comparator == 1 else cls.AMBIGUOUS if isinstance(operator, ast.Gt) and comparator == 1 else cls.EMPTY if isinstance(operator, ast.Eq) and comparator == 0 else None
-CompactManualSelectorAxis = declare_record('CompactManualSelectorAxis', [('family_name', 'str'), ('selector_method_name', 'str'), ('key_type_name', 'str'), ('case_names', 'tuple[str, ...]')], _bases=(CompactSourceLocation,))
+@dataclass(frozen=True)
+class CompactManualSelectorAxis(CompactSourceLocation):
+    family_name: str
+    selector_method_name: str
+    key_type_name: str
+    case_names: tuple[str, ...]
 
 def _compact_predicate_selected_methods(node: ast.ClassDef) -> tuple[tuple[int, str, str, str], ...]:
     methods: list[tuple[int, str, str, str]] = []
-    for statement in FunctionDefinition.within(node.body):
+    for statement in ast_within(node.body, FunctionDefinition):
         if not any((_terminal_reference_name(decorator) == 'classmethod' for decorator in statement.decorator_list)) or (shape := _compact_registered_type_match_shape(statement)) is None: continue
         match_name, predicate_name, context_name = shape
         if not SelectionGuardKind.proves_exact_selection({SelectionGuardKind.from_node(candidate.test, match_name) for candidate in _trim_leading_docstring(list(statement.body)) if isinstance(candidate, ast.If)}) or not any((isinstance(candidate, ast.Subscript) and isinstance(candidate.value, ast.Name) and (candidate.value.id == match_name) and isinstance(candidate.slice, ast.Constant) and (candidate.slice.value == 0) for candidate in ast.walk(statement))):
@@ -62,7 +77,7 @@ def _compact_manual_subclass_roster_roots(parsed_module: ParsedModule) -> tuple[
             continue
         consumers: list[tuple[str, int, str, str]] = []
         for registry_name in registry_names:
-            consumers.extend(((registry_name, method.lineno, f'{node.name}.{method.name}', file_path) for method in FunctionDefinition.within(node.body) if not method.name == '__init_subclass__' if _compact_uses_named_registry(method, registry_name=registry_name, owner_names=frozenset({'cls', 'type', node.name}))))
+            consumers.extend(((registry_name, method.lineno, f'{node.name}.{method.name}', file_path) for method in ast_within(node.body, FunctionDefinition) if not method.name == '__init_subclass__' if _compact_uses_named_registry(method, registry_name=registry_name, owner_names=frozenset({'cls', 'type', node.name}))))
             consumers.extend(((registry_name, function.lineno, function_qualname, file_path) for function_qualname, function in parsed_module.syntax_index.named_functions if not '.' in function_qualname if _compact_uses_named_registry(function, registry_name=registry_name, owner_names=frozenset({node.name}))))
         roots.append(CompactManualSubclassRosterRoot(class_symbol=f'{parsed_module.module_name}.{qualname}', init_subclass_line=init_subclass.lineno, registration_sites=sites, consumer_locations=sorted_tuple(set(consumers), key=lambda item: (item[1], item[2], item[0]))))
     return tuple(roots)
@@ -106,7 +121,7 @@ def _compact_manual_selector_axes(parsed_module: ParsedModule) -> tuple[CompactM
     axes: list[CompactManualSelectorAxis] = []
     for node in parsed_module.syntax_index.breadth_first_nodes:
         if isinstance(node, ast.ClassDef):
-            for method in FunctionDefinition.within(node.body):
+            for method in ast_within(node.body, FunctionDefinition):
                 if not method.name.startswith('for_') or not any((_terminal_reference_name(decorator) == 'classmethod' for decorator in method.decorator_list)) or (not (parameter_names := {item.arg for item in (*method.args.posonlyargs, *method.args.args, *method.args.kwonlyargs) if item.arg not in {'self', 'cls'}})) or ((mapping_name := next((subnode.value.id for subnode in ast.walk(method) if isinstance(subnode, ast.Subscript) and isinstance(subnode.value, ast.Name) and (subnode.value.id in known_mapping_names) and (ast.unparse(subnode.slice) in parameter_names)), None)) is None):
                     continue
                 case_names = case_names_by_mapping[mapping_name]
@@ -157,7 +172,9 @@ class FamilyWalkRoot(ABC):
     def leaving_reason(self, source: str, destination: str) -> str | None: pass
     def collect_walk_references(self, enumerated): pass
     def registers_file_without_import(self, file_path: str) -> bool: return False
-NoWalkRoot = declare_record('NoWalkRoot', _bases=(FamilyWalkRoot, SingletonValue), slots=True, namespace={'leaving_reason': lambda self, source, destination: None})
+@dataclass(frozen=True, slots=True)
+class NoWalkRoot(FamilyWalkRoot, SingletonValue):
+    def leaving_reason(self, source, destination): return None
 
 @dataclass(frozen=True, slots=True)
 class PackageWalkRoot(FamilyWalkRoot):
@@ -169,7 +186,10 @@ class PackageWalkRoot(FamilyWalkRoot):
     def leaving_reason(self, source: str, destination: str) -> str | None: return None if not self.walks(source) or self.walks(destination) else f"it walks {self.package}'s {('tree' if self.recursive else 'direct modules (the walk is flat)')}, and {destination} is outside it"
     def collect_walk_references(self, enumerated): enumerated.add(self)
     def registers_file_without_import(self, file_path: str) -> bool: return self.walks_file_path(file_path)
-UnresolvedWalkRoot = declare_record('UnresolvedWalkRoot', [('expression', 'str')], _bases=(FamilyWalkRoot,), namespace={'leaving_reason': lambda self, source, destination: f'it walks the package `{self.expression}`, which is not a static value'})
+@dataclass(frozen=True)
+class UnresolvedWalkRoot(FamilyWalkRoot):
+    expression: str
+    def leaving_reason(self, source, destination): return f'it walks the package `{self.expression}`, which is not a static value'
 
 def static_module_name(node: ast.AST | None, parsed_module: ParsedModule) -> str | None:
     identity = parsed_module.module_path_identity

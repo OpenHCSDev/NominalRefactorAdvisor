@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.ast_tools import collected_family
 import ast
 import builtins
 from abc import ABC, abstractmethod
@@ -16,8 +16,8 @@ from nominal_refactor_advisor.declared_root import DeclaredRoot, ForbiddenImport
 from nominal_refactor_advisor.import_cycle_cuts import CycleCutEdge, TopLevelImportEdge, collect_module_lightweight_declarations, collect_top_level_import_edges, rank_backpath_cut_edges
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.observation_families import ShapeFamily
 from nominal_refactor_advisor.scan_cache import ScanCache
+from dataclasses import KW_ONLY
 ImportStatement = ast.Import | ast.ImportFrom
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 BUILTIN_NAMES = frozenset(vars(builtins))
@@ -232,7 +232,6 @@ def import_runtime_setup_change(node: ast.AST) -> str | None:
                 if isinstance(target, ast.Subscript) and _is_os_environ(target.value): return 'os.environ'
     return None
 
-
 @dataclass(frozen=True)
 class _ModuleTopLevelSetupChanges(ParsedModuleFact):
     changes: tuple[tuple[int, str], ...]
@@ -280,15 +279,28 @@ def _forbidden_edge_violation(importing_module: str, targets: frozenset[str], bi
     ordered_loaded = sorted(loaded_all)
     return next(((importer, loaded_mod, edge) for importer, edge in active_edges for loaded_mod in ordered_loaded if edge.forbids(loaded_mod)), None)
 
+@dataclass(frozen=True)
 class HiddenImportRefusal(ABC):
     hidden: HiddenImport
+    _: KW_ONLY
+    _state: tuple[object, ...] = ()
+    _fn_need: object = None
     @property
-    @abstractmethod
-    def need(self) -> NeedsInput: raise NotImplementedError
-ClosesCycle = declare_record('ClosesCycle', [('hidden', 'HiddenImport'), ('reaching', 'str')], _bases=(HiddenImportRefusal,), namespace={'need': property(lambda self: NeedsInput(f'{self.hidden.location}: `{self.reaching}` already imports `{self.hidden.module.module_name}` at load; the import hides a cycle, so a declaration has to move first', NeededInput.SOURCE_CHANGE))})
-UnscannedImportBridge = declare_record('UnscannedImportBridge', [('hidden', 'HiddenImport'), ('loader', 'str'), ('unscanned', 'str')], _bases=(HiddenImportRefusal,), namespace={'need': property(lambda self: NeedsInput(f'{self.hidden.location}: `{self.loader}` imports unscanned `{self.unscanned}` at load; scan the enclosing package (`--context-root`) to prove it does not reach `{self.hidden.module.module_name}`', NeededInput.PROOF))})
-CrossesForbiddenImportEdge = declare_record('CrossesForbiddenImportEdge', [('hidden', 'HiddenImport'), ('importer', 'str'), ('loaded', 'str'), ('edge', 'ForbiddenImportEdge')], _bases=(HiddenImportRefusal,), namespace={'need': property(lambda self: NeedsInput(f'{self.hidden.location}: promoting this import makes `{self.importer}` load `{self.loaded}`, violating forbidden import edge `{self.edge.source_prefix}` -> `{self.edge.target_prefix}`', NeededInput.SOURCE_CHANGE))})
-UnpromotableImport = declare_record('UnpromotableImport', [('hidden', 'HiddenImport'), ('reason', 'NeedsInput')], _bases=(HiddenImportRefusal,), namespace={'need': property(lambda self: NeedsInput(f'{self.hidden.location}: {self.reason}', *self.reason.needs))})
+    def need(self) -> NeedsInput:
+        if self._fn_need is not None: return self._fn_need(self)
+        raise AttributeError('need')
+@dataclass(frozen=True)
+class ClosesCycle(HiddenImportRefusal):
+    hidden: HiddenImport
+    reaching: str
+    @property
+    def need(self): return NeedsInput(f'{self.hidden.location}: `{self.reaching}` already imports `{self.hidden.module.module_name}` at load; the import hides a cycle, so a declaration has to move first', NeededInput.SOURCE_CHANGE)
+def _unscannedimportbridge_need(self): return NeedsInput(f'{self.hidden.location}: `{self._state[0]}` imports unscanned `{self._state[1]}` at load; scan the enclosing package (`--context-root`) to prove it does not reach `{self.hidden.module.module_name}`', NeededInput.PROOF)
+def UnscannedImportBridge(hidden: HiddenImport, loader: str, unscanned: str) -> HiddenImportRefusal: return HiddenImportRefusal(hidden=hidden, _state=(loader, unscanned), _fn_need=_unscannedimportbridge_need)
+def _crossesforbiddenimportedge_need(self): return NeedsInput(f'{self.hidden.location}: promoting this import makes `{self._state[0]}` load `{self._state[1]}`, violating forbidden import edge `{self._state[2].source_prefix}` -> `{self._state[2].target_prefix}`', NeededInput.SOURCE_CHANGE)
+def CrossesForbiddenImportEdge(hidden: HiddenImport, importer: str, loaded: str, edge: ForbiddenImportEdge) -> HiddenImportRefusal: return HiddenImportRefusal(hidden=hidden, _state=(importer, loaded, edge), _fn_need=_crossesforbiddenimportedge_need)
+def _unpromotableimport_need(self): return NeedsInput(f'{self.hidden.location}: {self._state[0]}', *self._state[0].needs)
+def UnpromotableImport(hidden: HiddenImport, reason: NeedsInput) -> HiddenImportRefusal: return HiddenImportRefusal(hidden=hidden, _state=(reason,), _fn_need=_unpromotableimport_need)
 
 @dataclass(eq=False)
 class ScannedExports:
@@ -364,26 +376,66 @@ class HiddenImportPlan(ParsedModuleSetFact):
             edits.extend(hidden.source_edits(scope, moved, rationale))
             scope = scope.with_promoted(hidden.bindings)
         return tuple(edits)
-CompactHiddenImport = declare_record('CompactHiddenImport', [('lineno', 'int'), ('is_import_from', 'bool'), ('bindings', 'tuple[ImportedBinding, ...]'), ('candidate_targets', 'tuple[str, ...]'), ('static_unpromotable', 'bool')])
-HiddenImportModuleFacts = declare_record('HiddenImportModuleFacts', [('file_path', 'str'), ('module_name', 'str'), ('top_level_import_targets', 'tuple[str, ...]'), ('imported_bindings', 'tuple[ImportedBinding, ...]'), ('other_bindings', 'tuple[str, ...]'), ('hidden', 'tuple[CompactHiddenImport, ...]'), ('top_level_imported_modules', 'tuple[str, ...]', ()), ('type_aliases', 'tuple[str, ...]', ()), ('marker_classes', 'tuple[str, ...]', ()), ('top_level_import_edges', 'tuple[TopLevelImportEdge, ...]', ())], namespace={'runtime_bindings': lambda self: RuntimeBindings(frozenset(self.imported_bindings), frozenset(self.other_bindings)), 'structural_plan_key': lambda self: (self.hidden, self.type_aliases, self.marker_classes, self.top_level_import_edges)})
+@dataclass(frozen=True)
+class CompactHiddenImport:
+    lineno: int
+    is_import_from: bool
+    bindings: tuple[ImportedBinding, ...]
+    candidate_targets: tuple[str, ...]
+    static_unpromotable: bool
+@dataclass(frozen=True)
+class HiddenImportModuleFacts:
+    file_path: str
+    module_name: str
+    top_level_import_targets: tuple[str, ...]
+    imported_bindings: tuple[ImportedBinding, ...]
+    other_bindings: tuple[str, ...]
+    hidden: tuple[CompactHiddenImport, ...]
+    top_level_imported_modules: tuple[str, ...] = ()
+    type_aliases: tuple[str, ...] = ()
+    marker_classes: tuple[str, ...] = ()
+    top_level_import_edges: tuple[TopLevelImportEdge, ...] = ()
+    def runtime_bindings(self): return RuntimeBindings(frozenset(self.imported_bindings), frozenset(self.other_bindings))
+    def structural_plan_key(self): return (self.hidden, self.type_aliases, self.marker_classes, self.top_level_import_edges)
 
-class HiddenImportModuleFamily(ShapeFamily[HiddenImportModuleFacts]):
-    item_type = HiddenImportModuleFacts
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[HiddenImportModuleFacts]:
-        top_level_import_targets = tuple((target for statement in parsed_module.module.body if isinstance(statement, ast.Import | ast.ImportFrom) for target in raw_import_targets(parsed_module, statement)))
-        scope = RuntimeBindings.of(parsed_module)
-        compact_hidden: list[CompactHiddenImport] = []
-        for hidden, candidate_targets in HiddenImport.collected_candidates(parsed_module):
-            try: hidden.require_static_promotable()
-            except NeedsInput: static_unpromotable = True
-            else:
-                static_unpromotable = False
-            compact_hidden.append(CompactHiddenImport(lineno=hidden.statement.lineno, is_import_from=isinstance(hidden.statement, ast.ImportFrom), bindings=hidden.bindings, candidate_targets=candidate_targets, static_unpromotable=static_unpromotable))
-        lightweight = collect_module_lightweight_declarations(parsed_module.module)
-        return [HiddenImportModuleFacts(file_path=parsed_module.file_path, module_name=parsed_module.module_name, top_level_import_targets=top_level_import_targets, imported_bindings=tuple(sorted(scope.imported, key=lambda binding: (binding.bound, binding.module, binding.member or ''))), other_bindings=tuple(sorted(scope.other)), hidden=tuple(compact_hidden), top_level_imported_modules=top_level_imported_modules(parsed_module), type_aliases=lightweight.type_aliases, marker_classes=lightweight.marker_classes, top_level_import_edges=collect_top_level_import_edges(parsed_module.module, lambda imported_module, level: parsed_module.module_path_identity.resolve_import_from_module(imported_module=imported_module, level=level)))]
-CompactHiddenImportModuleSummary = declare_record('CompactHiddenImportModuleSummary', [('file_path', 'str'), ('module_name', 'str'), ('first_accepted_line', 'int'), ('accepted_count', 'int'), ('cycle_reaching', 'tuple[str, ...]'), ('unpromotable_count', 'int')])
-_CompactHiddenImportBaseline = declare_record('_CompactHiddenImportBaseline', [('by_path', 'dict[str, HiddenImportModuleFacts]'), ('known', 'frozenset[str]'), ('sorted_mods', 'tuple[str, ...]'), ('mod_to_idx', 'dict[str, int]'), ('paths_by_module', 'dict[str, str]'), ('initial_edges', 'dict[str, frozenset[str]]'), ('initial_adj_mask', 'tuple[int, ...]'), ('exports_by_module', 'dict[str, RuntimeBindings]'), ('unscanned_by_module', 'dict[str, tuple[str, ...]]'), ('initial_reach_mask', 'tuple[int | None, ...]'), ('referenced_export_members', 'dict[str, frozenset[str]]'), ('forbidden_edges', 'tuple[ForbiddenImportEdge, ...]'), ('plan', 'CompactHiddenImportPlan')])
+def _hidden_import_module_family_collect(parsed_module: ParsedModule) -> list[HiddenImportModuleFacts]:
+    top_level_import_targets = tuple((target for statement in parsed_module.module.body if isinstance(statement, ast.Import | ast.ImportFrom) for target in raw_import_targets(parsed_module, statement)))
+    scope = RuntimeBindings.of(parsed_module)
+    compact_hidden: list[CompactHiddenImport] = []
+    for hidden, candidate_targets in HiddenImport.collected_candidates(parsed_module):
+        try:
+            hidden.require_static_promotable()
+        except NeedsInput:
+            static_unpromotable = True
+        else:
+            static_unpromotable = False
+        compact_hidden.append(CompactHiddenImport(lineno=hidden.statement.lineno, is_import_from=isinstance(hidden.statement, ast.ImportFrom), bindings=hidden.bindings, candidate_targets=candidate_targets, static_unpromotable=static_unpromotable))
+    lightweight = collect_module_lightweight_declarations(parsed_module.module)
+    return [HiddenImportModuleFacts(file_path=parsed_module.file_path, module_name=parsed_module.module_name, top_level_import_targets=top_level_import_targets, imported_bindings=tuple(sorted(scope.imported, key=lambda binding: (binding.bound, binding.module, binding.member or ''))), other_bindings=tuple(sorted(scope.other)), hidden=tuple(compact_hidden), top_level_imported_modules=top_level_imported_modules(parsed_module), type_aliases=lightweight.type_aliases, marker_classes=lightweight.marker_classes, top_level_import_edges=collect_top_level_import_edges(parsed_module.module, lambda imported_module, level: parsed_module.module_path_identity.resolve_import_from_module(imported_module=imported_module, level=level)))]
+HiddenImportModuleFamily = collected_family('HiddenImportModuleFamily', _hidden_import_module_family_collect, item_type=HiddenImportModuleFacts)
+@dataclass(frozen=True)
+class CompactHiddenImportModuleSummary:
+    file_path: str
+    module_name: str
+    first_accepted_line: int
+    accepted_count: int
+    cycle_reaching: tuple[str, ...]
+    unpromotable_count: int
+@dataclass(frozen=True)
+class _CompactHiddenImportBaseline:
+    by_path: dict[str, HiddenImportModuleFacts]
+    known: frozenset[str]
+    sorted_mods: tuple[str, ...]
+    mod_to_idx: dict[str, int]
+    paths_by_module: dict[str, str]
+    initial_edges: dict[str, frozenset[str]]
+    initial_adj_mask: tuple[int, ...]
+    exports_by_module: dict[str, RuntimeBindings]
+    unscanned_by_module: dict[str, tuple[str, ...]]
+    initial_reach_mask: tuple[int | None, ...]
+    referenced_export_members: dict[str, frozenset[str]]
+    forbidden_edges: tuple[ForbiddenImportEdge, ...]
+    plan: CompactHiddenImportPlan
 
 @ScanCache.cached
 def _base_hidden_import_plan_slot() -> list[_CompactHiddenImportBaseline | None]: return [None]

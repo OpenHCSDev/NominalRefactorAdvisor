@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import builtins
 import difflib
 import hashlib
@@ -183,8 +182,7 @@ def _suggest_close_names(query: str, candidates: Iterable[str], *, limit: int=8)
     for cand in candidates:
         if not cand or cand in seen: continue
         seen.add(cand)
-        c_low = cand.lower()
-        if c_low == q_low or (c_tail := c_low.rsplit('.', 1)[-1]) == q_tail:
+        if (c_low := cand.lower()) == q_low or (c_tail := c_low.rsplit('.', 1)[-1]) == q_tail:
             scored.append((0, -1.0, len(cand), cand))
             continue
         c_tokens = _name_tokens(cand)
@@ -214,8 +212,49 @@ def matches_subtrees(rel_path: str, subtrees: Sequence[str]) -> bool:
     norm_rel = rel_path.replace('\\', '/')
     return any((norm_rel == sub or norm_rel.startswith(f'{sub}/') for sub in subtrees))
 
-QueryDeclaration = declare_record('QueryDeclaration', [('fqn', 'str'), ('owner_module', 'str'), ('local_qualname', 'str'), ('line_span', 'tuple[int, int]'), ('doc_summary', 'str'), ('decorator_names', 'tuple[str, ...]'), ('free_names', 'tuple[str, ...]')], _bases=(FastSlottedState,), slots=True, namespace={'start_line': property(lambda self: self.line_span[0]), 'stop_line': property(lambda self: self.line_span[1])})
-QueryClassRecord = declare_record('QueryClassRecord', [('short_name', 'str'), ('raw_bases', 'tuple[str, ...]'), ('resolved_bases', 'tuple[str, ...]'), ('dataclass_flags', 'tuple[bool, bool, bool]'), ('is_nominal_family', 'bool'), ('is_abstract', 'bool'), ('members', 'tuple[ClassMemberTuple, ...]'), ('dataclass_fields', 'tuple[DataclassFieldTuple, ...]'), ('dataclass_init_enabled', 'bool', True), ('dataclass_init_vars', 'tuple[str, ...]', ()), ('dataclass_class_vars', 'tuple[str, ...]', ()), ('family_key_spec', 'FamilyKeySpecTuple', ('', '', False)), ('default_factories', 'tuple[DefaultFactoryTuple, ...]', ()), ('enum_member_values', 'tuple[tuple[str, str], ...]', ()), ('member_types', 'tuple[MemberTypeTuple, ...]', ()), ('subclass_hook_computes', 'bool', False), ('method_digests', 'tuple[tuple[str, str], ...]', ()), ('instance_fields', 'tuple[InstanceFieldTuple, ...]', ()), ('is_dynamic_factory', 'bool', False)], _bases=(QueryDeclaration,), slots=True, namespace={'declarations_named': lambda self, name: tuple((member for member in self.members if member[0] == name)), 'member_named': lambda self, name: None if not (declarations := self.declarations_named(name)) else next((member for member in reversed(declarations) if member[5]), declarations[0]), 'member_signatures': lambda self, name: tuple((member[3] for member in self.declarations_named(name) if member[5])), 'is_dataclass_class': property(lambda self: self.dataclass_flags[0]), 'is_frozen': property(lambda self: self.dataclass_flags[1]), 'kw_only_default': property(lambda self: self.dataclass_flags[2])})
+@dataclass(frozen=True, slots=True)
+class QueryDeclaration(FastSlottedState):
+    fqn: str
+    owner_module: str
+    local_qualname: str
+    line_span: tuple[int, int]
+    doc_summary: str
+    decorator_names: tuple[str, ...]
+    free_names: tuple[str, ...]
+    @property
+    def start_line(self): return self.line_span[0]
+    @property
+    def stop_line(self): return self.line_span[1]
+@dataclass(frozen=True, slots=True)
+class QueryClassRecord(QueryDeclaration):
+    short_name: str
+    raw_bases: tuple[str, ...]
+    resolved_bases: tuple[str, ...]
+    dataclass_flags: tuple[bool, bool, bool]
+    is_nominal_family: bool
+    is_abstract: bool
+    members: tuple[ClassMemberTuple, ...]
+    dataclass_fields: tuple[DataclassFieldTuple, ...]
+    dataclass_init_enabled: bool = True
+    dataclass_init_vars: tuple[str, ...] = ()
+    dataclass_class_vars: tuple[str, ...] = ()
+    family_key_spec: FamilyKeySpecTuple = ('', '', False)
+    default_factories: tuple[DefaultFactoryTuple, ...] = ()
+    enum_member_values: tuple[tuple[str, str], ...] = ()
+    member_types: tuple[MemberTypeTuple, ...] = ()
+    subclass_hook_computes: bool = False
+    method_digests: tuple[tuple[str, str], ...] = ()
+    instance_fields: tuple[InstanceFieldTuple, ...] = ()
+    is_dynamic_factory: bool = False
+    def declarations_named(self, name): return tuple((member for member in self.members if member[0] == name))
+    def member_named(self, name): return None if not (declarations := self.declarations_named(name)) else next((member for member in reversed(declarations) if member[5]), declarations[0])
+    def member_signatures(self, name): return tuple((member[3] for member in self.declarations_named(name) if member[5]))
+    @property
+    def is_dataclass_class(self): return self.dataclass_flags[0]
+    @property
+    def is_frozen(self): return self.dataclass_flags[1]
+    @property
+    def kw_only_default(self): return self.dataclass_flags[2]
 
 class LabelledKind(ABC):
     __registry__: ClassVar[dict[str, type[LabelledKind]]]
@@ -225,23 +264,42 @@ class LabelledKind(ABC):
     @classmethod
     def admits(cls, label: str, kinds: tuple[type[LabelledKind], ...]) -> bool: return issubclass(cls.__registry__[label], kinds)
 
-class DeclKind(LabelledKind, metaclass=AutoRegisterMeta): """What a top-level declaration binds; symbol records carry the member's `label`."""
+class DeclKind(LabelledKind, metaclass=AutoRegisterMeta):
+    """What a top-level declaration binds; symbol records carry the member's `label`."""
+    register_instance = classmethod(lambda cls, m: (DeclKind.__registry__.__setitem__(m.label, m), m)[1])
 
-CallableDecl = declare_member('CallableDecl', (DeclKind,))
-FunctionDecl = declare_member('FunctionDecl', (CallableDecl,), label='function')
-AsyncFunctionDecl = declare_member('AsyncFunctionDecl', (CallableDecl,), label='async_function')
-ClassDecl = declare_member('ClassDecl', (DeclKind,), label='class')
-ValueDecl = declare_member('ValueDecl', (DeclKind,))
-AssignmentDecl = declare_member('AssignmentDecl', (ValueDecl,), label='assignment')
-TypeAliasDecl = declare_member('TypeAliasDecl', (ValueDecl,), label='type_alias')
-QuerySymbolRecord = declare_record('QuerySymbolRecord', [('decl_kind', 'str'), ('call_sig', 'str'), ('registered_owner', 'str'), ('source_start_line', 'int')], _bases=(QueryDeclaration,), slots=True, namespace={'declares': lambda self, *kinds: DeclKind.admits(self.decl_kind, kinds), 'binding': classmethod(lambda cls, *, owner_module, name, line_span, free_names, decl_kind, call_sig: cls(fqn=f'{owner_module}.{name}', owner_module=owner_module, local_qualname=name, line_span=line_span, doc_summary='', decorator_names=(), free_names=free_names, decl_kind=decl_kind, call_sig=call_sig, registered_owner='', source_start_line=line_span[0]))})
+@dataclass(frozen=True, kw_only=True)
+class CallableDecl(DeclKind):
+    label: str
+    def __call__(self): return self
+FunctionDecl = CallableDecl.register_instance(CallableDecl(label='function'))
+AsyncFunctionDecl = CallableDecl.register_instance(CallableDecl(label='async_function'))
+class ClassDecl(DeclKind):
+    label = 'class'
+class ValueDecl(DeclKind): pass
+class AssignmentDecl(ValueDecl):
+    label = 'assignment'
+class TypeAliasDecl(ValueDecl):
+    label = 'type_alias'
+@dataclass(frozen=True, slots=True)
+class QuerySymbolRecord(QueryDeclaration):
+    decl_kind: str
+    call_sig: str
+    registered_owner: str
+    source_start_line: int
+    def declares(self, *kinds): return DeclKind.admits(self.decl_kind, kinds)
+    @classmethod
+    def binding(cls, *, owner_module, name, line_span, free_names, decl_kind, call_sig): return cls(fqn=f'{owner_module}.{name}', owner_module=owner_module, local_qualname=name, line_span=line_span, doc_summary='', decorator_names=(), free_names=free_names, decl_kind=decl_kind, call_sig=call_sig, registered_owner='', source_start_line=line_span[0])
 
 class AccessMode(LabelledKind, metaclass=AutoRegisterMeta): """How one recorded field access touches its member; access records carry its `label`."""
 
-DeclareAccess = declare_member('DeclareAccess', (AccessMode,), label='declare')
-UseAccess = declare_member('UseAccess', (AccessMode,))
-WriteAccess = declare_member('WriteAccess', (UseAccess,), label='write')
-ReadAccess = declare_member('ReadAccess', (UseAccess,), label='read')
+class DeclareAccess(AccessMode):
+    label = 'declare'
+class UseAccess(AccessMode): pass
+class WriteAccess(UseAccess):
+    label = 'write'
+class ReadAccess(UseAccess):
+    label = 'read'
 
 @dataclass(frozen=True)
 class ForeignValueAdapter(ForeignTypeRegistration, ABC, metaclass=AutoRegisterMeta):
@@ -252,4 +310,39 @@ class ForeignValueAdapter(ForeignTypeRegistration, ABC, metaclass=AutoRegisterMe
             if (adapter_cls := registry.get(foreign)) is not None: return adapter_cls(value)
         return fallback(value)
 
-QueryModuleRecord = declare_record('QueryModuleRecord', [('import_name', 'str'), ('source_path', 'str'), ('mtime_ns', 'int'), ('byte_size', 'int'), ('import_edges', 'tuple[ImportEdgeTuple, ...]'), ('internal_imports', 'tuple[str, ...]'), ('all_internal_imports', 'tuple[str, ...]'), ('external_roots', 'tuple[str, ...]'), ('all_external_roots', 'tuple[str, ...]'), ('classes', 'tuple[QueryClassRecord, ...]'), ('symbols', 'tuple[QuerySymbolRecord, ...]'), ('type_aliases', 'tuple[str, ...]', ()), ('marker_classes', 'tuple[str, ...]', ()), ('rosters', 'tuple[FamilyRosterTuple, ...]', ()), ('func_return_types', 'tuple[MemberTypeTuple, ...]', ()), ('argv_builders', 'tuple[ArgvBuilderTuple, ...]', ()), ('param_signatures', 'tuple[ParamSignatureTuple, ...]', ()), ('call_args', 'tuple[CallArgTuple, ...]', ()), ('member_bindings', 'tuple[MemberBindingTuple, ...]', ()), ('signatures', 'tuple[SignatureTuple, ...]', ()), ('call_shapes', 'tuple[CallShapeTuple, ...]', ()), ('class_calls', 'tuple[ClassCallTuple, ...]', ()), ('constructions', 'tuple[ConstructionTuple, ...]', ()), ('receiver_constructions', 'tuple[ReceiverConstructionTuple, ...]', ()), ('super_calls', 'tuple[SuperCallTuple, ...]', ()), ('runtime_class_bases', 'tuple[str, ...]', ()), ('docstrings', 'tuple[tuple[str, str], ...]', ()), ('namespace_dests', 'tuple[str, ...]', ()), ('top_import_bindings', 'tuple[tuple[str, str], ...]', ()), ('type_checking_imports', 'tuple[str, ...]', ()), ('symbol_local_imports', 'tuple[tuple[str, str], ...]', ())], _bases=(FastSlottedState,), slots=True, namespace={'call_keyword_names': property(lambda self: frozenset((keyword for _owner, _member, keywords, _line, _scope, _leading in self.call_shapes for keyword in keywords))), 'matches_stat': lambda self, mtime_ns, byte_size: False if self.mtime_ns != mtime_ns else self.byte_size == byte_size})
+@dataclass(frozen=True, slots=True)
+class QueryModuleRecord(FastSlottedState):
+    import_name: str
+    source_path: str
+    mtime_ns: int
+    byte_size: int
+    import_edges: tuple[ImportEdgeTuple, ...]
+    internal_imports: tuple[str, ...]
+    all_internal_imports: tuple[str, ...]
+    external_roots: tuple[str, ...]
+    all_external_roots: tuple[str, ...]
+    classes: tuple[QueryClassRecord, ...]
+    symbols: tuple[QuerySymbolRecord, ...]
+    type_aliases: tuple[str, ...] = ()
+    marker_classes: tuple[str, ...] = ()
+    rosters: tuple[FamilyRosterTuple, ...] = ()
+    func_return_types: tuple[MemberTypeTuple, ...] = ()
+    argv_builders: tuple[ArgvBuilderTuple, ...] = ()
+    param_signatures: tuple[ParamSignatureTuple, ...] = ()
+    call_args: tuple[CallArgTuple, ...] = ()
+    member_bindings: tuple[MemberBindingTuple, ...] = ()
+    signatures: tuple[SignatureTuple, ...] = ()
+    call_shapes: tuple[CallShapeTuple, ...] = ()
+    class_calls: tuple[ClassCallTuple, ...] = ()
+    constructions: tuple[ConstructionTuple, ...] = ()
+    receiver_constructions: tuple[ReceiverConstructionTuple, ...] = ()
+    super_calls: tuple[SuperCallTuple, ...] = ()
+    runtime_class_bases: tuple[str, ...] = ()
+    docstrings: tuple[tuple[str, str], ...] = ()
+    namespace_dests: tuple[str, ...] = ()
+    top_import_bindings: tuple[tuple[str, str], ...] = ()
+    type_checking_imports: tuple[str, ...] = ()
+    symbol_local_imports: tuple[tuple[str, str], ...] = ()
+    @property
+    def call_keyword_names(self): return frozenset((keyword for _owner, _member, keywords, _line, _scope, _leading in self.call_shapes for keyword in keywords))
+    def matches_stat(self, mtime_ns, byte_size): return False if self.mtime_ns != mtime_ns else self.byte_size == byte_size

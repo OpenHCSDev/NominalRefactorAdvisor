@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from dataclasses import dataclass
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from collections import defaultdict
@@ -39,7 +39,12 @@ class GuardedDelegatorSpecDetector(PerModuleIssueDetector):
     finding_spec = high_confidence_spec(PatternId.SHARED_ALGORITHM_AUTHORITY, 'Repeated guarded spec wrappers should collapse into mixins', 'Several observation-spec methods differ only by a scope guard and one delegate helper call. The docs prefer one shared wrapper substrate with orthogonal scope mixins.', 'shared wrapper substrate with orthogonal scope mixins', 'guard-and-delegate wrapper logic repeats across sibling observation specs', (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.MRO_ORDERING))
     def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
         return [] if len((candidates := _guarded_delegator_candidates(module))) < 2 else [self.build_finding(f"Observation specs {', '.join((candidate.class_name for candidate in candidates[:5]))} repeat guarded delegation over scope roles {', '.join(sorted_tuple({candidate.scope_role for candidate in candidates}))}.", tuple((SourceLocation(candidate.file_path, candidate.line, f'{candidate.class_name}.{candidate.method_name}') for candidate in candidates[:6])), FindingBuildContext(metrics=RepeatedMethodMetrics.from_duplicate_family(duplicate_site_count=len(candidates), statement_count=2, class_count=len({candidate.class_name for candidate in candidates}), method_symbols=tuple((f'{candidate.class_name}.{candidate.method_name}' for candidate in candidates)))))]
-StructuralObservationProjectionGroup = declare_record('StructuralObservationProjectionGroup', [('property_name', 'str'), ('constructor_name', 'str'), ('keyword_names', 'tuple[str, ...]'), ('candidates', 'tuple[StructuralObservationPropertyCandidate, ...]')])
+@dataclass(frozen=True)
+class StructuralObservationProjectionGroup:
+    property_name: str
+    constructor_name: str
+    keyword_names: tuple[str, ...]
+    candidates: tuple[StructuralObservationPropertyCandidate, ...]
 
 class StructuralObservationProjectionDetector(CandidateFindingDetector[StructuralObservationProjectionGroup]):
     finding_spec = high_confidence_spec(PatternId.AUTHORITATIVE_SCHEMA, 'Repeated property projection builders should share one projection substrate', 'Several classes repeat the same property-backed constructor projection schema with only role hooks varying. The docs prefer one authoritative projection template.', 'single authoritative projection builder with role hooks', 'same property-backed constructor schema is manually rebuilt across many classes', (CapabilityTag.AUTHORITATIVE_MAPPING, CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE))

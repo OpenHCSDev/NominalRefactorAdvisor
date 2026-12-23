@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import io
 import textwrap
@@ -29,7 +28,12 @@ class ReadSource(ABC):
         start, end = self.offsets_in_parse(node)
         return (self.file_offset(start), self.file_offset(end))
 
-ModuleSource = declare_record('ModuleSource', [('parsed_module', 'ParsedModule')], _bases=(ReadSource,), namespace={'file_path': AliasProperty[str]('parsed_module.file_path'), 'file_offset': lambda self, offset: offset, 'line_of': lambda self, node: node.lineno})
+@dataclass(frozen=True)
+class ModuleSource(ReadSource):
+    parsed_module: ParsedModule
+    file_path = AliasProperty[str]('parsed_module.file_path')
+    def file_offset(self, offset): return offset
+    def line_of(self, node): return node.lineno
 
 @dataclass(frozen=True)
 class EmbeddedSource(ReadSource):

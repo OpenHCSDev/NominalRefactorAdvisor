@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from abc import ABC, abstractmethod
 from collections import defaultdict, deque
 from collections.abc import Iterable, Iterator
@@ -9,9 +8,16 @@ from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.source_index import SourceFileDigest
 
-_LiteralMatches = declare_member('_LiteralMatches', (ABC,), matching=abstractmethod(lambda self, text: None), of=classmethod(lambda cls, literals: _SingleLiteral(next(iter(literals))) if len(literals) == 1 else _MultipleLiterals(literals)))
+class _LiteralMatches(ABC):
+    @abstractmethod
+    def matching(self, text): return None
+    @classmethod
+    def of(cls, literals): return _SingleLiteral(next(iter(literals))) if len(literals) == 1 else _MultipleLiterals(literals)
 
-_SingleLiteral = declare_record('_SingleLiteral', [('literal', 'str')], _bases=(_LiteralMatches,), namespace={'matching': lambda self, text: frozenset((self.literal,)) if self.literal in text else frozenset()})
+@dataclass(frozen=True)
+class _SingleLiteral(_LiteralMatches):
+    literal: str
+    def matching(self, text): return frozenset((self.literal,)) if self.literal in text else frozenset()
 
 class _MultipleLiterals(_LiteralMatches):
     def __init__(self, literals: frozenset[str]) -> None:

@@ -9,7 +9,7 @@ from nominal_refactor_advisor.ast_field_decoders import alias_names
 from nominal_refactor_advisor.ast_tools import AstParentIndex, ParsedModule, ParsedModuleFact
 from nominal_refactor_advisor.declaration_dependencies import ModuleLexicalDependencyProjection, ModuleNameReferenceSurface
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY, ImportBoundNameProjection
-from nominal_refactor_advisor.lexical_scopes import FunctionBindingProjection, ScopeBindingProjection
+from nominal_refactor_advisor.lexical_scopes import FunctionBindingProjection
 _FUNCTION_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 _COMPREHENSION_SCOPES = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
@@ -155,13 +155,13 @@ class ModuleNodeIndex(ParsedModuleFact):
     @cached_property
     def name_bindings(self) -> dict[ast.AST, ModuleNameReferenceSurface]: return {surface.reference: surface for surface in ModuleLexicalDependencyProjection.from_module(self.module).name_bindings if surface.use.is_direct_source}
     @cached_property
-    def scope_declarations(self) -> dict[ast.AST, ScopeBindingProjection]:
-        declarations: dict[ast.AST, ScopeBindingProjection] = {}
+    def scope_declarations(self) -> dict[ast.AST, FunctionBindingProjection]:
+        declarations: dict[ast.AST, FunctionBindingProjection] = {}
         for scope in self.parents.values():
             if scope not in declarations:
                 match scope:
                     case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.Lambda(): declarations[scope] = FunctionBindingProjection.from_function(scope)
-                    case ast.ClassDef(): declarations[scope] = ScopeBindingProjection.from_nodes(scope.body, node=scope)
+                    case ast.ClassDef(): declarations[scope] = FunctionBindingProjection.from_nodes(scope.body, node=scope)
                     case ast.ListComp() | ast.SetComp() | ast.DictComp() | ast.GeneratorExp(): declarations[scope] = FunctionBindingProjection.from_comprehension(scope)
         return declarations
     def scope_of(self, node: ast.AST) -> ast.AST | None:

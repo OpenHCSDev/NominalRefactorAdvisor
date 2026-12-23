@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -12,8 +11,16 @@ from nominal_refactor_advisor.value_graph import DataclassGraphValue
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 CallValueT = TypeVar('CallValueT')
 CompactCallBindingViolation = StrEnum('CompactCallBindingViolation', {'VARIADIC_UNPACKING': 'variadic_unpacking', 'TOO_MANY_POSITIONAL_ARGUMENTS': 'too_many_positional_arguments', 'UNEXPECTED_KEYWORD_ARGUMENT': 'unexpected_keyword_argument', 'DUPLICATE_ARGUMENT': 'duplicate_argument', 'MISSING_REQUIRED_ARGUMENT': 'missing_required_argument', 'SIGNATURE_DECORATOR_HAZARD': 'signature_decorator_hazard', 'INVALID_IMPLICIT_PARAMETER': 'invalid_implicit_parameter', 'INVALID_DESCRIPTOR_ACCESS': 'invalid_descriptor_access'}, module=__name__)
-CompactCallArgument = declare_record('CompactCallArgument', [('value', 'CallValueT'), ('is_unpacked', 'bool', False)], _bases=(Generic[CallValueT], DataclassGraphValue), slots=True, eq=False)
-CompactKeywordArgument = declare_record('CompactKeywordArgument', [('name', 'str | None'), ('value', 'CallValueT')], _bases=(Generic[CallValueT], DataclassGraphValue), slots=True, eq=False, namespace={'is_unpacked': property(lambda self: self.name is None)})
+@dataclass(frozen=True, slots=True, eq=False)
+class CompactCallArgument(Generic[CallValueT], DataclassGraphValue):
+    value: CallValueT
+    is_unpacked: bool = False
+@dataclass(frozen=True, slots=True, eq=False)
+class CompactKeywordArgument(Generic[CallValueT], DataclassGraphValue):
+    name: str | None
+    value: CallValueT
+    @property
+    def is_unpacked(self): return self.name is None
 
 @dataclass(frozen=True, slots=True)
 class CompactFunctionParameter(ABC):
@@ -41,17 +48,47 @@ class CompactFunctionParameter(ABC):
     @abstractmethod
     def annotations_by_name(self) -> dict[str, str]: raise NotImplementedError
 
-DefaultedFunctionParameter = declare_record('DefaultedFunctionParameter', _bases=(CompactFunctionParameter, ABC), slots=True, namespace={'undefaulted_names': property(lambda self: frozenset())})
-UndefaultedFunctionParameter = declare_record('UndefaultedFunctionParameter', _bases=(CompactFunctionParameter, ABC), slots=True, namespace={'undefaulted_names': property(lambda self: frozenset({self.name}))})
-AnnotatedParameter = declare_record('AnnotatedParameter', [('annotation_expression', 'str')], _bases=(CompactFunctionParameter, ABC), slots=True, namespace={'defaulted': lambda self: DefaultedAnnotatedParameter(self.name, self.kind, self.annotation_expression), 'undefaulted': lambda self: UndefaultedAnnotatedParameter(self.name, self.kind, self.annotation_expression), 'plain_undefaulted_names': property(lambda self: frozenset()), 'annotations_by_name': property(lambda self: {self.name: self.annotation_expression})})
-UnannotatedParameter = declare_record('UnannotatedParameter', _bases=(CompactFunctionParameter, ABC), slots=True, namespace={'defaulted': lambda self: DefaultedUnannotatedParameter(self.name, self.kind), 'undefaulted': lambda self: UndefaultedUnannotatedParameter(self.name, self.kind), 'plain_undefaulted_names': AliasProperty[frozenset[str]]('undefaulted_names'), 'annotations_by_name': property(lambda self: {})})
-DefaultedAnnotatedParameter = declare_record('DefaultedAnnotatedParameter', _bases=(DefaultedFunctionParameter, AnnotatedParameter))
-DefaultedUnannotatedParameter = declare_record('DefaultedUnannotatedParameter', _bases=(DefaultedFunctionParameter, UnannotatedParameter), slots=True)
-UndefaultedAnnotatedParameter = declare_record('UndefaultedAnnotatedParameter', _bases=(UndefaultedFunctionParameter, AnnotatedParameter), slots=True)
-UndefaultedUnannotatedParameter = declare_record('UndefaultedUnannotatedParameter', _bases=(UndefaultedFunctionParameter, UnannotatedParameter), slots=True)
-ParameterRecord = declare_member('ParameterRecord', (ParameterDefaultQuestion[CompactFunctionParameter],), defaulted=lambda self, source: CompactFunctionParameter.declared_by(source.argument, source.kind).defaulted(), undefaulted=lambda self, source: CompactFunctionParameter.declared_by(source.argument, source.kind))
+@dataclass(frozen=True, slots=True)
+class DefaultedFunctionParameter(CompactFunctionParameter, ABC):
+    @property
+    def undefaulted_names(self): return frozenset()
+@dataclass(frozen=True, slots=True)
+class UndefaultedFunctionParameter(CompactFunctionParameter, ABC):
+    @property
+    def undefaulted_names(self): return frozenset({self.name})
+@dataclass(frozen=True, slots=True)
+class AnnotatedParameter(CompactFunctionParameter, ABC):
+    annotation_expression: str
+    def defaulted(self): return DefaultedAnnotatedParameter(self.name, self.kind, self.annotation_expression)
+    def undefaulted(self): return UndefaultedAnnotatedParameter(self.name, self.kind, self.annotation_expression)
+    @property
+    def plain_undefaulted_names(self): return frozenset()
+    @property
+    def annotations_by_name(self): return {self.name: self.annotation_expression}
+@dataclass(frozen=True, slots=True)
+class UnannotatedParameter(CompactFunctionParameter, ABC):
+    def defaulted(self): return DefaultedUnannotatedParameter(self.name, self.kind)
+    def undefaulted(self): return UndefaultedUnannotatedParameter(self.name, self.kind)
+    plain_undefaulted_names = AliasProperty[frozenset[str]]('undefaulted_names')
+    @property
+    def annotations_by_name(self): return {}
+@dataclass(frozen=True)
+class DefaultedAnnotatedParameter(DefaultedFunctionParameter, AnnotatedParameter): pass
+@dataclass(frozen=True, slots=True)
+class DefaultedUnannotatedParameter(DefaultedFunctionParameter, UnannotatedParameter): pass
+@dataclass(frozen=True, slots=True)
+class UndefaultedAnnotatedParameter(UndefaultedFunctionParameter, AnnotatedParameter): pass
+@dataclass(frozen=True, slots=True)
+class UndefaultedUnannotatedParameter(UndefaultedFunctionParameter, UnannotatedParameter): pass
+class ParameterRecord(ParameterDefaultQuestion[CompactFunctionParameter]):
+    def defaulted(self, source): return CompactFunctionParameter.declared_by(source.argument, source.kind).defaulted()
+    def undefaulted(self, source): return CompactFunctionParameter.declared_by(source.argument, source.kind)
 PARAMETER_RECORD = ParameterRecord()
-CompactBoundCallArgument = declare_record('CompactBoundCallArgument', [('parameter_name', 'str'), ('values', 'tuple[CallValueT, ...]'), ('keyword_names', 'tuple[str | None, ...]')], _bases=(Generic[CallValueT],), slots=True)
+@dataclass(frozen=True, slots=True)
+class CompactBoundCallArgument(Generic[CallValueT]):
+    parameter_name: str
+    values: tuple[CallValueT, ...]
+    keyword_names: tuple[str | None, ...]
 
 @dataclass(frozen=True, slots=True)
 class CompactCallBinding(ABC, Generic[CallValueT]):
@@ -66,7 +103,13 @@ class CompactCallBinding(ABC, Generic[CallValueT]):
     @abstractmethod
     def require_exact(self) -> ExactCompactCallBinding[CallValueT]: raise NotImplementedError
 
-ExactCompactCallBinding = declare_record('ExactCompactCallBinding', [('arguments', 'tuple[CompactBoundCallArgument[CallValueT], ...]')], _bases=(CompactCallBinding[CallValueT],), slots=True, namespace={'is_exact': ConstantProperty[bool](True), 'violation': ConstantProperty[None](None), 'argument_for': lambda self, parameter_name: next((argument for argument in self.arguments if argument.parameter_name == parameter_name), None), 'require_exact': lambda self: self})
+@dataclass(frozen=True, slots=True)
+class ExactCompactCallBinding(CompactCallBinding[CallValueT]):
+    arguments: tuple[CompactBoundCallArgument[CallValueT], ...]
+    is_exact = ConstantProperty[bool](True)
+    violation = ConstantProperty[None](None)
+    def argument_for(self, parameter_name): return next((argument for argument in self.arguments if argument.parameter_name == parameter_name), None)
+    def require_exact(self): return self
 
 @dataclass(frozen=True, slots=True)
 class ViolatedCompactCallBinding(CompactCallBinding[CallValueT]):

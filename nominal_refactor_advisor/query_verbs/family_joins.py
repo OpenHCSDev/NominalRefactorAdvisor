@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -9,10 +8,35 @@ from nominal_refactor_advisor.query_records import QueryClassRecord
 _LOOKUP_METHODS = frozenset({'member_named', 'member_or_default'})
 _SELF_OR_CLS_NAMES = frozenset({'self', 'cls'})
 
-_DirectKeyExpr = declare_record('_DirectKeyExpr', [('attr_name', 'str'), ('is_call', 'bool')])
-_HelperForwardSite = declare_record('_HelperForwardSite', [('callee_name', 'str'), ('arg_index', 'int'), ('key_expr', '_DirectKeyExpr')])
-_MemberNamedCallSite = declare_record('_MemberNamedCallSite', [('target_name', 'str'), ('lookup_method', 'str'), ('lineno', 'int'), ('direct_keys', 'tuple[_DirectKeyExpr, ...]'), ('enclosing_func', 'str'), ('param_index', 'int')], namespace={'candidate_key_exprs': lambda self, forward_sites: list(self.direct_keys) if self.direct_keys else [] if not self.enclosing_func else [fwd.key_expr for fwd in forward_sites if fwd.callee_name == self.enclosing_func and fwd.arg_index == self.param_index]})
-CompanionFamilyJoinEntry = declare_record('CompanionFamilyJoinEntry', [('source_fqn', 'str'), ('source_short', 'str'), ('resolved_key', 'str'), ('target_fqn', 'str'), ('target_location', 'str'), ('expected_module', 'str')], namespace={'is_missing': property(lambda self: not self.target_fqn), 'to_payload': lambda self: {'source_fqn': self.source_fqn, 'key': self.resolved_key, 'matched': not self.is_missing, 'target_fqn': self.target_fqn or None, 'target_location': self.target_location or None, 'expected_module': self.expected_module or None}})
+@dataclass(frozen=True)
+class _DirectKeyExpr:
+    attr_name: str
+    is_call: bool
+@dataclass(frozen=True)
+class _HelperForwardSite:
+    callee_name: str
+    arg_index: int
+    key_expr: _DirectKeyExpr
+@dataclass(frozen=True)
+class _MemberNamedCallSite:
+    target_name: str
+    lookup_method: str
+    lineno: int
+    direct_keys: tuple[_DirectKeyExpr, ...]
+    enclosing_func: str
+    param_index: int
+    def candidate_key_exprs(self, forward_sites): return list(self.direct_keys) if self.direct_keys else [] if not self.enclosing_func else [fwd.key_expr for fwd in forward_sites if fwd.callee_name == self.enclosing_func and fwd.arg_index == self.param_index]
+@dataclass(frozen=True)
+class CompanionFamilyJoinEntry:
+    source_fqn: str
+    source_short: str
+    resolved_key: str
+    target_fqn: str
+    target_location: str
+    expected_module: str
+    @property
+    def is_missing(self): return not self.target_fqn
+    def to_payload(self): return {'source_fqn': self.source_fqn, 'key': self.resolved_key, 'matched': not self.is_missing, 'target_fqn': self.target_fqn or None, 'target_location': self.target_location or None, 'expected_module': self.expected_module or None}
 
 @dataclass(frozen=True)
 class CompanionFamilyJoin:
@@ -40,9 +64,7 @@ class CompanionFamilyJoin:
         return {'source_family': self.source_family_fqn, 'key_producer': self.key_producer, 'key_is_call': self.key_is_call, 'target_family': self.target_family_fqn, 'lookup_method': self.lookup_method, 'site_file': self.site_file, 'site_line': self.site_line, 'matched_count': self.matched_count, 'missing_count': self.missing_count, 'entries': [entry.to_payload() for entry in self.entries]}
 def _extract_key_exprs(expr: ast.AST) -> tuple[_DirectKeyExpr, ...]:
     if isinstance(expr, ast.Attribute): return (_DirectKeyExpr(attr_name=expr.attr, is_call=False),)
-    if isinstance(expr, ast.Call) and not expr.args and not expr.keywords and isinstance(expr.func, ast.Attribute):
-        return (_DirectKeyExpr(attr_name=expr.func.attr, is_call=True),)
-    return ()
+    return (_DirectKeyExpr(attr_name=expr.func.attr, is_call=True),) if isinstance(expr, ast.Call) and (not expr.args) and (not expr.keywords) and isinstance(expr.func, ast.Attribute) else ()
 
 def _callee_simple_name(func_expr: ast.AST) -> str:
     return func_expr.id if isinstance(func_expr, ast.Name) else func_expr.attr if isinstance(func_expr, ast.Attribute) else ''
@@ -60,8 +82,7 @@ def _scan_module_joins(tree: ast.Module) -> tuple[list[_MemberNamedCallSite], li
             return
         if isinstance(node, ast.ClassDef): local_classes.add(node.name)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            params = [arg.arg for arg in node.args.posonlyargs + node.args.args]
-            if params and params[0] in _SELF_OR_CLS_NAMES: params = params[1:]
+            if (params := [arg.arg for arg in node.args.posonlyargs + node.args.args]) and params[0] in _SELF_OR_CLS_NAMES: params = params[1:]
             func_stack.append((node.name, tuple(params)))
             for child in ast.iter_child_nodes(node): walk(child)
             func_stack.pop()
@@ -69,13 +90,11 @@ def _scan_module_joins(tree: ast.Module) -> tuple[list[_MemberNamedCallSite], li
         elif isinstance(node, ast.Call):
             if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and node.func.attr in _LOOKUP_METHODS and node.args:
                 arg0 = node.args[0]
-                direct_keys = _extract_key_exprs(arg0)
-                if not direct_keys and isinstance(arg0, ast.Name) and func_stack and arg0.id in func_stack[-1][1]:
+                if not (direct_keys := _extract_key_exprs(arg0)) and isinstance(arg0, ast.Name) and func_stack and (arg0.id in func_stack[-1][1]):
                     enclosing_func, param_index = (func_stack[-1][0], func_stack[-1][1].index(arg0.id))
                 else: enclosing_func, param_index = ('', -1)
                 lookup_sites.append(_MemberNamedCallSite(target_name=node.func.value.id, lookup_method=node.func.attr, lineno=node.lineno, direct_keys=direct_keys, enclosing_func=enclosing_func, param_index=param_index))
-            callee = _callee_simple_name(node.func)
-            if callee == 'partial' and len(node.args) >= 2:
+            if (callee := _callee_simple_name(node.func)) == 'partial' and len(node.args) >= 2:
                 if (target_callee := _callee_simple_name(node.args[0])):
                     for idx, arg in enumerate(node.args[1:]): forward_sites.extend((_HelperForwardSite(callee_name=target_callee, arg_index=idx, key_expr=k) for k in _extract_key_exprs(arg)))
             elif callee:
@@ -98,8 +117,7 @@ def _collect_class_metadata(tree: ast.Module | None, target_class_name: str) -> 
             elif isinstance(val.value, str): string_attrs[name] = val.value
     stack: list[ast.AST] = [tree]
     while stack:
-        node = stack.pop()
-        if isinstance(node, ast.ClassDef) and node.name == target_class_name:
+        if isinstance((node := stack.pop()), ast.ClassDef) and node.name == target_class_name:
             for kw in node.keywords:
                 if kw.arg == 'discovery_package' and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str): discovery_package = kw.value.value
             for stmt in node.body:
@@ -109,8 +127,7 @@ def _collect_class_metadata(tree: ast.Module | None, target_class_name: str) -> 
                 elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
                     record_attr(stmt.target.id, stmt.value)
                 elif isinstance(stmt, ast.FunctionDef):
-                    ret = next((n.value for s in stmt.body for n in ast.walk(s) if isinstance(n, ast.Return) and n.value is not None), None)
-                    if ret is not None: method_returns[stmt.name] = ret
+                    if (ret := next((n.value for s in stmt.body for n in ast.walk(s) if isinstance(n, ast.Return) and n.value is not None), None)) is not None: method_returns[stmt.name] = ret
             continue
         stack.extend(reversed(list(ast.iter_child_nodes(node))))
     return (string_attrs, none_attrs, method_returns, discovery_package)

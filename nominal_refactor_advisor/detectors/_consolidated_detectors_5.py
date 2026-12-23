@@ -1,11 +1,12 @@
 from __future__ import annotations
+from nominal_refactor_advisor.restated_fact_observations import site_family, restating_site
+from dataclasses import dataclass
 import ast
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
 from nominal_refactor_advisor.ast_projection import ExpressionReference, visit_children
 from nominal_refactor_advisor.ast_tools import AstFreeCollectedFamily, ParsedModule, ParsedModuleSet
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
 from nominal_refactor_advisor.detectors._base import CandidateFindingRenderer, CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, DetectorConfig, SingleProjectionSpecDetector, finding_spec_template, path_outside_scope as _path_outside_scope
@@ -24,7 +25,6 @@ from nominal_refactor_advisor.refactors.prefixed_capability_class import Prefixe
 from nominal_refactor_advisor.refactors.sibling_overrides import SiblingOverrideCandidate, SiblingOverrideFindingRecipeSynthesizer, focused_sibling_override_candidates, sibling_override_candidates
 from nominal_refactor_advisor.registration_facets import _string_constant
 from nominal_refactor_advisor.relocation_observations import scoped_definitions
-from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily
 from nominal_refactor_advisor.semantic_match import as_ast
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_graph import FastSlottedState
@@ -36,7 +36,7 @@ from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation, Re
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, SingleFamilyRestatedFactDetector
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 from nominal_refactor_advisor.refactors.dead_except_family_lookup import CatchRaisedFamilyErrorOperation
@@ -98,25 +98,30 @@ def _collect_handler_tables_in_scope(body: Sequence[ast.stmt], *, owner_symbol: 
     if not candidates: return []
     dispatched = _dispatched_tables_in_body(body, frozenset((c[0] for c in candidates)))
     return [c for c in candidates if c[0] in dispatched]
-class KindKeyedHandlerTableSiteFamily(RestatingSiteFamily):
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if is_test_module_path(parsed_module.file_path) or '{' not in parsed_module.source: return
-        mod_funcs = frozenset((n.name for n in FunctionDefinition.within(parsed_module.module.body)))
-        def _emit(tables: Sequence[tuple[str, int, str, tuple[str, ...], int]]) -> Iterator[RestatingSite]:
-            for name, lineno, owner, samples, count in tables:
-                sym = f'{owner}.{name}' if owner else name
-                yield RestatingSite(file_path=parsed_module.file_path, lineno=lineno, symbol=sym, group=f'{parsed_module.file_path}:{lineno}:{sym}', detail=(str(count), *samples))
-        def _walk(node: ast.AST, prefix: list[str]) -> Iterator[RestatingSite]:
-            if isinstance(node, ast.ClassDef):
-                prefix.append(node.name)
-                yield from _emit(_collect_handler_tables_in_scope(node.body, owner_symbol='.'.join(prefix), local_funcs=mod_funcs | frozenset((n.name for n in FunctionDefinition.within(node.body)))))
-                for stmt in node.body: yield from _walk(stmt, prefix)
-                prefix.pop()
-            else:
-                for child in ast.iter_child_nodes(node): yield from _walk(child, prefix)
-        yield from _emit(_collect_handler_tables_in_scope(parsed_module.module.body, owner_symbol='', local_funcs=mod_funcs))
-        for stmt in parsed_module.module.body: yield from _walk(stmt, [])
+def _kind_keyed_handler_table_site_family_sites(parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+    if is_test_module_path(parsed_module.file_path) or '{' not in parsed_module.source:
+        return
+    mod_funcs = frozenset((n.name for n in ast_within(parsed_module.module.body, FunctionDefinition)))
+
+    def _emit(tables: Sequence[tuple[str, int, str, tuple[str, ...], int]]) -> Iterator[RestatingSite]:
+        for name, lineno, owner, samples, count in tables:
+            sym = f'{owner}.{name}' if owner else name
+            yield RestatingSite(file_path=parsed_module.file_path, lineno=lineno, symbol=sym, group=f'{parsed_module.file_path}:{lineno}:{sym}', detail=(str(count), *samples))
+
+    def _walk(node: ast.AST, prefix: list[str]) -> Iterator[RestatingSite]:
+        if isinstance(node, ast.ClassDef):
+            prefix.append(node.name)
+            yield from _emit(_collect_handler_tables_in_scope(node.body, owner_symbol='.'.join(prefix), local_funcs=mod_funcs | frozenset((n.name for n in ast_within(node.body, FunctionDefinition)))))
+            for stmt in node.body:
+                yield from _walk(stmt, prefix)
+            prefix.pop()
+        else:
+            for child in ast.iter_child_nodes(node):
+                yield from _walk(child, prefix)
+    yield from _emit(_collect_handler_tables_in_scope(parsed_module.module.body, owner_symbol='', local_funcs=mod_funcs))
+    for stmt in parsed_module.module.body:
+        yield from _walk(stmt, [])
+KindKeyedHandlerTableSiteFamily = site_family('KindKeyedHandlerTableSiteFamily', _kind_keyed_handler_table_site_family_sites)
 class KindKeyedHandlerTableDetector(SingleFamilyRestatedFactDetector):
     module_projection_family = KindKeyedHandlerTableSiteFamily
     restated = RestatedFact(fact="A dict mapping kind strings or `*.declared_name` to handler functions and dispatched via `.get(...)` or subscript restates polymorphic family dispatch outside the family's own member classes (IMPL-1 / IMPL-6 / MEMB-1).", owner='Each declared family member owns its handler method directly on its `DeclaredFamily` subclass (decoded once at the boundary via `member_named` / `member_or_default`).', factoring='Move each handler body onto its corresponding `DeclaredFamily` member class as a method override, decode the wire kind once at the boundary, and delete the handler dispatch table.')
@@ -153,19 +158,23 @@ def _dead_key_error_handlers(try_node: ast.Try) -> tuple[tuple[int, str], ...]:
         all_caught.update(caught_here)
         if 'KeyError' in caught_here: key_error_lines.append(handler.lineno)
     return () if not key_error_lines or all_caught & _SAFE_CATCH_NAMES else tuple(((line, member_named_calls[0]) for line in key_error_lines))
-class DeadExceptFamilyLookupSiteFamily(RestatingSiteFamily):
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if is_test_module_path(parsed_module.file_path) or 'member_named' not in parsed_module.source or 'KeyError' not in parsed_module.source: return
-        for definition in scoped_definitions(parsed_module):
-            hits: list[tuple[int, str]] = []
-            def _walk(node: ast.AST) -> None:
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)): return
-                if isinstance(node, ast.Try): hits.extend(_dead_key_error_handlers(node))
-                visit_children(node, _walk)
-            for stmt in definition.node.body: _walk(stmt)
-            for lineno, callee in hits:
-                yield RestatingSite(file_path=parsed_module.file_path, lineno=lineno, symbol=definition.qualname, group=f'{parsed_module.file_path}:{lineno}:{definition.qualname}', detail=(callee,))
+def _dead_except_family_lookup_site_family_sites(parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+    if is_test_module_path(parsed_module.file_path) or 'member_named' not in parsed_module.source or 'KeyError' not in parsed_module.source:
+        return
+    for definition in scoped_definitions(parsed_module):
+        hits: list[tuple[int, str]] = []
+
+        def _walk(node: ast.AST) -> None:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                return
+            if isinstance(node, ast.Try):
+                hits.extend(_dead_key_error_handlers(node))
+            visit_children(node, _walk)
+        for stmt in definition.node.body:
+            _walk(stmt)
+        for lineno, callee in hits:
+            yield RestatingSite(file_path=parsed_module.file_path, lineno=lineno, symbol=definition.qualname, group=f'{parsed_module.file_path}:{lineno}:{definition.qualname}', detail=(callee,))
+DeadExceptFamilyLookupSiteFamily = site_family('DeadExceptFamilyLookupSiteFamily', _dead_except_family_lookup_site_family_sites)
 class DeadExceptFamilyLookupDetector(SingleFamilyRestatedFactDetector, PrimaryEvidenceLineActionKeysMixin, FindingRecipeSynthesizer, NominalBoundaryConcept):
     module_projection_family = DeadExceptFamilyLookupSiteFamily
     restated = RestatedFact(fact='`DeclaredFamily.member_named(...)` raises `UnknownFamilyMember` (a `ValueError` subclass), never `KeyError`; catching only `KeyError` leaves a dead fallback branch that crashes uncaught on unknown inputs.', owner='`DeclaredFamily.member_or_default(name, default)` (or `UnknownFamilyMember`) owns unknown-member boundary handling.', factoring='Catch the error `member_named` raises (`UnknownFamilyMember`) instead of `KeyError`, or replace the `try` with `Family.member_or_default(name, default)`.', operations=(CatchRaisedFamilyErrorOperation,))
@@ -192,13 +201,54 @@ def _root_package(module_name: str) -> str: return module_name.partition('.')[0]
 def _extract_str_key(node: ast.AST) -> str:
     return '' if (text := _string_constant(node)) is None or len(text) < _MIN_KEY_LENGTH or not _SCHEMA_KEY_RE.fullmatch(text) or (text.startswith('__') and text.endswith('__')) or text.isupper() else text
 def _bare_identifier(node: ast.AST) -> str: return ExpressionReference.decoded(node).identifier or ''
-DictKeyReadGroupRecord = declare_record('DictKeyReadGroupRecord', [('location', 'SourceLocation'), ('var_name', 'str'), ('keys', 'tuple[tuple[str, int], ...]')], _bases=(FastSlottedState,), slots=True)
-VariantBranchGroupRecord = declare_record('VariantBranchGroupRecord', [('location', 'SourceLocation'), ('subject_text', 'str'), ('literals', 'tuple[tuple[str, int], ...]')], _bases=(FastSlottedState,), slots=True)
-ImportFallbackRecord = declare_record('ImportFallbackRecord', [('location', 'SourceLocation'), ('primary_module', 'str'), ('fallback_module', 'str'), ('imported_names', 'tuple[str, ...]')], _bases=(FastSlottedState,), slots=True)
-ChainedFallbackLookupRecord = declare_record('ChainedFallbackLookupRecord', [('location', 'SourceLocation'), ('shim_kind', 'str'), ('receiver_text', 'str'), ('primary_key', 'str'), ('fallback_key', 'str')], _bases=(FastSlottedState,), slots=True)
-UnionIsInstanceRecord = declare_record('UnionIsInstanceRecord', [('location', 'SourceLocation'), ('class_names', 'tuple[str, ...]')], _bases=(FastSlottedState,), slots=True)
-ReexportStubRecord = declare_record('ReexportStubRecord', [('location', 'SourceLocation'), ('module_name', 'str'), ('target_modules', 'tuple[str, ...]'), ('exported_count', 'int')], _bases=(FastSlottedState,), slots=True)
-LegacyCompatModuleProjection = declare_record('LegacyCompatModuleProjection', [('file_path', 'str'), ('module_name', 'str'), ('is_test', 'bool'), ('written_dict_keys', 'frozenset[str]'), ('written_variant_values', 'frozenset[str]'), ('dict_read_groups', 'tuple[DictKeyReadGroupRecord, ...]'), ('variant_branch_groups', 'tuple[VariantBranchGroupRecord, ...]'), ('import_fallbacks', 'tuple[ImportFallbackRecord, ...]'), ('chained_lookups', 'tuple[ChainedFallbackLookupRecord, ...]'), ('union_isinstance_checks', 'tuple[UnionIsInstanceRecord, ...]'), ('produced_type_names', 'frozenset[str]'), ('imported_modules', 'frozenset[str]'), ('reexport_stub', 'ReexportStubRecord | None')], _bases=(FastSlottedState,), slots=True)
+@dataclass(frozen=True, slots=True)
+class DictKeyReadGroupRecord(FastSlottedState):
+    location: SourceLocation
+    var_name: str
+    keys: tuple[tuple[str, int], ...]
+@dataclass(frozen=True, slots=True)
+class VariantBranchGroupRecord(FastSlottedState):
+    location: SourceLocation
+    subject_text: str
+    literals: tuple[tuple[str, int], ...]
+@dataclass(frozen=True, slots=True)
+class ImportFallbackRecord(FastSlottedState):
+    location: SourceLocation
+    primary_module: str
+    fallback_module: str
+    imported_names: tuple[str, ...]
+@dataclass(frozen=True, slots=True)
+class ChainedFallbackLookupRecord(FastSlottedState):
+    location: SourceLocation
+    shim_kind: str
+    receiver_text: str
+    primary_key: str
+    fallback_key: str
+@dataclass(frozen=True, slots=True)
+class UnionIsInstanceRecord(FastSlottedState):
+    location: SourceLocation
+    class_names: tuple[str, ...]
+@dataclass(frozen=True, slots=True)
+class ReexportStubRecord(FastSlottedState):
+    location: SourceLocation
+    module_name: str
+    target_modules: tuple[str, ...]
+    exported_count: int
+@dataclass(frozen=True, slots=True)
+class LegacyCompatModuleProjection(FastSlottedState):
+    file_path: str
+    module_name: str
+    is_test: bool
+    written_dict_keys: frozenset[str]
+    written_variant_values: frozenset[str]
+    dict_read_groups: tuple[DictKeyReadGroupRecord, ...]
+    variant_branch_groups: tuple[VariantBranchGroupRecord, ...]
+    import_fallbacks: tuple[ImportFallbackRecord, ...]
+    chained_lookups: tuple[ChainedFallbackLookupRecord, ...]
+    union_isinstance_checks: tuple[UnionIsInstanceRecord, ...]
+    produced_type_names: frozenset[str]
+    imported_modules: frozenset[str]
+    reexport_stub: ReexportStubRecord | None
 def _decode_dict_get(node: ast.AST) -> tuple[str, str, ast.expr | None] | None:
     if not isinstance(node, ast.Call) or not (1 <= len(node.args) <= 2): return None
     ref = ExpressionReference.decoded(node.func)
@@ -225,8 +275,7 @@ def _union_type_names(root: ast.AST) -> tuple[list[str], bool]:
     return (names, saw_union)
 def _string_collection_values(node: ast.AST) -> list[str]:
     if isinstance(node, (ast.Set, ast.Tuple, ast.List)): return [text for elt in node.elts if (text := _extract_str_key(elt))]
-    if isinstance(node, ast.Call) and _bare_identifier(node.func) in ('frozenset', 'set', 'tuple') and len(node.args) == 1: return _string_collection_values(node.args[0])
-    return []
+    return _string_collection_values(node.args[0]) if isinstance(node, ast.Call) and _bare_identifier(node.func) in ('frozenset', 'set', 'tuple') and (len(node.args) == 1) else []
 def _collect_imports(current_module: str, nodes: Sequence[ast.AST]) -> tuple[list[str], list[str]]:
     modules: list[str] = []
     names: list[str] = []
@@ -410,7 +459,8 @@ class LegacyCompatModuleFamily(AstFreeCollectedFamily[LegacyCompatModuleProjecti
     item_type = LegacyCompatModuleProjection
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[LegacyCompatModuleProjection]: return [_collect_legacy_compat(parsed_module)]
-_LegacyCompatDetector = declare_member('_LegacyCompatDetector', (SingleProjectionSpecDetector[LegacyCompatModuleProjection],), primary_projection_family=LegacyCompatModuleFamily)
+class _LegacyCompatDetector(SingleProjectionSpecDetector[LegacyCompatModuleProjection]):
+    primary_projection_family = LegacyCompatModuleFamily
 def _in_scope(file_path: str, in_scope_paths: frozenset[str]) -> bool: return not in_scope_paths or file_path in in_scope_paths
 def _has_peer_proof(written_peers: Sequence[str], test_only: Sequence[str]) -> bool: return len(written_peers) >= 2 or (len(written_peers) >= 1 and bool(test_only))
 class ReaderWithoutWriterDetector(_LegacyCompatDetector):
@@ -494,8 +544,26 @@ class PrefixedCapabilityClassDetector(CompactClassRepositoryCandidateDetector[Pr
         return self._normalize_findings([self._finding_for_candidate(candidate) for candidate in prefixed_capability_candidates(class_index, {m.file_path: m.module for m in target_modules}, target_symbols=target_symbols)], config)
 _PROTOCOL_BASE_NAME = 'Protocol'
 _PROTECTED_FILENAMES = frozenset({'__init__.py', '__main__.py'})
-ProtocolDeclRecord = declare_record('ProtocolDeclRecord', [('qualname', 'str'), ('simple_name', 'str'), ('line', 'int'), ('required_methods', 'frozenset[str]'), ('required_attrs', 'frozenset[str]'), ('is_generic', 'bool'), ('has_same_module_ref', 'bool'), ('is_thin_contract_module', 'bool')], _bases=(FastSlottedState,), slots=True)
-RedundantProtocolModuleProjection = declare_record('RedundantProtocolModuleProjection', [('file_path', 'str'), ('module_name', 'str'), ('is_test', 'bool'), ('imported_modules', 'frozenset[str]'), ('imported_names_by_module', 'tuple[tuple[str, frozenset[str]], ...]'), ('bare_imported_modules', 'frozenset[str]'), ('referenced_names', 'frozenset[str]'), ('protocols', 'tuple[ProtocolDeclRecord, ...]')], _bases=(FastSlottedState,), slots=True)
+@dataclass(frozen=True, slots=True)
+class ProtocolDeclRecord(FastSlottedState):
+    qualname: str
+    simple_name: str
+    line: int
+    required_methods: frozenset[str]
+    required_attrs: frozenset[str]
+    is_generic: bool
+    has_same_module_ref: bool
+    is_thin_contract_module: bool
+@dataclass(frozen=True, slots=True)
+class RedundantProtocolModuleProjection(FastSlottedState):
+    file_path: str
+    module_name: str
+    is_test: bool
+    imported_modules: frozenset[str]
+    imported_names_by_module: tuple[tuple[str, frozenset[str]], ...]
+    bare_imported_modules: frozenset[str]
+    referenced_names: frozenset[str]
+    protocols: tuple[ProtocolDeclRecord, ...]
 class RedundantProtocolModuleFamily(AstFreeCollectedFamily[RedundantProtocolModuleProjection]):
     item_type = RedundantProtocolModuleProjection
     @classmethod
@@ -512,8 +580,7 @@ class RedundantProtocolModuleFamily(AstFreeCollectedFamily[RedundantProtocolModu
                         imported_mods.add(a.name)
                         bare_mods.add(a.name)
                 case ast.ImportFrom(level=lvl, module=mod, names=aliases):
-                    base_mod = (mod or '') if lvl == 0 else '.'.join([*(parts[:-lvl] if lvl <= len(parts) else ()), *((mod,) if mod else ())])
-                    if not base_mod: return
+                    if not (base_mod := (mod or '' if lvl == 0 else '.'.join([*(parts[:-lvl] if lvl <= len(parts) else ()), *((mod,) if mod else ())]))): return
                     imported_mods.add(base_mod)
                     bucket = imported_names.setdefault(base_mod, set())
                     for a in aliases:
@@ -631,7 +698,10 @@ class RedundantProtocolDetector(SingleProjectionSpecDetector[RedundantProtocolMo
             lineage = frozenset((roots[0], *class_index.descendant_symbols(roots[0])))
             return None if has_struct and any((s not in lineage for s in _structural_satisfiers(class_index, proto_sym, proto.required_methods, proto.required_attrs, satisfier_index=get_satisfier_index()))) else roots[0]
         return roots[0] if has_struct and len((roots := _minimal_inheritance_roots(class_index, _structural_satisfiers(class_index, proto_sym, proto.required_methods, proto.required_attrs, satisfier_index=get_satisfier_index())))) == 1 else None
-RedundantProtocolFindingRecipeSynthesizer = declare_member('RedundantProtocolFindingRecipeSynthesizer', (PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer), target_detector_types=classmethod(lambda cls: (RedundantProtocolDetector,)), evaluate_recipe_for_finding=lambda self, finding, context=None: self.rejected_evaluation('collapsing a redundant protocol requires source context', (NeededInput.PROOF,)) if context is None else evaluate_collapse_protocol_finding(self, finding, context))
+class RedundantProtocolFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer):
+    @classmethod
+    def target_detector_types(cls): return (RedundantProtocolDetector,)
+    def evaluate_recipe_for_finding(self, finding, context=None): return self.rejected_evaluation('collapsing a redundant protocol requires source context', (NeededInput.PROOF,)) if context is None else evaluate_collapse_protocol_finding(self, finding, context)
 class SiblingOverrideDetector(CompactClassRepositoryCandidateDetector[SiblingOverrideCandidate], SiblingOverrideFindingRecipeSynthesizer):
     finding_spec = finding_spec_template(PatternId.SIBLING_OVERRIDE, 'Classes override one inherited member with the same declaration', 'Each class answers the member its ancestor declares, and the answers are one declaration: the same syntax, bound to the same names, reading no class body. The answer exists once per class, so a change to it is made in every copy or the classes drift.', 'the answer declared once, on the ancestor or on a class these alone share beneath it', 'members whose class-body normal forms are equal, each overriding a declaration of one shared ancestor, none reading its class', (CapabilityTag.MRO_ORDERING,), (ObservationTag.CLASS_FAMILY,))
     supports_focused_report_scope = True
@@ -658,28 +728,32 @@ _MTIME_SAFE_NAME_TOKENS = ('manifest', 'evict', 'prune', 'gc', 'stat_index', 'di
 def _name_has_any(name: str, tokens: tuple[str, ...]) -> bool:
     lowered = name.lower()
     return any((tok in lowered for tok in tokens))
-class VolatileCacheFingerprintSiteFamily(RestatingSiteFamily):
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if is_test_module_path(parsed_module.file_path) or ('st_mtime' not in (source := parsed_module.source) and 'st_ctime' not in source): return
-        probes: list[tuple[str, str, list[tuple[ast.Attribute, str]], list[tuple[ast.Call, str]]]] = []
-        mtime_helpers: dict[str, str] = {}
-        for definition in scoped_definitions(parsed_module):
-            if definition.node.name.startswith('test_'): continue
-            mtime_nodes: list[tuple[ast.Attribute, str]] = []
-            called_names: list[tuple[ast.Call, str]] = []
-            for stmt in definition.node.body:
-                for node in ast.walk(stmt):
-                    if isinstance(node, ast.Attribute) and node.attr in _MTIME_ATTRS: mtime_nodes.append((node, f'.{node.attr}'))
-                    elif isinstance(node, ast.Call) and (ident := ExpressionReference.decoded(node.func).identifier): called_names.append((node, ident))
-            probes.append((definition.qualname, definition.node.name, mtime_nodes, called_names))
-            if mtime_nodes and not _name_has_any(definition.qualname, _MTIME_SAFE_NAME_TOKENS): mtime_helpers[definition.node.name] = mtime_nodes[0][1]
-        for symbol, fn_name, mtime_nodes, called_names in probes:
-            if not _name_has_any(symbol, _MTIME_SAFE_NAME_TOKENS) and _name_has_any(fn_name, _MTIME_FINGERPRINT_NAME_TOKENS):
-                if mtime_nodes:
-                    yield cls.site(parsed_module, mtime_nodes[0][0], symbol, fn_name, (mtime_nodes[0][1],))
-                elif (hit := next(((cn, callee) for cn, callee in called_names if callee in mtime_helpers), None)) is not None:
-                    yield cls.site(parsed_module, hit[0], symbol, fn_name, (f'{hit[1]}() reading {mtime_helpers[hit[1]]}',))
+def _volatile_cache_fingerprint_site_family_sites(parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+    if is_test_module_path(parsed_module.file_path) or ('st_mtime' not in (source := parsed_module.source) and 'st_ctime' not in source):
+        return
+    probes: list[tuple[str, str, list[tuple[ast.Attribute, str]], list[tuple[ast.Call, str]]]] = []
+    mtime_helpers: dict[str, str] = {}
+    for definition in scoped_definitions(parsed_module):
+        if definition.node.name.startswith('test_'):
+            continue
+        mtime_nodes: list[tuple[ast.Attribute, str]] = []
+        called_names: list[tuple[ast.Call, str]] = []
+        for stmt in definition.node.body:
+            for node in ast.walk(stmt):
+                if isinstance(node, ast.Attribute) and node.attr in _MTIME_ATTRS:
+                    mtime_nodes.append((node, f'.{node.attr}'))
+                elif isinstance(node, ast.Call) and (ident := ExpressionReference.decoded(node.func).identifier):
+                    called_names.append((node, ident))
+        probes.append((definition.qualname, definition.node.name, mtime_nodes, called_names))
+        if mtime_nodes and (not _name_has_any(definition.qualname, _MTIME_SAFE_NAME_TOKENS)):
+            mtime_helpers[definition.node.name] = mtime_nodes[0][1]
+    for symbol, fn_name, mtime_nodes, called_names in probes:
+        if not _name_has_any(symbol, _MTIME_SAFE_NAME_TOKENS) and _name_has_any(fn_name, _MTIME_FINGERPRINT_NAME_TOKENS):
+            if mtime_nodes:
+                yield restating_site(parsed_module, mtime_nodes[0][0], symbol, fn_name, (mtime_nodes[0][1],))
+            elif (hit := next(((cn, callee) for cn, callee in called_names if callee in mtime_helpers), None)) is not None:
+                yield restating_site(parsed_module, hit[0], symbol, fn_name, (f'{hit[1]}() reading {mtime_helpers[hit[1]]}',))
+VolatileCacheFingerprintSiteFamily = site_family('VolatileCacheFingerprintSiteFamily', _volatile_cache_fingerprint_site_family_sites)
 class VolatileCacheFingerprintDetector(SingleFamilyRestatedFactDetector):
     module_projection_family = VolatileCacheFingerprintSiteFamily
     restated = RestatedFact(fact='This cache key hashes filesystem mtime (`st_mtime*`): a copy or restore changes it while the content stays (unchanged work recomputed), and `cp -p` or a checkout within one clock tick keeps it while the content changes (stale entries served) (IDEN-7).', owner="Cache identity belongs to content digests: of the inputs, and of the code that produces the value (its source, or its import closure's), never to filesystem timestamps or a hand-bumped version.", factoring="Replace `st_mtime*` in the fingerprint with a content digest. Template: `key = digest_json({'producer': producer_source_digest, 'inputs': input_content_digests})` (for large files, index `(path -> size, mtime_ns, content_blake2b)` in a local stat-index cache and feed ONLY `content_blake2b` into the key).")

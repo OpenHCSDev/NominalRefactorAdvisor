@@ -1,11 +1,12 @@
 from __future__ import annotations
+from nominal_refactor_advisor.ast_tools import collected_family
+from dataclasses import dataclass
 import ast
 import re
 from collections import defaultdict
 from collections.abc import Sequence
 from pathlib import Path
-from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, collect_family_items
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, collect_family_items
 from nominal_refactor_advisor.detectors._base import DetectorConfig, IssueDetector, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
@@ -16,7 +17,10 @@ _DrainSite = tuple[str, SourceLocation]
 _ProducerSite = tuple[str, str, SourceLocation]
 _DRAIN_CALL_RE = re.compile('\\bself\\s*\\.\\s*[A-Za-z_]\\w*\\s*\\.\\s*(?:values|items)\\s*\\(')
 _STORE_SUBSCRIPT_RE = re.compile('\\bself\\s*\\.\\s*[A-Za-z_]\\w*\\s*\\[')
-DeferredCallbackModuleSummary = declare_record('DeferredCallbackModuleSummary', [('drains', 'tuple[tuple[str, int, str], ...]'), ('stores', 'tuple[_StoreSpec, ...]')], slots=True)
+@dataclass(frozen=True, slots=True)
+class DeferredCallbackModuleSummary:
+    drains: tuple[tuple[str, int, str], ...]
+    stores: tuple[_StoreSpec, ...]
 
 def _self_attr_name(node: ast.AST) -> str | None:
     return node.attr if isinstance(node, ast.Attribute) and name_id(node.value) == 'self' else None
@@ -58,23 +62,25 @@ def _walk_producers_in_block(stmts: Sequence[ast.stmt], enclosing: str, file_pat
             case ast.FunctionDef() | ast.AsyncFunctionDef(): _scan_calls(stmt, f'{enclosing}.{stmt.name}' if enclosing else stmt.name)
             case _: _scan_calls(stmt, enclosing)
 
-class DeferredCallbackKeyCollisionModuleFamily(CollectedFamily[DeferredCallbackModuleSummary]):
-    item_type = DeferredCallbackModuleSummary
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[DeferredCallbackModuleSummary]:
-        if 'class ' not in (source := parsed_module.source): return []
-        has_drain, has_store = (_DRAIN_CALL_RE.search(source) is not None, _STORE_SUBSCRIPT_RE.search(source) is not None)
-        if not has_drain and not has_store: return []
-        file_path = str(parsed_module.path)
-        drains: list[_DrainSite] = []
-        stores: list[_StoreSpec] = []
-        for cls_node in iter_ast_nodes(parsed_module.module, ast.ClassDef):
-            for stmt in cls_node.body:
-                if has_drain and isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    drains.extend(((dict_attr, SourceLocation(file_path=file_path, line=drain_line, symbol=f'{cls_node.name}.{stmt.name}')) for dict_attr, drain_line in _method_drains_dict_attr(stmt)))
-                if has_store: _collect_class_method_stores(stmt, stores)
-        if 'module' not in parsed_module.__dict__: parsed_module.release_transient_ast_caches()
-        return [] if not drains and not stores else [DeferredCallbackModuleSummary(drains=tuple(((attr, loc.line, loc.symbol) for attr, loc in drains)), stores=tuple(stores))]
+def _deferred_callback_key_collision_module_family_collect(parsed_module: ParsedModule) -> list[DeferredCallbackModuleSummary]:
+    if 'class ' not in (source := parsed_module.source):
+        return []
+    has_drain, has_store = (_DRAIN_CALL_RE.search(source) is not None, _STORE_SUBSCRIPT_RE.search(source) is not None)
+    if not has_drain and (not has_store):
+        return []
+    file_path = str(parsed_module.path)
+    drains: list[_DrainSite] = []
+    stores: list[_StoreSpec] = []
+    for cls_node in iter_ast_nodes(parsed_module.module, ast.ClassDef):
+        for stmt in cls_node.body:
+            if has_drain and isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                drains.extend(((dict_attr, SourceLocation(file_path=file_path, line=drain_line, symbol=f'{cls_node.name}.{stmt.name}')) for dict_attr, drain_line in _method_drains_dict_attr(stmt)))
+            if has_store:
+                _collect_class_method_stores(stmt, stores)
+    if 'module' not in parsed_module.__dict__:
+        parsed_module.release_transient_ast_caches()
+    return [] if not drains and (not stores) else [DeferredCallbackModuleSummary(drains=tuple(((attr, loc.line, loc.symbol) for attr, loc in drains)), stores=tuple(stores))]
+DeferredCallbackKeyCollisionModuleFamily = collected_family('DeferredCallbackKeyCollisionModuleFamily', _deferred_callback_key_collision_module_family_collect, item_type=DeferredCallbackModuleSummary)
 
 def _collect_collisions(modules: ParsedModuleSet) -> list[tuple[str, str, str, tuple[SourceLocation, ...], tuple[SourceLocation, ...]]]:
     CollectedFamilyCacheContext.preload_family_batches(modules, DeferredCallbackKeyCollisionModuleFamily)

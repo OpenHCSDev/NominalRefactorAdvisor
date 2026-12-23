@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import dataclasses
 import hashlib
 import io
@@ -56,10 +55,8 @@ class DiffCommitBaselineKey(CommitCodeIdentity, AnalysisTargetFields):
         roots = base_scope.analysis_roots
         return cls(fork_point=fork_point, analysis_roots=semantic_root_labels(roots), base_sources=relative_module_sources_digest(base_modules, roots), declarations=relative_declaration_files_digest(base_modules, repo_root, declaration_names), config=config, source_policy=source_policy, python_version=PythonVersion.running(), code=code)
 
-_DiffFindingsBaselineKey = declare_record('_DiffFindingsBaselineKey', _bases=(ReprCacheTokenMixin, ReuseKey[tuple[RefactorFinding, ...]]), namespace={'reused': lambda self, value: value})
-
 @dataclass(frozen=True)
-class DiffRootBaselineKey(_DiffFindingsBaselineKey):
+class DiffRootBaselineKey(ReprCacheTokenMixin, ReuseKey[tuple[RefactorFinding, ...]]):
     commit: DiffCommitBaselineKey
     report_root: str | None
     def latest_slot_identity(self) -> tuple[object, ...]: return (self.commit.analysis_roots, self.commit.declarations, self.commit.config, self.commit.source_policy, self.commit.python_version, self.commit.code, self.report_root)
@@ -85,8 +82,7 @@ class DiffRootBaselineKey(_DiffFindingsBaselineKey):
                 saved_covering_key, covering_findings = covering_prior
                 return (DiffRootBaselineKey(commit=saved_covering_key.commit, report_root=self.report_root), filter_normalized_findings_for_report_root(covering_findings, self.report_root))
         return None
-
-DiffDetectorBaselineKey = declare_record('DiffDetectorBaselineKey', [('commit', 'DiffCommitBaselineKey'), ('detector_id', 'str'), ('report_root', 'str | None', None)], _bases=(_DiffFindingsBaselineKey,))
+    def reused(self, value): return value
 
 def filter_normalized_findings_for_report_root(findings: Sequence[RefactorFinding], report_root: str) -> tuple[RefactorFinding, ...]:
     if not (normalized_root := report_root.replace('\\', '/').strip('/')) or normalized_root == '.': return tuple(findings)
@@ -143,12 +139,14 @@ def _carry_forward_formatting_hash_for_module(module: ParsedModule) -> str:
     _FORMATTING_HASH_BY_SIGNATURE[module.source_signature] = computed
     return computed
 
-
 def _pair_check_priority(family: type[CollectedFamily], pair: tuple[ParsedModule | None, ParsedModule | None]) -> tuple[int, int]:
     head_module, base_module = pair
     return ((0, 0) if (present := (head_module if head_module is not None else base_module)) is None else (0 if present.in_memory_family_batch(family) is not None else 1, len(present.source))) if head_module is None or base_module is None else (0 if head_module.in_memory_family_batch(family) is not None and base_module.in_memory_family_batch(family) is not None else 1, len(head_module.source) + len(base_module.source))
 
-_FamilyDiffMatchResult = declare_record('_FamilyDiffMatchResult', [('is_clean', 'bool'), ('is_exact', 'bool')], slots=True)
+@dataclass(frozen=True, slots=True)
+class _FamilyDiffMatchResult:
+    is_clean: bool
+    is_exact: bool
 _FAMILY_MATCH_EXACT = _FamilyDiffMatchResult(is_clean=True, is_exact=True)
 _FAMILY_MATCH_MODULO_LINES = _FamilyDiffMatchResult(is_clean=True, is_exact=False)
 _FAMILY_MATCH_DIFFER = _FamilyDiffMatchResult(is_clean=False, is_exact=False)
@@ -205,7 +203,6 @@ def _family_items_match_status_across_diff(family: type[CollectedFamily], differ
         if (() if head_module is None else head_module.family_batch(family, skip_disk_cache_read=skip_disk_cache_read).items) != (() if base_module is None else base_module.family_batch(family, skip_disk_cache_read=skip_disk_cache_read).items):
             return _FAMILY_MATCH_DIFFER
     return status
-
 
 def carry_forward_pure_compact_detector_findings(*, source_modules: ParsedModuleSet, target_modules: ParsedModuleSet, source_findings_raw: Sequence[RefactorFinding], source_scope: AnalysisPathScope, target_scope: AnalysisPathScope, config: DetectorConfig, source_findings_repo_root: Path | None=None, exclude_detector_ids: frozenset[str]=frozenset()) -> Mapping[str, tuple[RefactorFinding, ...]]:
     if source_scope.analysis_roots != target_scope.analysis_roots or (not (same_report_roots := (source_scope.report_roots == target_scope.report_roots)) and (not all((source_scope.includes_report_path(root) for root in target_scope.resolved_report_roots)))):

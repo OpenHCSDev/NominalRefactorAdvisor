@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -9,7 +8,12 @@ from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactIndexedClass, CompactModuleClassProjection
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.source_location import SourceLocation
-TypeKeyedBehaviorBinding = declare_record('TypeKeyedBehaviorBinding', [('projection_class', 'CompactIndexedClass'), ('target_class', 'CompactIndexedClass')], namespace={'evidence_locations': cached_property(lambda self: (SourceLocation(self.projection_class.file_path, self.projection_class.line, self.projection_class.symbol), SourceLocation(self.target_class.file_path, self.target_class.line, self.target_class.symbol)))})
+@dataclass(frozen=True)
+class TypeKeyedBehaviorBinding:
+    projection_class: CompactIndexedClass
+    target_class: CompactIndexedClass
+    @cached_property
+    def evidence_locations(self): return (SourceLocation(self.projection_class.file_path, self.projection_class.line, self.projection_class.symbol), SourceLocation(self.target_class.file_path, self.target_class.line, self.target_class.symbol))
 
 @dataclass(frozen=True)
 class TypeKeyedBehaviorProjectionComponent:

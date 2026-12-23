@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.restated_fact_observations import site_family, restating_site
 from nominal_refactor_advisor.ast_projection import visit_children, ExpressionReference
 import ast
 from collections.abc import Iterator, Sequence
@@ -8,7 +9,6 @@ from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, Sin
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_observations import scoped_definitions
-from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 _GLOBAL_SEED_CALLS = frozenset({'random.seed', 'torch.manual_seed', 'torch.cuda.manual_seed', 'torch.cuda.manual_seed_all', 'np.random.seed', 'numpy.random.seed'})
 _ENTRYPOINT_FUNCTION_NAMES = frozenset({'main', 'cli', 'entrypoint'})
@@ -51,13 +51,14 @@ def _ambient_global_seed_collector(_roots):
     for _item in _roots: _visit(_item)
     return calls
 
-class AmbientGlobalRngSiteFamily(RestatingSiteFamily):
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if is_test_module_path(parsed_module.file_path) or 'seed' not in parsed_module.source: return
-        for definition in scoped_definitions(parsed_module):
-            if not (True if definition.node.name.startswith('test_') or definition.node.name in _ENTRYPOINT_FUNCTION_NAMES else _takes_cli_namespace(definition.node)):
-                for call_node, target in _ambient_global_seed_collector(definition.node.body): yield cls.site(parsed_module, call_node, definition.qualname, target, (target,))
+def _ambient_global_rng_site_family_sites(parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+    if is_test_module_path(parsed_module.file_path) or 'seed' not in parsed_module.source:
+        return
+    for definition in scoped_definitions(parsed_module):
+        if not (True if definition.node.name.startswith('test_') or definition.node.name in _ENTRYPOINT_FUNCTION_NAMES else _takes_cli_namespace(definition.node)):
+            for call_node, target in _ambient_global_seed_collector(definition.node.body):
+                yield restating_site(parsed_module, call_node, definition.qualname, target, (target,))
+AmbientGlobalRngSiteFamily = site_family('AmbientGlobalRngSiteFamily', _ambient_global_rng_site_family_sites)
 
 class AmbientGlobalRngMutationDetector(SingleFamilyRestatedFactDetector):
     module_projection_family = AmbientGlobalRngSiteFamily

@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import collections
 import re
@@ -9,11 +8,10 @@ from dataclasses import asdict, dataclass, field
 from functools import cached_property
 from pathlib import Path
 from typing import ClassVar, Iterator, Self
-from nominal_refactor_advisor.foreign_family import ClassDefinition
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.audit.checkers import GodClassExcess
-from nominal_refactor_advisor.audit.dispatch import DispatchMeasure, StringDispatch as LiteralDispatch, TypeSwitch
+from nominal_refactor_advisor.audit.dispatch import DispatchMeasure, StringDispatch as LiteralDispatch, TypeSwitchArms
 from nominal_refactor_advisor.audit.family import Family
 from nominal_refactor_advisor.audit.measures import AttributeByName, LongFunction
 from nominal_refactor_advisor.audit.repository import Repository
@@ -34,66 +32,42 @@ class TermKind(Family, ABC, root=True, affix='Term'):
         target = _operand(term)
         return next((kind for kind in TermKind.members() if kind.matches(target)))
 
-class TypeTerm(TermKind):
-    pattern = 'BOUND-1'
-    clean_form = 'decode once at the boundary into a type; the checks disappear'
-    @classmethod
-    def matches(cls, term: ast.expr) -> bool:
-        match term:
-            case ast.Call(func=ast.Name(id='isinstance')) | ast.Compare(left=ast.Call(func=ast.Name(id='type'))): return True
-        return False
+@dataclass(frozen=True)
+class TermKindSpec(TermKind, abstract=True):
+    name: str
+    pattern: str | None
+    clean_form: str
+    matcher: object
+    def __post_init__(self) -> None:
+        object.__setattr__(self, '__name__', self.name)
+        object.__setattr__(self, 'family_name', self.name.removesuffix('Term').lower())
+        TermKind._declared.append(self)  # type: ignore[arg-type]
+    def matches(self, term: ast.expr) -> bool: return bool(self.matcher(term))  # type: ignore[operator]
+    def declared_position(self) -> int: return tuple(TermKind._named().values()).index(self)  # type: ignore[arg-type]
 
 def _rooted_at_self(node: ast.expr) -> bool:
-    match node:
-        case ast.Name(id='self'): return True
-        case ast.Attribute(value=inner) | ast.Subscript(value=inner) | ast.Call(func=ast.Attribute(value=inner)): return _rooted_at_self(inner)
-    return False
+    while isinstance(node, (ast.Attribute, ast.Subscript)) or (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+        node = node.func.value if isinstance(node, ast.Call) else node.value
+    return isinstance(node, ast.Name) and node.id == 'self'
 
-class AbsenceTerm(TermKind):
-    pattern = 'IDEN-3'
-    clean_form = 'the owner answers with one property or state; its optional and empty fields stop being probed'
+TypeTerm = TermKindSpec('TypeTerm', 'BOUND-1', 'decode once at the boundary into a type; the checks disappear', lambda t: (isinstance(t, ast.Call) and isinstance(t.func, ast.Name) and t.func.id == 'isinstance') or (isinstance(t, ast.Compare) and isinstance(t.left, ast.Call) and isinstance(t.left.func, ast.Name) and t.left.func.id == 'type'))
+AbsenceTerm = TermKindSpec('AbsenceTerm', 'IDEN-3', 'the owner answers with one property or state; its optional and empty fields stop being probed', lambda t: (isinstance(t, ast.Compare) and len(t.ops) == 1 and isinstance(t.ops[0], (ast.Is, ast.IsNot)) and len(t.comparators) == 1 and isinstance(t.comparators[0], ast.Constant) and t.comparators[0].value is None) or (isinstance(t, ast.Attribute) and not _rooted_at_self(t)))
+FlagTerm = TermKindSpec('FlagTerm', 'IMPL-10', 'an explicit lifecycle state that answers the question; the flags go', lambda t: isinstance(t, ast.Attribute) and _rooted_at_self(t))
+SameValueTerm = TermKindSpec('SameValueTerm', 'IDEN-1', 'one identity or snapshot value compared once (a == b); its parts stop being compared by hand', lambda t: isinstance(t, ast.Compare) and len(t.ops) == 1 and isinstance(t.ops[0], (ast.Eq, ast.NotEq, ast.Is, ast.IsNot)) and len(t.comparators) == 1 and not isinstance(t.left, ast.Constant) and not isinstance(t.comparators[0], ast.Constant))
+PredicateTerm = TermKindSpec('PredicateTerm', None, 'inspect the predicate declarations; existing owner queries may already be correct', lambda t: isinstance(t, ast.Call))
+LiteralTerm = TermKindSpec('LiteralTerm', 'IMPL-1', 'a family whose members own the case; the literals go', lambda t: isinstance(t, ast.Compare) and len(t.comparators) == 1 and ((isinstance(t.comparators[0], ast.Constant) and isinstance(t.comparators[0].value, (str, int, float))) or (len(t.ops) == 1 and isinstance(t.ops[0], (ast.In, ast.NotIn)) and isinstance(t.comparators[0], (ast.Set, ast.Tuple, ast.List)))))
+RuleTerm = TermKindSpec('RuleTerm', 'IMPL-14', 'a rule family; the failed rule names itself', lambda _t: True)
+
+@dataclass(frozen=True)
+class ChainProfile:
+    kinds: tuple[tuple[str, int], ...]
     @classmethod
-    def matches(cls, term: ast.expr) -> bool:
-        match term:
-            case ast.Compare(ops=[ast.Is() | ast.IsNot()], comparators=[ast.Constant(value=None)]): return True
-            case ast.Attribute() if not _rooted_at_self(term): return True
-        return False
-
-class FlagTerm(TermKind):
-    pattern = 'IMPL-10'
-    clean_form = 'an explicit lifecycle state that answers the question; the flags go'
-    @classmethod
-    def matches(cls, term: ast.expr) -> bool:
-        return bool(isinstance(term, ast.Attribute) and _rooted_at_self(term))
-
-class SameValueTerm(TermKind):
-    pattern = 'IDEN-1'
-    clean_form = 'one identity or snapshot value compared once (a == b); its parts stop being compared by hand'
-    @classmethod
-    def matches(cls, term: ast.expr) -> bool:
-        match term:
-            case ast.Compare(ops=[ast.Eq() | ast.NotEq() | ast.Is() | ast.IsNot()], left=left, comparators=[right]): return not isinstance(left, ast.Constant) and (not isinstance(right, ast.Constant))
-        return False
-
-class PredicateTerm(TermKind):
-    pattern = None
-    clean_form = 'inspect the predicate declarations; existing owner queries may already be correct'
-    @classmethod
-    def matches(cls, term: ast.expr) -> bool:
-        return bool(isinstance(term, ast.Call))
-
-class LiteralTerm(TermKind):
-    pattern = 'IMPL-1'
-    clean_form = 'a family whose members own the case; the literals go'
-    @classmethod
-    def matches(cls, term: ast.expr) -> bool:
-        match term:
-            case ast.Compare(comparators=[ast.Constant(value=str() | int() | float())]): return True
-            case ast.Compare(ops=[ast.In() | ast.NotIn()], comparators=[ast.Set() | ast.Tuple() | ast.List()]): return True
-        return False
-RuleTerm = declare_member('RuleTerm', (TermKind,), pattern='IMPL-14', clean_form='a rule family; the failed rule names itself', matches=classmethod(lambda cls, term: True))
-
-ChainProfile = declare_record('ChainProfile', [('kinds', 'tuple[tuple[str, int], ...]')], namespace={'of': classmethod(lambda cls, chain: cls(tuple(((kind.family_name, count) for kind, count in sorted(collections.Counter((TermKind.of(term) for term in chain.values)).items(), key=lambda item: (-item[1], item[0].declared_position())))))), 'dominant': property(lambda self: TermKind.decode(self.kinds[0][0])), 'lead': property(lambda self: self.dominant.pattern or 'OPEN: inspect predicate ownership'), 'render': lambda self: ', '.join((f'{name} {count}' for name, count in self.kinds))})
+    def of(cls, chain): return cls(tuple(((kind.family_name, count) for kind, count in sorted(collections.Counter((TermKind.of(term) for term in chain.values)).items(), key=lambda item: (-item[1], item[0].declared_position())))))
+    @property
+    def dominant(self): return TermKind.decode(self.kinds[0][0])
+    @property
+    def lead(self): return self.dominant.pattern or 'OPEN: inspect predicate ownership'
+    def render(self): return ', '.join((f'{name} {count}' for name, count in self.kinds))
 
 @dataclass
 class FunctionFacts:
@@ -193,12 +167,18 @@ class Package:
         return frozenset()
     @cached_property
     def all_text(self) -> str: return '\n'.join((module.source for module in self.modules))
-Baseline = declare_record('Baseline', [('identities', 'frozenset[tuple]'), ('sizes', 'dict[str, int]')])
+@dataclass(frozen=True)
+class Baseline:
+    identities: frozenset[tuple]
+    sizes: dict[str, int]
 
 class Origin(ABC):
     def tag(self) -> str: return self._tag
     def __init__(self, *, tag: str) -> None: self._tag = tag
-Grown = declare_record('Grown', [('before', 'int')], _bases=(Origin,), namespace={'tag': lambda self: f'(base {self.before:>5}) '})
+@dataclass(frozen=True)
+class Grown(Origin):
+    before: int
+    def tag(self): return f'(base {self.before:>5}) '
 
 class Listed: pass
 
@@ -239,13 +219,52 @@ class DecidedFinding(PerFunctionFinding):
     @classmethod
     def from_facts(cls, facts: FunctionFacts, package: Package) -> Iterator[Self]:
         for subject, cases in cls.measure().decided(facts.node): yield cls.found(facts, subject, cases)
-StringDispatch = declare_record('StringDispatch', [('values', 'tuple[str, ...]')], _bases=(DecidedFinding,), namespace={'title': 'STRING DISPATCH: one subject compared against several literals', 'measure': classmethod(lambda cls: LiteralDispatch), 'found': classmethod(lambda cls, facts, subject, cases: cls(facts.qualname, ast.unparse(subject)[:40], tuple(sorted(cases)))), 'rank': lambda self: len(self.values), 'line': lambda self: f'{len(self.values):>3}  {self.function}  on {self.subject}  {list(self.values[:8])}'})
-IsinstanceSwitch = declare_record('IsinstanceSwitch', [('checks', 'int')], _bases=(DecidedFinding,), namespace={'title': 'TYPE SWITCHES: several type tests on one subject', 'measure': classmethod(lambda cls: TypeSwitch), 'found': classmethod(lambda cls, facts, subject, cases: cls(facts.qualname, ast.unparse(subject)[:30], len(cases))), 'rank': lambda self: self.checks, 'line': lambda self: f'{self.checks:>3}  {self.function}  on {self.subject}'})
+@dataclass(frozen=True)
+class StringDispatch(DecidedFinding):
+    values: tuple[str, ...]
+    title = 'STRING DISPATCH: one subject compared against several literals'
+    @classmethod
+    def measure(cls): return LiteralDispatch
+    @classmethod
+    def found(cls, facts, subject, cases): return cls(facts.qualname, ast.unparse(subject)[:40], tuple(sorted(cases)))
+    def rank(self): return len(self.values)
+    def line(self): return f'{len(self.values):>3}  {self.function}  on {self.subject}  {list(self.values[:8])}'
+@dataclass(frozen=True)
+class IsinstanceSwitch(DecidedFinding):
+    checks: int
+    title = 'TYPE SWITCHES: several type tests on one subject'
+    @classmethod
+    def measure(cls): return TypeSwitchArms
+    @classmethod
+    def found(cls, facts, subject, cases): return cls(facts.qualname, ast.unparse(subject)[:30], len(cases))
+    def rank(self): return self.checks
+    def line(self): return f'{self.checks:>3}  {self.function}  on {self.subject}'
 
-ShapeModel = declare_member('ShapeModel', (ABC,), _annotations={'bypasses': 'ClassVar[bool]', 'hand_mapped': 'ClassVar[bool]'}, hand_mapped=False, describe=abstractmethod(lambda self: None), bypass_count=lambda self: 0, hand_mapped_count=lambda self: 0)
-ModeledBy = declare_record('ModeledBy', [('model', 'str')], _bases=(ShapeModel,), namespace={'bypasses': True, 'describe': lambda self: f'MATCHES {self.model}: a bypass, unless the data is copied into it elsewhere', 'bypass_count': lambda self: 1})
-HandMapped = declare_record('HandMapped', [('model', 'str')], _bases=(ShapeModel,), namespace={'bypasses': False, 'hand_mapped': True, 'describe': lambda self: f'HAND-MAPPED into {self.model} (check whether that class decodes this data or presents it)', 'hand_mapped_count': lambda self: 1})
-Unmodeled = declare_record('Unmodeled', _bases=(ShapeModel,), namespace={'bypasses': False, 'describe': lambda self: 'unmodeled'})
+@dataclass(frozen=True, kw_only=True)
+class ShapeModel(ABC):
+    bypasses: bool | None = None
+    hand_mapped: bool = False
+    _state: tuple[object, ...] = ()
+    _fn_hand_mapped_count: object = None
+    _fn_bypass_count: object = None
+    _fn_describe: object = None
+    def describe(self):
+        if self._fn_describe is not None: return self._fn_describe(self)
+        raise NotImplementedError
+    def bypass_count(self):
+        if self._fn_bypass_count is not None: return self._fn_bypass_count
+        return 0
+    def hand_mapped_count(self):
+        if self._fn_hand_mapped_count is not None: return self._fn_hand_mapped_count
+        return 0
+def _modeledby_describe(self): return f'MATCHES {self._state[0]}: a bypass, unless the data is copied into it elsewhere'
+def ModeledBy(model: str) -> ShapeModel: return ShapeModel(_state=(model,), bypasses=True, _fn_bypass_count=1, _fn_describe=_modeledby_describe)
+def _handmapped_describe(self): return f'HAND-MAPPED into {self._state[0]} (check whether that class decodes this data or presents it)'
+def HandMapped(model: str) -> ShapeModel: return ShapeModel(_state=(model,), bypasses=False, hand_mapped=True, _fn_hand_mapped_count=1, _fn_describe=_handmapped_describe)
+@dataclass(frozen=True)
+class Unmodeled(ShapeModel):
+    bypasses = False
+    def describe(self): return 'unmodeled'
 
 @dataclass(frozen=True)
 class RawShape(PerFunctionFinding):
@@ -298,7 +317,10 @@ class NamedAttribute(PerNodeFinding):
     def identity(self) -> tuple: return (self.family_name, self.location.rpartition(':')[0], self.name)
     @classmethod
     def summary_note(cls, findings: list[Self]) -> str: return f"(most probed: {', '.join((f'{name} x{n}' for name, n in common))})" if (common := collections.Counter((f.name for f in findings)).most_common(6)) else ''
-LocatedTextFinding = declare_member('LocatedTextFinding', (Finding,), _kwds={'abstract': True}, _annotations={'location': 'str', 'text': 'str'}, identity=lambda self: (self.family_name, self.location.rpartition(':')[0], self.text))
+class LocatedTextFinding(Finding, abstract=True):
+    location: str
+    text: str
+    def identity(self): return (self.family_name, self.location.rpartition(':')[0], self.text)
 
 @dataclass(frozen=True)
 class LongCondition(PerNodeFinding, LocatedTextFinding, Listed):
@@ -336,8 +358,18 @@ class GodObject(PerNodeFinding, Listed):
     def rank(self) -> int: return self.size
     def line(self) -> str: return f'{self.size:>5}  {self.qualname}'
     def origin(self, baseline: Baseline) -> Origin: return Origin(tag='(new)        ') if (before := baseline.sizes.get(self.qualname)) is None else Grown(before)
-GodClass = declare_record('GodClass', _bases=(GodObject,), namespace={'title': f'GOD CLASSES (over {GodClassExcess.threshold} lines)', 'node_types': ClassDefinition.members, 'threshold': classmethod(lambda cls: GodClassExcess.threshold)})
-GodFunction = declare_record('GodFunction', _bases=(GodObject,), namespace={'title': f'GOD FUNCTIONS (over {LongFunction.lines} lines)', 'node_types': (ast.FunctionDef, ast.AsyncFunctionDef), 'threshold': classmethod(lambda cls: LongFunction.lines)})
+@dataclass(frozen=True)
+class GodClass(GodObject):
+    title = f'GOD CLASSES (over {GodClassExcess.threshold} lines)'
+    node_types = (ast.ClassDef,)
+    @classmethod
+    def threshold(cls): return GodClassExcess.threshold
+@dataclass(frozen=True)
+class GodFunction(GodObject):
+    title = f'GOD FUNCTIONS (over {LongFunction.lines} lines)'
+    node_types = (ast.FunctionDef, ast.AsyncFunctionDef)
+    @classmethod
+    def threshold(cls): return LongFunction.lines
 
 @dataclass(frozen=True)
 class PerLineFinding(LocatedTextFinding):
@@ -350,9 +382,18 @@ class PerLineFinding(LocatedTextFinding):
             for number, text in enumerate(module.source.splitlines(), 1):
                 if cls.pattern.search(text): yield cls(f'{module.file_path}:{number}', text.strip()[:100])
 PerLineFinding.__abstractmethods__ = frozenset({'pattern'})
-LegacyMarker = declare_record('LegacyMarker', _bases=(PerLineFinding,), namespace={'title': 'LEGACY MARKERS', 'pattern': re.compile('legacy|compat\\w*|deprecat\\w*|backward|fallback|shim', re.I)})
-PositionalInsert = declare_record('PositionalInsert', _bases=(PerLineFinding,), namespace={'title': 'POSITIONAL INSERTS (column order implied)', 'pattern': re.compile('INSERT(?:\\s+OR\\s+\\w+)?\\s+INTO\\s+\\w+\\s+VALUES', re.I)})
-ColumnInsert = declare_record('ColumnInsert', _bases=(PerLineFinding,), namespace={'title': 'INSERTS WITH COLUMN LISTS', 'pattern': re.compile('INSERT(?:\\s+OR\\s+\\w+)?\\s+INTO\\s+\\w+\\s*\\(', re.I)})
+@dataclass(frozen=True)
+class LegacyMarker(PerLineFinding):
+    title = 'LEGACY MARKERS'
+    pattern = re.compile('legacy|compat\\w*|deprecat\\w*|backward|fallback|shim', re.I)
+@dataclass(frozen=True)
+class PositionalInsert(PerLineFinding):
+    title = 'POSITIONAL INSERTS (column order implied)'
+    pattern = re.compile('INSERT(?:\\s+OR\\s+\\w+)?\\s+INTO\\s+\\w+\\s+VALUES', re.I)
+@dataclass(frozen=True)
+class ColumnInsert(PerLineFinding):
+    title = 'INSERTS WITH COLUMN LISTS'
+    pattern = re.compile('INSERT(?:\\s+OR\\s+\\w+)?\\s+INTO\\s+\\w+\\s*\\(', re.I)
 
 @dataclass(frozen=True)
 class EmbeddedScript(PerNodeFinding):

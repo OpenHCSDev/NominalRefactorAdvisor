@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections import defaultdict, deque
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -12,9 +11,24 @@ from nominal_refactor_advisor.product_flow_authority import CompactFunctionCallI
 from nominal_refactor_advisor.value_expression import LexicalValueReference
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
-ResolvedFieldBindingCall = declare_record('ResolvedFieldBindingCall', [('resolved_call', 'CompactResolvedFunctionCall'), ('field_bindings', 'tuple[CarrierCollapseFieldBinding, ...]')], kw_only=True, namespace={'carrier_source_participant_symbols': property(lambda self: ())})
-DeclaredCarrierExpansion = declare_record('DeclaredCarrierExpansion', [('carrier_class_symbol', 'str'), ('carrier_reference', 'LexicalValueReference')], _bases=(ResolvedFieldBindingCall, CarrierCollapseCallEdge), kw_only=True, namespace={'carrier_value_reference': lambda self, carrier_parameter_names: self.carrier_reference})
-ForwardedCarrierExpansion = declare_record('ForwardedCarrierExpansion', [('resolved_call', 'CompactResolvedFunctionCall'), ('field_bindings', 'tuple[CarrierCollapseFieldBinding, ...]')], _bases=(CarrierCollapseCallEdge,), namespace={'carrier_source_participant_symbols': property(lambda self: (self.caller_symbol,)), 'carrier_value_reference': lambda self, carrier_parameter_names: LexicalValueReference(carrier_parameter_names[self.caller_symbol])})
+@dataclass(frozen=True, kw_only=True)
+class ResolvedFieldBindingCall:
+    resolved_call: CompactResolvedFunctionCall
+    field_bindings: tuple[CarrierCollapseFieldBinding, ...]
+    @property
+    def carrier_source_participant_symbols(self): return ()
+@dataclass(frozen=True, kw_only=True)
+class DeclaredCarrierExpansion(ResolvedFieldBindingCall, CarrierCollapseCallEdge):
+    carrier_class_symbol: str
+    carrier_reference: LexicalValueReference
+    def carrier_value_reference(self, carrier_parameter_names): return self.carrier_reference
+@dataclass(frozen=True)
+class ForwardedCarrierExpansion(CarrierCollapseCallEdge):
+    resolved_call: CompactResolvedFunctionCall
+    field_bindings: tuple[CarrierCollapseFieldBinding, ...]
+    @property
+    def carrier_source_participant_symbols(self): return (self.caller_symbol,)
+    def carrier_value_reference(self, carrier_parameter_names): return LexicalValueReference(carrier_parameter_names[self.caller_symbol])
 
 @dataclass(frozen=True)
 class DeclaredCarrierExpansionComponent:
@@ -59,7 +73,16 @@ class DeclaredCarrierExpansionAuthorityViolation(AttributedStrEnum):
     _predicate: CarrierExpansionAuthorityPredicate
     explanation = AliasProperty('_explanation')
     def is_violated_by(self, proof: DeclaredCarrierExpansionAuthorityProof) -> bool: return self._predicate(proof)
-DeclaredCarrierExpansionAuthorityProof = declare_record('DeclaredCarrierExpansionAuthorityProof', [('carrier_authority', 'CompactProductAuthority | None'), ('ambiguous_root_call_identities', 'tuple[CompactFunctionCallIdentity, ...]'), ('competing_carrier_participant_symbols', 'tuple[str, ...]'), ('mutated_parameter_symbols', 'tuple[str, ...]')], _bases=(CarrierCollapseAuthorityProof,), namespace={'violations': cached_property(lambda self: tuple((violation for violation in DeclaredCarrierExpansionAuthorityViolation if violation.is_violated_by(self)))), 'is_proven': property(lambda self: not any((violation.is_violated_by(self) for violation in DeclaredCarrierExpansionAuthorityViolation)))})
+@dataclass(frozen=True)
+class DeclaredCarrierExpansionAuthorityProof(CarrierCollapseAuthorityProof):
+    carrier_authority: CompactProductAuthority | None
+    ambiguous_root_call_identities: tuple[CompactFunctionCallIdentity, ...]
+    competing_carrier_participant_symbols: tuple[str, ...]
+    mutated_parameter_symbols: tuple[str, ...]
+    @cached_property
+    def violations(self): return tuple((violation for violation in DeclaredCarrierExpansionAuthorityViolation if violation.is_violated_by(self)))
+    @property
+    def is_proven(self): return not any((violation.is_violated_by(self) for violation in DeclaredCarrierExpansionAuthorityViolation))
 
 @dataclass(frozen=True)
 class DeclaredCarrierExpansionAssessment(ClosedCarrierCollapseComponent):

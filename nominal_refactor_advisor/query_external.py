@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -30,7 +29,9 @@ def parse_external_module_classes(identity: PythonModulePathIdentity, text: str)
         precollect_class_body(collector, member_types, stmt.body)
         cls_map[stmt.name] = _build_class_record(stmt, module_name=module_name, qual=stmt.name, top_bindings=top_bindings, local_top_level=local_names, free_names=(), member_types=tuple(((name, val_t, elem_t) for name, (val_t, elem_t) in sorted(member_types.items()) if val_t or elem_t)), include_full_dataclass_flags=False)
     return (cls_map, top_bindings)
-ExternalModuleInput = declare_record('ExternalModuleInput', [('identity', 'PythonModulePathIdentity')], _bases=(ReprCacheTokenMixin, ModuleCompilationStamp))
+@dataclass(frozen=True)
+class ExternalModuleInput(ReprCacheTokenMixin, ModuleCompilationStamp):
+    identity: PythonModulePathIdentity
 
 @dataclass(frozen=True)
 class ExternalModuleClasses(QuerySourceSnapshot, QuerySyntaxInput):

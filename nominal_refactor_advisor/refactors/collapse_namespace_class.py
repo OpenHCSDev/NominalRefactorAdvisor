@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import builtins
 import re
@@ -31,8 +30,7 @@ _TRAILING_COMMA_RE = re.compile('[ \\t]*,[ \\t]*')
 _SOLO_POSONLY_SLASH_RE = re.compile('[ \\t\\r\\n]*/[ \\t]*(?:,[ \\t]*)?\\n?')
 
 def _camel_to_snake(name: str) -> str:
-    leading = '_' if name.startswith('_') else ''
-    return f"{leading}{_CAMEL_BOUNDARY_2.sub('\\1_\\2', _CAMEL_BOUNDARY_1.sub('\\1_\\2', name.lstrip('_'))).lower()}"
+    return f"{('_' if name.startswith('_') else '')}{_CAMEL_BOUNDARY_2.sub('\\1_\\2', _CAMEL_BOUNDARY_1.sub('\\1_\\2', name.lstrip('_'))).lower()}"
 
 def _prefixed_member_name(prefix: str, member_name: str) -> str:
     clean_prefix = prefix.strip('_')
@@ -53,15 +51,29 @@ def _decorator_terminal(dec: ast.expr) -> tuple[str, str]:
 
 def _classvar_info(ann: ast.expr) -> tuple[bool, ast.expr | None]:
     if (bare := name_id(ann)) is not None: return (bare == 'ClassVar', None)
-    if isinstance(ann, ast.Attribute): return (ann.attr == 'ClassVar', None)
-    if isinstance(ann, ast.Subscript) and _decorator_terminal(ann.value)[0] == 'ClassVar': return (True, ann.slice)
-    return (False, None)
+    return (ann.attr == 'ClassVar', None) if isinstance(ann, ast.Attribute) else (True, ann.slice) if isinstance(ann, ast.Subscript) and _decorator_terminal(ann.value)[0] == 'ClassVar' else (False, None)
 
 def top_level_class_defs_by_line(tree: ast.Module) -> dict[int, ast.ClassDef]:
     return {stmt.lineno: stmt for stmt in tree.body if isinstance(stmt, ast.ClassDef)}
 
-NamespaceMemberSpec = declare_record('NamespaceMemberSpec', [('name', 'str'), ('stmt', 'ast.stmt'), ('receiver_param', 'str', ''), ('strip_decorator_lines', 'tuple[int, ...]', ()), ('func_node', 'ast.FunctionDef | ast.AsyncFunctionDef | None', None), ('value_expr', 'ast.expr | None', None), ('ann_node', 'ast.expr | None', None), ('classvar_slice', 'ast.expr | None', None)], slots=True)
-NamespaceClassInspection = declare_record('NamespaceClassInspection', [('ok', 'bool'), ('reason', 'str'), ('is_dataclass', 'bool'), ('members', 'tuple[NamespaceMemberSpec, ...]'), ('method_count', 'int'), ('constant_count', 'int')], slots=True)
+@dataclass(frozen=True, slots=True)
+class NamespaceMemberSpec:
+    name: str
+    stmt: ast.stmt
+    receiver_param: str = ''
+    strip_decorator_lines: tuple[int, ...] = ()
+    func_node: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+    value_expr: ast.expr | None = None
+    ann_node: ast.expr | None = None
+    classvar_slice: ast.expr | None = None
+@dataclass(frozen=True, slots=True)
+class NamespaceClassInspection:
+    ok: bool
+    reason: str
+    is_dataclass: bool
+    members: tuple[NamespaceMemberSpec, ...]
+    method_count: int
+    constant_count: int
 
 def _all_fn_args(args: ast.arguments) -> tuple[ast.arg, ...]:
     return (*args.posonlyargs, *args.args, *args.kwonlyargs, *((args.vararg,) if args.vararg else ()), *((args.kwarg,) if args.kwarg else ()))
@@ -243,8 +255,7 @@ def _scan_external_refs(tree: ast.Module, *, local_names: frozenset[str], mod_al
                 callee_name, callee_attr = _zero_arg_call(node.value)
                 if base_id in local_names or callee_name in local_names:
                     label = base_id if base_id in local_names else f'{callee_name}()'
-                    unsafe_reason = _validate_attr_rewrite(node, label, own, name_map.get(node.attr, ''), span_edits, verb='accesses non-member')
-                    if not unsafe_reason: used_via_local.add(node.attr)
+                    if not (unsafe_reason := _validate_attr_rewrite(node, label, own, name_map.get(node.attr, ''), span_edits, verb='accesses non-member')): used_via_local.add(node.attr)
                     return
                 mod_pair = callee_attr if callee_attr and callee_attr[0] in mod_aliases and callee_attr[1] == class_name else pair if (pair := _simple_attr(node.value)) and pair[0] in mod_aliases and pair[1] == class_name else None
                 if mod_pair is not None:
@@ -314,7 +325,12 @@ def _module_uses_name_outside_lines(tree: ast.Module, name: str, skip_lines: fro
     _visit(tree)
     return found
 
-ModuleNamespaceBindings = declare_record('ModuleNamespaceBindings', [('local_names', 'frozenset[str]'), ('module_aliases', 'frozenset[str]'), ('matching_imports', 'tuple[ast.ImportFrom, ...]'), ('refusal', 'str', '')], slots=True)
+@dataclass(frozen=True, slots=True)
+class ModuleNamespaceBindings:
+    local_names: frozenset[str]
+    module_aliases: frozenset[str]
+    matching_imports: tuple[ast.ImportFrom, ...]
+    refusal: str = ''
 
 def collect_module_namespace_class_bindings(tree: ast.Module, *, module_name: str, file_path: str, source_module: str, class_name: str) -> ModuleNamespaceBindings:
     bindings = _bindings_for_parsed_module(tree, module_name, file_path)

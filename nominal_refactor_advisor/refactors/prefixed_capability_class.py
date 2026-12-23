@@ -1,6 +1,5 @@
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import re
 from abc import ABC, abstractmethod
@@ -115,7 +114,13 @@ class RepeatedSuffixedSiblingCandidate(PrefixedCapabilityClassCandidate):
         operation: RepositorySourceReprovedOperation
         operation = ComposeExistingClassesOperation(target=source_rewrite_target(lead), owners=(source_rewrite_target(existing_core),), composers=composers[1:], rationale=f'Compose existing `{self.core_name}` base across prefixed siblings ' + ', '.join((f'`{member.qualname}`' for member in self.members)) + '.') if existing_core is not None else CreateMixinOperation(target=source_rewrite_target(lead), member_names=self.shared_member_names, mixin_name=self.core_name, docstring=f'Shared `{self.core_name}` declarations.', composers=composers, rationale=f'Extract shared `{self.core_name}` base from prefixed siblings ' + ', '.join((f'`{member.qualname}`' for member in self.members)) + '.')
         return synthesizer.prove_operation_for_finding(finding, context, operation, f'Factor shared `{self.core_name}` members from prefixed siblings into one unprefixed base (Paper 1 Theorem 4.8).')
-_PrefixStructuralIndex = declare_record('_PrefixStructuralIndex', [('last_token_counts', 'Counter[str]'), ('compound_prefix_counts', 'Counter[str]'), ('prefix_family_witnesses', 'dict[str, set[str]]'), ('module_core_suffixes', 'dict[tuple[str, tuple[str, ...]], set[str]]'), ('repo_core_suffixes', 'dict[tuple[str, ...], set[str]]')])
+@dataclass(frozen=True)
+class _PrefixStructuralIndex:
+    last_token_counts: Counter[str]
+    compound_prefix_counts: Counter[str]
+    prefix_family_witnesses: dict[str, set[str]]
+    module_core_suffixes: dict[tuple[str, tuple[str, ...]], set[str]]
+    repo_core_suffixes: dict[tuple[str, ...], set[str]]
 
 def _prefix_structural_maps(class_index: CompactClassFamilyIndex) -> _PrefixStructuralIndex:
     classes = class_index.classes_by_symbol

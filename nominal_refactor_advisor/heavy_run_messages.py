@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+import argparse
 import hashlib
 from importlib import import_module
 import pickle
@@ -16,7 +16,10 @@ from nominal_refactor_advisor.sdk_environment import with_virtual_env, current_v
 from nominal_refactor_advisor.heavy_run_reservations import AdmissionLane, ResidentDiffLane, ResidentQueryLane
 from nominal_refactor_advisor.submission_inputs import SubmittedDiffInputs, SubmittedSourceCorpus
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
-CapturedSourceRequest = declare_record('CapturedSourceRequest', [('reader_roots', 'tuple[Path, ...]')], _bases=(HeavyRequest,), kw_only=True, namespace={'capture_inputs': lambda self: SubmittedSourceCorpus.capture(self.reader_roots)})
+@dataclass(frozen=True, kw_only=True)
+class CapturedSourceRequest(HeavyRequest):
+    reader_roots: tuple[Path, ...]
+    def capture_inputs(self): return SubmittedSourceCorpus.capture(self.reader_roots)
 
 @dataclass(frozen=True, kw_only=True)
 class AnalysisRequest(CapturedSourceRequest):
@@ -49,7 +52,13 @@ class DiffAnalysisRequest(AnalysisRequest):
     def admission_lane(self) -> AdmissionLane: return ResidentDiffLane()
     def invoke(self) -> int:
         with self.diff_inputs.activated(): return super().invoke()
-QueryInvocation = declare_record('QueryInvocation', [('query_argv', 'tuple[str, ...]'), ('primary_root', 'Path'), ('reader_roots', 'tuple[Path, ...]')], _bases=(HeavyRequestOwner,), namespace={'heavy_request': property(lambda self: QueryRequest(argv=('query', *self.query_argv), cwd=str(ExecutionWorkingDirectory.current()), virtual_env=current_virtual_env(), reader_roots=self.reader_roots, invocation=self))})
+@dataclass(frozen=True)
+class QueryInvocation(HeavyRequestOwner):
+    query_argv: tuple[str, ...]
+    primary_root: Path
+    reader_roots: tuple[Path, ...]
+    @property
+    def heavy_request(self): return QueryRequest(argv=('query', *self.query_argv), cwd=str(ExecutionWorkingDirectory.current()), virtual_env=current_virtual_env(), reader_roots=self.reader_roots, invocation=self)
 
 @dataclass(frozen=True, kw_only=True)
 class QueryRequest(CapturedSourceRequest):
@@ -79,4 +88,7 @@ class AnalysisInvocation(HeavyRequestOwner):
     def create_request(self) -> AnalysisRequest: return AnalysisRequest(argv=self.argv, scope=SubmittedAnalysisPathScope.capture(self.path_scope), reader_roots=self.reader_roots, execution_options=self.execution_options)
     @property
     def heavy_request(self) -> AnalysisRequest: return self.request_owner.create_request()
-ParsedAnalysisInvocation = declare_record('ParsedAnalysisInvocation', [('args', 'argparse.Namespace'), ('argv', 'tuple[str, ...]')], _bases=(AnalysisInvocation,), kw_only=True)
+@dataclass(frozen=True, kw_only=True)
+class ParsedAnalysisInvocation(AnalysisInvocation):
+    args: argparse.Namespace
+    argv: tuple[str, ...]

@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -17,9 +16,38 @@ _EXACT_GAP_MAX_CLASSES = 10
 _EXACT_GAP_LIMITS = ExactSearchLimits()
 _MAX_METHOD_HOLDERS = 32
 _FRAMEWORK_ROOT_SUBPACKAGE_SPAN = 4
-CrossingGapCertificate = declare_record('CrossingGapCertificate', [('crossing_pair_count', 'int'), ('single_parent_gap', 'int'), ('gap_is_exact', 'bool')], kw_only=True)
-ProductCapabilityBundle = declare_record('ProductCapabilityBundle', [('classes', 'tuple[str, ...]'), ('members', 'tuple[str, ...]'), ('has_method', 'bool')], _bases=(DataclassJsonReport,), namespace={'restated_pairs': property(lambda self: len(self.classes) * len(self.members))})
-ProductFactorizationMetrics = declare_record('ProductFactorizationMetrics', [('classes', 'tuple[str, ...]'), ('bundles', 'tuple[ProductCapabilityBundle, ...]'), ('product_rows', 'int'), ('product_cols', 'int'), ('restated_declaration_pairs', 'int'), ('shared_base_symbols', 'tuple[str, ...]', ())], _bases=(DeclaredBasePickMetrics, CrossingGapCertificate), namespace={'has_cartesian_grid': property(lambda self: self.product_rows >= 2 and self.product_cols >= 2), 'base_pick_owner_name': lambda self, evidence: self.shared_base_symbols[0].rpartition('.')[-1] if self.shared_base_symbols else self.classes[0].rpartition('.')[-1] if self.classes else evidence[0].subject_symbol if evidence else None, 'base_pick_owner_label': lambda self: 'crossing product family', 'default_base_pick_spec': lambda self, evidence, used_names: None, 'finding_identity': lambda self, summary, evidence: ('manual_product_enumeration', *sorted(self.classes)), 'diff_delta_key': lambda self, finding: (finding.detector_id, *sorted(self.classes)), 'regressed_against': lambda self, base: base.has_fewer_sites_than(self.restated_declaration_pairs), 'has_fewer_sites_than': lambda self, head_site_count: self.restated_declaration_pairs < head_site_count, 'product_factorization_bundles': lambda self: tuple(((bundle.classes, bundle.members, bundle.has_method) for bundle in self.bundles)), 'product_factorization_family_base': lambda self: self.shared_base_symbols[0] if self.shared_base_symbols else self.classes[0] if self.classes else '', 'plan_class_names': lambda self: tuple(sorted({sym.rpartition('.')[-1] for sym in self.classes}))})
+@dataclass(frozen=True, kw_only=True)
+class CrossingGapCertificate:
+    crossing_pair_count: int
+    single_parent_gap: int
+    gap_is_exact: bool
+@dataclass(frozen=True)
+class ProductCapabilityBundle(DataclassJsonReport):
+    classes: tuple[str, ...]
+    members: tuple[str, ...]
+    has_method: bool
+    @property
+    def restated_pairs(self): return len(self.classes) * len(self.members)
+@dataclass(frozen=True)
+class ProductFactorizationMetrics(DeclaredBasePickMetrics, CrossingGapCertificate):
+    classes: tuple[str, ...]
+    bundles: tuple[ProductCapabilityBundle, ...]
+    product_rows: int
+    product_cols: int
+    restated_declaration_pairs: int
+    shared_base_symbols: tuple[str, ...] = ()
+    @property
+    def has_cartesian_grid(self): return self.product_rows >= 2 and self.product_cols >= 2
+    def base_pick_owner_name(self, evidence): return self.shared_base_symbols[0].rpartition('.')[-1] if self.shared_base_symbols else self.classes[0].rpartition('.')[-1] if self.classes else evidence[0].subject_symbol if evidence else None
+    def base_pick_owner_label(self): return 'crossing product family'
+    def default_base_pick_spec(self, evidence, used_names): return None
+    def finding_identity(self, summary, evidence): return ('manual_product_enumeration', *sorted(self.classes))
+    def diff_delta_key(self, finding): return (finding.detector_id, *sorted(self.classes))
+    def regressed_against(self, base): return base.has_fewer_sites_than(self.restated_declaration_pairs)
+    def has_fewer_sites_than(self, head_site_count): return self.restated_declaration_pairs < head_site_count
+    def product_factorization_bundles(self): return tuple(((bundle.classes, bundle.members, bundle.has_method) for bundle in self.bundles))
+    def product_factorization_family_base(self): return self.shared_base_symbols[0] if self.shared_base_symbols else self.classes[0] if self.classes else ''
+    def plan_class_names(self): return tuple(sorted({sym.rpartition('.')[-1] for sym in self.classes}))
 
 @dataclass(frozen=True)
 class ProductFactorizationCandidate:

@@ -11,7 +11,6 @@ from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference
 from nominal_refactor_advisor.ast_tools import AstParentIndex, ParsedModule
 from nominal_refactor_advisor.audit.family import Family
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.class_index import PROPERTY_DECORATORS, ModuleNominalBindingAuthority
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
@@ -25,7 +24,7 @@ from nominal_refactor_advisor.codemod_statement_source import StatementDeletionS
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.expression_span import ReceiverSpan
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.local_dataflow import escaping_local_stores
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
@@ -45,7 +44,6 @@ _NON_FIELD_ANNOTATION_NAMES = ('ClassVar', 'InitVar')
 _PROVABLY_NON_NONE_LITERAL_NODES = (ast.Constant, ast.List, ast.Tuple, ast.Set, ast.Dict, ast.JoinedStr)
 _UNSET = object()
 
-
 class _FieldDefault(ABC):
     @abstractmethod
     def bind_missing(self, field_name: str, file_path: str, line: int) -> ast.expr | None: raise NotImplementedError
@@ -54,18 +52,15 @@ class _FieldDefault(ABC):
     def render_factory_prelude(self, name: str) -> tuple[str, ...]: return ()
     def needs_missing_imports(self) -> bool: return False
 
-
 @dataclass(frozen=True)
 class _RequiredFieldDefault(_FieldDefault):
     def bind_missing(self, field_name: str, file_path: str, line: int) -> ast.expr | None: raise NeedsInput(f'constructor call at {file_path}:{line} omits required field `{field_name}`', NeededInput.PROOF)
-
 
 @dataclass(frozen=True)
 class _ExprFieldDefault(_FieldDefault):
     expr: ast.expr
     def bind_missing(self, field_name: str, file_path: str, line: int) -> ast.expr | None: return self.expr
     def render_param(self, name: str, ann_src: str) -> str: return f'{name}: {ann_src} = {ast.unparse(self.expr)}'
-
 
 @dataclass(frozen=True)
 class _FactoryFieldDefault(_FieldDefault):
@@ -81,10 +76,17 @@ class _FactoryFieldDefault(_FieldDefault):
     def render_factory_prelude(self, name: str) -> tuple[str, ...]: return (f'    if isinstance({name}, _MISSING_TYPE):', f'        {name} = {ast.unparse(self.factory)}()')
     def needs_missing_imports(self) -> bool: return True
 
-
-_DataclassFieldSpec = declare_record('_DataclassFieldSpec', [('name', 'str'), ('annotation', 'ast.expr'), ('default', '_FieldDefault'), ('kw_only', 'bool')])
-_DataclassFieldArgState = declare_record('_DataclassFieldArgState', [('init_enabled', 'bool', True), ('kw_only', 'bool', False), ('default', '_FieldDefault', field(default_factory=_RequiredFieldDefault))], frozen=False)
-
+@dataclass(frozen=True)
+class _DataclassFieldSpec:
+    name: str
+    annotation: ast.expr
+    default: _FieldDefault
+    kw_only: bool
+@dataclass
+class _DataclassFieldArgState:
+    init_enabled: bool = True
+    kw_only: bool = False
+    default: _FieldDefault = field(default_factory=_RequiredFieldDefault)
 
 class _DataclassFieldKeywordRule(Family, ABC, root=True, affix='FieldKeyword'):
     @classmethod
@@ -96,31 +98,25 @@ class _DataclassFieldKeywordRule(Family, ABC, root=True, affix='FieldKeyword'):
         except LookupError: return
         rule.apply(state, value, declaring_file_path)
 
-
 class _InitFieldKeyword(_DataclassFieldKeywordRule, name='init'):
     @classmethod
     def apply(cls, state: _DataclassFieldArgState, value: ast.expr, declaring_file_path: str) -> None:
         if isinstance(value, ast.Constant) and value.value is False: state.init_enabled = False
-
 
 class _KwOnlyFieldKeyword(_DataclassFieldKeywordRule, name='kw_only'):
     @classmethod
     def apply(cls, state: _DataclassFieldArgState, value: ast.expr, declaring_file_path: str) -> None:
         if isinstance(value, ast.Constant) and value.value is True: state.kw_only = True
 
-
 class _DefaultFieldKeyword(_DataclassFieldKeywordRule, name='default'):
     @classmethod
     def apply(cls, state: _DataclassFieldArgState, value: ast.expr, declaring_file_path: str) -> None: state.default = _ExprFieldDefault(value)
-
 
 class _DefaultFactoryFieldKeyword(_DataclassFieldKeywordRule, name='default_factory'):
     @classmethod
     def apply(cls, state: _DataclassFieldArgState, value: ast.expr, declaring_file_path: str) -> None: state.default = _FactoryFieldDefault(factory=value, declaring_file_path=declaring_file_path)
 
-
 def _is_none_const(node: ast.AST) -> bool: return isinstance(node, ast.Constant) and node.value is None
-
 
 def _find_frozen_dataclass_decorator(class_node: ast.ClassDef, bindings_snapshot) -> tuple[ast.Call, bool] | None:
     for dec in class_node.decorator_list:
@@ -133,7 +129,6 @@ def _find_frozen_dataclass_decorator(class_node: ast.ClassDef, bindings_snapshot
         if frozen: return (dec, kw_only)
     return None
 
-
 def _rewrite_self_fields(node: ast.AST, init_field_names: frozenset[str]) -> ast.AST:
     if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == 'self' and node.attr in init_field_names:
         return ast.copy_location(ast.Name(id=node.attr, ctx=ast.Load()), node)
@@ -142,13 +137,11 @@ def _rewrite_self_fields(node: ast.AST, init_field_names: frozenset[str]) -> ast
         elif isinstance(val, ast.AST): setattr(node, fname, _rewrite_self_fields(val, init_field_names))
     return node
 
-
 def _swap_names(stmt: ast.stmt, mapping: Mapping[str, str]) -> ast.stmt:
     cloned = copy.deepcopy(stmt)
     for n in ast.walk(cloned):
         if isinstance(n, ast.Name) and (rep := mapping.get(n.id)) is not None: n.id = rep
     return cloned
-
 
 def _bind_ctor_args(call: ast.Call, fields: Sequence[_DataclassFieldSpec], file_path: str) -> dict[str, ast.expr | None]:
     if any(isinstance(a, ast.Starred) for a in call.args) or CallKeywords.of(call.keywords).splats:
@@ -163,7 +156,6 @@ def _bind_ctor_args(call: ast.Call, fields: Sequence[_DataclassFieldSpec], file_
         if spec.name not in bound: bound[spec.name] = spec.default.bind_missing(spec.name, file_path, call.lineno)
     return bound
 
-
 def _static_literal(expr: ast.expr) -> object:
     match expr:
         case ast.Constant(value=val): return val
@@ -176,12 +168,10 @@ def _static_literal(expr: ast.expr) -> object:
             return items if all(i is not _UNSET for i in items) else _UNSET
     return _UNSET
 
-
 def _is_expr_provably_non_none(expr: ast.expr, file_path: str, inferred_types: Mapping[ReceiverSpan, ReceiverType]) -> bool:
     if _is_none_const(expr): return False
     if isinstance(expr, _PROVABLY_NON_NONE_LITERAL_NODES): return True
     return (ans := inferred_types.get(ReceiverSpan.of(file_path, expr))) is not None and ans.is_provably_non_none()
-
 
 def _eval_predicate_statically(expr: ast.expr, bound: Mapping[str, ast.expr | None], file_path: str, inferred_types: Mapping[ReceiverSpan, ReceiverType]) -> bool | None:
     match expr:
@@ -193,8 +183,7 @@ def _eval_predicate_statically(expr: ast.expr, bound: Mapping[str, ast.expr | No
         case ast.BoolOp(op=ast.And() | ast.Or() as op, values=values):
             is_and, all_settled = isinstance(op, ast.And), True
             for val in values:
-                res = _eval_predicate_statically(val, bound, file_path, inferred_types)
-                if res is (not is_and): return not is_and
+                if (res := _eval_predicate_statically(val, bound, file_path, inferred_types)) is (not is_and): return not is_and
                 if res is None: all_settled = False
             return is_and if all_settled else None
         case ast.Compare(left=ast.Name(id=name), ops=[ast.Is() | ast.IsNot() as op], comparators=[ast.Constant(value=None)]) if name in bound:
@@ -206,7 +195,6 @@ def _eval_predicate_statically(expr: ast.expr, bound: Mapping[str, ast.expr | No
             return bool(lit == const) if isinstance(op, ast.Eq) else bool(lit != const) if isinstance(op, ast.NotEq) else bool(lit is const) if isinstance(op, ast.Is) else bool(lit is not const)
         case ast.Call(func=ast.Name(id='bool'), args=[arg], keywords=[]): return _eval_predicate_statically(arg, bound, file_path, inferred_types)
     return None
-
 
 def _is_in_annotation_or_type_check(node: ast.AST, parents: AstParentIndex) -> bool:
     child: ast.AST = node
@@ -226,7 +214,6 @@ def _is_in_annotation_or_type_check(node: ast.AST, parents: AstParentIndex) -> b
         parent = parents.get(child)
     return False
 
-
 def _class_attribute_binding_label(node: ast.AST, parents: AstParentIndex) -> str | None:
     match parents.get(node):
         case ast.Assign(targets=[ast.Name(id=attr)], value=v) if v is node: attr_name, stmt = attr, parents.get(node)
@@ -235,10 +222,8 @@ def _class_attribute_binding_label(node: ast.AST, parents: AstParentIndex) -> st
     owner = parents.get(stmt) if stmt is not None else None
     return f'{owner.name}.{attr_name}' if isinstance(owner, ast.ClassDef) else None
 
-
 def _replace_call_mutates_predicate_fields(call: ast.Call, predicate_fields: frozenset[str]) -> bool:
     return bool((kw := CallKeywords.of(call.keywords)).splats) or any(named.name in predicate_fields for named in kw.named)
-
 
 def _replace_or_delete_stmt(snapshot: CodemodSourceSnapshot, target: ResolvedClassTarget, stmt: ast.stmt, methods: Sequence[tuple[str, str]], geometry: Callable[[str], SourceTextGeometry], add_span: Callable[[str, int, int, str], None], dropped_by_file: dict[str, list[ast.AST]]) -> None:
     if methods:
@@ -249,9 +234,14 @@ def _replace_or_delete_stmt(snapshot: CodemodSourceSnapshot, target: ResolvedCla
             add_span(target.file_path, sr.start_offset, sr.end_offset, sr.replacement_source)
     dropped_by_file.setdefault(target.file_path, []).append(stmt)
 
-
-_DoubleDispatchSecondStage = declare_record('_DoubleDispatchSecondStage', [('method_name', 'str'), ('first_param_name', 'str'), ('remaining_args', 'tuple[CapturedArgument, ...]'), ('false_body', 'tuple[ast.stmt, ...]'), ('true_body', 'tuple[ast.stmt, ...]'), ('consumed_test_node', 'ast.expr')])
-
+@dataclass(frozen=True)
+class _DoubleDispatchSecondStage:
+    method_name: str
+    first_param_name: str
+    remaining_args: tuple[CapturedArgument, ...]
+    false_body: tuple[ast.stmt, ...]
+    true_body: tuple[ast.stmt, ...]
+    consumed_test_node: ast.expr
 
 def _fold_second_stage(snapshot: CodemodSourceSnapshot, parsed_source: ParsedModule, member_name: str, receiver: str, raw_body: tuple[ast.stmt, ...], rewritten_body: tuple[ast.stmt, ...], captured_args: tuple[CapturedArgument, ...], method_name: str, base_owner_target: ResolvedClassTarget, record_target: ResolvedClassTarget, base_owner_symbol: str, record_symbol: str, is_async: bool) -> tuple[tuple[ast.stmt, ...], tuple[_DoubleDispatchSecondStage, ...]]:
     is_return_expr = False
@@ -285,7 +275,6 @@ def _fold_second_stage(snapshot: CodemodSourceSnapshot, parsed_source: ParsedMod
     expr: ast.expr = ast.Await(value=call) if is_async else call
     return ((ast.Return(value=expr) if is_return_expr else ast.Expr(value=expr),), (stage,))
 
-
 @dataclass(frozen=True, kw_only=True)
 class _OwnStateConsumerProof(AnswerBranchPushProofABC):
     false_body: tuple[ast.stmt, ...]
@@ -316,7 +305,6 @@ class _OwnStateConsumerProof(AnswerBranchPushProofABC):
             imports.extend(_cross_module_imports_for_body(snapshot, parsed_source, self.test_line, record_target, st.true_body, sexcl, rationale))
         return (tuple(base_methods), tuple(subtype_methods), tuple(imports))
 
-
 def _resolve_constant_false_ancestor(snapshot: CodemodSourceSnapshot, record_symbol: str, member_name: str) -> tuple[str, ResolvedClassTarget, ast.FunctionDef] | None:
     index = snapshot.overlap_class_index
     classes = index.classes_by_symbol
@@ -335,7 +323,6 @@ def _resolve_constant_false_ancestor(snapshot: CodemodSourceSnapshot, record_sym
         if desc != record_symbol and (di := classes.get(desc)) is not None and member_name in di.member_binding_names:
             raise NeedsInput(f'sibling `{di.qualname}` also overrides `{member_name}`', NeededInput.PROOF)
     return (anc_sym, anc_target, anc_stmt)
-
 
 def _prove_consumer(snapshot: CodemodSourceSnapshot, consumer: PushForeignAbsenceBranchOperation, member_name: str, base_owner_symbol: str, base_owner_target: ResolvedClassTarget, record_symbol: str, record_target: ResolvedClassTarget) -> _OwnStateConsumerProof:
     NeedsInput.fail_if(not (method_name := consumer.method_name).isidentifier() or keyword_module.iskeyword(method_name) or (method_name.startswith('__') and method_name.endswith('__')), f'`{method_name}` is not a valid non-dunder method name', NeededInput.OWNER_PICK)
@@ -375,7 +362,6 @@ def _prove_consumer(snapshot: CodemodSourceSnapshot, consumer: PushForeignAbsenc
         _cross_module_imports_for_body(snapshot, parsed_source, consumer.test_line, base_owner_target, false_body, local_excl, probe_rat)
         _cross_module_imports_for_body(snapshot, parsed_source, consumer.test_line, record_target, true_body, local_excl, probe_rat)
     return _OwnStateConsumerProof(source_path=source_path, test_line=consumer.test_line, function=function, enclosure=enclosure, branch_site=raw_site, in_place_base_method=in_place, false_body=false_body, true_body=true_body, captured_args=captured_args, is_async=is_async, method_name=method_name, docstring=consumer.docstring.strip() if consumer.docstring else None, outer_receiver_aliases=outer_aliases, second_stages=second_stages)
-
 
 @dataclass(frozen=True)
 class OwnStateBranchAnswerProof:
@@ -422,7 +408,7 @@ class OwnStateBranchAnswerProof:
                 parsed = NeedsInput.require_some(InstalledModule.parsed(ext.module_name, repo_root=repo_root), f'ancestor `{sym}` of `{record_symbol}` is outside the scanned repository', NeededInput.PROOF)
                 cls_node, cls_qual, cls_fp = installed_class_node(ext, repo_root=repo_root), ext.qualname, ext.file_path
             b_snap = ModuleNominalBindingAuthority(parsed).snapshot_before(cls_node.lineno)
-            for st in FunctionDefinition.within(cls_node.body):
+            for st in ast_within(cls_node.body, FunctionDefinition):
                 NeedsInput.fail_if(st.name in ('__init__', '__new__'), f'`{cls_qual}` declares custom `{st.name}`; cannot synthesize subtype factory', NeededInput.PROOF)
             dc_info = _find_frozen_dataclass_decorator(cls_node, b_snap)
             if sym == record_symbol:
@@ -432,14 +418,12 @@ class OwnStateBranchAnswerProof:
             class_kw_only, after_kw = dc_info[1] if dc_info is not None else False, False
             for st in cls_node.body:
                 if not isinstance(st, ast.AnnAssign) or not isinstance(st.target, ast.Name): continue
-                term = ExpressionReference.decoded(st.annotation).terminal_name
-                if term == 'KW_ONLY': after_kw = True; continue
+                if (term := ExpressionReference.decoded(st.annotation).terminal_name) == 'KW_ONLY': after_kw = True; continue
                 if term in _NON_FIELD_ANNOTATION_NAMES: continue
                 NeedsInput.fail_if(dc_info is None, f'non-dataclass ancestor `{cls_qual}` declares annotated attribute `{st.target.id}`', NeededInput.PROOF)
                 fname, fstate = st.target.id, _DataclassFieldArgState(kw_only=class_kw_only or after_kw)
                 if (vals := tuple(optional_values(st))):
-                    rv = vals[0]
-                    if isinstance(rv, ast.Call) and (cp := ExpressionReference.decoded(rv.func).attribute_chain) is not None and b_snap.reference_for(cp).has_bound_name('dataclasses.field'):
+                    if isinstance((rv := vals[0]), ast.Call) and (cp := ExpressionReference.decoded(rv.func).attribute_chain) is not None and b_snap.reference_for(cp).has_bound_name('dataclasses.field'):
                         NeedsInput.fail_if(bool(CallKeywords.of(rv.keywords).splats or rv.args), f'field `{fname}` on `{cls_qual}` uses complex `field(...)` arguments', NeededInput.PROOF)
                         for kw in CallKeywords.of(rv.keywords).named: _DataclassFieldKeywordRule.apply_keyword(fstate, kw.name, kw.value, cls_fp)
                     else: fstate.default = _ExprFieldDefault(rv)
@@ -466,7 +450,7 @@ class OwnStateBranchAnswerProof:
         pred_fields = frozenset(n.id for n in ast.walk(rewritten_pred) if isinstance(n, ast.Name) and n.id in init_field_names)
         raw_ctors: list[tuple[str, ast.Call, dict[str, ast.expr | None]]] = []
         rec_auth = ModuleNominalBindingAuthority(record_module)
-        for fn in FunctionDefinition.within(record_target.node.body):
+        for fn in ast_within(record_target.node.body, FunctionDefinition):
             is_cm = any((isinstance(d, ast.Name) and d.id == 'classmethod') or (isinstance(d, ast.Attribute) and d.attr == 'classmethod') for d in fn.decorator_list)
             pos = (*fn.args.posonlyargs, *fn.args.args)
             first_name = pos[0].arg if pos else None
@@ -492,8 +476,7 @@ class OwnStateBranchAnswerProof:
             if not has_rec: continue
             for n in (*(x for x in ni.names_by_id.get(short_name, ()) if isinstance(x.ctx, ast.Load)), *ni.attributes_by_attr.get(short_name, ())):
                 if _is_in_annotation_or_type_check(n, ni.parents) or (w := mod_proof.reference_or_builtin_witness_at(mod, n, line=n.lineno)) is None or w.qualified_name != record_symbol: continue
-                parent = ni.parents.get(n)
-                if isinstance(parent, ast.Call) and parent.func is n:
+                if isinstance((parent := ni.parents.get(n)), ast.Call) and parent.func is n:
                     raw_ctors.append((mod.file_path, parent, _bind_ctor_args(parent, fields, mod.file_path))); continue
                 if isinstance(parent, ast.Attribute) and parent.value is n:
                     NeedsInput.fail_if(parent.attr == '__new__', f'{mod.file_path}:{n.lineno} accesses `{record_target.qualname}.__new__`', NeededInput.PROOF); continue
@@ -512,8 +495,7 @@ class OwnStateBranchAnswerProof:
         subtype_ctors: list[tuple[str, ast.expr]] = []
         factory_ctors: list[tuple[str, ast.expr]] = []
         for fp, call, bnd in raw_ctors:
-            res = _eval_predicate_statically(rewritten_pred, bnd, fp, inferred)
-            if res is True: subtype_ctors.append((fp, call.func))
+            if (res := _eval_predicate_statically(rewritten_pred, bnd, fp, inferred)) is True: subtype_ctors.append((fp, call.func))
             elif res is None: factory_ctors.append((fp, call.func))
         if factory_ctors:
             NeedsInput.fail_if(factory_name in record_target.bound_names, f'`{record_target.qualname}` already binds `{factory_name}`', NeededInput.OWNER_PICK)
@@ -544,8 +526,7 @@ class OwnStateBranchAnswerProof:
     def _render_factory_method(self, future_ann: bool) -> str:
         pos, kw, fwd, prelude = ['cls'], [], [], []
         for spec in self.fields:
-            part = spec.default.render_param(spec.name, ast.unparse(spec.annotation))
-            (kw if spec.kw_only else pos).append(part)
+            (kw if spec.kw_only else pos).append(spec.default.render_param(spec.name, ast.unparse(spec.annotation)))
             prelude.extend(spec.default.render_factory_prelude(spec.name))
             fwd.append(f'{spec.name}={spec.name}')
         sig = ', '.join((*pos, '*', *kw)) if kw else ', '.join(pos)
@@ -616,14 +597,12 @@ class OwnStateBranchAnswerProof:
         if rem_rec:
             rec_s, _ = rec_geom.required_node_offsets(self.record_target.node)
             rec_ind = rec_geom.source[rec_geom.source.rfind('\n', 0, rec_s) + 1:rec_s]
-            appended = '\n' + _indent_methods([r for _n, r in rem_rec], f"{rec_ind if rec_ind.isspace() else ''}    ") + '\n'
-            add_span(self.record_target.file_path, ins_off, ins_off, appended + sub_block)
+            add_span(self.record_target.file_path, ins_off, ins_off, ('\n' + _indent_methods([r for _n, r in rem_rec], f"{rec_ind if rec_ind.isspace() else ''}    ") + '\n') + sub_block)
         else: add_span(self.record_target.file_path, ins_off, ins_off, sub_block)
         for mname, rendered in rem_anc:
             extra_edits.extend(_class_append_edits(self.base_owner_target.file_path, geom(self.base_owner_target.file_path), self.base_owner_target.node, rendered, member_names=(mname,), rationale=rationale))
         for fp, drp in dropped.items(): extra_edits.extend(obsolete_import_edits(snapshot, fp, tuple(drp), rationale))
         return (*tuple(geom(fp).nominal_edit(file_path=fp, replacements=tuple(sorted(reps, key=lambda r: (r.start_offset, r.end_offset))), rationale=rationale) for fp, reps in reps_by_file.items()), *extra_edits)
-
 
 def _can_delete_own_state_member(snapshot: CodemodSourceSnapshot, symbols: tuple[str, ...], member_name: str, consumed_ids: frozenset[int]) -> bool:
     for parsed in snapshot.parsed_modules:
@@ -633,7 +612,6 @@ def _can_delete_own_state_member(snapshot: CodemodSourceSnapshot, symbols: tuple
         try: NamespaceReaders(snapshot).require_unread(classes[sym], frozenset((member_name,)))
         except ValueError: return False
     return True
-
 
 @dataclass(frozen=True, kw_only=True)
 class OwnStateBranchAnswerOperation(RepositorySourceReprovedOperation):
@@ -650,6 +628,5 @@ class OwnStateBranchAnswerOperation(RepositorySourceReprovedOperation):
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         proof = OwnStateBranchAnswerProof.proved(snapshot, self.target, self.member_name, self.subtype_name, self.subtype_docstring, self.consumers, factory_name=self.factory_name, delete_if_unread=self.delete_if_unread)
         return proof.edits(snapshot, self.rationale_text(proof.rationale()))
-
 
 __all__ = ('OwnStateBranchAnswerFindingRecipeSynthesizer', 'OwnStateBranchAnswerOperation', 'OwnStateBranchAnswerProof')

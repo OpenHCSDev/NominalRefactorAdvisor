@@ -1,7 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
-from abc import ABC, abstractmethod
 import hashlib
 from collections import defaultdict, deque
 from collections.abc import Mapping
@@ -16,14 +14,10 @@ from nominal_refactor_advisor.class_namespace import PROMOTABLE_METHOD_DECORATOR
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority, _terminal_reference_name
 from nominal_refactor_advisor.class_syntax_facets import _trim_leading_docstring
 from nominal_refactor_advisor.declaration_dependencies import ClassScopeDependency
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
-
-class DecoratorBindings(ABC):
-    @abstractmethod
-    def decorators_bound_to(self, definition: ast.FunctionDef | ast.AsyncFunctionDef, identities: frozenset[str]) -> tuple[bool, ...]: raise NotImplementedError
 
 MethodFamilyResidueRole = StrEnum('MethodFamilyResidueRole', {'CLASS_VARIABLE': 'class_variable', 'PROPERTY_HOOK': 'property_hook', 'BEHAVIOR_HOOK': 'behavior_hook'}, module=__name__)
 MethodFamilyResidueNameBuilder: TypeAlias = Callable[[str, int], str]
@@ -38,9 +32,23 @@ class CompactMethodSemanticCoordinateKind(AttributedStrEnum):
     _residue_name_builder: MethodFamilyResidueNameBuilder
     def residue_name(self, method_name: str, index: int) -> str: return self._residue_name_builder(method_name, index)
 
-CompactMethodSemanticCoordinate = declare_record('CompactMethodSemanticCoordinate', [('path', 'tuple[str, ...]'), ('kind', 'CompactMethodSemanticCoordinateKind'), ('value', 'str')])
-CompactClassMethodSemanticProfile = declare_record('CompactClassMethodSemanticProfile', [('skeleton', 'tuple[str, ...]'), ('coordinates', 'tuple[CompactMethodSemanticCoordinate, ...]')])
-MethodPromotionInspection = declare_record('MethodPromotionInspection', [('method', 'ast.FunctionDef | ast.AsyncFunctionDef'), ('binding_snapshot', 'DecoratorBindings'), ('class_bound_names', 'frozenset[str]'), ('source_lines', 'tuple[str, ...]'), ('admitted_decorators', 'frozenset[str]'), ('admit_mro_pickle_hooks', 'bool', False)])
+@dataclass(frozen=True)
+class CompactMethodSemanticCoordinate:
+    path: tuple[str, ...]
+    kind: CompactMethodSemanticCoordinateKind
+    value: str
+@dataclass(frozen=True)
+class CompactClassMethodSemanticProfile:
+    skeleton: tuple[str, ...]
+    coordinates: tuple[CompactMethodSemanticCoordinate, ...]
+@dataclass(frozen=True)
+class MethodPromotionInspection:
+    method: ast.FunctionDef | ast.AsyncFunctionDef
+    binding_snapshot: object
+    class_bound_names: frozenset[str]
+    source_lines: tuple[str, ...]
+    admitted_decorators: frozenset[str]
+    admit_mro_pickle_hooks: bool = False
 
 @dataclass(frozen=True)
 class ClassMethodReceiverRequirements:
@@ -73,8 +81,7 @@ class ClassMethodReceiverSteps:
     calls: tuple[str, ...]
     @classmethod
     def from_method(cls, method: ast.FunctionDef | ast.AsyncFunctionDef) -> ClassMethodReceiverSteps:
-        receiver_name = ClassMethodReceiverRequirements.receiver_name(method)
-        if receiver_name is None: return cls(frozenset(), ())
+        if (receiver_name := ClassMethodReceiverRequirements.receiver_name(method)) is None: return cls(frozenset(), ())
         alias_targets_by_source: dict[str, set[str]] = defaultdict(set)
         attribute_reads: list[tuple[str, str]] = []
         call_callees: list[ast.Attribute] = []
@@ -91,8 +98,7 @@ class ClassMethodReceiverSteps:
         stack_append = stack.append
         while stack:
             node = stack_pop()
-            node_type = type(node)
-            if node_type is attr_type:
+            if (node_type := type(node)) is attr_type:
                 if type(node.value) is name_type:  # type: ignore[attr-defined]
                     attribute_reads.append((node.value.id, node.attr))  # type: ignore[attr-defined]
             elif node_type is call_type:
@@ -108,10 +114,8 @@ class ClassMethodReceiverSteps:
                     alias_targets_by_source[node.value.id].add(node.target.id)  # type: ignore[attr-defined]
             node_dict = node.__dict__
             for field_name in node_type._fields:
-                child = node_dict.get(field_name)
-                if child is None: continue
-                child_type = type(child)
-                if child_type is list_type:
+                if (child := node_dict.get(field_name)) is None: continue
+                if type(child) is list_type:
                     for item in child:
                         if isinstance(item, ast_type): stack_append(item)
                 elif isinstance(child, ast_type): stack_append(child)
@@ -119,8 +123,7 @@ class ClassMethodReceiverSteps:
             aliases_set = {receiver_name}
             pending = deque((receiver_name,))
             while pending:
-                source_name = pending.popleft()
-                for target_name in alias_targets_by_source.get(source_name, ()):
+                for target_name in alias_targets_by_source.get(pending.popleft(), ()):
                     if target_name in aliases_set: continue
                     aliases_set.add(target_name)
                     pending.append(target_name)
@@ -194,7 +197,7 @@ class ClassMethodPromotionSafetyProfile:
     hazards: tuple[ClassScopeDependency | MethodPromotionHazard, ...]
     def failure_at(self, *, qualname: str, file_path: str, line: int) -> str: return f"Class method {qualname} at {file_path}:{line} needs promotion evidence: {'; '.join((f'{hazard.value}: {hazard.promotion_requirement}' for hazard in self.hazards))}"
     @classmethod
-    def from_method(cls, method: ast.FunctionDef | ast.AsyncFunctionDef, binding_snapshot: DecoratorBindings, class_bound_names: frozenset[str]=frozenset(), *, source_lines: tuple[str, ...], admitted_decorators: frozenset[str]=PROMOTABLE_METHOD_DECORATOR_IDENTITIES, admit_zero_arg_super: bool=False, admit_mro_pickle_hooks: bool=False) -> ClassMethodPromotionSafetyProfile:
+    def from_method(cls, method: ast.FunctionDef | ast.AsyncFunctionDef, binding_snapshot: object, class_bound_names: frozenset[str]=frozenset(), *, source_lines: tuple[str, ...], admitted_decorators: frozenset[str]=PROMOTABLE_METHOD_DECORATOR_IDENTITIES, admit_zero_arg_super: bool=False, admit_mro_pickle_hooks: bool=False) -> ClassMethodPromotionSafetyProfile:
         inspection = MethodPromotionInspection(method, binding_snapshot, class_bound_names, source_lines, admitted_decorators, admit_mro_pickle_hooks)
         return cls(ClassScopeDependency.from_node(method, admit_zero_arg_super=admit_zero_arg_super) + tuple((hazard for hazard in MethodPromotionHazard if hazard.is_present(inspection))))
 
@@ -226,8 +229,7 @@ def _normalize_skeleton_node(node: ast.AST) -> ast.AST | None:
     if isinstance(node, ast.arg): return ast.arg(arg='ARG', annotation=None, type_comment=None)
     if isinstance(node, ast.Name): return ast.copy_location(ast.Name(id='VAR', ctx=node.ctx), node)
     if isinstance(node, ast.Attribute): return ast.copy_location(ast.Attribute(value=node.value, attr='ATTR', ctx=node.ctx), node)
-    if isinstance(node, ast.Constant): return ast.copy_location(ast.Constant(value='CONST'), node)
-    return None
+    return ast.copy_location(ast.Constant(value='CONST'), node) if isinstance(node, ast.Constant) else None
 
 def _compact_class_method_coordinates(node: ast.AST, path: tuple[object, ...]=()) -> tuple[CompactMethodSemanticCoordinate, ...]:
     coordinates: list[CompactMethodSemanticCoordinate] = []
@@ -247,7 +249,7 @@ def _compact_class_method_coordinates(node: ast.AST, path: tuple[object, ...]=()
                     if isinstance(item, ast.AST): coordinates.extend(_compact_class_method_coordinates(item, (*path, field_name, index)))
     return tuple(coordinates)
 
-def _compact_class_method(class_symbol: str, method: ast.FunctionDef | ast.AsyncFunctionDef, source_lines: tuple[str, ...], binding_snapshot: DecoratorBindings, class_bound_names: frozenset[str], *, include_family_semantics: bool, body: list[ast.stmt]) -> CompactClassMethod:
+def _compact_class_method(class_symbol: str, method: ast.FunctionDef | ast.AsyncFunctionDef, source_lines: tuple[str, ...], binding_snapshot: object, class_bound_names: frozenset[str], *, include_family_semantics: bool, body: list[ast.stmt]) -> CompactClassMethod:
     start_line = statement_start_line(method)
     is_tiny_role = len(body) <= 2
     safety_profile = ClassMethodPromotionSafetyProfile.from_method(method, binding_snapshot, class_bound_names, source_lines=source_lines) if is_tiny_role else None
@@ -257,13 +259,13 @@ def _compact_class_method(class_symbol: str, method: ast.FunctionDef | ast.Async
 @ScanCache.cached
 def _cached_class_methods() -> dict[tuple[str, str, frozenset[str] | None, tuple[tuple[bool, ...], ...]], tuple[int, tuple[CompactClassMethod, ...]]]: return {}
 
-def _compact_class_methods(parsed_module: ParsedModule, indexed_class_nodes: tuple[tuple[str, ast.ClassDef], ...], binding_snapshots: Mapping[int | None, DecoratorBindings], *, method_names: frozenset[str] | None=None) -> tuple[CompactClassMethod, ...]:
+def _compact_class_methods(parsed_module: ParsedModule, indexed_class_nodes: tuple[tuple[str, ast.ClassDef], ...], binding_snapshots: Mapping[int | None, object], *, method_names: frozenset[str] | None=None) -> tuple[CompactClassMethod, ...]:
     methods: list[CompactClassMethod] = []
     source_lines = parsed_module.source_segments.lines
     cache = _cached_class_methods() if ScanCache.active() is not None else None
     for qualname, node in indexed_class_nodes:
         class_symbol = f'{parsed_module.module_name}.{qualname}'
-        if not (fn_stmts := tuple((statement for statement in FunctionDefinition.within(node.body) if method_names is None or statement.name in method_names))): continue
+        if not (fn_stmts := tuple((statement for statement in ast_within(node.body, FunctionDefinition) if method_names is None or statement.name in method_names))): continue
         bindings = binding_snapshots[node.lineno]
         if cache is not None and node.end_lineno is not None and ((cached := cache.get((key := (class_symbol, ''.join(source_lines[node.lineno - 1:node.end_lineno]), method_names, tuple((bindings.decorators_bound_to(statement, PROMOTABLE_METHOD_DECORATOR_IDENTITIES) if statement.decorator_list else () for statement in fn_stmts)))))) is not None):
             cached_lineno, cached_methods = cached

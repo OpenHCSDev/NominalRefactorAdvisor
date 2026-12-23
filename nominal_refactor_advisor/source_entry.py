@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member
 import builtins
 import dataclasses
 import typing
@@ -30,7 +29,9 @@ class SourceImportEffects(NativeDeclarationFamily):
 class SourceMemberImportAuthorityABC(SourceActivationAuthorityABC):
     @abstractmethod
     def require_initial_registration(self, prefix: AdmittedExecutionPrefixABC) -> None: raise NotImplementedError
-NativeImportResolution = declare_member('NativeImportResolution', resolve_import_member=lambda self, authority, native: native, require_import_cleanup_registration=lambda self, authority, prefix, cut: (authority.require_initial_registration(prefix), None)[1])
+class NativeImportResolution:
+    def resolve_import_member(self, authority, native): return native
+    def require_import_cleanup_registration(self, authority, prefix, cut): return (authority.require_initial_registration(prefix), None)[1]
 
 class SourceDefinitionAvailabilityABC(ABC):
     @abstractmethod
@@ -45,19 +46,6 @@ class DeclaredOperationCondition(NativeImportResolution):
     def require_import_namespace(self, authority: SourceActivationAuthorityABC, request: NativeImportValue, cut: NativeCaptureSite) -> NamespaceEvidenceABC: raise ValueError('Operation condition has no declared import result relation')
     def require_import_registration(self, authority: SourceActivationAuthorityABC, cut: NativeCaptureSite) -> NamespaceEvidenceABC: raise ValueError('Operation condition has no declared import registration interval')
     def require_import_member(self, authority: SourceActivationAuthorityABC) -> CapturedReferenceResolution: raise ValueError('Operation condition has no declared import member read')
-
-@dataclass(frozen=True)
-class DeclaredOperationCompletion(DeclaredOperationCondition):
-    def require_completion(self) -> None: pass
-    def require_native_behavior(self, protocol: type[NativeDeclarationFamily]) -> None: raise ValueError('Completion alone does not establish native effect behavior')
-
-@dataclass(frozen=True)
-class DeclaredNativeOperationBehavior(DeclaredOperationCompletion):
-    protocol: type[NativeDeclarationFamily]
-    def __post_init__(self) -> None:
-        if not isinstance(self.protocol, type) or not issubclass(self.protocol, NativeDeclarationFamily): raise TypeError('Native behavior requires its nominal protocol owner')
-    def require_native_behavior(self, protocol: type[NativeDeclarationFamily]) -> None:
-        if protocol is not self.protocol: raise ValueError('Native behavior condition belongs to another protocol')
 
 class SourceExecutionEntryABC(NamespaceEvidenceABC):
     source: SourceProductFlowProjection

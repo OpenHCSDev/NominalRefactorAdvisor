@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member
 import re
 import unicodedata
 from abc import ABC, abstractmethod
@@ -69,7 +68,15 @@ class _ImportResolutionContext:
         return '.'.join((*prefix, remainder)) if remainder else '.'.join(prefix)
 _REPO_IMPORT_CONTEXT = _ImportResolutionContext(module_name='', is_package_init=False)
 
-_ImportFilter = declare_member('_ImportFilter', (ABC,), match_from_import=abstractmethod(lambda self, names_blob: None), allows_plain_import=abstractmethod(lambda self, root_mod, alias: None), with_base_identifiers=abstractmethod(lambda self, base_idents: None), mark_visited=abstractmethod(lambda self, mod_name, visited_all, visited_names: None))
+class _ImportFilter(ABC):
+    @abstractmethod
+    def match_from_import(self, names_blob): return None
+    @abstractmethod
+    def allows_plain_import(self, root_mod, alias): return None
+    @abstractmethod
+    def with_base_identifiers(self, base_idents): return None
+    @abstractmethod
+    def mark_visited(self, mod_name, visited_all, visited_names): return None
 
 class _AllImportsFilter(_ImportFilter):
     def match_from_import(self, names_blob: str) -> tuple[bool, _ImportFilter]: return (True, self)
@@ -164,41 +171,44 @@ class FastAbsentScope:
                 queue.extend(_extract_relevant_imports(ext_raw, active_filter, _ImportResolutionContext(module_name=mod_name, is_package_init=resolved_src.name == '__init__.py')))
         return False
 
-FastAbsentPrecheck = declare_member('FastAbsentPrecheck', (ABC,), check=abstractmethod(lambda self, scope, targets: None))
+@dataclass(frozen=True, kw_only=True)
+class FastAbsentPrecheck(ABC):
+    def check(self, scope, targets): return self._fn_check(self, scope, targets)
+    _fn_check: object = None
+    def __call__(self): return self
 
-class AbsentClassPrecheck(FastAbsentPrecheck):
-    def check(self, scope: FastAbsentScope, targets: Sequence[str]) -> QueryResult | None:
-        if not targets: return None
-        needles = _normalize_needles([target.rsplit('.', 1)[-1] for target in targets])
-        candidates: set[str] = set()
-        for path in scope.paths:
-            try: raw = path.read_bytes()
-            except OSError: return None
-            if needles and _contains_any_token(raw, needles): return None
-            candidates.update((name_bytes.decode('ascii') for name_bytes in _CLASS_DEF_RE.findall(raw)))
-        return scope.build_not_found_batch('class', targets, candidates)
-
-class AbsentSymbolPrecheck(FastAbsentPrecheck):
-    def check(self, scope: FastAbsentScope, targets: Sequence[str]) -> QueryResult | None:
-        if not targets: return None
-        token_parts: list[str] = []
-        for target in targets:
-            if '.' in target:
-                cls_part, member_part = target.rsplit('.', 1)
-                token_parts.append(cls_part.rsplit('.', 1)[-1])
-                token_parts.append(member_part)
-            else: token_parts.append(target)
-        needles = _normalize_needles(token_parts)
-        candidates: set[str] = set()
-        external_seeds: list[tuple[str, _ImportFilter]] = []
-        for path in scope.paths:
-            try: raw = path.read_bytes()
-            except OSError: return None
-            if needles and _contains_any_token(raw, needles): return None
-            candidates.update((name_bytes.decode('ascii') for name_bytes in _SYMBOL_DEF_RE.findall(raw)))
-            candidates.update((name_bytes.decode('ascii') for name_bytes in _TOP_ASSIGN_RE.findall(raw)))
-            if needles: external_seeds.extend(_extract_relevant_imports(raw, _EMPTY_NAMED_IMPORTS, _REPO_IMPORT_CONTEXT))
-        return None if needles and scope.external_modules_may_contain(external_seeds, needles) else scope.build_not_found_batch('symbol', targets, candidates)
+def _absentclassprecheck_check(self, scope: FastAbsentScope, targets: Sequence[str]) -> QueryResult | None:
+    if not targets: return None
+    needles = _normalize_needles([target.rsplit('.', 1)[-1] for target in targets])
+    candidates: set[str] = set()
+    for path in scope.paths:
+        try: raw = path.read_bytes()
+        except OSError: return None
+        if needles and _contains_any_token(raw, needles): return None
+        candidates.update((name_bytes.decode('ascii') for name_bytes in _CLASS_DEF_RE.findall(raw)))
+    return scope.build_not_found_batch('class', targets, candidates)
+AbsentClassPrecheck = FastAbsentPrecheck(_fn_check=_absentclassprecheck_check)
+def _absentsymbolprecheck_check(self, scope: FastAbsentScope, targets: Sequence[str]) -> QueryResult | None:
+    if not targets: return None
+    token_parts: list[str] = []
+    for target in targets:
+        if '.' in target:
+            cls_part, member_part = target.rsplit('.', 1)
+            token_parts.append(cls_part.rsplit('.', 1)[-1])
+            token_parts.append(member_part)
+        else: token_parts.append(target)
+    needles = _normalize_needles(token_parts)
+    candidates: set[str] = set()
+    external_seeds: list[tuple[str, _ImportFilter]] = []
+    for path in scope.paths:
+        try: raw = path.read_bytes()
+        except OSError: return None
+        if needles and _contains_any_token(raw, needles): return None
+        candidates.update((name_bytes.decode('ascii') for name_bytes in _SYMBOL_DEF_RE.findall(raw)))
+        candidates.update((name_bytes.decode('ascii') for name_bytes in _TOP_ASSIGN_RE.findall(raw)))
+        if needles: external_seeds.extend(_extract_relevant_imports(raw, _EMPTY_NAMED_IMPORTS, _REPO_IMPORT_CONTEXT))
+    return None if needles and scope.external_modules_may_contain(external_seeds, needles) else scope.build_not_found_batch('symbol', targets, candidates)
+AbsentSymbolPrecheck = FastAbsentPrecheck(_fn_check=_absentsymbolprecheck_check)
 ABSENT_CLASS_PRECHECK = AbsentClassPrecheck()
 ABSENT_SYMBOL_PRECHECK = AbsentSymbolPrecheck()
 

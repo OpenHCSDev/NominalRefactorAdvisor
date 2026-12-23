@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -21,7 +20,7 @@ from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
 from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeKind
 from nominal_refactor_advisor.codemod_target_selectors import SourceIndexTargetSelector
 from nominal_refactor_advisor.semantic_match import single_item
-from nominal_refactor_advisor.models import DeclaredBasePick, RefactorFinding, RegistrationMetrics
+from nominal_refactor_advisor.models import RefactorFinding, RegistrationMetrics, DefaultSynthesizedBasePick
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
@@ -76,8 +75,21 @@ class ClassFamilyCollectionMembershipProjection(AttributedStrEnum):
         return single_item(tuple((projection for projection in cls if projection._authority_matcher(declares_autoregister_meta, covers_complete_family, all_members_are_direct))))
     def value_source(self, authority_name: str) -> str: return self._value_source_builder(authority_name)
     def member_symbols(self, class_index: ClassFamilyIndex, authority_symbol: str) -> tuple[str, ...]: return self._member_symbol_projector(class_index, authority_symbol)
-ClassFamilyCollectionProjection = declare_record('ClassFamilyCollectionProjection', [('factory', 'ClassFamilyCollectionFactory'), ('element_projection', 'ClassFamilyCollectionElementProjection'), ('projected_symbols', 'tuple[str, ...]')], namespace={'from_value': classmethod(lambda cls, value, unavailable_builtin_names, resolver, family_symbols: tuple((cls(factory=factory, element_projection=element_projection, projected_symbols=projected_symbols) for factory in ClassFamilyCollectionFactory if (elements := factory.elements(value, unavailable_builtin_names)) is not None for element_projection in ClassFamilyCollectionElementProjection if (projected_symbols := element_projection.projected_symbols(elements, resolver, family_symbols)) is not None))), 'value_source': lambda self, authority_name, membership_projection: self.element_projection.value_source(self.factory, membership_projection.value_source(authority_name))})
-ClassFamilyCollectionCandidate = declare_record('ClassFamilyCollectionCandidate', [('statement', 'ast.Assign | ast.AnnAssign'), ('collection', 'ClassFamilyCollectionProjection'), ('membership', 'ClassFamilyCollectionMembershipProjection')], namespace={'assignment_name': property(lambda self: SingleAssignmentAndValueNameProjection(self.statement).required_name)})
+@dataclass(frozen=True)
+class ClassFamilyCollectionProjection:
+    factory: ClassFamilyCollectionFactory
+    element_projection: ClassFamilyCollectionElementProjection
+    projected_symbols: tuple[str, ...]
+    @classmethod
+    def from_value(cls, value, unavailable_builtin_names, resolver, family_symbols): return tuple((cls(factory=factory, element_projection=element_projection, projected_symbols=projected_symbols) for factory in ClassFamilyCollectionFactory if (elements := factory.elements(value, unavailable_builtin_names)) is not None for element_projection in ClassFamilyCollectionElementProjection if (projected_symbols := element_projection.projected_symbols(elements, resolver, family_symbols)) is not None))
+    def value_source(self, authority_name, membership_projection): return self.element_projection.value_source(self.factory, membership_projection.value_source(authority_name))
+@dataclass(frozen=True)
+class ClassFamilyCollectionCandidate:
+    statement: ast.Assign | ast.AnnAssign
+    collection: ClassFamilyCollectionProjection
+    membership: ClassFamilyCollectionMembershipProjection
+    @property
+    def assignment_name(self): return SingleAssignmentAndValueNameProjection(self.statement).required_name
 
 @dataclass(frozen=True)
 class ClassFamilyCollectionMiss:
@@ -193,11 +205,11 @@ class DeriveClassFamilyCollectionOperation(SourceDerivedAuthorityProjectionOpera
 @dataclass(frozen=True, kw_only=True)
 class ClassFamilyCollectionSemanticMirrorRecipeBuilder(RegistrationSemanticMirrorRecipeBuilder, ClassFamilyAuthorityConcept):
     @classmethod
-    def _base_pick_for(cls, finding: RefactorFinding) -> DeclaredBasePick | None: return metrics.base_pick if isinstance((metrics := finding.metrics), RegistrationMetrics) else None
+    def _base_pick_for(cls, finding: RefactorFinding) -> DefaultSynthesizedBasePick | None: return metrics.base_pick if isinstance((metrics := finding.metrics), RegistrationMetrics) else None
     @classmethod
     def for_finding(cls, finding: RefactorFinding, context: CodemodSelectorContext) -> Self | None: return None if cls._base_pick_for(finding) is not None else cls._from_context(finding, context)
     @property
-    def base_pick(self) -> DeclaredBasePick | None: return self._base_pick_for(self.finding)
+    def base_pick(self) -> DefaultSynthesizedBasePick | None: return self._base_pick_for(self.finding)
     @cached_property
     def targets(self) -> SemanticMirrorOperationTargets | None: return SemanticMirrorOperationTargets.from_finding(self, self.finding)
     @cached_property

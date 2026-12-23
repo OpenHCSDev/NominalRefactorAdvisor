@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import subprocess
 from time import perf_counter
 from dataclasses import dataclass, field
@@ -14,7 +13,9 @@ from nominal_refactor_advisor.planner import build_refactor_plans
 from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_property
 _DEFAULT_SCAN_BUDGET_SECONDS = 600.0
 "The proof's scans must fit the budget that binds an agent: its 10-minute tool\ncap. 20 s failed every cold scan (NRA on itself takes 94 s cold, 147 s with\ntests, on 4 cores, 11-08)."
-ImpactDeltaClassifier = declare_record('ImpactDeltaClassifier', namespace={'has_positive_impact': lambda self, delta: any((delta.lower_bound_removable_loc > 0, delta.upper_bound_removable_loc > 0, delta.repeated_mappings_centralized > 0, delta.dispatch_sites_eliminated > 0, delta.registration_sites_removed > 0, delta.shared_algorithm_sites_centralized > 0, delta.description_length_savings > 0))})
+@dataclass(frozen=True)
+class ImpactDeltaClassifier:
+    def has_positive_impact(self, delta): return any((delta.lower_bound_removable_loc > 0, delta.upper_bound_removable_loc > 0, delta.repeated_mappings_centralized > 0, delta.dispatch_sites_eliminated > 0, delta.registration_sites_removed > 0, delta.shared_algorithm_sites_centralized > 0, delta.description_length_savings > 0))
 IMPACT_DELTA_CLASSIFIER = ImpactDeltaClassifier()
 
 def _sum_impacts(impacts: Iterable[ImpactDelta]) -> ImpactDelta:
@@ -70,10 +71,12 @@ class RefactorEvidenceEconomics(DataclassJsonReport):
             certified_description_length_savings = outcome.description_length_savings
         unproved = tuple((finding for finding in finding_tuple if not _finding_has_payoff_proof(finding)))
         return cls(finding_count=len(finding_tuple), plan_count=len(plan_tuple), evidence_site_count=len(frozenset(((item.file_path, item.line, item.symbol) for finding in finding_tuple for item in finding.evidence))), certificate_count=len(certificates), proven_finding_count=sum((1 for finding in finding_tuple if _finding_has_payoff_proof(finding))), loc_payoff_finding_count=sum((1 for finding in finding_tuple if IMPACT_DELTA_CLASSIFIER.has_positive_impact(finding.metrics.impact_delta))), semantic_payoff_finding_count=sum((1 for certificate in certificates if certificate.pays_rent)), unproved_finding_count=len(unproved), unproved_detector_ids=sorted_tuple({finding.detector_id for finding in unproved}), backend_lower_bound_removable_loc=outcome.lower_bound_removable_loc, backend_upper_bound_removable_loc=outcome.upper_bound_removable_loc, description_length_before=description_length_before, description_length_after=description_length_after, certified_description_length_savings=certified_description_length_savings, evidence_guard_passes=not unproved, has_long_term_signal=outcome.lower_bound_removable_loc > 0 or certified_description_length_savings > 0)
-TimedScan = declare_record('TimedScan', [('label', 'str'), ('elapsed_seconds', 'float'), ('finding_count', 'int')], kw_only=True)
 
 @dataclass(frozen=True, kw_only=True)
-class ScanEconomicsProof(TimedScan, DataclassJsonReport):
+class ScanEconomicsProof(DataclassJsonReport):
+    label: str
+    elapsed_seconds: float
+    finding_count: int
     path: str
     scan_budget_seconds: float
     production_finding_count: int
@@ -116,7 +119,12 @@ class EconomicsProofReport(DataclassJsonReport):
         reasons = [*self.package_scan.regression_reasons, *self.repository_scan.regression_reasons]
         self.change_budget.record_regression_reasons(reasons)
         return tuple(reasons)
-LineChangeBudget = declare_record('LineChangeBudget', [('added', 'int', 0), ('deleted', 'int', 0)], _bases=(DataclassJsonReport,), namespace={'net_added': json_report_property()(lambda self: self.added - self.deleted), 'formatted': lambda self, name: f'{name} +{self.added}/-{self.deleted} (net {self.net_added:+d})'})
+@dataclass(frozen=True)
+class LineChangeBudget(DataclassJsonReport):
+    added: int = 0
+    deleted: int = 0
+    net_added = json_report_property()(lambda self: self.added - self.deleted)
+    def formatted(self, name): return f'{name} +{self.added}/-{self.deleted} (net {self.net_added:+d})'
 
 @dataclass(frozen=True)
 class RepositoryChangeBudget(DataclassJsonReport):

@@ -5,7 +5,7 @@ from collections.abc import Mapping, Sequence
 from enum import StrEnum
 from typing import NamedTuple
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.foreign_family import CallExpression, ElementDisplay
+from nominal_refactor_advisor.foreign_family import ElementDisplay, ast_within
 
 class ClassReferenceRole(StrEnum):
     TYPE_TEST = 'type_test'
@@ -15,7 +15,7 @@ class ClassReferenceRole(StrEnum):
     OTHER = 'other'
     @property
     def distinguishes_identity(self) -> bool: return self in (ClassReferenceRole.TYPE_TEST, ClassReferenceRole.CLASS_PATTERN, ClassReferenceRole.TYPE_KEY)
-    def tells_twins_apart(self, parent: ast.AST | None) -> bool: return self is ClassReferenceRole.TYPE_KEY or (self is ClassReferenceRole.TYPE_TEST and (not any(CallExpression.within((parent,)))) and (not any(ElementDisplay.within((parent,)))))
+    def tells_twins_apart(self, parent: ast.AST | None) -> bool: return self is ClassReferenceRole.TYPE_KEY or (self is ClassReferenceRole.TYPE_TEST and (not any(ast_within((parent,), ast.Call))) and (not any(ast_within((parent,), ElementDisplay))))
     @property
     def binds_fields(self) -> bool: return self in (ClassReferenceRole.CONSTRUCTION, ClassReferenceRole.CLASS_PATTERN)
     def positional_bindings(self, parent: ast.AST | None) -> int: return len(parent.args) if self is ClassReferenceRole.CONSTRUCTION and isinstance(parent, ast.Call) else len(parent.patterns) if self is ClassReferenceRole.CLASS_PATTERN and isinstance(parent, ast.MatchClass) else 0

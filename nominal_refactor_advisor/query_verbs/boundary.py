@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import argparse
 import json
 from collections.abc import Sequence
@@ -75,15 +74,17 @@ def _format_stratum_bounds_lines(bounds: Sequence[SymbolStratumBounds], *, limit
         lines.append('  PROVED INVERSIONS (min_legal_stratum > max_caller_stratum — needs ABC/hook seam):')
         for item in inverted[:limit]:
             min_s = ','.join(item.min_legal_strata) or '(none: incompatible deps)'
-            max_s = ','.join(item.max_caller_strata) or '(none)'
-            lines.append(f"    - {item.symbol.fqn} ({item.symbol.file_path}:{item.symbol.line}) [declared={item.declared_stratum or '?'} | min_legal={min_s} | max_caller={max_s}]")
+            lines.append(f"    - {item.symbol.fqn} ({item.symbol.file_path}:{item.symbol.line}) [declared={item.declared_stratum or '?'} | min_legal={min_s} | max_caller={(','.join(item.max_caller_strata) or '(none)')}]")
         if len(inverted) > limit: lines.append(f'    ... (+{len(inverted) - limit} more)')
     if misplaced:
         lines.append('  MISPLACED SYMBOLS (feasible target stratum exists — move symbol):')
         lines.extend((f"    - {item.symbol.fqn} ({item.symbol.file_path}:{item.symbol.line}) [declared={item.declared_stratum} -> legal={','.join(item.feasible_strata)}]" for item in misplaced[:limit]))
         if len(misplaced) > limit: lines.append(f'    ... (+{len(misplaced) - limit} more)')
     return lines
-BoundaryStepFailure = declare_record('BoundaryStepFailure', [('step', 'tuple[str, ...]'), ('reason', 'str')])
+@dataclass(frozen=True)
+class BoundaryStepFailure:
+    step: tuple[str, ...]
+    reason: str
 
 @dataclass(frozen=True)
 class BoundaryPlanExecutionResult:

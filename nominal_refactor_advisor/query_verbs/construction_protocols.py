@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from dataclasses import dataclass
 import argparse
 from collections import defaultdict
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
@@ -12,9 +12,45 @@ from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 _MIN_FOLLOWING_SITES = 2
 'Construction sites that must make the same follow-up call before it reads as a protocol.'
-ConstructionSite = declare_record('ConstructionSite', [('path', 'str'), ('line', 'int'), ('scope', 'str'), ('bound', 'str')], namespace={'text': property(lambda self: f"{self.path}:{self.line} {self.scope.rpartition('.')[2]} `{self.bound}`")})
-ConstructionProtocol = declare_record('ConstructionProtocol', [('constructed', 'str'), ('method', 'str'), ('following', 'tuple[ConstructionSite, ...]'), ('skipping', 'tuple[ConstructionSite, ...]'), ('literal_following', 'int')], _bases=(TextReportRow,), namespace={'short': property(lambda self: self.constructed.rsplit('.', 1)[-1]), 'strength': property(lambda self: (self.literal_following, len(self.following), len(self.skipping))), 'remedy': property(lambda self: f'move the `{self.method}` call into `{self.short}.__init__` (take its argument as a constructor parameter) and delete it from every site'), 'lines': lambda self: [f'  {self.short} [{self.location}]: {len(self.following)} of {len(self.following) + len(self.skipping)} construction sites call `.{self.method}(...)` right after; {len(self.skipping)} never do', *(f'    calls    {site.text}' for site in self.following), *(f'    skips    {site.text}' for site in self.skipping), f'    Next: {self.remedy}']})
-SkippedSetupCall = declare_record('SkippedSetupCall', [('protocol', 'ConstructionProtocol'), ('site', 'ConstructionSite')], _bases=(DiffGateFinding,), namespace={'pattern_id': PatternId.CONSTRUCTION_SITE_SKIPS_SETUP_CALL, 'detector_id': 'construction_site_skips_setup_call', 'title': 'Construction site skips the setup call its siblings make', 'why': 'Other construction sites of this class call one method on the new object before any other use; that call is a step of constructing it, and a site that skips it builds an object the others never see (Paper1 Thm 4.6; IMPL-12).', 'capability_gap': 'move the call into the constructor so no site can skip it', 'capability_tags': (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.SHARED_ALGORITHM_AUTHORITY), 'observation_tags': (ObservationTag.METHOD_ROLE,), 'relation': property(lambda self: f'`{self.protocol.short}(...)` is followed by `.{self.protocol.method}(...)` at {len(self.protocol.following)} other site(s)'), 'summary': property(lambda self: f"`{self.site.bound} = {self.protocol.short}(...)` in `{self.site.scope}` never calls `.{self.protocol.method}(...)`, which {', '.join((site.text for site in self.protocol.following))} call right after construction; {self.protocol.remedy}."), 'evidence': property(lambda self: (SourceLocation(self.site.path, self.site.line, self.site.bound),))})
+@dataclass(frozen=True)
+class ConstructionSite:
+    path: str
+    line: int
+    scope: str
+    bound: str
+    @property
+    def text(self): return f"{self.path}:{self.line} {self.scope.rpartition('.')[2]} `{self.bound}`"
+@dataclass(frozen=True)
+class ConstructionProtocol(TextReportRow):
+    constructed: str
+    method: str
+    following: tuple[ConstructionSite, ...]
+    skipping: tuple[ConstructionSite, ...]
+    literal_following: int
+    @property
+    def short(self): return self.constructed.rsplit('.', 1)[-1]
+    @property
+    def strength(self): return (self.literal_following, len(self.following), len(self.skipping))
+    @property
+    def remedy(self): return f'move the `{self.method}` call into `{self.short}.__init__` (take its argument as a constructor parameter) and delete it from every site'
+    def lines(self): return [f'  {self.short} [{self.location}]: {len(self.following)} of {len(self.following) + len(self.skipping)} construction sites call `.{self.method}(...)` right after; {len(self.skipping)} never do', *(f'    calls    {site.text}' for site in self.following), *(f'    skips    {site.text}' for site in self.skipping), f'    Next: {self.remedy}']
+@dataclass(frozen=True)
+class SkippedSetupCall(DiffGateFinding):
+    protocol: ConstructionProtocol
+    site: ConstructionSite
+    pattern_id = PatternId.CONSTRUCTION_SITE_SKIPS_SETUP_CALL
+    detector_id = 'construction_site_skips_setup_call'
+    title = 'Construction site skips the setup call its siblings make'
+    why = 'Other construction sites of this class call one method on the new object before any other use; that call is a step of constructing it, and a site that skips it builds an object the others never see (Paper1 Thm 4.6; IMPL-12).'
+    capability_gap = 'move the call into the constructor so no site can skip it'
+    capability_tags = (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.SHARED_ALGORITHM_AUTHORITY)
+    observation_tags = (ObservationTag.METHOD_ROLE,)
+    @property
+    def relation(self): return f'`{self.protocol.short}(...)` is followed by `.{self.protocol.method}(...)` at {len(self.protocol.following)} other site(s)'
+    @property
+    def summary(self): return f"`{self.site.bound} = {self.protocol.short}(...)` in `{self.site.scope}` never calls `.{self.protocol.method}(...)`, which {', '.join((site.text for site in self.protocol.following))} call right after construction; {self.protocol.remedy}."
+    @property
+    def evidence(self): return (SourceLocation(self.site.path, self.site.line, self.site.bound),)
 
 def construction_protocols(index: RepositoryQueryIndex) -> list[ConstructionProtocol]:
     sites: dict[str, list[tuple[ConstructionSite, str, bool]]] = defaultdict(list)

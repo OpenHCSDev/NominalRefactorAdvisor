@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -15,7 +14,11 @@ from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, Sou
 from nominal_refactor_advisor.declared_family import DECLARED_NAME
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.observation_families import TypeArgumentResolver
-SpelledComparison = declare_record('SpelledComparison', [('consumer', 'str'), ('expression', 'ast.expr'), ('symbol', 'str')])
+@dataclass(frozen=True)
+class SpelledComparison:
+    consumer: str
+    expression: ast.expr
+    symbol: str
 
 @dataclass(frozen=True)
 class ModuleSpellings:

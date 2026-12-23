@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.ast_tools import AstFreeCollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, collect_family_items, is_docstring_statement, statements_without_docstring
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, finding_spec_template
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
@@ -50,7 +49,12 @@ class SiblingMethodBodyRecord(FastSlottedState):
         owner, _, method = self.location.symbol.rpartition('.')
         return (owner, method)
 
-NearDuplicateTemplateModuleProjection = declare_record('NearDuplicateTemplateModuleProjection', [('file_path', 'str'), ('module_name', 'str'), ('template_blocks', 'tuple[TemplateBlockRecord, ...]'), ('sibling_methods', 'tuple[SiblingMethodBodyRecord, ...]')], _bases=(FastSlottedState,), slots=True)
+@dataclass(frozen=True, slots=True)
+class NearDuplicateTemplateModuleProjection(FastSlottedState):
+    file_path: str
+    module_name: str
+    template_blocks: tuple[TemplateBlockRecord, ...]
+    sibling_methods: tuple[SiblingMethodBodyRecord, ...]
 
 def _normalize_template_clauses(raw_template: str) -> tuple[str, ...]:
     if len(raw_template) < _MIN_TEMPLATE_RAW_LEN: return ()
@@ -88,8 +92,7 @@ def _meets_line_bound(stmts: Sequence[ast.stmt], limit: int) -> bool:
     return count >= limit
 
 def _normalize_body_lines(stmts: Sequence[ast.stmt]) -> tuple[str, ...]:
-    eff = statements_without_docstring(stmts)
-    if not _meets_line_bound(eff, _MIN_SIBLING_BODY_LINES): return ()
+    if not _meets_line_bound((eff := statements_without_docstring(stmts)), _MIN_SIBLING_BODY_LINES): return ()
     return tuple(dict.fromkeys((_UNIT_DIM_RE.sub('N', _SELECTOR_ID_RE.sub('#ID', _SELF_ATTR_RE.sub('self._ATTR', cleaned))) for stmt in eff for raw in ast.unparse(stmt).splitlines() if len((cleaned := _WHITESPACE_RE.sub(' ', raw).strip())) >= 10)))
 
 def _render_template(node: ast.AST) -> str:
@@ -167,8 +170,7 @@ class NearDuplicateTemplateBlockDetector(CompactClassIndexMultiProjectionDetecto
             if not peers: continue
             peers.sort(key=lambda item: (-item[0], -item[1], all_blocks[item[2]].location.symbol))
             top_sc, top_cont, top_oi, shared_clauses = peers[0]
-            sample = '; '.join(shared_clauses[:2])
-            if len(sample) > 110: sample = sample[:107] + '...'
+            if len((sample := '; '.join(shared_clauses[:2]))) > 110: sample = sample[:107] + '...'
             peer_names = ', '.join((f'`{all_blocks[pi].location.symbol}`' for _, _, pi, _ in peers[:3]))
             matches.append((f'`{block.location.symbol}` duplicates a multi-clause template block with {peer_names} ({top_sc} shared structural clause(s), {top_cont:.0%} overlap; e.g. `{sample}`): hoist one parameterized template helper onto the shared owner/renderer and call it everywhere.', (block.location, all_blocks[top_oi].location)))
             flagged.add(okey)

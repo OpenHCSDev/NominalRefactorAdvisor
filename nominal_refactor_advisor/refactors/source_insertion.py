@@ -1,12 +1,9 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from abc import abstractmethod
 from dataclasses import dataclass
 from nominal_refactor_advisor.codemod_declaration_source import NamedDeclarationSourceAuthority
-from nominal_refactor_advisor.codemod_imports import ImportBoundNameProjection, ModuleImportInsertionPoint, ModuleImportMutation
-from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
-from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
+from nominal_refactor_advisor.codemod_imports import ImportBoundNameProjection, ModuleImportMutation
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation, SourcePayloadOperation
 from nominal_refactor_advisor.codemod_payload import EmptyDefaultStringPayloadValueCodec, codemod_payload_field
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
@@ -54,14 +51,18 @@ class TargetAdjacentInsertionOperationABC(SourceReprovedOperation):
         return (SourceInsertion(file_path=target.file_path, insertion_line=insertion_line, inserted_lines=SourceTargetEditor.source_lines(f"{spacing.leading_separator}{self.source.strip('\r\n')}{spacing.trailing_separator}"), leading_boundary=boundary, rationale=self.rationale or f'Insert source adjacent to {target.qualname!r}.'),)
     @abstractmethod
     def insertion_line(self, declaration_span: SourceLineSpan) -> int: raise NotImplementedError
-InsertBeforeTargetOperation = declare_record('InsertBeforeTargetOperation', _bases=(TargetAdjacentInsertionOperationABC,), kw_only=True, namespace={'insertion_line': lambda self, declaration_span: declaration_span.start_line})
-InsertAfterTargetOperation = declare_record('InsertAfterTargetOperation', _bases=(TargetAdjacentInsertionOperationABC,), kw_only=True, namespace={'insertion_line': lambda self, declaration_span: declaration_span.end_line + 1})
+@dataclass(frozen=True, kw_only=True)
+class InsertBeforeTargetOperation(TargetAdjacentInsertionOperationABC):
+    def insertion_line(self, declaration_span): return declaration_span.start_line
+@dataclass(frozen=True, kw_only=True)
+class InsertAfterTargetOperation(TargetAdjacentInsertionOperationABC):
+    def insertion_line(self, declaration_span): return declaration_span.end_line + 1
 
 @dataclass(frozen=True, kw_only=True)
-class InsertAfterImportsOperation(SourcePayloadOperation):
-    def source_edits(self, context: CodemodSelectorContext) -> tuple[PhysicalSourceEdit, ...]:
-        return (SourceInsertion(file_path=(source_path := self.required_source_path(context, 'insert_after_imports')), insertion_line=ModuleImportInsertionPoint(context.sources_by_file_path[source_path], source_path, context.module_nodes_by_file_path[source_path]).line_number, inserted_lines=SourceTargetEditor.source_lines(self.source), rationale=self.rationale or f'Insert source imports into {source_path!r}.'),)
-EnsureImportOperation = declare_record('EnsureImportOperation', [('import_source', 'str')], _bases=(RefactorRecipeOperation,), kw_only=True, namespace={'source_edits': lambda self, context: (self.mutation(context),), 'mutation': lambda self, context: ModuleImportMutation.from_source(file_path=(source_path := self.required_source_path(context, 'ensure_import')), import_source=self.import_source, rationale=self.rationale or f'Ensure import source exists in {source_path!r}.')})
+class EnsureImportOperation(RefactorRecipeOperation):
+    import_source: str
+    def source_edits(self, context): return (self.mutation(context),)
+    def mutation(self, context): return ModuleImportMutation.from_source(file_path=(source_path := self.required_source_path(context, 'ensure_import')), import_source=self.import_source, rationale=self.rationale or f'Ensure import source exists in {source_path!r}.')
 
 class DeclaredNameImport:
     @staticmethod
@@ -80,14 +81,4 @@ class DeclaredNameImport:
                         raise NeedsInput(f'`{name}` already has an incompatible binding in {source_path}', NeededInput.SOURCE_CHANGE)
             else: NeedsInput.fail_if(name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((statement,)), f'`{name}` already has a local binding in {source_path}', NeededInput.SOURCE_CHANGE)
         return EnsureImportOperation(target=SourceRewriteTarget(file_path=source_path), import_source=import_source, rationale=rationale).source_edits(snapshot)
-RemoveImportNamesOperation = declare_record('RemoveImportNamesOperation', [('module_name', 'str'), ('import_names', 'tuple[str, ...]')], _bases=(RefactorRecipeOperation,), kw_only=True, namespace={'source_edits': lambda self, context: (ModuleImportMutation.remove_names(file_path=self.required_source_path(context, 'remove_import_names'), module_name=self.module_name, names=self.import_names, rationale=self.rationale or f'Remove imports {self.import_names!r} from {self.module_name!r}.'),)})
 
-@dataclass(frozen=True, kw_only=True)
-class RemoveImportBindingsOperation(RefactorRecipeOperation):
-    bound_names: tuple[str, ...]
-    def source_edits(self, context: CodemodSelectorContext) -> tuple[ModuleImportMutation, ...]:
-        if (still_read := ModuleSymbolTable.indexed(context, (source_path := self.required_source_path(context, self.operation_key()))).referenced_names_excluding((), self.bound_names)):
-            raise ValueError(f'{source_path!r} still reads import bindings {tuple(sorted(still_read))!r}')
-        bound = tuple(ModuleImportScope.bound_in(context.module_nodes_by_file_path[source_path], self.bound_names))
-        if (unbound := set(self.bound_names).difference((name for _scope, names in bound for name in names))): raise ValueError(f'{source_path!r} has no import binding {tuple(sorted(unbound))!r}')
-        return tuple((ModuleImportMutation.remove_bound_names(file_path=source_path, names=names, scope=scope, rationale=self.rationale or f'Remove unread import bindings {names!r}.') for scope, names in bound))

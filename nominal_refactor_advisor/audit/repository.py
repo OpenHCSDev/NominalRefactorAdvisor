@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import io
 import subprocess
 import tokenize
@@ -11,8 +10,15 @@ from functools import cache, cached_property
 from pathlib import Path, PurePosixPath
 from typing import ClassVar, Self
 from nominal_refactor_advisor.audit.family import Family
-from nominal_refactor_advisor.audit.measures import Measured, MeasuredRevisions, ParseOutcome, Tally, Unparsed, scoped
-Commit = declare_record('Commit', [('sha', 'str'), ('time', 'int'), ('subject', 'str'), ('format', 'ClassVar[str]', '--format=%h%x00%ct%x00%s')], namespace={'listed': classmethod(lambda cls, log: tuple((cls(sha, int(time), subject) for line in log.decode().splitlines() for sha, time, subject in (line.split('\x00', 2),))))})
+from nominal_refactor_advisor.audit.measures import Measured, ParseOutcome, Tally, Unparsed, scoped
+@dataclass(frozen=True)
+class Commit:
+    sha: str
+    time: int
+    subject: str
+    format: ClassVar[str] = '--format=%h%x00%ct%x00%s'
+    @classmethod
+    def listed(cls, log): return tuple((cls(sha, int(time), subject) for line in log.decode().splitlines() for sha, time, subject in (line.split('\x00', 2),)))
 GIT_SOURCE_VIRTUAL_DIR = '.nra-git-source'
 
 @dataclass(frozen=True)
@@ -104,12 +110,12 @@ class Change(Family, ABC, root=True):
     @classmethod
     @abstractmethod
     def from_paths(cls, paths: list[str]) -> Change: ...
-    def before(self, census: MeasuredRevisions, base: str) -> ParseOutcome: return census.measure(base, self.path)
-    def after(self, census: MeasuredRevisions, rev: str) -> ParseOutcome: return census.measure(rev, self.path)
+    def before(self, census: object, base: str) -> ParseOutcome: return census.measure(base, self.path)
+    def after(self, census: object, rev: str) -> ParseOutcome: return census.measure(rev, self.path)
     def touched(self) -> tuple[str, ...]: return (self.path,)
     def moved(self) -> tuple[tuple[str, str], ...]: return ()
     def added(self) -> tuple[str, ...]: return ()
-    def delta(self, census: MeasuredRevisions, base: str, rev: str) -> ParseOutcome:
+    def delta(self, census: object, base: str, rev: str) -> ParseOutcome:
         before, after = self.before(census, base), self.after(census, rev)
         match before, after:
             case Measured(tally=old), Measured(tally=new): return Measured(self.path, after.code_lines, new - old)
@@ -126,7 +132,7 @@ class SinglePathChange(Change, abstract=True):
 
 @dataclass(frozen=True)
 class Added(SinglePathChange, name='A'):
-    def before(self, census: MeasuredRevisions, base: str) -> ParseOutcome: return _absent(self.path)
+    def before(self, census: object, base: str) -> ParseOutcome: return _absent(self.path)
     def added(self) -> tuple[str, ...]: return (self.path,)
 
 @dataclass(frozen=True)
@@ -149,13 +155,13 @@ class Renamed(Change, name='R'):
     arity = 2
     @classmethod
     def from_paths(cls, paths: list[str]) -> Renamed: return cls(paths[0], paths[-1])
-    def before(self, census: MeasuredRevisions, base: str) -> ParseOutcome: return census.measure(base, self.old)
+    def before(self, census: object, base: str) -> ParseOutcome: return census.measure(base, self.old)
     def touched(self) -> tuple[str, ...]: return (self.old, self.path)
     def moved(self) -> tuple[tuple[str, str], ...]: return ((self.old, self.path),)
 
 @dataclass(frozen=True)
 class Deleted(SinglePathChange, name='D'):
-    def after(self, census: MeasuredRevisions, rev: str) -> ParseOutcome: return _absent(self.path)
+    def after(self, census: object, rev: str) -> ParseOutcome: return _absent(self.path)
 
 file = 'pyproject.toml'
 table = ('tool', 'pytest', 'ini_options')
@@ -179,4 +185,19 @@ class ChangedPaths:
         changes = repo.changes(base, head)
         return ChangedPaths(frozenset((path for change in changes for path in change.touched())), tuple((move for change in changes for move in change.moved())))
 
-ChangedSource = declare_record('ChangedSource', [('path', 'str'), ('source', 'bytes'), ('lines', 'frozenset[int]'), ('base_source', 'bytes')], namespace={'head': cached_property(lambda self: scoped(self.source, self.path)), 'base': cached_property(lambda self: scoped(self.base_source, self.path)), 'tokens': cached_property(lambda self: tuple(tokenize.tokenize(io.BytesIO(self.source).readline))), 'read': classmethod(lambda cls, repo, base, head, path: cls(path, repo.blob(head, path), repo.changed_lines(base, head, path), repo.contents(base, path))), 'departed': classmethod(lambda cls, repo, base, head, path: cls(path, repo.contents(head, path), frozenset(), repo.blob(base, path)))})
+@dataclass(frozen=True)
+class ChangedSource:
+    path: str
+    source: bytes
+    lines: frozenset[int]
+    base_source: bytes
+    @cached_property
+    def head(self): return scoped(self.source, self.path)
+    @cached_property
+    def base(self): return scoped(self.base_source, self.path)
+    @cached_property
+    def tokens(self): return tuple(tokenize.tokenize(io.BytesIO(self.source).readline))
+    @classmethod
+    def read(cls, repo, base, head, path): return cls(path, repo.blob(head, path), repo.changed_lines(base, head, path), repo.contents(base, path))
+    @classmethod
+    def departed(cls, repo, base, head, path): return cls(path, repo.contents(head, path), frozenset(), repo.blob(base, path))

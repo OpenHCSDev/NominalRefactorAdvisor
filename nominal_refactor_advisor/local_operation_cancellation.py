@@ -57,8 +57,7 @@ class LocalOperationCancelEvent(Event):
         except zmq.Again: return super().is_set()
         if not isinstance((value := json.loads(payload)), Mapping): raise TypeError('Local cancellation request is not a mapping')
         if CancelRequest.from_dict(value).execution_id != self.operation.hex:
-            response = CancelResponse(status=ResponseType.ERROR, workers_killed=0, error='The cancellation request belongs to another operation')
-            self.socket.send_multipart([peer, json.dumps(response.to_dict()).encode()])
+            self.socket.send_multipart([peer, json.dumps(CancelResponse(status=ResponseType.ERROR, workers_killed=0, error='The cancellation request belongs to another operation').to_dict()).encode()])
             return super().is_set()
         self.waiters.append(peer)
         self.set()

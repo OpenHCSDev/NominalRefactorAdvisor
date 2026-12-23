@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import sys
 from abc import ABC, abstractmethod
@@ -16,7 +15,7 @@ from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import Include, NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
-from nominal_refactor_advisor.foreign_family import AssignStatement, DeleteStatement, Expression, ForeignFamily, FunctionDefinition, ImportFromStatement, NameExpression, StarredArgument
+from nominal_refactor_advisor.foreign_family import AssignStatement, ForeignFamily, FunctionDefinition, ast_within
 from nominal_refactor_advisor.lexical_bindings import ScopeBindingCollector
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.native_declarations import NativeDeclaration
@@ -26,6 +25,7 @@ from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod, A
 from nominal_refactor_advisor.refactors.zero_one_tuple import _SIGNATURE_PRESERVING_DECORATORS
 from nominal_refactor_advisor.source_execution import SourceDefinitionResultABC
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+from functools import partial
 BINDER = 'at'
 'The method the base gains: `h.at(root)` is a copy of `h` carrying the root.'
 
@@ -40,16 +40,16 @@ class _Parameters(ForeignFamily):
     def parameter_names(parameters: _Parameters) -> frozenset[str]: return frozenset((argument.arg for argument in (*parameters.posonlyargs, *parameters.args, *parameters.kwonlyargs, parameters.vararg, parameters.kwarg) if argument is not None))
 Method = ast.FunctionDef | ast.AsyncFunctionDef
 
-def _names(nodes: Iterable[ast.AST]) -> Iterator[ast.Name]: return cast(Iterator[ast.Name], NameExpression.within(nodes))
+def _names(nodes: Iterable[ast.AST]) -> Iterator[ast.Name]: return cast(Iterator[ast.Name], ast_within(nodes, ast.Name))
 
-def _methods(body: Iterable[ast.AST]) -> Iterator[Method]: return cast(Iterator[Method], FunctionDefinition.within(body))
+def _methods(body: Iterable[ast.AST]) -> Iterator[Method]: return cast(Iterator[Method], ast_within(body, FunctionDefinition))
 
 @dataclass(frozen=True)
 class _BinderSlot(ABC):
     offset: int
     indent: str
-    @abstractmethod
-    def placed(self, block: str) -> str: ...
+    _fn_placed: object = None
+    def placed(self, block: str) -> str: return self._fn_placed(block)
     @staticmethod
     def of(source: str, class_node: ast.ClassDef) -> _BinderSlot:
         geometry = SourceTextGeometry(source)
@@ -59,9 +59,13 @@ class _BinderSlot(ABC):
             _, end = geometry.required_node_offsets(first)
             return _AfterDocstring(len(source) if (line_end := source.find('\n', end)) == -1 else line_end + 1, indent)
         return _AboveFirstStatement(geometry.line_offsets[Include.start_line(first) - 1], indent)
-_AfterDocstring = declare_member('_AfterDocstring', (_BinderSlot,), placed=lambda self, block: '\n' + block)
-_AboveFirstStatement = declare_member('_AboveFirstStatement', (_BinderSlot,), placed=lambda self, block: block + '\n')
-_Span = declare_record('_Span', [('start', 'int'), ('end', 'int'), ('text', 'str')])
+_AfterDocstring = partial(_BinderSlot, _fn_placed=lambda block: '\n' + block)
+_AboveFirstStatement = partial(_BinderSlot, _fn_placed=lambda block: block + '\n')
+@dataclass(frozen=True)
+class _Span:
+    start: int
+    end: int
+    text: str
 
 @dataclass
 class _FileEdits:
@@ -129,7 +133,7 @@ class _BoundMethod:
         body = method.body[1:] if ast.get_docstring(method) is not None else method.body
         first = AssignStatement.decoded(body[0]) if body else None
         normalizing = first if first is not None and first.single_name == name else None
-        discards = tuple((cast(ast.Delete, statement) for statement in DeleteStatement.within(body) if any((ExpressionReference.decoded(target).attribute_chain == (name,) for target in statement.targets))))
+        discards = tuple((cast(ast.Delete, statement) for statement in ast_within(body, ast.Delete) if any((ExpressionReference.decoded(target).attribute_chain == (name,) for target in statement.targets))))
         discarded = {target for statement in discards for target in statement.targets}
         scope = ScopeBindingCollector()
         for statement in method.body: scope.visit(statement)
@@ -201,12 +205,11 @@ class _AboveTheBase:
         if (unread := self.snapshot.compact_class_index.unscanned_bases_that_may_declare(symbol, self.method.name)):
             raise NeedsInput(f"{where}: {', '.join((f'`{spelled}` (a base of `{owner}`)' for owner, spelled in unread))} lies outside the scanned roots, so whether it declares `{self.method.name}` is unread{self._root_hint(unread)}", NeededInput.SOURCE_CHANGE)
     def _root_hint(self, unread: tuple[tuple[str, str], ...]) -> str:
-        roots = tuple(dict.fromkeys((root for owner, spelled in unread for root in self._import_root(owner, spelled))))
-        return ''.join((f'; add `--root {root}` to read it' for root in roots))
+        return ''.join((f'; add `--root {root}` to read it' for root in tuple(dict.fromkeys((root for owner, spelled in unread for root in self._import_root(owner, spelled))))))
     def _import_root(self, owner: str, spelled: str) -> tuple[str, ...]:
         parsed = self.snapshot.parsed_module_for_source_path(self.snapshot.required_class_family_index.classes_by_symbol[owner].file_path)
         head = spelled.split('[', 1)[0].split('.', 1)[0]
-        if not (top := ([statement.module for statement in ImportFromStatement.within(parsed.module.body) if statement.module and statement.level == 0 for alias in statement.names if (alias.asname or alias.name) == head] or [spelled.split('[', 1)[0].rpartition('.')[0]])[0].split('.', 1)[0]) or top in sys.stdlib_module_names:
+        if not (top := ([statement.module for statement in ast_within(parsed.module.body, ast.ImportFrom) if statement.module and statement.level == 0 for alias in statement.names if (alias.asname or alias.name) == head] or [spelled.split('[', 1)[0].rpartition('.')[0]])[0].split('.', 1)[0]) or top in sys.stdlib_module_names:
             return ()
         checkout = Path.cwd()
         return tuple((str(package.parent.relative_to(checkout)) for pattern in self.SOURCE_LAYOUTS for package in sorted(checkout.glob(pattern.format(package=top))) if (package / '__init__.py').is_file()))[:1]
@@ -238,7 +241,7 @@ class BindLeadingArgOperation(RepositorySourceReprovedOperation):
         uses: list[AnsweredUse] = []
         NeedsInput.every(*(lambda above=above: above.require_none() for above, _ in topmost), *(lambda answered=answered: uses.extend(answered.answering_calls()) for _, answered in topmost))
         NeedsInput.every(*(lambda use=use: self._rewrite_call(snapshot, use.file_path, use.node, use.attribute, bound, edits_for(use.file_path)) for use in uses))
-        annotation = cast(ast.expr | None, next(Expression.within((declaration.parameter.annotation for declaration in bound.values() if declaration.file_path == source_path)), None))
+        annotation = cast(ast.expr | None, next(ast_within((declaration.parameter.annotation for declaration in bound.values() if declaration.file_path == source_path), ast.expr), None))
         base_edits = edits_for(source_path)
         base_source = snapshot.sources_by_file_path[source_path]
         type_text = 'object' if annotation is None else ast.get_source_segment(base_source, annotation) or ast.unparse(annotation)
@@ -267,7 +270,7 @@ class BindLeadingArgOperation(RepositorySourceReprovedOperation):
                     yield (_AboveTheBase(snapshot, member, method, self.parameter), _BindingShapeReads(snapshot, member.target, method, () if method.name in uncertain else tuple(signatures[method.name])))
     def _rewrite_call(self, snapshot: CodemodSourceSnapshot, file_path: str, call_node: ast.expr, attribute: ast.Attribute, bound_methods: Mapping[Method, _BoundMethod], edits: _FileEdits) -> None:
         where = f'{file_path}:{call_node.lineno}'
-        NeedsInput.fail_if(next(StarredArgument.within((call := ExpressionReference.decoded(call_node)).arguments), None) is not None or call.keywords.splats, f'{where} passes `{self.parameter}` to `{attribute.attr}` by unpacking', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(next(ast_within((call := ExpressionReference.decoded(call_node)).arguments, ast.Starred), None) is not None or call.keywords.splats, f'{where} passes `{self.parameter}` to `{attribute.attr}` by unpacking', NeededInput.SOURCE_CHANGE)
         geometry = SourceTextGeometry(edits.source)
         keyword = next((entry.node for entry in call.keywords.named if entry.name == self.parameter), None)
         NeedsInput.fail_if((passed := ((call.arguments[0], call.arguments[0]) if call.arguments else None if keyword is None else (keyword, keyword.value))) is None, f'{where} calls `{attribute.attr}` without `{self.parameter}`', NeededInput.SOURCE_CHANGE)
@@ -299,4 +302,10 @@ class BindLeadingArgOperation(RepositorySourceReprovedOperation):
         name = self.parameter
         body = indent + '    '
         return f'{indent}{name}: {type_text}\n\n{indent}def {BINDER}(self, {name}: {type_text}) -> Self:\n{body}"""A copy of this {class_name} bound to one `{name}`."""\n\n{body}bound = copy.copy(self)\n{body}bound.{name} = {name}\n{body}return bound\n'
-_Member = declare_record('_Member', [('target', 'ResolvedClassTarget'), ('node', 'ast.ClassDef'), ('file_path', 'str')], namespace={'node_names': property(lambda self: frozenset((method.name for method in _methods(self.node.body))))})
+@dataclass(frozen=True)
+class _Member:
+    target: ResolvedClassTarget
+    node: ast.ClassDef
+    file_path: str
+    @property
+    def node_names(self): return frozenset((method.name for method in _methods(self.node.body)))

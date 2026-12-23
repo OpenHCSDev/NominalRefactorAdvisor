@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import re
 from collections import defaultdict
@@ -183,12 +182,17 @@ def _is_zero_field_dataclass_leaf(cls_node: ast.ClassDef, body: _ClassBodyAttrs)
                 return False
     return not body.unsupported_reason
 
-_ClassBodyAttrs = declare_record('_ClassBodyAttrs', [
-    ('docstring', 'str'), ('attr_order', 'tuple[str, ...]'), ('attr_annotations', 'dict[str, str]'),
-    ('attr_values', 'dict[str, str]'), ('attr_is_pure', 'dict[str, bool]'), ('attr_is_tuple', 'dict[str, bool]'),
-    ('methods', 'tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...]'), ('unsupported_reason', 'str'),
-    ('attr_nodes', 'dict[str, ast.expr]'),
-], slots=True)
+@dataclass(frozen=True, slots=True)
+class _ClassBodyAttrs:
+    docstring: str
+    attr_order: tuple[str, ...]
+    attr_annotations: dict[str, str]
+    attr_values: dict[str, str]
+    attr_is_pure: dict[str, bool]
+    attr_is_tuple: dict[str, bool]
+    methods: tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...]
+    unsupported_reason: str
+    attr_nodes: dict[str, ast.expr]
 
 def _extract_class_body_attrs(cls_node: ast.ClassDef, source: str) -> _ClassBodyAttrs:
     docstring = ''
@@ -420,7 +424,17 @@ def _hollow_enum_ref_rewriter(root: ast.AST, *, member_by_leaf: Mapping[str, str
     _visit(root)
     return (rewritten_leaves, span_edits, type_base_edits, unsafe_reason, used_bare_class_ref)
 
-_HollowEnumLeafSpec = declare_record('_HollowEnumLeafSpec', [('cls_obj', 'OverlapClass'), ('module_name', 'str'), ('simple_name', 'str'), ('member_name', 'str'), ('declared_name', 'str'), ('attr_values', 'Mapping[str, str]'), ('attr_is_tuple', 'Mapping[str, bool]'), ('attr_nodes', 'Mapping[str, ast.expr]'), ('trivial_methods', 'Mapping[str, TrivialReturnMethodDecl]')], slots=True)
+@dataclass(frozen=True, slots=True)
+class _HollowEnumLeafSpec:
+    cls_obj: OverlapClass
+    module_name: str
+    simple_name: str
+    member_name: str
+    declared_name: str
+    attr_values: Mapping[str, str]
+    attr_is_tuple: Mapping[str, bool]
+    attr_nodes: Mapping[str, ast.expr]
+    trivial_methods: Mapping[str, TrivialReturnMethodDecl]
 
 def _extract_affix_keyword(cls_node: ast.ClassDef) -> str:
     return '' if (affix_node := {kw.arg: kw.value for kw in cls_node.keywords if kw.arg}.get('affix')) is None else _string_constant(affix_node) or ''

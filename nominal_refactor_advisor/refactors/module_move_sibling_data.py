@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import re
 from abc import ABC, abstractmethod
@@ -14,11 +13,14 @@ from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_source_edits import SourceTextSpanReplacement, TextFileCarryEnd, TextFileChange, TextFileEdit
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
+from functools import partial
 
 @dataclass(frozen=True)
 class _ModuleSiblingData(ABC):
     _LOCATION_NAMES: ClassVar[tuple[str, ...]] = ('__file__', '__package__')
     stays: Mapping[str, str]
+    _state: tuple[object, ...] = ()
+    _fn_carry: object = None
     @property
     def following(self) -> frozenset[str]: return frozenset((name for name in self._LOCATION_NAMES if name not in self.stays))
     @staticmethod
@@ -30,8 +32,7 @@ class _ModuleSiblingData(ABC):
             if not (destination := Path(destination_path)).resolve().is_relative_to((import_root := source_identity.declared_import_root).resolve()): return False
             destination_identity = source_identity.from_import_root(destination, import_root)
         return source_identity.package_name == destination_identity.package_name
-    @abstractmethod
-    def carry(self, context: CodemodSelectorContext, operation: RefactorRecipeOperation) -> tuple[TextFileChange, ...]: ...
+    def carry(self, context: CodemodSelectorContext, operation: RefactorRecipeOperation) -> tuple[TextFileChange, ...]: return self._fn_carry(self, context, operation)
     def detail(self, name: str) -> str: return f'{name} ({self.stays[name]})' if name in self.stays else name
     @classmethod
     def of(cls, context: CodemodSelectorContext, source_path: str, destination_path: str) -> _ModuleSiblingData:
@@ -65,10 +66,19 @@ class _ModuleSiblingData(ABC):
         try: texts = tuple(((source.as_posix(), destination.as_posix(), source.read_text(encoding='utf-8')) for source, destination in files))
         except UnicodeDecodeError as error: return _NoSiblingCarry({**stays, '__file__': f'a file it reads is not UTF-8 text ({error.reason})'})
         return _CarriedSiblingData(stays, texts)
-_NoSiblingCarry = declare_record('_NoSiblingCarry', _bases=(_ModuleSiblingData,), namespace={'carry': lambda self, context, operation: ()})
-_CarriedSiblingData = declare_record('_CarriedSiblingData', [('files', 'tuple[tuple[str, str, str], ...]')], _bases=(_ModuleSiblingData,), namespace={'carry': lambda self, context, operation: (*(change for source, destination, text in self.files for change in TextFileCarryEnd.carry(operation, source_path=source, destination_path=destination, text=text)), *path_edits(context, operation, tuple(((source, destination) for source, destination, _text in self.files))))})
-_LocationRead = declare_member('_LocationRead', (ABC,), sibling_names=property(lambda self: frozenset()), package_reads=property(lambda self: frozenset()))
-_SiblingRead = declare_record('_SiblingRead', [('name', 'str')], _bases=(_LocationRead,), namespace={'sibling_names': property(lambda self: frozenset((self.name,)))})
+_NoSiblingCarry = partial(_ModuleSiblingData, _fn_carry=lambda self, context, operation: ())
+def __carriedsiblingdata_carry(self, context, operation): return (*(change for source, destination, text in self._state[0] for change in TextFileCarryEnd.carry(operation, source_path=source, destination_path=destination, text=text)), *path_edits(context, operation, tuple(((source, destination) for source, destination, _text in self._state[0]))))
+def _CarriedSiblingData(stays, files: tuple[tuple[str, str, str], ...]) -> _ModuleSiblingData: return _ModuleSiblingData(stays=stays, _state=(files,), _fn_carry=__carriedsiblingdata_carry)
+class _LocationRead(ABC):
+    @property
+    def sibling_names(self): return frozenset()
+    @property
+    def package_reads(self): return frozenset()
+@dataclass(frozen=True)
+class _SiblingRead(_LocationRead):
+    name: str
+    @property
+    def sibling_names(self): return frozenset((self.name,))
 
 @dataclass(frozen=True)
 class _TopPackageRead(_LocationRead):
@@ -139,7 +149,12 @@ def project_manifests_governing(file_paths: Iterable[str]) -> tuple[Path, ...]:
                 manifests.add(manifest)
                 break
     return tuple(sorted(manifests))
-DataFilePathLiterals = declare_record('DataFilePathLiterals', [('literal', 'ClassVar[re.Pattern[str]]', re.compile('(?:[\\w.-]+/)+[\\w.-]+\\.(?:json|toml|ya?ml|cfg|ini|txt)')), ('paths', 'frozenset[str]')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, parsed_module: cls(frozenset()) if not cls.literal.search(parsed_module.source) else cls(frozenset((node.value for node in parsed_module.fact(ModuleNodeIndex).string_constants if isinstance(node.value, str) and cls.literal.fullmatch(node.value)))))})
+@dataclass(frozen=True)
+class DataFilePathLiterals(ParsedModuleFact):
+    literal: ClassVar[re.Pattern[str]] = re.compile('(?:[\\w.-]+/)+[\\w.-]+\\.(?:json|toml|ya?ml|cfg|ini|txt)')
+    paths: frozenset[str]
+    @classmethod
+    def derive(cls, parsed_module): return cls(frozenset()) if not cls.literal.search(parsed_module.source) else cls(frozenset((node.value for node in parsed_module.fact(ModuleNodeIndex).string_constants if isinstance(node.value, str) and cls.literal.fullmatch(node.value))))
 
 def path_edits(context: CodemodSelectorContext, operation: RefactorRecipeOperation, moves: tuple[tuple[str, str], ...]) -> tuple[TextFileEdit, ...]:
     snapshot = context.execution_snapshot()

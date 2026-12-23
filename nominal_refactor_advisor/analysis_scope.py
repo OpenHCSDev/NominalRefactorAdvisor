@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -14,17 +13,25 @@ from nominal_refactor_advisor.ast_tools import PythonModuleInputs
 from nominal_refactor_advisor.cache_checkout import checkout_relative_path, lexical_absolute_path
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME
-ReportRoot = declare_record('ReportRoot', [('path', 'Path')], _bases=(ABC,), namespace={'for_path': classmethod(lambda cls, path: FileReportRoot(path) if PythonModuleInputs.current().analysis_root(path) != path else DirectoryReportRoot(path)), 'includes': abstractmethod(lambda self, candidate: None), 'contains_selected_root': abstractmethod(lambda self, selection: None), 'register_text_matcher': abstractmethod(lambda self, exact_files, exact_dirs, dir_prefixes: None)})
-FileReportRoot = declare_member('FileReportRoot', (ReportRoot,), includes=lambda self, candidate: candidate == self.path, contains_selected_root=lambda self, selection: self.path in selection._by_path, register_text_matcher=lambda self, exact_files, exact_dirs, dir_prefixes: (exact_files.add(os.fspath(self.path)), None)[1])
+from functools import partial
+@dataclass(frozen=True)
+class ReportRoot(ABC):
+    path: Path
+    _fn_includes: object = None
+    _fn_contains_selected_root: object = None
+    _fn_register_text_matcher: object = None
+    @classmethod
+    def for_path(cls, path): return FileReportRoot(path) if PythonModuleInputs.current().analysis_root(path) != path else DirectoryReportRoot(path)
+    def includes(self, candidate): return self._fn_includes(self, candidate)
+    def contains_selected_root(self, selection): return self._fn_contains_selected_root(self, selection)
+    def register_text_matcher(self, exact_files, exact_dirs, dir_prefixes): return self._fn_register_text_matcher(self, exact_files, exact_dirs, dir_prefixes)
+FileReportRoot = partial(ReportRoot, _fn_includes=lambda self, candidate: candidate == self.path, _fn_contains_selected_root=lambda self, selection: self.path in selection._by_path, _fn_register_text_matcher=lambda self, exact_files, exact_dirs, dir_prefixes: (exact_files.add(os.fspath(self.path)), None)[1])
 
-class DirectoryReportRoot(ReportRoot):
-    def includes(self, candidate: Path) -> bool: return candidate.is_relative_to(self.path)
-    def contains_selected_root(self, selection: ReportRootSelection) -> bool: return self.path in selection._by_path or self.path in selection._ancestor_paths
-    def register_text_matcher(self, exact_files: set[str], exact_dirs: set[str], dir_prefixes: list[str]) -> None:
-        text = os.fspath(self.path)
-        exact_dirs.add(text)
-        dir_prefixes.append(text if text.endswith('/') else f'{text}/')
-
+def _directoryreportroot_register_text_matcher(self, exact_files: set[str], exact_dirs: set[str], dir_prefixes: list[str]) -> None:
+    text = os.fspath(self.path)
+    exact_dirs.add(text)
+    dir_prefixes.append(text if text.endswith('/') else f'{text}/')
+DirectoryReportRoot = partial(ReportRoot, _fn_includes=lambda self, candidate: candidate.is_relative_to(self.path), _fn_contains_selected_root=lambda self, selection: self.path in selection._by_path or self.path in selection._ancestor_paths, _fn_register_text_matcher=_directoryreportroot_register_text_matcher)
 @dataclass(frozen=True)
 class ReportRootSelection:
     roots: tuple[ReportRoot, ...]
@@ -55,9 +62,14 @@ class InvocationScope(ABC):
         finally: _INVOCATION_SCOPE.reset(token)
     @abstractmethod
     def resolve(self, build: Callable[[], AnalysisPathScope]) -> AnalysisPathScope: ...
-FilesystemInvocationScope = declare_member('FilesystemInvocationScope', (InvocationScope,), resolve=lambda self, build: build())
+class FilesystemInvocationScope(InvocationScope):
+    def resolve(self, build): return build()
 _INVOCATION_SCOPE: ContextVar[InvocationScope] = ContextVar('nra_invocation_scope', default=FilesystemInvocationScope())
-UncoveredContextRoot = declare_record('UncoveredContextRoot', [('root', 'Path'), ('relation', 'str'), ('triggered_by', 'tuple[Path, ...]')])
+@dataclass(frozen=True)
+class UncoveredContextRoot:
+    root: Path
+    relation: str
+    triggered_by: tuple[Path, ...]
 
 @dataclass(frozen=True)
 class AnalysisPathScope:
@@ -89,8 +101,6 @@ class AnalysisPathScope:
         return tuple(dict.fromkeys((inputs.normalized_path(root) for root in cls.from_requested_roots(requested_roots, auto_context=auto_context).analysis_roots)))
     @property
     def primary_analysis_root(self) -> Path: return self.analysis_roots[0]
-    @property
-    def selected_report_roots(self) -> tuple[Path, ...]: return self.report_roots or self.analysis_roots
     @property
     def has_report_filter(self) -> bool: return bool(self.report_roots)
     def uncovered_context_root_details(self) -> tuple[UncoveredContextRoot, ...]:

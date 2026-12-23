@@ -3,7 +3,6 @@ import ast
 from dataclasses import dataclass
 from functools import cached_property
 from nominal_refactor_advisor.ast_projection import CallKeywords
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority, nominal_reference_root_name
 from nominal_refactor_advisor.codemod_declaration_source import ClassBodySourceAuthority, ClassMemberInsertion, ClassMemberSource
 from nominal_refactor_advisor.codemod_operations import SourcePayloadOperation
@@ -89,4 +88,6 @@ class RemoveFieldMetadataKeywordsOperation(DeclaredCallSelection, RepositorySour
         callee.require_kind(AstTargetNodeKind.CLASS, 'Field metadata requires a selected constructor class')
         authority = type(self).source_authority(source=snapshot.sources_by_file_path[owner.file_path], snapshot=snapshot, owner=owner, callee=callee, field_name=self.field_name, keyword_names=self.keyword_names, selection_count=self.selection_count)
         return authority.physical_edits(file_path=owner.file_path, replacements=authority.replacements(), rationale=self.rationale_text(f'Remove selected metadata keywords from {owner.qualname}.{self.field_name}.'))
-PruneFieldMetadataKeywordsOperation = declare_record('PruneFieldMetadataKeywordsOperation', _bases=(RemoveFieldMetadataKeywordsOperation,), kw_only=True, namespace={'source_authority': PrunedFieldMetadataKeywordRemoval})
+@dataclass(frozen=True, kw_only=True)
+class PruneFieldMetadataKeywordsOperation(RemoveFieldMetadataKeywordsOperation):
+    source_authority = PrunedFieldMetadataKeywordRemoval

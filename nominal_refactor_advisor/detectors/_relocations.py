@@ -10,7 +10,6 @@ from operator import attrgetter
 from pathlib import Path
 from typing import ClassVar, Generic, TypeVar
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModuleSet, collect_family_items
-from nominal_refactor_advisor.class_families.declarative import declare_member
 from nominal_refactor_advisor.class_index import NATIVE_METACLASS_BASES, CompactClassFamilyIndex, CompactModuleClassProjectionFamily, CompactRepositoryPublicExposureIndex
 from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
@@ -177,7 +176,9 @@ class RelocationDetector(JoinedRestatedFactDetector[RelocationIndex, RestatingSi
         for site in sites: groups[self.group_of(site, context)].append(site)
         return [self.build_finding(f'{self.describe(ordered, context)} {self.restated.fact} Owner: {self.owner(ordered, context)} Factoring: {self.restated.factoring} {self.restated.recipe_status}', self.evidence(ordered, context), metrics=self.metrics_for(ordered, context)) for _k, group in sorted(groups.items()) if self.admits((ordered := sorted(group, key=attrgetter('file_path', 'lineno'))), context)]
 
-FamilyMemberRelocationDetector = declare_member('FamilyMemberRelocationDetector', (RelocationDetector,), group_of=lambda self, site, context: (context.family(site.detail[0], site.group), site.group, ''), owner=lambda self, sites, context: f'{self.restated.owner} Declared first by: {context.family(sites[0].detail[0], sites[0].group)}.')
+class FamilyMemberRelocationDetector(RelocationDetector):
+    def group_of(self, site, context): return (context.family(site.detail[0], site.group), site.group, '')
+    def owner(self, sites, context): return f'{self.restated.owner} Declared first by: {context.family(sites[0].detail[0], sites[0].group)}.'
 
 class ConstantSubtypeAnswerDetector(FamilyMemberRelocationDetector, ConstantSubtypeAnswerFindingRecipeSynthesizer):
     module_projection_families = (ConstantAnswerSiteFamily, CompactModuleClassProjectionFamily, ClassShapeFamily, ConsumerShapeFamily, HiddenImportModuleFamily)
@@ -257,8 +258,7 @@ class OwnStateBranchAnswerDetector(RelocationDetector, FindingEvidenceActionKeys
         try:
             resolved_consumers = tuple((PushForeignAbsenceBranchOperation(target=ct, test_line=cl, method_name=cn if cn is not None else _alloc(pick.hoisted_name or ''), docstring=cd if cn is not None else pick.hoisted_judgement) for ct, cl, cn, cd in consumer_entries))
             op = OwnStateBranchAnswerOperation(target=record_target, member_name=metrics.member_name, subtype_name=pick.name, subtype_docstring=pick.judgement, consumers=resolved_consumers)
-            proof = OwnStateBranchAnswerProof.proved(snapshot, record_target, metrics.member_name, pick.name, pick.judgement, resolved_consumers)
-            return self.prove_operation_for_finding(finding, snapshot, op, proof.rationale())
+            return self.prove_operation_for_finding(finding, snapshot, op, OwnStateBranchAnswerProof.proved(snapshot, record_target, metrics.member_name, pick.name, pick.judgement, resolved_consumers).rationale())
         except ValueError as error: return self.stopped_evaluation(error)
 
 class LambdaFoldDetector(FamilyMemberRelocationDetector):

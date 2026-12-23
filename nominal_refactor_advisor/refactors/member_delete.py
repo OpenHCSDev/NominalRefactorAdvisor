@@ -1,6 +1,5 @@
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import textwrap
 from collections.abc import Iterator, Sequence
@@ -15,22 +14,28 @@ from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.ast_tools import ParsedModule, is_docstring_statement
 from nominal_refactor_advisor.codemod_statement_source import AttachedCommentDeletionSource
-from nominal_refactor_advisor.foreign_family import AssignmentStatement, AttributeAccess, FunctionDefinition, NameExpression, StarredArgument
+from nominal_refactor_advisor.foreign_family import AssignmentStatement, FunctionDefinition, ast_within
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.answered_method import TypedReceiver, name_arguments
 from nominal_refactor_advisor.refactors.member_rename import FamilyMember, FieldPassingCall, class_scope_nodes, declares, namespace_object
-RemainingRead = declare_record('RemainingRead', [('file_path', 'str'), ('line', 'int'), ('what', 'str'), ('proven', 'bool', True)], order=True, namespace={'__str__': lambda self: f'{self.file_path}:{self.line} {self.what}'})
+@dataclass(frozen=True, order=True)
+class RemainingRead:
+    file_path: str
+    line: int
+    what: str
+    proven: bool = True
+    def __str__(self): return f'{self.file_path}:{self.line} {self.what}'
 
 @dataclass(frozen=True)
 class DeletedMember(FamilyMember):
     @classmethod
     def _init_instance_writes(cls, body: ast.ClassDef, member_name: str) -> tuple[tuple[ast.FunctionDef | ast.AsyncFunctionDef, tuple[ast.Assign | ast.AnnAssign, ...]], ...]:
         found: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, tuple[ast.Assign | ast.AnnAssign, ...]]] = []
-        for stmt in FunctionDefinition.within(body.body):
+        for stmt in ast_within(body.body, FunctionDefinition):
             if stmt.name != '__init__' or not stmt.args.args: continue
             self_name = stmt.args.args[0].arg
-            if (writes := tuple((cast(ast.Assign | ast.AnnAssign, assignment.node) for assignment in AssignmentStatement.within(stmt.body) if (False if len(assignment.targets) != 1 else next((False if attr.attr != member_name else any((name.id == self_name for name in NameExpression.within((attr.value,)))) for attr in AttributeAccess.within((assignment.targets[0],))), False))))):
+            if (writes := tuple((cast(ast.Assign | ast.AnnAssign, assignment.node) for assignment in AssignmentStatement.within(stmt.body) if (False if len(assignment.targets) != 1 else next((False if attr.attr != member_name else any((name.id == self_name for name in ast_within((attr.value,), ast.Name))) for attr in ast_within((assignment.targets[0],), ast.Attribute)), False))))):
                 found.append((cast(ast.FunctionDef | ast.AsyncFunctionDef, stmt), writes))
         return tuple(found)
     @classmethod
@@ -71,7 +76,7 @@ class DeletedMember(FamilyMember):
         found: dict[ast.ClassDef, tuple[ast.stmt, ...]] = {}
         for _file_path, body in self.declaring_bodies:
             declarations = [statement for statement in body.body if declares(statement, self.member_name)]
-            documented = [statement for statement in declarations if not any(FunctionDefinition.within((statement,)))]
+            documented = [statement for statement in declarations if not any(ast_within((statement,), FunctionDefinition))]
             found[body] = (*declarations, *[following for statement, following in zip(body.body, body.body[1:]) if statement in documented and is_docstring_statement(following)])
         return found
     @cached_property
@@ -145,14 +150,14 @@ class DeletedMember(FamilyMember):
                         yield RemainingRead(parsed.file_path, constant.lineno, f'embedded Python string references {self.member_name!r}', proven=False)
     def class_scope_reads(self) -> Iterator[RemainingRead]:
         for file_path, body in self.declaring_bodies:
-            for name in NameExpression.within(class_scope_nodes(body)):
+            for name in ast_within(class_scope_nodes(body), ast.Name):
                 if name.id == self.member_name and name not in self.vanishing: yield RemainingRead(file_path, name.lineno, f'reads or binds it in the body of {body.name!r}')
     def positional_shifts(self) -> Iterator[RemainingRead]:
         if self._annotated_dataclass_field is None: return
         compact = self.snapshot.compact_class_index
         position = min([names.index(self.member_name) if names is not None and self.member_name in names else 0 for symbol in sorted(self.dataclass_classes) for names in (compact.standard_dataclass_field_names(symbol),)], default=0)
         for passing in self.field_calls:
-            if len((arguments := passing.positional_fields)) > position or any(StarredArgument.within(arguments)):
+            if len((arguments := passing.positional_fields)) > position or any(ast_within(arguments, ast.Starred)):
                 yield RemainingRead(passing.source.file_path, passing.source.line_of(passing.call), f'passes {len(arguments)} positional argument(s); the field is at position {position}, so the later ones would shift')
     def replacements(self) -> dict[str, list[SourceTextSpanReplacement]]:
         spans: dict[str, list[SourceTextSpanReplacement]] = {}

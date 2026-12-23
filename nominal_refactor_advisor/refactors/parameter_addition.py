@@ -10,7 +10,6 @@ from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.ast_field_decoders import alias_names, kwarg_parameters, vararg_parameters
 from nominal_refactor_advisor.ast_projection import ATOM_EXPRESSION_NODES, CallKeywords
 from nominal_refactor_advisor.ast_tools import ModuleAnnotationEvaluationMode, ParsedModule
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
@@ -22,19 +21,20 @@ from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, Sou
 from nominal_refactor_advisor.declaration_dependencies import ModuleLexicalDependencyProjection
 from nominal_refactor_advisor.declared_receivers import DeclaredReceiverTyping
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
-from nominal_refactor_advisor.foreign_family import ClassDefinition, FunctionDefinition
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection, LEXICAL_SCOPE_BINDING_AUTHORITY
-from nominal_refactor_advisor.lexical_scopes import LexicalNameResolution, ScopeBindingProjection
+from nominal_refactor_advisor.lexical_scopes import LexicalNameResolution, FunctionBindingProjection
 from nominal_refactor_advisor.local_dataflow import FunctionNode
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.probe_owner import ProbeOwnerResolver
-from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod as AnsweredMethod, ClassBinding as ClassBinding, DeclaredClass as DeclaredClass, FamilySuperReads, ForeignClass as ForeignClass, ImportedModule as ImportedModule, ImportedName as ImportedName, MethodCall as MethodCall, MethodReference as MethodReference, NameBinding as NameBinding, NamedClass as NamedClass, OtherClass as OtherClass, OtherModule as OtherModule, OutsideScan as OutsideScan, ReceiverBinding as ReceiverBinding, dynamic_access
+from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod as AnsweredMethod, ClassBinding as ClassBinding, DeclaredClass as DeclaredClass, FamilySuperReads, ForeignClass as ForeignClass, ImportedModule as ImportedModule, ImportedName as ImportedName, MethodCall as MethodCall, MethodReference as MethodReference, NameBinding as NameBinding, NamedClass as NamedClass, OtherClass as OtherClass, OtherModule as OtherModule, ForeignClass as ForeignClass, ReceiverBinding as ReceiverBinding, dynamic_access
 from nominal_refactor_advisor.refactors.function_operations import imports_only_read_by, method_deletion_offsets
 from nominal_refactor_advisor.refactors.member_rename import AnnotatedRenamePayloadMixin
 from nominal_refactor_advisor.refactors.omitted_optional_arg import insert_keyword_argument
 from nominal_refactor_advisor.refactors.parameter_rename import as_function_node, declaring_class, geometry_for, overriding_declarations, require_free_parameter_name
 from typing import ClassVar, NamedTuple
+from functools import partial
 
 @dataclass(frozen=True)
 class MovedMethod(AnsweredMethod):
@@ -161,46 +161,12 @@ class SourceShape(metaclass=AutoRegisterMeta):
     def bound_class(self, receiver: ast.expr, file_path: str, enclosing: str | None, scopes: tuple[ast.AST, ...]) -> ClassBinding | None: return AnsweredMethod.bound_class(self.moved, receiver, file_path, enclosing, scopes)
     def admits(self, binding: ReceiverBinding, where: str) -> None: pass
 @dataclass(frozen=True)
-class InstanceSource(SourceShape):
-    decorators: ClassVar[tuple[str, ...] | None] = ()
-    leading_name: ClassVar[str | None] = 'self'
-    def __post_init__(self) -> None:
-        super().__post_init__()
-        if self.moved.receiver_parameter in self.moved.locals: raise ValueError(f'{self.moved.name!r} already binds {self.moved.receiver_parameter!r}')
-    def _require_receiver_parameter(self) -> None:
-        if self.moved.receiver_parameter is None: raise ValueError(f'{self.moved.name!r} is {self.describes}; receiver_parameter is required')
-    def require_dropped_receiver(self, call: MethodCall) -> None: return
-    def require_moved_argument_order(self, call: MethodCall, parameter_name: str, value: ast.expr, preceding: Sequence[ast.AST]) -> None: super().require_moved_argument_order(call, parameter_name, value, (call.attribute.value, *preceding))
-    def destination_argument_replacement(self, geometry: SourceTextGeometry, call: MethodCall, argument: PassedArgument, passed: Sequence[ast.AST], index: int) -> SourceTextSpanReplacement:
-        receiver_start, receiver_end = geometry.required_node_offsets(call.attribute.value)
-        argument_start, argument_end = geometry.required_node_offsets(argument.node)
-        return SourceTextSpanReplacement.from_offsets(start_offset=argument_start, end_offset=argument_end, replacement_source=argument.spelled(str(self.moved.receiver_parameter), geometry.source[receiver_start:receiver_end]))
-    def append_classmethod_receiver_replacement(self, replacements: list[SourceTextSpanReplacement], geometry: SourceTextGeometry, call: MethodCall, receiver: str) -> None:
-        end = geometry.required_node_offsets(call.call)[1]
-        if '\n' in (lead := (inner := geometry.source[(opening := ((attribute_end := geometry.required_node_offsets(call.attribute)[1]) + geometry.source[attribute_end:end].index('(') + 1)):end - 1])[:len(inner) - len(inner.lstrip())]):
-            inserted, span_end = (f'{lead}{receiver},', opening)
-        elif inner.strip(): inserted, span_end = (f'{receiver}, ', opening + len(lead))
-        else: inserted, span_end = (receiver, opening + len(lead))
-        replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=opening, end_offset=span_end, replacement_source=inserted))
-    def leading_body_rename_target(self) -> str: return str(self.moved.receiver_parameter)
-@dataclass(frozen=True)
-class ClassBoundSource(SourceShape):
-    def bound_class(self, receiver: ast.expr, file_path: str, enclosing: str | None, scopes: tuple[ast.AST, ...]) -> ClassBinding | None:
-        return (None if enclosing not in self.moved.family else ImplicitClass(enclosing)) if isinstance(receiver, ast.Name) and receiver.id in {'cls', 'self'} else super().bound_class(receiver, file_path, enclosing, scopes)
-StaticSource = declare_record('StaticSource', [('decorators', 'ClassVar[tuple[str, ...] | None]', ('staticmethod',)), ('describes', 'ClassVar[str]', 'a staticmethod')], _bases=(ClassBoundSource,))
-@dataclass(frozen=True)
-class ClassSource(ClassBoundSource):
-    decorators: ClassVar[tuple[str, ...] | None] = ('classmethod',)
-    leading_name: ClassVar[str | None] = 'cls'
-    describes: ClassVar[str] = 'a classmethod'
-    def admits(self, binding: ReceiverBinding, where: str) -> None:
-        if self.moved.body_reads('cls') and self.moved.descendants and (not binding.names(self.moved.symbol)):
-            raise ValueError(f'{where} calls {self.moved.name!r} {binding.describes}, which may bind cls to a descendant of {self.moved.source_class.name}; move that caller first or call the class')
-    def leading_body_rename_target(self) -> str: return self.moved.source_class.name
-    def free_names(self) -> frozenset[str]: return frozenset({self.moved.source_class.name}) if self.moved.body_reads('cls') else frozenset()
-ImplicitClass = declare_record('ImplicitClass', [('describes', 'ClassVar[str]', 'through cls or self')], _bases=(ClassBinding,))
-PassedArgument = declare_record('PassedArgument', [('node', 'ast.AST'), ('value', 'ast.expr')], namespace={'spelled': lambda self, parameter, receiver: receiver})
-KeywordArgument = declare_record('KeywordArgument', _bases=(PassedArgument,), namespace={'spelled': lambda self, parameter, receiver: f'{parameter}={receiver}'})
+class PassedArgument:
+    node: ast.AST
+    value: ast.expr
+    _fn_spelled: object = None
+    def spelled(self, parameter, receiver): return self._fn_spelled(parameter, receiver)
+KeywordArgument = partial(PassedArgument, _fn_spelled=lambda parameter, receiver: f'{parameter}={receiver}')
 @dataclass(frozen=True)
 class DestinationMember:
     moved: MovedMethod
@@ -448,7 +414,7 @@ class ExtendedFunction:
 def caller_scope_index(parsed: ParsedModule) -> ModuleNodeIndex: return parsed.fact(ModuleNodeIndex)
 def caller_scope_enclosing_function(parsed: ParsedModule, call: ast.Call) -> ast.AST | None:
     scope = caller_scope_index(parsed).scope_of(call)
-    while scope is not None and next(FunctionDefinition.within((scope,)), None) is None:
+    while scope is not None and next(ast_within((scope,), FunctionDefinition), None) is None:
         scope = caller_scope_index(parsed).scope_of(scope)
     return scope
 def caller_scope_binds(parsed: ParsedModule, call: ast.Call, name: str) -> bool:
@@ -457,10 +423,10 @@ def caller_scope_binds(parsed: ParsedModule, call: ast.Call, name: str) -> bool:
     innermost = True
     while scope is not None:
         if name in (declarations := index.scope_declarations[scope]).global_names: break
-        if (innermost or next(ClassDefinition.within((scope,)), None) is None) and name in declarations.local_names | declarations.nonlocal_names: return True
+        if (innermost or next(ast_within((scope,), ast.ClassDef), None) is None) and name in declarations.local_names | declarations.nonlocal_names: return True
         innermost = False
         scope = index.scope_of(scope)
-    return name in ScopeBindingProjection.from_nodes((module := parsed.module).body, node=module).local_names or name in _BUILTIN_NAMES
+    return name in FunctionBindingProjection.from_nodes((module := parsed.module).body, node=module).local_names or name in _BUILTIN_NAMES
 def _expression(source: str, flag: str) -> tuple[str, frozenset[str]]:
     stripped = source.strip()
     try:

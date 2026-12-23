@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.restated_fact_observations import site_family, restating_site
 import ast
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
@@ -6,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import ExpressionReference, visit_children
-from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSet, PresenceSiteModuleFamilyMixin, PythonSourcePathPolicy, ScanCache, collect_family_items
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSet, PythonSourcePathPolicy, ScanCache, collect_family_items
 from nominal_refactor_advisor.class_index import CompactCallableMemberDeclaration, CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjectionFamily, CompactRepositoryPublicExposureIndex
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.detectors._base import CandidateFindingRenderer, CompactClassIndexMultiProjectionDetector, CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, CompactProjectionCandidateDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, IssueDetector, finding_spec_template
@@ -17,7 +18,7 @@ from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_observations import scoped_definitions
-from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteModule
 from nominal_refactor_advisor.role_suffixes import EXTERNAL_NON_FAMILY_BASES, GENERIC_CONSTRUCTOR_METHOD_NAMES, VISITOR_BASE_NAMES, is_non_dunder_method, trailing_role_suffix
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
@@ -177,21 +178,25 @@ def _is_bounded_byte_cache_class(class_node: ast.ClassDef) -> bool:
     for stmt in class_node.body: _walk(stmt)
     return has_table and has_byte_counter and has_byte_cap
 
-class BoundedByteCacheStateSiteFamily(RestatingSiteFamily):
-    focused_report_local_only = False
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if is_test_module_path(parsed_module.file_path) or 'bytes' not in parsed_module.source.lower(): return
-        def _walk(node: ast.AST, prefix: list[str]) -> Iterator[RestatingSite]:
-            if isinstance(node, ast.ClassDef):
-                prefix.append(node.name)
-                qualname = '.'.join(prefix)
-                if _is_bounded_byte_cache_class(node): yield RestatingSite(file_path=parsed_module.file_path, lineno=node.lineno, symbol=qualname, group=f'{parsed_module.module_name}.{qualname}', detail=('bounded_byte_cache',))
-                for child in node.body: yield from _walk(child, prefix)
-                prefix.pop()
-            else:
-                for child in ast.iter_child_nodes(node): yield from _walk(child, prefix)
-        for root in parsed_module.module.body: yield from _walk(root, [])
+def _bounded_byte_cache_state_site_family_sites(parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+    if is_test_module_path(parsed_module.file_path) or 'bytes' not in parsed_module.source.lower():
+        return
+
+    def _walk(node: ast.AST, prefix: list[str]) -> Iterator[RestatingSite]:
+        if isinstance(node, ast.ClassDef):
+            prefix.append(node.name)
+            qualname = '.'.join(prefix)
+            if _is_bounded_byte_cache_class(node):
+                yield RestatingSite(file_path=parsed_module.file_path, lineno=node.lineno, symbol=qualname, group=f'{parsed_module.module_name}.{qualname}', detail=('bounded_byte_cache',))
+            for child in node.body:
+                yield from _walk(child, prefix)
+            prefix.pop()
+        else:
+            for child in ast.iter_child_nodes(node):
+                yield from _walk(child, prefix)
+    for root in parsed_module.module.body:
+        yield from _walk(root, [])
+BoundedByteCacheStateSiteFamily = site_family('BoundedByteCacheStateSiteFamily', _bounded_byte_cache_state_site_family_sites, focused_report_local_only=False)
 
 class ParallelUnrootedFamilyDetector(CompactClassIndexMultiProjectionDetector, IssueDetector):
     module_projection_families = (CompactModuleClassProjectionFamily, BoundedByteCacheStateSiteFamily)
@@ -222,30 +227,34 @@ def _oom_handler_body_has_guard_and_backoff(body: Sequence[ast.stmt], func_name:
         for node in ast.walk(stmt):
             match node:
                 case ast.Call(func=func):
-                    terminal = ExpressionReference.decoded(func).terminal_name or ''
-                    if terminal in _OOM_GUARD_ATTRS: has_oom_guard = True
+                    if (terminal := (ExpressionReference.decoded(func).terminal_name or '')) in _OOM_GUARD_ATTRS: has_oom_guard = True
                     if terminal in _OOM_BACKOFF_CALLS or (func_name and terminal == func_name): has_backoff = True
                 case ast.BinOp(op=op, right=ast.Constant(value=val)) if not isinstance(val, bool) and (expected := _HALVING_RHS_BY_OP.get(type(op))) is not None and val == expected: has_backoff = True
                 case ast.Constant(value='out of memory'): has_oom_guard = True
     return (has_oom_guard, has_backoff)
 
-class OomRetryLoopSiteFamily(PresenceSiteModuleFamilyMixin, RestatingSiteFamily):
-    focused_report_local_only = False
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if is_test_module_path(parsed_module.file_path) or not any((tok in parsed_module.source for tok in ('OutOfMemoryError', 'DeviceAllocationFailure', 'is_cuda_oom', 'empty_cache'))): return
-        for definition in scoped_definitions(parsed_module):
-            if definition.node.name.startswith('test_'): continue
-            hits: list[tuple[ast.ExceptHandler, str]] = []
-            def _walk(node: ast.AST) -> None:
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)): return
-                if isinstance(node, ast.ExceptHandler):
-                    type_is_oom = bool(node.type) and any((tok in ast.unparse(node.type) for tok in _OOM_EXCEPTION_TOKENS))
-                    has_guard, has_backoff = _oom_handler_body_has_guard_and_backoff(node.body, definition.node.name)
-                    if (type_is_oom or has_guard) and has_backoff: hits.append((node, ast.unparse(node.type) if node.type else 'Exception'))
-                visit_children(node, _walk)
-            for stmt in definition.node.body: _walk(stmt)
-            if hits: yield RestatingSite(file_path=parsed_module.file_path, lineno=hits[0][0].lineno, symbol=definition.qualname, group=parsed_module.module_name, detail=(hits[0][1],))
+def _oom_retry_loop_site_family_sites(parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+    if is_test_module_path(parsed_module.file_path) or not any((tok in parsed_module.source for tok in ('OutOfMemoryError', 'DeviceAllocationFailure', 'is_cuda_oom', 'empty_cache'))):
+        return
+    for definition in scoped_definitions(parsed_module):
+        if definition.node.name.startswith('test_'):
+            continue
+        hits: list[tuple[ast.ExceptHandler, str]] = []
+
+        def _walk(node: ast.AST) -> None:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                return
+            if isinstance(node, ast.ExceptHandler):
+                type_is_oom = bool(node.type) and any((tok in ast.unparse(node.type) for tok in _OOM_EXCEPTION_TOKENS))
+                has_guard, has_backoff = _oom_handler_body_has_guard_and_backoff(node.body, definition.node.name)
+                if (type_is_oom or has_guard) and has_backoff:
+                    hits.append((node, ast.unparse(node.type) if node.type else 'Exception'))
+            visit_children(node, _walk)
+        for stmt in definition.node.body:
+            _walk(stmt)
+        if hits:
+            yield RestatingSite(file_path=parsed_module.file_path, lineno=hits[0][0].lineno, symbol=definition.qualname, group=parsed_module.module_name, detail=(hits[0][1],))
+OomRetryLoopSiteFamily = site_family('OomRetryLoopSiteFamily', _oom_retry_loop_site_family_sites, focused_report_local_only=False, presence_only=True)
 
 class RepeatedOomRetryLoopDetector(CompactProjectionCandidateDetector[RestatingSiteModule, tuple[RestatingSite, tuple[RestatingSite, ...], int]]):
     module_projection_family = OomRetryLoopSiteFamily
@@ -268,21 +277,26 @@ def _zero_arg_attr_call(node: ast.AST) -> tuple[str, str]:
         case ast.Call(func=ast.Attribute(value=recv, attr=attr), args=[], keywords=[]): return (ast.unparse(recv), attr)
         case _: return ('', '')
 
-class ManualTensorNbytesSiteFamily(RestatingSiteFamily):
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if is_test_module_path(parsed_module.file_path) or 'numel' not in (source := parsed_module.source) or 'element_size' not in source: return
-        for definition in scoped_definitions(parsed_module):
-            hits: list[tuple[ast.BinOp, str]] = []
-            def _walk(node: ast.AST) -> None:
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)): return
-                if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
-                    lr, la = _zero_arg_attr_call(node.left)
-                    rr, ra = _zero_arg_attr_call(node.right)
-                    if lr and lr == rr and {la, ra} == {'numel', 'element_size'}: hits.append((node, lr))
-                visit_children(node, _walk)
-            for stmt in definition.node.body: _walk(stmt)
-            for binop_node, receiver_text in hits: yield cls.site(parsed_module, binop_node, definition.qualname, definition.node.name, (receiver_text,))
+def _manual_tensor_nbytes_site_family_sites(parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+    if is_test_module_path(parsed_module.file_path) or 'numel' not in (source := parsed_module.source) or 'element_size' not in source:
+        return
+    for definition in scoped_definitions(parsed_module):
+        hits: list[tuple[ast.BinOp, str]] = []
+
+        def _walk(node: ast.AST) -> None:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                return
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
+                lr, la = _zero_arg_attr_call(node.left)
+                rr, ra = _zero_arg_attr_call(node.right)
+                if lr and lr == rr and ({la, ra} == {'numel', 'element_size'}):
+                    hits.append((node, lr))
+            visit_children(node, _walk)
+        for stmt in definition.node.body:
+            _walk(stmt)
+        for binop_node, receiver_text in hits:
+            yield restating_site(parsed_module, binop_node, definition.qualname, definition.node.name, (receiver_text,))
+ManualTensorNbytesSiteFamily = site_family('ManualTensorNbytesSiteFamily', _manual_tensor_nbytes_site_family_sites)
 
 class ManualTensorNbytesDetector(SingleFamilyRestatedFactDetector):
     module_projection_family = ManualTensorNbytesSiteFamily

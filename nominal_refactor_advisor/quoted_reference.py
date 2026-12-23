@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import builtins
 import re
@@ -40,7 +39,13 @@ class ReferenceRewrite(StrEnum):
     def rewritable(self, interpreter: DeclaredInterpreter) -> bool: return self is ReferenceRewrite.ANY_INTERPRETER or (self is ReferenceRewrite.LAZY_INTERPRETER and interpreter.lazy_annotations)
     def rewrite(self, class_rw, identities, detail, file_path): return class_rw if self is not ReferenceRewrite.NONE else ReferenceRewrite.ANY_INTERPRETER if identities.member_spelling_reference(detail, file_path) is not None else ReferenceRewrite.NONE
 
-QuotedTypeName = declare_record('QuotedTypeName', [('node', 'ast.Constant'), ('names', 'tuple[tuple[str, str], ...]'), ('annotation', 'bool')], namespace={'expression': property(lambda self: ast.parse(self.node.value, mode='eval').body)})
+@dataclass(frozen=True)
+class QuotedTypeName:
+    node: ast.Constant
+    names: tuple[tuple[str, str], ...]
+    annotation: bool
+    @property
+    def expression(self): return ast.parse(self.node.value, mode='eval').body
 
 class ModuleReferenceScope:
     FUTURE = "__future__"
@@ -97,8 +102,7 @@ class ModuleReferenceScope:
     _BOUND_NODE_TYPES = (ast.Import, ast.ImportFrom, ast.Name, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.arg)
     _TYPE_EXPR_NODE_TYPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.AnnAssign, ast.ClassDef, ast.Call)
     def _nodes_for(self, node_types: tuple[type[ast.AST], ...]) -> Iterator[ast.AST]:
-        index = self._syntax_index
-        if index is not None:
+        if (index := self._syntax_index) is not None:
             nodes = index.depth_first_nodes  # type: ignore[attr-defined]
             by_type = index.node_indices_by_type  # type: ignore[attr-defined]
             for node_type in node_types:
@@ -167,7 +171,13 @@ class ModuleReferenceScope:
             case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name): yield name
             case ast.arg(arg=name): yield name
 
-SpelledModule = declare_record('SpelledModule', [('literal', 'ast.Constant'), ('replaced', 'ast.expr | None'), ('suffix', 'str', '')], namespace={'name': AliasProperty[str]('literal.value'), 'module_reference': lambda self, owner: None if self.replaced is None else f'{owner.imported_modules[self.name]}{self.suffix}' if self.name in owner.imported_modules else owner.OWN_PACKAGE if self.replaced is self.literal and owner.package and (self.name == owner.package) and owner.runs_in_package else None})
+@dataclass(frozen=True)
+class SpelledModule:
+    literal: ast.Constant
+    replaced: ast.expr | None
+    suffix: str = ''
+    name = AliasProperty[str]('literal.value')
+    def module_reference(self, owner): return None if self.replaced is None else f'{owner.imported_modules[self.name]}{self.suffix}' if self.name in owner.imported_modules else owner.OWN_PACKAGE if self.replaced is self.literal and owner.package and (self.name == owner.package) and owner.runs_in_package else None
 
 class SpelledModules:
     DOTTED = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
@@ -185,8 +195,7 @@ class SpelledModules:
     @staticmethod
     def _is_module_table(node: ast.expr) -> bool: return isinstance(node, ast.Attribute) and node.attr == 'modules' and isinstance(node.value, ast.Name) and (node.value.id == 'sys')
     def __iter__(self) -> Iterator[SpelledModule]:
-        index = self._syntax_index
-        if index is not None:
+        if (index := self._syntax_index) is not None:
             depth_nodes = index.depth_first_nodes  # type: ignore[attr-defined]
             by_type = index.node_indices_by_type  # type: ignore[attr-defined]
             nodes: Iterator[ast.AST] = (

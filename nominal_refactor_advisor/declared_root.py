@@ -1,6 +1,6 @@
 from __future__ import annotations
+from collections.abc import Callable
 from collections.abc import Iterator
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from nominal_refactor_advisor.stratum_contract import StratumGraph
 import importlib
 import inspect
@@ -14,6 +14,7 @@ from functools import cache
 from pathlib import Path
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.scan_cache import ScanCache
+from functools import partial
 TABLE = '[tool.nominal-refactor-advisor.family-root]'
 BLACK_DEFAULT_LINE_LENGTH = 88
 
@@ -35,9 +36,14 @@ def _enclosing_repo_root_for_parent(parent: Path) -> Path | None:
 @ScanCache.cached
 def _pyproject_table(pyproject: Path) -> dict[str, object]: return tomllib.loads(pyproject.read_text())
 
-ValueCarrier = declare_member('ValueCarrier', (ABC,), member=abstractmethod(lambda self, attribute, class_name, value, source: None))
-AssignedValue = declare_member('AssignedValue', (ValueCarrier,), member=lambda self, attribute, class_name, value, source: ([], [f'{attribute} = {source}']))
-DerivedValue = declare_record('DerivedValue', [('derived', 'Callable[[str], object]')], _bases=(ValueCarrier,), namespace={'member': lambda self, attribute, class_name, value, source: ([], []) if self.derived(class_name) == value else ([f'{attribute}={source}'], [])})
+@dataclass(frozen=True, kw_only=True)
+class ValueCarrier(ABC):
+    def member(self, attribute, class_name, value, source): return self._fn_member(self, attribute, class_name, value, source)
+    _state: tuple[object, ...] = ()
+    _fn_member: object = None
+AssignedValue = partial(ValueCarrier, _fn_member=lambda self, attribute, class_name, value, source: ([], [f'{attribute} = {source}']))
+def _derivedvalue_member(self, attribute, class_name, value, source): return ([], []) if self._state[0](class_name) == value else ([f'{attribute}={source}'], [])
+def DerivedValue(derived: Callable[[str], object]) -> ValueCarrier: return ValueCarrier(_state=(derived,), _fn_member=_derivedvalue_member)
 
 @dataclass(frozen=True)
 class ForbiddenImportEdge:
@@ -58,7 +64,13 @@ class ForbiddenImportEdge:
         raise ValueError(f'{pyproject}: each forbidden-imports entry requires non-empty `from` and `to`; got {entry!r}')
 
 def _module_matches_prefix(module_name: str, prefix: str) -> bool: return module_name == prefix or module_name.startswith(f'{prefix}.')
-DerivedSpelling = declare_record('DerivedSpelling', [('family', 'str'), ('rule', 'Callable[[str], object]'), ('affix', 'str'), ('spelling', 'str')], namespace={'of': lambda self, name, affix: str(self.rule(name.removesuffix(affix)))})
+@dataclass(frozen=True)
+class DerivedSpelling:
+    family: str
+    rule: Callable[[str], object]
+    affix: str
+    spelling: str
+    def of(self, name, affix): return str(self.rule(name.removesuffix(affix)))
 
 @dataclass(frozen=True)
 class DeclaredRoot:

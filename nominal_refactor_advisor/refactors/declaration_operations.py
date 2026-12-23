@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from abc import abstractmethod
 from dataclasses import dataclass
 from typing import ClassVar
@@ -20,5 +19,10 @@ class DeclarationMutationOperationABC(SourceReprovedOperation):
         _target_identifier, target, node = self.target_node_from_context(snapshot)
         return (authority := type(self).source_authority(node=node, source=snapshot.sources_by_file_path[target.file_path])).geometry.physical_edits(file_path=target.file_path, replacements=(authority.replacement(self.replacement_source),), rationale=self.rationale or f'{self.operation_key()} on {target.qualname!r}.')
 
-DeclarationDecoratorsPayload = declare_record('DeclarationDecoratorsPayload', [('decorators_source', 'str', codemod_payload_field(EmptyDefaultStringPayloadValueCodec(), default=''))], kw_only=True, namespace={'replacement_source': AliasProperty[str]('decorators_source')})
-ReplaceDeclarationDecoratorsOperation = declare_record('ReplaceDeclarationDecoratorsOperation', _bases=(DeclarationDecoratorsPayload, DeclarationMutationOperationABC), kw_only=True, namespace={'source_authority': DeclarationDecoratorsSourceAuthority})
+@dataclass(frozen=True, kw_only=True)
+class DeclarationDecoratorsPayload:
+    decorators_source: str = codemod_payload_field(EmptyDefaultStringPayloadValueCodec(), default='')
+    replacement_source = AliasProperty[str]('decorators_source')
+@dataclass(frozen=True, kw_only=True)
+class ReplaceDeclarationDecoratorsOperation(DeclarationDecoratorsPayload, DeclarationMutationOperationABC):
+    source_authority = DeclarationDecoratorsSourceAuthority

@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member
 import ast
 import collections
 import copy
@@ -15,7 +14,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
 from metaclass_registry.mro_dispatch import MroDispatch, handles
-from nominal_refactor_advisor.foreign_family import BooleanOperation, ClassDefinition
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.audit.findings import Package, RawShape
@@ -27,9 +25,7 @@ from nominal_refactor_advisor.audit.gate import CleanChangedLines, LocatedSource
 from nominal_refactor_advisor.audit.repository import ChangedSource
 from nominal_refactor_advisor.ast_projection import visit_children
 def _metadata_key_count(node: ast.AST) -> int:
-    if isinstance(node, ast.Dict): return sum((_metadata_key_count(key) if key else 1 for key in node.keys))
-    if isinstance(node, ast.Constant): return int(isinstance(node.value, str))
-    return 1
+    return sum((_metadata_key_count(key) if key else 1 for key in node.keys)) if isinstance(node, ast.Dict) else int(isinstance(node.value, str)) if isinstance(node, ast.Constant) else 1
 
 class StringFieldMetadata(PerFileOccurrenceMeasure):
     @staticmethod
@@ -86,8 +82,7 @@ class FrozenFieldWrite(CleanChangedLines, PerFileOccurrenceMeasure):
                 for member in members:
                     match member:
                         case ast.FunctionDef(name=FrozenFieldWrite.construction, args=ast.arguments(args=[instance, *_]), body=body):
-                            _writes_found = _own_instance_writes(body, instance.arg)
-                            yield from _writes_found
+                            yield from _own_instance_writes(body, instance.arg)
     @staticmethod
     def occurrences(node: ast.AST) -> int:
         match node:
@@ -206,14 +201,13 @@ class FunctionLocalImport(PerFileMeasure, LocatedSource):
     def lines(cls, repo: Project, source: bytes, filename: str) -> list[int]:
         found: list[int] = []
         def walk(node: ast.AST, depth: int) -> None:
-            nd = depth + isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            if nd and isinstance(node, (ast.Import, ast.ImportFrom)): found.append(node.lineno)
+            if (nd := (depth + isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)))) and isinstance(node, (ast.Import, ast.ImportFrom)): found.append(node.lineno)
             for child in ast.iter_child_nodes(node): walk(child, nd)
         walk(cls.tree(source, filename), 0)
         return found
 
 class EnumDeclaration(PerFileOccurrenceMeasure, NodeCount):
-    node_types = ClassDefinition.members
+    node_types = (ast.ClassDef,)
     bases: typing.ClassVar[frozenset[str]] = frozenset((name for name, value in vars(enum).items() if isinstance(value, type) and issubclass(value, enum.Enum)))
     @staticmethod
     def occurrences(node: ast.AST) -> int:
@@ -254,12 +248,6 @@ class BroadSwallow(CleanChangedLines, PerFileOccurrenceMeasure):
             case None | ast.Constant(value=None | False | 0 | ''): return True
             case ast.List(elts=[]) | ast.Tuple(elts=[]) | ast.Set(elts=[]) | ast.Dict(keys=[]): return True
         return False
-    @classmethod
-    def returns_default(cls, node: ast.AST) -> bool:
-        match node:
-            case ast.Return(value=value): return cls.default(value)
-            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Lambda(): return False
-        return any((cls.returns_default(child) for child in ast.iter_child_nodes(node)))
     broad_names = frozenset({'Exception', 'BaseException', 'ValueError', 'RuntimeError', 'OSError', 'TypeError', 'KeyError', 'AttributeError', 'LookupError'})
     suppressed_names = broad_names | {'ConnectionError', 'TimeoutError'}
     @classmethod
@@ -368,8 +356,7 @@ class FamilyFlattened(PerFileModuleMeasure):
                 case ast.Call(func=ast.Attribute(value=ast.Name(id=decoder), attr='decode'), args=[ast.Name(id='str'), ast.Call(func=ast.Attribute(value=ast.Name(id=encoder), attr='encode'), args=[_], keywords=[])], keywords=[]) if decoder == encoder:
                     round_trips += 1
                     return ast.copy_location(ast.Constant(value=None), node)
-            pushed = isinstance(node, ast.ClassDef)
-            if pushed: owners.append(node.name)
+            if (pushed := isinstance(node, ast.ClassDef)): owners.append(node.name)
             try:
                 for field, old in ast.iter_fields(node):
                     if isinstance(old, list): old[:] = [_project(it) if isinstance(it, ast.AST) else it for it in old]
@@ -392,7 +379,7 @@ class TypeIdentity(OccurrenceMeasure, Headline):
 
 class LongBooleanChain(OccurrenceMeasure, Headline):
     weight = 5
-    node_types = BooleanOperation.members
+    node_types = (ast.BoolOp,)
     minimum_terms: typing.ClassVar[int] = 4
     @staticmethod
     def occurrences(node: ast.AST) -> int:
@@ -402,7 +389,7 @@ class LongBooleanChain(OccurrenceMeasure, Headline):
 
 class BooleanChainTerms(PerFileOccurrenceMeasure, NodeCount):
     weight = 1
-    node_types = BooleanOperation.members
+    node_types = (ast.BoolOp,)
     @staticmethod
     def occurrences(node: ast.AST) -> int:
         match node:
@@ -420,7 +407,7 @@ class ForeignAbsenceProbe(ForeignAttributeProbe, OutsideAbsenceBoundaries, PerFi
 
 class CodecSubclass(PerFileOccurrenceMeasure, NodeCount):
     weight = 3
-    node_types = ClassDefinition.members
+    node_types = (ast.ClassDef,)
     @staticmethod
     def codec_base(node: ast.AST) -> bool:
         match node:
