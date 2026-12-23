@@ -69,9 +69,9 @@ _BLOCKED_BASE_NAMES: frozenset[str] = frozenset({
     'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum',
     'Exception', 'BaseException', 'Protocol', 'NamedTuple', 'TypedDict',
     'AutoRegisterMeta', 'FieldCodec',
+    'WireRecord', 'CoercedWireRecord', 'NullDefaultingWireRecord',
 })
 _DIRECT_ONLY_BLOCKED_BASE_NAMES: frozenset[str] = frozenset({
-    'WireRecord', 'CoercedWireRecord', 'NullDefaultingWireRecord',
     'WireValue', 'ValueFamily',
 })
 _DECLARED_FAMILY_NAMES: frozenset[str] = frozenset({DeclaredFamily.__name__, 'FamilyMember'})
@@ -93,6 +93,7 @@ class _FactoryLeafSpec(_CollapsedClassTarget):
     extra_fields: tuple[_DataclassFieldDecl, ...] = ()
     is_dataclass: bool = True
     is_frozen: bool = True
+    mixin_method_refs: Mapping[str, tuple[str, _BodyMethodDecl]] = ()  # type: ignore[assignment]
 
 
 def _has_kw_only_sentinel(node: ast.ClassDef) -> bool:
@@ -273,85 +274,6 @@ def _base_dc_param_specs(snapshot: CodemodSourceSnapshot, base: OverlapClass, pa
             else:
                 ordered[fname] = (fname, '', False, dkw, None)
     return tuple(ordered.values())
-
-
-def _rewrite_self_field_reads_in_body(
-    mnode: ast.FunctionDef,
-    source_lines: Sequence[str],
-    private_idx: Mapping[str, int],
-) -> tuple[str, ...] | None:
-    """Extract dedented body lines of `mnode` with every `self.<private_field>` rewritten to `self._state[i]`.
-    Returns None if any private field is written/deleted or has a multiline attribute span.
-    """
-    if not mnode.args.args:
-        return None
-    recv_name = mnode.args.args[0].arg
-    stmts = list(mnode.body)
-    if len(stmts) >= 2 and isinstance(stmts[0], ast.Expr) and isinstance(stmts[0].value, ast.Constant) and isinstance(stmts[0].value.value, str):
-        stmts = stmts[1:]
-    if not stmts:
-        return None
-    s_ln, e_ln = stmts[0].lineno, stmts[-1].end_lineno or stmts[-1].lineno
-    if s_ln < 1 or e_ln > len(source_lines):
-        return None
-
-    replacements_by_line: dict[int, list[tuple[int, int, str]]] = defaultdict(list)
-    bad = False
-
-    def _walk_stmt(node: ast.AST) -> None:
-        nonlocal bad
-        if bad:
-            return
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node is not mnode:
-            bound_params = {a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)}
-            if node.args.vararg: bound_params.add(node.args.vararg.arg)
-            if node.args.kwarg: bound_params.add(node.args.kwarg.arg)
-            if recv_name in bound_params:
-                return
-        elif isinstance(node, ast.Lambda):
-            bound_params = {a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)}
-            if node.args.vararg: bound_params.add(node.args.vararg.arg)
-            if node.args.kwarg: bound_params.add(node.args.kwarg.arg)
-            if recv_name in bound_params:
-                return
-        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == recv_name and node.attr in private_idx:
-            if not isinstance(node.ctx, ast.Load):
-                bad = True
-                return
-            if node.end_lineno != node.lineno or node.end_col_offset is None:
-                bad = True
-                return
-            replacements_by_line[node.lineno].append((node.col_offset, node.end_col_offset, f'{recv_name}._state[{private_idx[node.attr]}]'))
-            return
-        visit_children(node, _walk_stmt)
-
-    for st in stmts:
-        _walk_stmt(st)
-    if bad:
-        return None
-
-    patched_lines = list(source_lines[s_ln - 1:e_ln])
-    for ln_no, spans in replacements_by_line.items():
-        idx_l = ln_no - s_ln
-        if not (0 <= idx_l < len(patched_lines)):
-            return None
-        line_bytes = patched_lines[idx_l].encode('utf-8')
-        for c_s, c_e, rep in sorted(spans, key=lambda t: (t[0], t[1]), reverse=True):
-            line_bytes = line_bytes[:c_s] + rep.encode('utf-8') + line_bytes[c_e:]
-        patched_lines[idx_l] = line_bytes.decode('utf-8')
-
-    if s_ln == e_ln and ':' in patched_lines[0] and stmts[0].col_offset > 0:
-        # Handle single-line `def foo(self): return self.x` (col_offset is UTF-8 byte offset)
-        raw_orig_b = source_lines[s_ln - 1].encode('utf-8')
-        colon_pos = raw_orig_b.find(b':')
-        if colon_pos >= 0 and stmts[0].col_offset > colon_pos:
-            tail_orig = patched_lines[0].encode('utf-8')[stmts[0].col_offset:].decode('utf-8').strip()
-            return (tail_orig,) if tail_orig else None
-    indents = [len(ln) - len(ln.lstrip(' ')) for ln in patched_lines if ln.strip()]
-    if not indents:
-        return None
-    min_ind = min(indents)
-    return tuple(ln[min_ind:] if ln.strip() else '' for ln in patched_lines)
 
 
 def _extract_field_call_default(val: ast.expr, source: str) -> tuple[str, str, bool]:
@@ -822,6 +744,8 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
 
         uses_df = False
         has_dc_in_mro = False
+        has_custom_init = False
+        has_mro_slots = False
         mro_nodes: list[ast.ClassDef] = []
         base_mro_member_names: set[str] = set()
         base_bare_ann_names: set[str] = set()
@@ -850,8 +774,12 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                                 base_mro_member_names.add(t.id)
                 if anc_is_dc:
                     has_dc_in_mro = True
-                elif any(isinstance(st, ast.FunctionDef) and st.name in ('__init__', '__new__') for st in anc_cls.node.body):
-                    raise NeedsInput(f'`{anc_cls.qualname}` defines custom `__init__`/`__new__`; cannot collapse leaves to factories.', NeededInput.PROOF)
+                elif any(isinstance(st, ast.FunctionDef) and st.name == '__new__' for st in anc_cls.node.body):
+                    raise NeedsInput(f'`{anc_cls.qualname}` defines custom `__new__`; cannot collapse leaves to factories.', NeededInput.PROOF)
+                elif any(isinstance(st, ast.FunctionDef) and st.name == '__init__' for st in anc_cls.node.body):
+                    has_custom_init = True
+                if any(isinstance(st, ast.Assign) and any(isinstance(t, ast.Name) and t.id == '__slots__' for t in st.targets) for st in anc_cls.node.body):
+                    has_mro_slots = True
                 if _node_accesses_subclasses_dunder(anc_cls.node):
                     raise NeedsInput(f'`{anc_cls.qualname}` calls `.__subclasses__()`; collapsing leaves would break discovery.', NeededInput.PROOF)
                 if any(isinstance(st, ast.FunctionDef) and st.name == '__init_subclass__' for st in anc_cls.node.body):
@@ -880,6 +808,14 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
             raise NeedsInput(f'`{base.qualname}` {kw_ref}', NeededInput.PROOF)
         if uses_df and _class_has_dataclass_flag(base.node, 'slots'):
             raise NeedsInput(f'`{base.qualname}` is a `slots=True` `DeclaredFamily`; skip factory collapse.', NeededInput.PROOF)
+
+        custom_init_mode = has_custom_init and not has_dc_in_mro
+        if custom_init_mode and has_mro_slots:
+            raise NeedsInput(f'`{base.qualname}` has `__slots__` with custom `__init__`; cannot inject variant attrs via `__dict__`.', NeededInput.PROOF)
+        if custom_init_mode and any(sym not in index.classes_by_symbol and sym not in ('builtins.object', 'abc.ABC', 'typing.Generic', 'typing_extensions.Generic', 'metaclass_registry.declared_family.DeclaredFamily') for sym in linearized_mro):
+            raise NeedsInput(f'`{base.qualname}` inherits external base with custom `__init__`; skip `object.__new__` factory.', NeededInput.PROOF)
+        if has_custom_init and has_dc_in_mro:
+            raise NeedsInput(f'`{base.qualname}` mixes `@dataclass` and custom `__init__` in MRO; cannot collapse leaves to factories.', NeededInput.PROOF)
 
         all_direct_syms = sorted(
             (sym for sym in index.children_by_symbol.get(base.symbol, ()) if sym != base.symbol and sym in index.classes_by_symbol),
@@ -939,12 +875,17 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                 last_leaf_err = f'Leaf `{leaf.qualname}` is not a collapsible 0/1/2-method factory leaf.'
                 continue
             lattrs, ltypes, ltriv, lbody, lmnodes, lfields, lis_dc = extracted
-            # Fold extra 0-method bases (marker / attrs-only / dc-fields) only if never type-tested or capability-queried!
+            if custom_init_mode and (lis_dc or lfields):
+                last_leaf_err = f'Leaf `{leaf.qualname}` is a `@dataclass` under custom-`__init__` base `{base.qualname}`.'
+                continue
+            # Fold extra bases (marker / attrs-only / dc-fields / non-super behavioral mixins) only if never type-tested or capability-queried!
             extra_ok = True
             folded_attrs: dict[str, str] = {}
             folded_types: dict[str, str] = {}
             folded_fields: list[_DataclassFieldDecl] = []
+            folded_mixin_methods: dict[str, tuple[str, _BodyMethodDecl]] = {}
             if len(leaf.node.bases) > 1:
+                leaf_direct_base_src = {base_simple_name(b): ast.unparse(b) for b in leaf.node.bases}
                 leaf_mro = verdicts.linearized(leaf.symbol)
                 extra_ancs = [s for s in leaf_mro[1:] if s not in bmro_set and s.rsplit('.', 1)[-1] not in ('object', 'ABC', 'Generic')]
                 if not extra_ancs:
@@ -958,7 +899,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                     if enm in _BLOCKED_BASE_NAMES or enm in _DECLARED_FAMILY_NAMES:
                         extra_ok = False
                         break
-                    if any(m for m in ec.facts.method_names if not (m.startswith('__') and m.endswith('__'))):
+                    if any(m in ('__init__', '__new__', '__post_init__', '__call__') for m in ec.facts.method_names):
                         extra_ok = False
                         break
                     # Reject if any file calls isinstance/issubclass/members_with on extra base!
@@ -977,15 +918,44 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                         break
                     esrc = parsed_by_path[ec.file_path].source
                     if _has_dataclass_decorator(ec.node):
+                        if custom_init_mode:
+                            extra_ok = False
+                            break
                         eflds, eferr = _extract_dc_fields_only(ec.node, esrc)
                         if eferr:
                             extra_ok = False
                             break
                         folded_fields.extend(eflds)
                     eext = _extract_class_body_attrs(ec.node, esrc)
-                    if eext.unsupported_reason or eext.methods:
+                    if eext.unsupported_reason:
                         extra_ok = False
                         break
+                    if eext.methods:
+                        eb_ref_src = leaf_direct_base_src.get(enm, '')
+                        if not eb_ref_src or len(eext.methods) > _MAX_FACTORY_METHODS:
+                            extra_ok = False
+                            break
+                        esrc_lines = esrc.splitlines()
+                        for em_fn in eext.methods:
+                            if not isinstance(em_fn, ast.FunctionDef) or _fn_is_abstract(em_fn):
+                                extra_ok = False
+                                break
+                            if em_fn.name.startswith('__') and em_fn.name.endswith('__'):
+                                if em_fn.name == '__init_subclass__' and _ancestor_init_subclass_is_non_enumerating(snapshot, esym):
+                                    continue
+                                extra_ok = False
+                                break
+                            if any(_decorator_leaf_name(d) == 'classmethod' for d in em_fn.decorator_list):
+                                extra_ok = False
+                                break
+                            ebd = _extract_dispatchable_method_decl(em_fn, esrc, esrc_lines, allow_classmethod=False, allow_staticmethod=True, allow_super=False)
+                            if ebd is None:
+                                extra_ok = False
+                                break
+                            ref_expr = f'{eb_ref_src}.{em_fn.name}.fget' if ebd.kind == 'property' else f'{eb_ref_src}.{em_fn.name}'
+                            folded_mixin_methods[em_fn.name] = (ref_expr, ebd)
+                        if not extra_ok:
+                            break
                     edc_ns = frozenset(f.name for f in folded_fields)
                     for ean in eext.attr_order:
                         if ean in edc_ns or ean == 'declared_name':
@@ -1000,6 +970,11 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                         break
             if not extra_ok:
                 last_leaf_err = f'Leaf `{leaf.qualname}` has behavioral or type-tested extra base.'
+                continue
+            for own_m in (*ltriv, *lbody):
+                folded_mixin_methods.pop(own_m, None)
+            if len(ltriv) + len(lbody) + len(folded_mixin_methods) > _MAX_FACTORY_METHODS + 2:
+                last_leaf_err = f'Leaf `{leaf.qualname}` exceeds max factory methods after folding extra bases.'
                 continue
             if folded_attrs:
                 merged_attrs = dict(folded_attrs)
@@ -1027,6 +1002,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                 extra_fields=lfields,
                 is_dataclass=lis_dc,
                 is_frozen=is_frz,
+                mixin_method_refs=folded_mixin_methods,
             ))
         if not specs:
             raise NeedsInput(last_leaf_err or f'`{base.qualname}` has no eligible factory leaves.', NeededInput.PROOF)
@@ -1048,7 +1024,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
         leaf_lit_attrs: dict[str, dict[str, str]] = {}
         leaf_own_attr_names: dict[str, frozenset[str]] = {}
         for sp in specs:
-            leaf_own_attr_names[sp.simple_name] = frozenset((*sp.class_attrs, *sp.trivial_methods, *sp.body_methods, *(f.name for f in sp.extra_fields)))
+            leaf_own_attr_names[sp.simple_name] = frozenset((*sp.class_attrs, *sp.trivial_methods, *sp.body_methods, *sp.mixin_method_refs, *(f.name for f in sp.extra_fields)))
             lits: dict[str, str] = {}
             for ak, av in sp.class_attrs.items():
                 try:
@@ -1185,6 +1161,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                         extra_fields=tuple(sp_priv_list),
                         is_dataclass=sp.is_dataclass,
                         is_frozen=sp.is_frozen,
+                        mixin_method_refs=sp.mixin_method_refs,
                     )
                 if sp_priv_list:
                     leaf_private_fields[sp.simple_name] = tuple(sp_priv_list)
@@ -1244,6 +1221,9 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
             for m in sp.body_methods:
                 if m not in body_order:
                     body_order.append(m)
+            for m in sp.mixin_method_refs:
+                if m not in body_order:
+                    body_order.append(m)
 
         # Verify mutability consistency across base, collapsed leaves, and any remaining descendants
         base_is_dc = _has_dataclass_decorator(base.node)
@@ -1255,7 +1235,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
             target_base_frozen = base_is_frz
             if any(sp.is_frozen != base_is_frz for sp in dc_specs):
                 raise NeedsInput(f'`{base.qualname}` leaves disagree with base frozen={base_is_frz} mutability.', NeededInput.PROOF)
-        else:
+        elif not custom_init_mode:
             rel_frozen = any(sp.is_frozen for sp in dc_specs)
             rel_mutable = any(not sp.is_frozen for sp in dc_specs)
             for rsym in (*linearized_mro[1:], *(ds for ds in index.descendant_symbols(base.symbol) if ds not in collapsed_syms)):
@@ -1339,14 +1319,14 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
             if bfn_chk_b is not None and any(_decorator_leaf_name(d) == 'staticmethod' for d in bfn_chk_b.decorator_list):
                 raise NeedsInput(f'`{base.qualname}.{mname}` is a `@staticmethod`; cannot convert to instance `_fn_{mname}` dispatch.', NeededInput.PROOF)
             b_decls = [
-                sp.body_methods[mname] if mname in sp.body_methods else promoted_triv_to_body[(sp.simple_name, mname)]
+                sp.body_methods[mname] if mname in sp.body_methods else (sp.mixin_method_refs[mname][1] if mname in sp.mixin_method_refs else promoted_triv_to_body[(sp.simple_name, mname)])
                 for sp in specs
-                if mname in sp.body_methods or (sp.simple_name, mname) in promoted_triv_to_body
+                if mname in sp.body_methods or mname in sp.mixin_method_refs or (sp.simple_name, mname) in promoted_triv_to_body
             ]
             t_decls = [
                 sp.trivial_methods[mname]
                 for sp in specs
-                if mname in sp.trivial_methods and (sp.simple_name, mname) not in promoted_triv_to_body
+                if mname in sp.trivial_methods and (sp.simple_name, mname) not in promoted_triv_to_body and mname not in sp.mixin_method_refs
             ]
             first_bd = b_decls[0]
             body_variadic = False
@@ -1358,7 +1338,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                 NeedsInput.fail_if((td.kind == 'property') != (first_bd.kind == 'property'), f'Method `{mname}` mixes `@property` and non-property on `{base.qualname}`.', NeededInput.PROOF)
                 if len(td.param_names) != len(first_bd.param_names) or td.kwonly_names != first_bd.kwonly_names or td.has_vararg != first_bd.has_vararg or td.has_kwarg != first_bd.has_kwarg:
                     body_variadic = True
-            all_def_b = all(mname in sp.body_methods or mname in sp.trivial_methods for sp in specs)
+            all_def_b = all(mname in sp.body_methods or mname in sp.trivial_methods or mname in sp.mixin_method_refs for sp in specs)
             bfn_b = base_fn_by_name.get(mname)
             base_is_concrete_b = bfn_b is not None and not _fn_is_abstract(bfn_b)
             if not all_def_b and not base_is_concrete_b and mname not in anc_concrete_methods and mname in unimpl_abstract:
@@ -1375,11 +1355,12 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                 tuple(sorted(sp.class_attrs.items())),
                 tuple(sorted((m, sp.trivial_methods[m].return_expr_src) for m in sp.trivial_methods)),
                 tuple(sorted((m, sp.body_methods[m].body_lines) for m in sp.body_methods)),
+                tuple(sorted((m, sp.mixin_method_refs[m][0]) for m in sp.mixin_method_refs)),
                 tuple(f.name for f in sp.extra_fields),
             )
             for sp in specs
         ]
-        has_empty_leaf = any(not sp.class_attrs and not sp.trivial_methods and not sp.body_methods and not sp.extra_fields for sp in specs)
+        has_empty_leaf = any(not sp.class_attrs and not sp.trivial_methods and not sp.body_methods and not sp.mixin_method_refs and not sp.extra_fields for sp in specs)
         base_directly_called = bool(contracts.constructors_by_class.get(base.symbol))
         needs_variant_tag = uses_df or len(set(sig_keys)) < len(sig_keys) or (has_empty_leaf and (len(specs) > 1 or not is_full_collapse or base_directly_called))
         base_concrete_methods = frozenset(mn for mn, fn in base_fn_by_name.items() if not _fn_is_abstract(fn))
@@ -1453,7 +1434,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
         base_indent = ' ' * base.node.col_offset
         body_indent = base_indent + '    '
         base_is_kw = _has_kw_only_sentinel(base.node)
-        needs_dataclass_imp = not base_is_dc
+        needs_dataclass_imp = (not base_is_dc) and (not custom_init_mode)
         needs_kw_only_imp = False
         base_bindings = _bindings_for_parsed_module(base_parsed, base_parsed.module_name, base.file_path)
         base_bindings.collect_module(base_parsed.syntax_index.module)
@@ -1731,6 +1712,16 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
             else:
                 added_methods.extend(mlines)
 
+        if custom_init_mode and '_make_variant' not in base_fn_by_name:
+            added_methods.extend((
+                f'{body_indent}@classmethod\n',
+                f'{body_indent}def _make_variant(cls, _attrs, *args, **kwargs):\n',
+                f'{body_indent}    obj = object.__new__(cls)\n',
+                f'{body_indent}    obj.__dict__.update(_attrs)\n',
+                f'{body_indent}    obj.__init__(*args, **kwargs)\n',
+                f'{body_indent}    return obj\n',
+            ))
+
         # Build leaf replacements IN PLACE (`Leaf = partial(Base, ...)` or `def Leaf(...): return Base(...)`)
         rationale = self.rationale_text(f'Collapses {len(specs)} leaf subclass(es) of `{base.qualname}` into factory/partial bindings on `{base.facts.simple_name}`.')
         edits: list[NominalSourceEdit] = []
@@ -1836,6 +1827,8 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                             for bl in blines_out:
                                 helper_lines.append(f'{leaf_indent}    {bl}\n' if bl else '\n')
                         kw_parts.append(f'_fn_{mname}={hname}')
+                elif mname in sp.mixin_method_refs:
+                    kw_parts.append(f'_fn_{mname}={sp.mixin_method_refs[mname][0]}')
                 elif mname in sp.trivial_methods:
                     decl = sp.trivial_methods[mname]
                     lp_str = decl.lambda_params_src
@@ -1913,7 +1906,11 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                 repl_lines = (*helper_lines, factory_line)
             else:
                 if kw_parts:
-                    if not base_param_specs and not hoisted_fields and 'partial' not in lb.all_bound and sum(1 for sp2 in specs if sp2.cls_obj.file_path == fp and not leaf_private_fields.get(sp2.simple_name)) == 1:
+                    if custom_init_mode:
+                        partial_import_files.add(fp)
+                        dict_items = ', '.join(f'{k!r}: {v}' for k, v in (p.split('=', 1) for p in kw_parts))
+                        repl_lines = (*helper_lines, f'{leaf_indent}{sp.simple_name} = partial({sp.base_expr_src}._make_variant, {{{dict_items}}})\n')
+                    elif not base_param_specs and not hoisted_fields and 'partial' not in lb.all_bound and sum(1 for sp2 in specs if sp2.cls_obj.file_path == fp and not leaf_private_fields.get(sp2.simple_name)) == 1:
                         repl_lines = (*helper_lines, f"{leaf_indent}def {sp.simple_name}() -> {sp.base_expr_src}: return {sp.base_expr_src}({', '.join(kw_parts)})\n")
                     else:
                         partial_import_files.add(fp)

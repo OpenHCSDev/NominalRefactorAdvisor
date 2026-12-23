@@ -1304,9 +1304,9 @@ _FACTORY_HARD_MRO_EXCLUDED = frozenset({
     'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum',
     'Exception', 'BaseException', 'Protocol', 'NamedTuple', 'TypedDict',
     'AutoRegisterMeta', 'FieldCodec',
+    'WireRecord', 'CoercedWireRecord', 'NullDefaultingWireRecord',
 })
 _FACTORY_DIRECT_ONLY_EXCLUDED = frozenset({
-    'WireRecord', 'CoercedWireRecord', 'NullDefaultingWireRecord',
     'WireValue', 'ValueFamily',
 })
 
@@ -1322,7 +1322,8 @@ def _find_dataclass_factory_collapses(ctx: _LeverageContext, subtrees: Sequence[
         bmro = index.c3_mro(base.fqn)
         if any(af.rsplit('.', 1)[-1] in _FACTORY_HARD_MRO_EXCLUDED for af in bmro) or any(_base_tail(rb) in _FACTORY_HARD_MRO_EXCLUDED for rb in base.raw_bases): continue
         if base.fqn in ctx.subclasses_dunder_receivers or base.short_name in ctx.subclasses_dunder_receivers: continue
-        if any((a := index.classes_by_fqn.get(af)) is not None and not a.is_dataclass_class and any(m[0] in ('__init__', '__new__') and m[5] for m in a.members) for af in bmro): continue
+        if any((a := index.classes_by_fqn.get(af)) is not None and not a.is_dataclass_class and any(m[0] == '__new__' and m[5] for m in a.members) for af in bmro): continue
+        base_has_custom_init = (not any((a := index.classes_by_fqn.get(af)) is not None and a.is_dataclass_class for af in bmro)) and any((a := index.classes_by_fqn.get(af)) is not None and any(m[0] == '__init__' and m[5] for m in a.members) for af in bmro)
         uses_df, blocked = _inspect_enum_collapse_base_mro(ctx, bmro, check_anc_subclasses=False)
         if blocked:
             # Allow concrete domain bases inheriting WireValue/DeclaredChoice/LifecycleState/WireRecord; only block hard exclusions or enumerating __init_subclass__
@@ -1345,6 +1346,7 @@ def _find_dataclass_factory_collapses(ctx: _LeverageContext, subtrees: Sequence[
         cands: list[QueryClassRecord] = []
         for s in dsubs:
             if s.is_dynamic_factory or s.is_abstract or index.direct_subclasses.get(s.fqn) or s.fqn in ctx.sib_fqns or s.short_name in ctx.sib_names: continue
+            if base_has_custom_init and (s.is_dataclass_class or s.dataclass_fields): continue
             if len(s.raw_bases) > 1:
                 bad_extra = False
                 for eb in s.resolved_bases:
@@ -1352,10 +1354,14 @@ def _find_dataclass_factory_collapses(ctx: _LeverageContext, subtrees: Sequence[
                     for anc_eb in index.c3_mro(eb):
                         if anc_eb in bmro_set or anc_eb.rsplit('.', 1)[-1] in ('object', 'ABC', 'Generic'): continue
                         ebr = index.classes_by_fqn.get(anc_eb)
-                        if ebr is None or any(m[5] and not (m[0].startswith('__') and m[0].endswith('__')) for m in ebr.members):
+                        if ebr is None or ebr.fqn in type_tested_fqns or ebr.short_name in _FACTORY_HARD_MRO_EXCLUDED or ebr.short_name in (DeclaredFamily.__name__, 'FamilyMember'):
                             bad_extra = True
                             break
-                        if ebr.fqn in type_tested_fqns:
+                        eb_meths = [m[0] for m in ebr.members if m[5] and not (m[0].startswith('__') and m[0].endswith('__'))]
+                        if len(eb_meths) > 4 or any(m[0] in ('__init__', '__new__', '__post_init__', '__call__') and m[5] for m in ebr.members):
+                            bad_extra = True
+                            break
+                        if eb_meths and anc_eb != eb:
                             bad_extra = True
                             break
                     if bad_extra: break

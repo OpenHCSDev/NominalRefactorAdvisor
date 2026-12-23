@@ -1201,43 +1201,43 @@ class CodemodPlanDocumentPreflight:
     def touched_file_paths(self) -> frozenset[str]:
         return frozenset((*(edit.file_path for edit in self.required_edit_batch.physical_edits), *self.structural_file_paths))
     @cached_property
-    def affected_mro_symbols(self) -> frozenset[str]:
+    def touched_class_symbols(self) -> frozenset[str]:
         index = self.base_snapshot.overlap_class_index
-        spans_by_file = self.base_snapshot.retained_operation_derivation(
-            ('_overlap_class_spans_by_file',),
-            lambda: {
-                fp: tuple(items)
-                for fp, items in (
-                    lambda by_fp: (
-                        [by_fp[rec.file_path].append((rec.line, rec.end_line or rec.line, rec.symbol)) for rec in index.classes_by_symbol.values()],
-                        by_fp,
-                    )[1]
-                )(defaultdict(list))
-            },
-        )
+        def _build_spans() -> dict[str, tuple[tuple[int, int, str], ...]]:
+            by_fp: dict[str, list[tuple[int, int, str]]] = defaultdict(list)
+            for rec in index.classes_by_symbol.values():
+                by_fp[rec.file_path].append((rec.line, rec.end_line or rec.line, rec.symbol))
+            return {fp: tuple(items) for fp, items in by_fp.items()}
+        spans_by_file = self.base_snapshot.retained_operation_derivation(('_overlap_class_spans_by_file',), _build_spans)
         touched_classes: set[str] = set()
         for pe in self.required_edit_batch.physical_edits:
-            if isinstance(pe, SourceInsertion) and pe.layer == SourceInsertionLayer.IMPORT:
+            if isinstance(pe, SourceInsertion) and pe.layer == SourceInsertionLayer.IMPORTS:
                 continue
             pe_s = pe.start_line
             pe_e = max(pe.start_line, pe.end_line)
             for cs, ce, csym in spans_by_file.get(pe.file_path, ()):
                 if cs - 2 <= pe_e and pe_s <= ce + 1:
                     touched_classes.add(csym)
-        if not touched_classes:
+        return frozenset(touched_classes)
+    @cached_property
+    def affected_mro_symbols(self) -> frozenset[str]:
+        if not (touched_classes := self.touched_class_symbols):
             return frozenset()
+        index = self.base_snapshot.overlap_class_index
         closure: set[str] = set(touched_classes)
         for csym in touched_classes:
             closure.update(index.ancestor_symbols(csym))
             closure.update(index.descendant_symbols(csym))
         return frozenset(closure)
-    def can_compose_with(self, structural_paths: set[str], edits_by_file: Mapping[str, Sequence[PhysicalSourceEdit]], mro_symbols: set[str]) -> bool:
+    def can_compose_with(self, structural_paths: set[str], edits_by_file: Mapping[str, Sequence[PhysicalSourceEdit]], touched_classes: set[str], mro_neighbors: set[str]) -> bool:
         own_structural = self.structural_file_paths
         if own_structural and (not own_structural.isdisjoint(structural_paths) or any(p in edits_by_file for p in own_structural)):
             return False
         if structural_paths and not self.touched_file_paths.isdisjoint(structural_paths):
             return False
-        if mro_symbols and not self.affected_mro_symbols.isdisjoint(mro_symbols):
+        if self.touched_class_symbols and mro_neighbors and not self.touched_class_symbols.isdisjoint(mro_neighbors):
+            return False
+        if touched_classes and not self.affected_mro_symbols.isdisjoint(touched_classes):
             return False
         for pe in self.required_edit_batch.physical_edits:
             prev_edits = edits_by_file.get(pe.file_path)
