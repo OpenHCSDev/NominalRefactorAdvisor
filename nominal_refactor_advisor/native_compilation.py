@@ -247,6 +247,9 @@ class NativeFunctionAttributeValue(NativeFunctionValue):
     def function_attribute_attachments(self, flag: int) -> tuple[NativeFunctionAttributeValue, ...]:
         attachments = self.function.function_attribute_attachments(flag)
         return (*attachments, self) if self.attribute_flag == flag else attachments
+    def require_distinct_function_argument(self) -> NativeFunctionValue:
+        if (argument := self.inputs[0].require_function_value()).creation is self.function.creation: raise ValueError('Native function argument must have its own creation')
+        return argument
     @property
     def function(self) -> NativeFunctionValue:
         if len(self.inputs) != 2: raise ValueError('Native function attachment has unknown operands')
