@@ -17,7 +17,6 @@ from pathlib import Path
 import sys
 import tempfile
 from time import monotonic
-import types
 from abc import ABC, abstractmethod
 from typing import Annotated, Any, ClassVar, TypedDict, Unpack, cast, TypeVar
 from nominal_refactor_advisor.source_operand_provenance import SnapshotSourceOperand, source_operand_origins
@@ -871,12 +870,14 @@ class CodemodCliVerb(CodemodArguments, ABC):
     'One direct `nra codemod <verb>` subcommand.'
     verb_name: ClassVar[str]
     help_text: ClassVar[str]
+    _registered_verbs: ClassVar[list[Any]] = []
     @classmethod
-    def concrete_members(cls) -> list[type[CodemodCliVerb]]:
-        verbs: list[type[CodemodCliVerb]] = []
+    def concrete_members(cls) -> list[Any]:
+        verbs: list[Any] = []
         for sub in cls.__subclasses__():
             if not sub.__abstractmethods__ and any(('verb_name' in base.__dict__ for base in sub.__mro__)): verbs.append(sub)
             verbs.extend(sub.concrete_members())
+        if cls is CodemodCliVerb: verbs.extend(cls._registered_verbs)
         return verbs
     @classmethod
     def narrow_execution_scope(cls, args: argparse.Namespace, primary_roots: tuple[str, ...], sibling_roots: tuple[str, ...]) -> tuple[tuple[str, ...], bool]: return (primary_roots, True)
@@ -914,51 +915,53 @@ class SingleOperationCodemodVerb(CodemodCliVerb):
 
 def _cli_arg(name: str, help_text: str, **kwargs: Any) -> tuple[str, dict[str, Any]]: return (name, {'help': help_text, **kwargs})
 
-def _declare_single_op_verb(class_name: str, verb_name: str, help_text: str, cli_args: tuple[tuple[str, dict[str, Any]], ...], builder: Callable[[argparse.Namespace], RefactorRecipeOperation], *, extra: Mapping[str, Any] | None=None) -> type[SingleOperationCodemodVerb]:
-    def _populate(ns: dict[str, Any]) -> None:
-        ns['__module__'] = __name__
-        ns['verb_name'] = verb_name
-        ns['help_text'] = help_text
-        ns['cli_args'] = cli_args
-        ns['operation_builder'] = staticmethod(builder)
-        if extra: ns.update(extra)
-    cls = types.new_class(class_name, (SingleOperationCodemodVerb,), exec_body=_populate)
-    globals()[class_name] = cls
-    return cls
+@dataclass(frozen=True)
+class _RegisteredSingleOpVerb:
+    verb_name: str
+    help_text: str
+    cli_args: tuple[tuple[str, dict[str, Any]], ...]
+    operation_builder: Callable[[argparse.Namespace], RefactorRecipeOperation]
+    post_hints_fn: Callable[..., None] | None = None
+    def configure_parser(self, parser: argparse.ArgumentParser) -> None:
+        for arg_name, kwargs in self.cli_args: parser.add_argument(arg_name, **kwargs)
+    def build_operation(self, args: argparse.Namespace) -> RefactorRecipeOperation: return self.operation_builder(args)
+    def build_operations(self, args: argparse.Namespace, snapshot: CodemodSourceSnapshot) -> tuple[RefactorRecipeOperation, ...]: return (self.operation_builder(args),)
+    def narrow_execution_scope(self, args: argparse.Namespace, primary_roots: tuple[str, ...], sibling_roots: tuple[str, ...]) -> tuple[tuple[str, ...], bool]: return (primary_roots, True)
+    def enforce_net_negative(self, args: argparse.Namespace) -> bool: return False
+    def post_execution_string_outcome(self, *, args: argparse.Namespace, snapshot: CodemodSourceSnapshot, result: CodemodExecutionResult, roots: Sequence[str]) -> StringRewriteOutcome: return StringRewriteOutcome()
+    def materialize_stdin_argv(self, argv: Sequence[str], args: argparse.Namespace) -> tuple[tuple[str, ...], Path] | None: return None
+    def emit_post_run_hints(self, args: argparse.Namespace, result: CodemodExecutionResult, cwd: Path, *, emit: Callable[[str], object]=print) -> None:
+        if self.post_hints_fn is not None: self.post_hints_fn(self, args, result, cwd, emit=emit)
+    def execute_on_snapshot(self, args: argparse.Namespace, snapshot: CodemodSourceSnapshot, *, apply: bool) -> _CodemodCliExecution:
+        with _codemod_path_roots(tuple((Path(root) for root in args.root)) if args.root else snapshot.writable_roots): operations = self.build_operations(args, snapshot)
+        if self.enforce_net_negative(args):
+            if (net_delta := _diff_net_loc_delta((preview := run_codemod(operations, apply=False, snapshot=snapshot)).unified_diff())) >= 0:
+                raise ValueError(f'transaction net LOC delta is {net_delta:+d} (requires < 0 under --verify-net-negative)')
+            result = _execution_result(preview.snapshot, preview.sequence, preview.simulation, apply=True) if apply else preview
+        else: result = run_codemod(operations, apply=apply, snapshot=snapshot)
+        return _CodemodCliExecution(operations=operations, result=result)
 
-class _TargetClassCodemodVerb(SingleOperationCodemodVerb):
-    operation_cls: ClassVar[type[RefactorRecipeOperation]]
-    file_help: ClassVar[str] = "Python file declaring the target class"
-    class_help: ClassVar[str] = "Qualname of the target class"
-    @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("target_file", help=cls.file_help)
-        parser.add_argument("target_class", help=cls.class_help)
-    @classmethod
-    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
-        return cls.operation_cls(
-            target=_qualified_rewrite_target(args.target_file, args.target_class)
-        )  # type: ignore[call-arg]
+def _declare_single_op_verb(class_name: str, verb_name: str, help_text: str, cli_args: tuple[tuple[str, dict[str, Any]], ...], builder: Callable[[argparse.Namespace], RefactorRecipeOperation], *, extra: Mapping[str, Any] | None=None) -> _RegisteredSingleOpVerb:
+    post_fn = None
+    if extra and 'emit_post_run_hints' in extra:
+        raw_fn = extra['emit_post_run_hints']
+        post_fn = raw_fn.__func__ if isinstance(raw_fn, classmethod) else raw_fn
+    verb = _RegisteredSingleOpVerb(verb_name=verb_name, help_text=help_text, cli_args=cli_args, operation_builder=builder, post_hints_fn=post_fn)
+    CodemodCliVerb._registered_verbs.append(verb)
+    globals()[class_name] = verb
+    return verb
 
-class _TargetFileCodemodVerb(SingleOperationCodemodVerb):
-    operation_cls: ClassVar[type[RefactorRecipeOperation]]
-    file_help: ClassVar[str] = 'Python file to rewrite'
-    @classmethod
-    def configure_parser(cls, parser): return (parser.add_argument('target_file', help=cls.file_help), None)[1]
-    @classmethod
-    def build_operation(cls, args): return cls.operation_cls(target=SourceRewriteTarget(file_path=args.target_file))
+_TargetClassCodemodVerb = 'class'
+_TargetFileCodemodVerb = 'file'
 
-def _declare_target_verb(class_name: str, base: type[_TargetClassCodemodVerb] | type[_TargetFileCodemodVerb], verb_name: str, operation_cls: type[RefactorRecipeOperation], help_text: str, *, file_help: str | None=None, class_help: str | None=None) -> type[SingleOperationCodemodVerb]:
-    def _populate(ns: dict[str, Any]) -> None:
-        ns['__module__'] = __name__
-        ns['verb_name'] = verb_name
-        ns['operation_cls'] = operation_cls
-        ns['help_text'] = help_text
-        if file_help is not None: ns['file_help'] = file_help
-        if class_help is not None: ns['class_help'] = class_help
-    cls = types.new_class(class_name, (base,), exec_body=_populate)
-    globals()[class_name] = cls
-    return cls
+def _declare_target_verb(class_name: str, base: str, verb_name: str, operation_cls: type[RefactorRecipeOperation], help_text: str, *, file_help: str | None=None, class_help: str | None=None) -> _RegisteredSingleOpVerb:
+    if base == _TargetClassCodemodVerb:
+        args = (_cli_arg('target_file', file_help or 'Python file declaring the target class'), _cli_arg('target_class', class_help or 'Qualname of the target class'))
+        builder = lambda a, op=operation_cls: op(target=_qualified_rewrite_target(a.target_file, a.target_class))  # type: ignore[call-arg]
+    else:
+        args = (_cli_arg('target_file', file_help or 'Python file to rewrite'),)
+        builder = lambda a, op=operation_cls: op(target=SourceRewriteTarget(file_path=a.target_file))  # type: ignore[call-arg]
+    return _declare_single_op_verb(class_name, verb_name, help_text, args, builder)
 
 class ExtractCodemodVerb(ExtractArguments, SingleOperationCodemodVerb):
     @classmethod

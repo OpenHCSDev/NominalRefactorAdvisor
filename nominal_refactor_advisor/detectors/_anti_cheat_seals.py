@@ -9,6 +9,7 @@ from enum import Enum, IntEnum, StrEnum
 from typing import Protocol
 from nominal_refactor_advisor.ast_tools import ParsedModule, fast_ast_nodes, statements_without_docstring
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
+from nominal_refactor_advisor.class_symbols import _synthetic_dynamic_class_defs
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.detectors._base import SingleProjectionSpecDetector, finding_spec_template, path_outside_scope as _path_outside_scope
 from nominal_refactor_advisor.detectors._non_nominal_and_codec_guards import FreeFunctionReceiverClusterDetector
@@ -94,6 +95,11 @@ class AttrBranchSiteRecord(FastSlottedState):
     attr_name: str
     compared_values: tuple[str, ...]
     location: SourceLocation
+@dataclass(frozen=True, slots=True)
+class DynamicClassFactorySiteRecord(FastSlottedState):
+    factory_name: str
+    synthesized_name: str
+    location: SourceLocation
 
 @dataclass(frozen=True, slots=True)
 class AntiCheatSealsModuleProjection(FastSlottedState):
@@ -106,6 +112,7 @@ class AntiCheatSealsModuleProjection(FastSlottedState):
     classvar_tags: tuple[ClassVarTagRecord, ...]
     class_methods: tuple[ClassMethodBodyRecord, ...]
     attr_branch_sites: tuple[AttrBranchSiteRecord, ...]
+    dynamic_class_factories: tuple[DynamicClassFactorySiteRecord, ...] = ()
 
 def _annotation_simple_name(node: ast.expr | None) -> str | None:
     match node:
@@ -221,7 +228,25 @@ def _anti_cheat_seals_module_family_collect(parsed_module: ParsedModule) -> list
     classvar_tags: list[ClassVarTagRecord] = []
     class_methods: list[ClassMethodBodyRecord] = []
     attr_branches: list[AttrBranchSiteRecord] = []
+    dyn_factories: list[DynamicClassFactorySiteRecord] = []
+    _STDLIB_ENUM_FACTORIES = frozenset({'Enum', 'IntEnum', 'StrEnum'})
+    _NESTED_DYN_FACTORIES = frozenset({'new_class', 'make_dataclass', 'declare_record', 'declare_records', 'declare_member', 'declare_members', 'declare_dataclass_member'})
+    seen_dyn_lines: set[int] = set()
+    for stmt in parsed_module.module.body:
+        if (synths := _synthetic_dynamic_class_defs(stmt)):
+            call_node = stmt.value if isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.Expr)) and isinstance(stmt.value, ast.Call) else None
+            callee = _annotation_simple_name(call_node.func) if call_node is not None else 'register_member'
+            if callee in _STDLIB_ENUM_FACTORIES: continue
+            seen_dyn_lines.add(stmt.lineno)
+            for syn in synths:
+                dyn_factories.append(DynamicClassFactorySiteRecord(callee or 'dynamic_factory', syn.name, SourceLocation(file_path, stmt.lineno, syn.name)))
     for node in fast_ast_nodes(parsed_module.module):
+        if isinstance(node, ast.Call) and node.lineno not in seen_dyn_lines:
+            callee = _annotation_simple_name(node.func)
+            if (callee == 'type' and len(node.args) == 3 and not node.keywords) or callee in _NESTED_DYN_FACTORIES:
+                seen_dyn_lines.add(node.lineno)
+                synth_name = node.args[0].value if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str) else callee
+                dyn_factories.append(DynamicClassFactorySiteRecord(callee, synth_name, SourceLocation(file_path, node.lineno, synth_name)))
         if isinstance(node, ast.Compare) and isinstance(node.left, ast.Attribute) and ((attr_name := node.left.attr) not in _METADATA_CLASSVAR_NAMES) and (not (attr_name.startswith('__') and attr_name.endswith('__'))) and any((isinstance(op, (ast.Eq, ast.NotEq, ast.In, ast.NotIn)) for op in node.ops)):
             cmp_vals: list[str] = []
             for comp in node.comparators:
@@ -271,7 +296,7 @@ def _anti_cheat_seals_module_family_collect(parsed_module: ParsedModule) -> list
     visit_body(parsed_module.module.body, ())
     dedup_excepts = tuple({(e.location.file_path, e.location.line): e for e in reversed(silent_excepts)}.values())[::-1]
     dedup_refs = tuple({(r.location.file_path, r.location.line, r.attr_literal): r for r in reversed(reflections)}.values())[::-1]
-    return [AntiCheatSealsModuleProjection(file_path, module_name, tuple(facades), tuple(free_funcs), dedup_refs, dedup_excepts, tuple(classvar_tags), tuple(class_methods), tuple(attr_branches))]
+    return [AntiCheatSealsModuleProjection(file_path, module_name, tuple(facades), tuple(free_funcs), dedup_refs, dedup_excepts, tuple(classvar_tags), tuple(class_methods), tuple(attr_branches), tuple(dyn_factories))]
 AntiCheatSealsModuleFamily = collected_family('AntiCheatSealsModuleFamily', _anti_cheat_seals_module_family_collect, item_type=AntiCheatSealsModuleProjection, focused_report_local_only=False)
 
 def _is_repo_nominal_class(simple_name: str, class_index: CompactClassFamilyIndex) -> CompactIndexedClass | None:
@@ -391,7 +416,13 @@ class BaseClassVarDiscriminantOrNoopOptOutDetector(_AntiCheatSealDetector):
                     matches.append((f'Concrete subclass `{class_index.classes_by_symbol[desc_sym].simple_name}.{mname}` overrides non-empty base method `{base_cls.simple_name}.{mname}` with a silent no-op: remove the unused hook from the base or collapse the family — do NOT add a new intermediate base/mixin class solely to delete a 1-2 line no-op (negative MDL).', (desc_m.location, base_m.location)))
         return matches
 
-__all__ = ('AntiCheatSealsModuleFamily', 'AntiCheatSealsModuleProjection', 'AttrBranchSiteRecord', 'BaseClassVarDiscriminantOrNoopOptOutDetector', 'ClassMethodBodyRecord', 'ClassVarTagRecord', 'FacadeCandidateRecord', 'NominalReflectionEscapeDetector', 'PrivateAttrFreeFunctionDumpDetector', 'PrivateAttrFreeFuncRecord', 'ReflectionEscapeSiteRecord', 'SilentExceptFallbackSwallowDetector', 'SilentExceptSiteRecord', 'SingleOwnerPassthroughFacadeDetector')
+class DynamicClassFactoryDetector(_AntiCheatSealDetector):
+    detector_id = 'dynamic_class_factory'
+    finding_spec = finding_spec_template(PatternId.DYNAMIC_CLASS_FACTORY, 'Dynamic class factory launders nominal class inflation', 'Synthesizing nominal classes via 3-arg `type(...)`, `types.new_class(...)`, `dataclasses.make_dataclass(...)`, or `declare_*` / `@register_member` factories hides classitis from static analysis and readers; collapse data-only variants into parameterized instances/tables and declare real authorities as Python `class` statements.', 'parameterized instances/tables for data variants or real Python `class` declarations for genuine authorities', 'dynamic class creation via type(name, bases, ns), types.new_class, make_dataclass, or declare_*/register_member', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.TYPE_LINEAGE), (ObservationTag.CLASS_FAMILY,))
+    def _match_specs(self, class_index: CompactClassFamilyIndex, seal_mods: Sequence[AntiCheatSealsModuleProjection], slop_mods: Sequence[SlopFactoryModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
+        return [(f'Dynamic class factory `{site.factory_name}` synthesizes nominal class `{site.synthesized_name}`: collapse data-only variants into parameterized instances/tables or declare a real Python `class` statement.', (site.location,)) for mod in seal_mods if not (in_scope_paths and mod.file_path not in in_scope_paths) for site in mod.dynamic_class_factories]
+
+__all__ = ('AntiCheatSealsModuleFamily', 'AntiCheatSealsModuleProjection', 'AttrBranchSiteRecord', 'BaseClassVarDiscriminantOrNoopOptOutDetector', 'ClassMethodBodyRecord', 'ClassVarTagRecord', 'DynamicClassFactoryDetector', 'DynamicClassFactorySiteRecord', 'FacadeCandidateRecord', 'NominalReflectionEscapeDetector', 'PrivateAttrFreeFunctionDumpDetector', 'PrivateAttrFreeFuncRecord', 'ReflectionEscapeSiteRecord', 'SilentExceptFallbackSwallowDetector', 'SilentExceptSiteRecord', 'SingleOwnerPassthroughFacadeDetector')
 class InlineDelegatingWrapperFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer):
     @classmethod
     def target_detector_types(cls): return (CeremonyBoundWrapperDetector, SingleOwnerPassthroughFacadeDetector)
