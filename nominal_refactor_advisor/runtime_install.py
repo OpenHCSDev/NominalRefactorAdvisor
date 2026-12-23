@@ -1,9 +1,10 @@
 from __future__ import annotations
 import argparse
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 import hashlib
 import os
+import shlex
 import shutil
 from importlib.util import find_spec
 from pathlib import Path
@@ -136,6 +137,58 @@ def _layout_parser(description: str) -> argparse.ArgumentParser:
     parser.add_argument('--command-timeout', type=float, default=policy.command_timeout)
     parser.add_argument('--cache-home', type=Path, default=policy.cache_home)
     return parser
+
+def run_install_argv(argv: Sequence[str]) -> int:
+    parser = _layout_parser('Build, validate and publish an independent NRA runtime')
+    policy = RuntimeBuildSettings()
+    parser.add_argument('source', help='Git URL or checkout to build without editing it')
+    parser.add_argument('--revision', default=policy.revision)
+    parser.add_argument('--python', type=Path, default=policy.python)
+    args = parser.parse_args(argv)
+    layout = RuntimeLayout(args.home.expanduser().resolve(), args.bin_dir.expanduser().resolve())
+    build = RuntimeBuild(layout=layout, source=args.source, revision=args.revision, python=args.python, command_timeout=args.command_timeout, cache_home=args.cache_home)
+    with layout.writing() as writer:
+        layout.prune_unreferenced_runtimes(writer)
+        RuntimePublication(layout, build.build(), build).publish(writer)
+    return 0
+
+def run_update_argv(argv: Sequence[str]) -> int:
+    parser = _layout_parser('Check NRA main and build/activate it without interrupting old work')
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument('--enable', action='store_true')
+    actions.add_argument('--disable', action='store_true')
+    args = parser.parse_args(argv)
+    layout = RuntimeLayout(args.home.expanduser().resolve(), args.bin_dir.expanduser().resolve())
+    settings = RuntimeBuildSettings(command_timeout=args.command_timeout, cache_home=args.cache_home)
+    name = f'{layout.application_name}-update'
+    with layout.writing() as writer:
+        if args.disable:
+            settings.run(['systemctl', '--user', 'disable', '--now', f'{name}.timer'], cwd=layout.home)
+            return 0
+        if args.enable:
+            layout.current_ref()
+            layout.updates.mkdir(parents=True, exist_ok=True)
+            service = f"[Unit]\nDescription=Build and activate NRA main when it changes\n[Service]\nType=oneshot\nExecStart={shlex.join([str(layout.command('nra')), 'update', '--home', str(layout.home), '--bin-dir', str(layout.launcher_dir), '--cache-home', str(settings.cache_home), '--command-timeout', str(settings.command_timeout)]).replace('%', '%%')}\nTimeoutStartSec=infinity\nStandardOutput=journal\nStandardError=journal\n"
+            for suffix, content in (('service', service), ('timer', f'[Unit]\nDescription=Check for NRA main updates\n[Timer]\nOnBootSec=1s\nOnUnitInactiveSec=60s\nUnit={name}.service\n[Install]\nWantedBy=timers.target\n')):
+                path = layout.updates / f'{name}.{suffix}'
+                temporary = path.with_suffix(f'{path.suffix}.pending')
+                temporary.write_text(content, encoding='utf-8')
+                temporary.replace(path)
+            settings.run(['systemctl', '--user', 'link', '--force', layout.updates / f'{name}.service', layout.updates / f'{name}.timer'], cwd=layout.home)
+            settings.run(['systemctl', '--user', 'daemon-reload'], cwd=layout.home)
+            settings.run(['systemctl', '--user', 'enable', '--now', f'{name}.timer'], cwd=layout.home)
+            print(f'Automatic NRA updates enabled; journalctl --user -u {name}.service')
+            return 0
+        previous = layout.current_ref()
+        line, = settings.run(['git', 'ls-remote', '--exit-code', '--', previous.manifest.repository, 'refs/heads/main'], cwd=layout.home).splitlines()
+        revision, reference = line.split('\t')
+        if reference != 'refs/heads/main' or not revision or any((character not in '0123456789abcdef' for character in revision)): raise ValueError(f'Invalid main revision from git: {line!r}')
+        if revision == previous.manifest.revision:
+            print(f'Runtime unchanged: {revision} at {previous.root}')
+            return 0
+        layout.prune_unreferenced_runtimes(writer)
+        RuntimePublication(layout, RuntimeBuild(**asdict(settings) | {'revision': revision}, layout=layout, source=previous.manifest.repository).build(), settings).publish(writer)
+        return 0
 
 def run_publish_skills_argv(argv: Sequence[str]) -> int:
     parser = _layout_parser('Publish installed NRA skills into configured agent skill directories')
