@@ -483,7 +483,8 @@ def _warmbuildseedrequired_resolve_brokered_start(self, key: ForkPointKey, head:
             _release_once()
             raise
     return PendingTypeComparison(_wait, _release_once, ready_fn=lambda: False)
-WarmBuildSeedRequired = ForkPointBuild(needs_seed=True, _fn_resolve_brokered=lambda key, head, base, request_seed, *, baseline_inputs=None: request_seed().compared(key, head, base, baseline_inputs=baseline_inputs), _fn_compared=_warmbuildseedrequired_compared, _fn_resolve_brokered_start=_warmbuildseedrequired_resolve_brokered_start)
+def _warmbuildseedrequired_resolve_brokered(key, head, base, request_seed, *, baseline_inputs=None): return request_seed().compared(key, head, base, baseline_inputs=baseline_inputs)
+WarmBuildSeedRequired = ForkPointBuild(needs_seed=True, _fn_resolve_brokered=_warmbuildseedrequired_resolve_brokered, _fn_compared=_warmbuildseedrequired_compared, _fn_resolve_brokered_start=_warmbuildseedrequired_resolve_brokered_start)
 class SeedingWarmBuild(ForkPointBuild):
     def __init__(self, key: ForkPointKey, pid: int, ready_pipe: Connection, started: float) -> None:
         self.key = key
