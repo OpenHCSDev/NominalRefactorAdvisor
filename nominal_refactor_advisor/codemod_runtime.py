@@ -46,7 +46,7 @@ from nominal_refactor_advisor.codemod_scope_validation import CodemodLexicalScop
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteReferences
 from nominal_refactor_advisor.codemod_semantics import CodemodBackend, CodemodPreflightStatus, CodemodSourceDependencyScope, FindingRecipePlanningHorizon, FindingRecipeSynthesisStatus
-from nominal_refactor_advisor.codemod_source_edits import CodemodSourceRevision, NominalSourceEdit, PhysicalSourceEdit, PhysicalSourceEditConflictError, PlannedRewriteConflictError, PlannedRewriteSelectionAuthority, PlannedSourceRewrite, ResolvedSourceRewrite, SimulatedSourceRewrite, SourceEditWindowABC, SourceFileCreation, SourceFileDeletion, SourceInsertion, AbsentFileText, FileText, PresentFileText, TextFileChange, TextFileRewrite, SourceRewriteContributor, SourceTargetEditor, _joined_rationales
+from nominal_refactor_advisor.codemod_source_edits import CodemodSourceRevision, NominalSourceEdit, PhysicalSourceEdit, PhysicalSourceEditConflictError, PlannedRewriteConflictError, PlannedRewriteSelectionAuthority, PlannedSourceRewrite, ResolvedSourceRewrite, SimulatedSourceRewrite, SourceEditWindowABC, SourceFileCreation, SourceFileDeletion, SourceInsertion, SourceInsertionLayer, AbsentFileText, FileText, PresentFileText, TextFileChange, TextFileRewrite, SourceRewriteContributor, SourceTargetEditor, _joined_rationales
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, CollectionAttributeProjection, ConstantProperty
 from nominal_refactor_advisor.declared_receivers import DeclaredReceiverTyping
@@ -1195,8 +1195,61 @@ class CodemodPlanDocumentPreflight:
         if self.edit_batch is None: raise ValueError('Clean document preflight requires a compiled edit batch')
         return self.edit_batch
     @property
+    def structural_file_paths(self) -> frozenset[str]:
+        return frozenset((*(creation.file_path for creation in self.document.source_file_creations(self.base_snapshot)), *(deletion.file_path for deletion in self.document.source_file_deletions(self.rewrite_snapshot)), *(change.file_path for change in self.document.text_file_changes(self.rewrite_snapshot))))
+    @property
     def touched_file_paths(self) -> frozenset[str]:
-        return frozenset((*(edit.file_path for edit in self.required_edit_batch.physical_edits), *(creation.file_path for creation in self.document.source_file_creations(self.base_snapshot)), *(deletion.file_path for deletion in self.document.source_file_deletions(self.rewrite_snapshot)), *(change.file_path for change in self.document.text_file_changes(self.rewrite_snapshot))))
+        return frozenset((*(edit.file_path for edit in self.required_edit_batch.physical_edits), *self.structural_file_paths))
+    @cached_property
+    def affected_mro_symbols(self) -> frozenset[str]:
+        index = self.base_snapshot.overlap_class_index
+        spans_by_file = self.base_snapshot.retained_operation_derivation(
+            ('_overlap_class_spans_by_file',),
+            lambda: {
+                fp: tuple(items)
+                for fp, items in (
+                    lambda by_fp: (
+                        [by_fp[rec.file_path].append((rec.line, rec.end_line or rec.line, rec.symbol)) for rec in index.classes_by_symbol.values()],
+                        by_fp,
+                    )[1]
+                )(defaultdict(list))
+            },
+        )
+        touched_classes: set[str] = set()
+        for pe in self.required_edit_batch.physical_edits:
+            if isinstance(pe, SourceInsertion) and pe.layer == SourceInsertionLayer.IMPORT:
+                continue
+            pe_s = pe.start_line
+            pe_e = max(pe.start_line, pe.end_line)
+            for cs, ce, csym in spans_by_file.get(pe.file_path, ()):
+                if cs - 2 <= pe_e and pe_s <= ce + 1:
+                    touched_classes.add(csym)
+        if not touched_classes:
+            return frozenset()
+        closure: set[str] = set(touched_classes)
+        for csym in touched_classes:
+            closure.update(index.ancestor_symbols(csym))
+            closure.update(index.descendant_symbols(csym))
+        return frozenset(closure)
+    def can_compose_with(self, structural_paths: set[str], edits_by_file: Mapping[str, Sequence[PhysicalSourceEdit]], mro_symbols: set[str]) -> bool:
+        own_structural = self.structural_file_paths
+        if own_structural and (not own_structural.isdisjoint(structural_paths) or any(p in edits_by_file for p in own_structural)):
+            return False
+        if structural_paths and not self.touched_file_paths.isdisjoint(structural_paths):
+            return False
+        if mro_symbols and not self.affected_mro_symbols.isdisjoint(mro_symbols):
+            return False
+        for pe in self.required_edit_batch.physical_edits:
+            prev_edits = edits_by_file.get(pe.file_path)
+            if not prev_edits:
+                continue
+            for prev in prev_edits:
+                if pe.conflicts_with(prev):
+                    return False
+                if isinstance(pe, SourceInsertion) and isinstance(prev, SourceInsertion) and pe.insertion_line == prev.insertion_line:
+                    if pe.declared_member_names and prev.declared_member_names and not frozenset(pe.declared_member_names).isdisjoint(prev.declared_member_names):
+                        return False
+        return True
     def validate_rewrites(self, *, backend: CodemodBackend | None=None) -> None:
         edit_batch = self.required_edit_batch
         rewritten_sources = edit_batch.compiler.validate_rewrites(edit_batch.planned_rewrites, backend=backend)
@@ -1208,17 +1261,23 @@ class CodemodPlanDocumentPreflight:
         if len(preflight_tuple) == 1: return preflight_tuple[0]
         base_snapshot = preflight_tuple[0].base_snapshot
         if any((preflight.base_snapshot is not base_snapshot for preflight in preflight_tuple[1:])): raise ValueError('compose_disjoint requires preflights over the same base_snapshot')
+        seen_structural: set[str] = set()
         seen_touched: set[str] = set()
         overlapping: set[str] = set()
         for preflight in preflight_tuple:
+            own_structural = preflight.structural_file_paths
             touched = preflight.touched_file_paths
-            overlapping.update(seen_touched.intersection(touched))
+            overlapping.update(seen_structural.intersection(touched))
+            overlapping.update(own_structural.intersection(seen_touched))
+            seen_structural.update(own_structural)
             seen_touched.update(touched)
-        if overlapping: raise ValueError('compose_disjoint requires disjoint touched files; overlapping path(s): ' + ', '.join(sorted(overlapping)))
+        if overlapping: raise ValueError('compose_disjoint requires disjoint structural file operations; overlapping path(s): ' + ', '.join(sorted(overlapping)))
         combined_document = CodemodPlanDocument.compose((preflight.document for preflight in preflight_tuple))
         combined_creations = tuple((creation for preflight in preflight_tuple for creation in preflight.document.source_file_creations(base_snapshot)))
         combined_rewrite_snapshot = base_snapshot.with_source_file_creations(combined_creations) if combined_creations else base_snapshot
-        return cls(document=combined_document, base_snapshot=base_snapshot, rewrite_snapshot=combined_rewrite_snapshot, report=CodemodPlanPreflightReport(tuple((report for preflight in preflight_tuple for report in preflight.report.reports))), edit_batch=NominalEditBatch(combined_rewrite_snapshot, tuple((edit for preflight in preflight_tuple for edit in preflight.required_edit_batch.edits))))
+        combined_batch = NominalEditBatch(combined_rewrite_snapshot, tuple((edit for preflight in preflight_tuple for edit in preflight.required_edit_batch.edits)))
+        _ = combined_batch.physical_edits
+        return cls(document=combined_document, base_snapshot=base_snapshot, rewrite_snapshot=combined_rewrite_snapshot, report=CodemodPlanPreflightReport(tuple((report for preflight in preflight_tuple for report in preflight.report.reports))), edit_batch=combined_batch)
     @classmethod
     @ScanCache.scope()
     def from_snapshot(cls, document: CodemodPlanDocument, snapshot: CodemodSourceSnapshot) -> CodemodPlanDocumentPreflight:

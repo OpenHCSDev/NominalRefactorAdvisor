@@ -25,7 +25,7 @@ from nominal_refactor_advisor.semantic_match import as_ast, base_simple_name as 
 
 _MAX_STATEFUL_LEAF_EXTRA_FIELDS = 6
 _MAX_BODY_METHOD_STMTS = 45
-_MAX_BODY_METHODS_PER_LEAF = 3
+_MAX_BODY_METHODS_PER_LEAF = 4
 _MAX_ABSORBABLE_DTO_OPTIONAL_FIELDS = 2
 _DECLARED_FAMILY_STRIPPED_KEYWORDS: frozenset[str] = frozenset({'affix', 'declared_name', 'discovery_package'})
 _ENUM_BASES: frozenset[str] = frozenset({'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum'})
@@ -45,6 +45,7 @@ class _BodyMethodDecl:
     body_nodes: tuple[ast.stmt, ...]
     bound_local_names: frozenset[str]
     call_args_src: str = ''
+    super_attrs: tuple[str, ...] = ()
     def sig_key(self) -> tuple[str, str, tuple[str, ...], tuple[str, ...], bool, bool]:
         return (self.kind, self.recv_name, self.param_names, self.kwonly_names, self.has_vararg, self.has_kwarg)
 
@@ -77,7 +78,17 @@ def _bound_names_in_fn(fn: ast.FunctionDef) -> frozenset[str]:
         elif isinstance(node, ast.alias): names.add(node.asname or node.name.split('.', 1)[0])
     return frozenset(names)
 
-def _extract_dispatchable_method_decl(node: ast.FunctionDef, source: str, source_lines: Sequence[str], *, allow_classmethod: bool = False, allow_staticmethod: bool = False) -> _BodyMethodDecl | None:
+def _is_leaf_super_call(node: ast.Call, *, leaf_class_name: str, recv_name: str) -> bool:
+    if name_id(node.func) != 'super' or node.keywords:
+        return False
+    if not node.args:
+        return True
+    if len(node.args) == 2 and leaf_class_name and recv_name:
+        a0, a1 = node.args
+        return isinstance(a0, ast.Name) and a0.id == leaf_class_name and isinstance(a1, ast.Name) and a1.id == recv_name
+    return False
+
+def _extract_dispatchable_method_decl(node: ast.FunctionDef, source: str, source_lines: Sequence[str], *, allow_classmethod: bool = False, allow_staticmethod: bool = False, allow_super: bool = False, leaf_class_name: str = '') -> _BodyMethodDecl | None:
     if node.name.startswith('__') and node.name.endswith('__'): return None
     args = node.args
     if args.posonlyargs: return None
@@ -104,16 +115,135 @@ def _extract_dispatchable_method_decl(node: ast.FunctionDef, source: str, source
     if not (1 <= len(body) <= _MAX_BODY_METHOD_STMTS): return None
     if len(body) == 1 and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and body[0].value.value is Ellipsis:
         return None
+    recv_name = '' if kind == 'staticmethod' else args.args[0].arg
+    super_attr_list: list[str] = []
+    valid_super_ids: set[int] = set()
     for sub in ast.walk(node):
         if isinstance(sub, ast.Await): return None
-        if isinstance(sub, ast.Call) and name_id(sub.func) == 'super': return None
+        if isinstance(sub, ast.Attribute) and isinstance(sub.value, ast.Call) and name_id(sub.value.func) == 'super':
+            if not (allow_super and kind in ('method', 'property') and _is_leaf_super_call(sub.value, leaf_class_name=leaf_class_name, recv_name=recv_name)):
+                return None
+            if sub.end_lineno != sub.lineno or sub.end_col_offset is None or sub.value.end_lineno != sub.value.lineno or sub.value.end_col_offset is None:
+                return None
+            valid_super_ids.add(id(sub.value))
+            if sub.attr not in super_attr_list:
+                super_attr_list.append(sub.attr)
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Call) and name_id(sub.func) == 'super' and id(sub) not in valid_super_ids:
+            return None
     if (blines := _extract_dedented_body_lines(body, source_lines)) is None: return None
     if (fmt := _format_func_params(node, source, kind=kind, uses_recv=(kind != 'staticmethod'))) is None: return None
     sig_params_src, _, call_args_src, extra_names, kwonly_names, has_vararg, has_kwarg = fmt
     ret_ann_src = _source_segment_single_line(source, node.returns) if node.returns is not None else ''
     if '\n' in ret_ann_src: ret_ann_src = ''
-    recv_name = '' if kind == 'staticmethod' else args.args[0].arg
-    return _BodyMethodDecl(name=node.name, kind=kind, recv_name=recv_name, param_names=extra_names, kwonly_names=kwonly_names, has_vararg=has_vararg, has_kwarg=has_kwarg, sig_params_src=sig_params_src, return_type_src=ret_ann_src, body_lines=blines, body_nodes=tuple(body), bound_local_names=_bound_names_in_fn(node), call_args_src=call_args_src)
+    return _BodyMethodDecl(name=node.name, kind=kind, recv_name=recv_name, param_names=extra_names, kwonly_names=kwonly_names, has_vararg=has_vararg, has_kwarg=has_kwarg, sig_params_src=sig_params_src, return_type_src=ret_ann_src, body_lines=blines, body_nodes=tuple(body), bound_local_names=_bound_names_in_fn(node), call_args_src=call_args_src, super_attrs=tuple(super_attr_list))
+
+
+def rewrite_method_body_spans(
+    mnode: ast.FunctionDef,
+    source_lines: Sequence[str],
+    *,
+    private_idx: Mapping[str, int] | None = None,
+    leaf_name: str = '',
+    base_name: str = '',
+    base_dispatched_methods: frozenset[str] = frozenset(),
+    base_concrete_methods: frozenset[str] = frozenset(),
+    anc_concrete_methods: frozenset[str] = frozenset(),
+    state_field_name: str = '_state',
+) -> tuple[str, ...] | None:
+    """Extract dedented body lines of `mnode` with `self.<priv>` and `super().attr` rewritten in one byte-offset pass."""
+    if not mnode.args.args:
+        return None
+    recv_name = mnode.args.args[0].arg
+    stmts = list(mnode.body)
+    if len(stmts) >= 2 and isinstance(stmts[0], ast.Expr) and isinstance(stmts[0].value, ast.Constant) and isinstance(stmts[0].value.value, str):
+        stmts = stmts[1:]
+    if not stmts:
+        return None
+    s_ln, e_ln = stmts[0].lineno, stmts[-1].end_lineno or stmts[-1].lineno
+    if s_ln < 1 or e_ln > len(source_lines):
+        return None
+
+    replacements_by_line: dict[int, list[tuple[int, int, str]]] = defaultdict(list)
+    bad = False
+
+    def _walk_stmt(node: ast.AST) -> None:
+        nonlocal bad
+        if bad:
+            return
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node is not mnode:
+            bound_params = {a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)}
+            if node.args.vararg: bound_params.add(node.args.vararg.arg)
+            if node.args.kwarg: bound_params.add(node.args.kwarg.arg)
+            if recv_name in bound_params:
+                return
+        elif isinstance(node, ast.Lambda):
+            bound_params = {a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)}
+            if node.args.vararg: bound_params.add(node.args.vararg.arg)
+            if node.args.kwarg: bound_params.add(node.args.kwarg.arg)
+            if recv_name in bound_params:
+                return
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Call) and name_id(node.value.func) == 'super':
+            if not _is_leaf_super_call(node.value, leaf_class_name=leaf_name, recv_name=recv_name):
+                bad = True
+                return
+            if node.end_lineno != node.lineno or node.end_col_offset is None or node.value.end_lineno != node.value.lineno or node.value.end_col_offset is None:
+                bad = True
+                return
+            attr = node.attr
+            if attr in base_dispatched_methods:
+                if attr in base_concrete_methods:
+                    replacements_by_line[node.lineno].append((node.col_offset, node.end_col_offset, f'{recv_name}._base_{attr}'))
+                elif attr in anc_concrete_methods:
+                    replacements_by_line[node.lineno].append((node.value.col_offset, node.value.end_col_offset, f'super({base_name}, {recv_name})'))
+                else:
+                    bad = True
+                    return
+            elif attr in base_concrete_methods:
+                replacements_by_line[node.lineno].append((node.value.col_offset, node.value.end_col_offset, recv_name))
+            elif attr in anc_concrete_methods:
+                replacements_by_line[node.lineno].append((node.value.col_offset, node.value.end_col_offset, f'super({base_name}, {recv_name})'))
+            else:
+                bad = True
+                return
+            return
+        elif private_idx and isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == recv_name and node.attr in private_idx:
+            if not isinstance(node.ctx, ast.Load):
+                bad = True
+                return
+            if node.end_lineno != node.lineno or node.end_col_offset is None:
+                bad = True
+                return
+            replacements_by_line[node.lineno].append((node.col_offset, node.end_col_offset, f'{recv_name}.{state_field_name}[{private_idx[node.attr]}]'))
+            return
+        visit_children(node, _walk_stmt)
+
+    for st in stmts:
+        _walk_stmt(st)
+    if bad:
+        return None
+
+    patched_lines = list(source_lines[s_ln - 1:e_ln])
+    for ln_no, spans in replacements_by_line.items():
+        idx_l = ln_no - s_ln
+        if not (0 <= idx_l < len(patched_lines)):
+            return None
+        line_bytes = patched_lines[idx_l].encode('utf-8')
+        for c_s, c_e, rep in sorted(spans, key=lambda t: (t[0], t[1]), reverse=True):
+            line_bytes = line_bytes[:c_s] + rep.encode('utf-8') + line_bytes[c_e:]
+        patched_lines[idx_l] = line_bytes.decode('utf-8')
+
+    if s_ln == e_ln and ':' in patched_lines[0] and stmts[0].col_offset > 0:
+        raw_orig_b = source_lines[s_ln - 1].encode('utf-8')
+        colon_pos = raw_orig_b.find(b':')
+        if colon_pos >= 0 and stmts[0].col_offset > colon_pos:
+            tail_orig = patched_lines[0].encode('utf-8')[stmts[0].col_offset:].decode('utf-8').strip()
+            return (tail_orig,) if tail_orig else None
+    indents = [len(ln) - len(ln.lstrip(' ')) for ln in patched_lines if ln.strip()]
+    if not indents:
+        return None
+    min_ind = min(indents)
+    return tuple(ln[min_ind:] if ln.strip() else '' for ln in patched_lines)
 
 def _single_line_end_col(node: PositionedAstNode) -> int | None:
     end_lines, end_cols = end_line_numbers(node), end_column_offsets(node)

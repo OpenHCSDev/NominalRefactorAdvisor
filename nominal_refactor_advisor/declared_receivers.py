@@ -749,13 +749,15 @@ def _agreeingroot_declared(self, typing): return typing.joined((binding.declared
 def _agreeingroot_cast_roots(self): return tuple((root for binding in self._state[1] for root in binding.root.cast_roots()))
 def _agreeingroot_branch_paths(self, trailing_steps): return tuple((sub for binding in self._state[1] for sub in binding.branch_paths_with(trailing_steps)))
 def AgreeingRoot(name: str, bindings: tuple[ReceiverPath, ...]) -> ReceiverRoot: return ReceiverRoot(_state=(name, bindings), _fn_declared=_agreeingroot_declared, _fn_cast_roots=_agreeingroot_cast_roots, _fn_branch_paths=_agreeingroot_branch_paths)
-NoneRoot = partial(ReceiverRoot, _fn_declared=lambda self, typing: DeclaredNone())
+def _noneroot_declared(self, typing): return DeclaredNone()
+NoneRoot = partial(ReceiverRoot, _fn_declared=_noneroot_declared)
 def _unionroot_declared(self, typing): return typing.joined((arm.declared(typing) for arm in self._state[0]))
 def _unionroot_cast_roots(self): return tuple((root for arm in self._state[0] for root in arm.root.cast_roots()))
 def _unionroot_branch_paths(self, trailing_steps): return tuple((sub for arm in self._state[0] for sub in arm.branch_paths_with(trailing_steps)))
 def UnionRoot(arms: tuple[ReceiverPath, ...]) -> ReceiverRoot: return ReceiverRoot(_state=(arms,), _fn_declared=_unionroot_declared, _fn_cast_roots=_unionroot_cast_roots, _fn_branch_paths=_unionroot_branch_paths)
+def _mappingitemsroot_declared(self, typing): return UndeclaredType('dictionary display key/value types are not projected')
 def _mappingitemsroot_carried_parts(self): return self._state[0]
-def MappingItemsRoot(parts: tuple[ReceiverPath, ...]) -> ReceiverRoot: return ReceiverRoot(_state=(parts,), _fn_declared=lambda self, typing: UndeclaredType('dictionary display key/value types are not projected'), _fn_carried_parts=_mappingitemsroot_carried_parts)
+def MappingItemsRoot(parts: tuple[ReceiverPath, ...]) -> ReceiverRoot: return ReceiverRoot(_state=(parts,), _fn_declared=_mappingitemsroot_declared, _fn_carried_parts=_mappingitemsroot_carried_parts)
 def _tupledisplayroot_declared(self, typing): return DeclaredTuple(tuple((item.declared(typing) for item in self._state[0])))
 def _tupledisplayroot_carried_parts(self): return self._state[0]
 def TupleDisplayRoot(items: tuple[ReceiverPath, ...]) -> ReceiverRoot: return ReceiverRoot(_state=(items,), _fn_declared=_tupledisplayroot_declared, _fn_carried_parts=_tupledisplayroot_carried_parts)
