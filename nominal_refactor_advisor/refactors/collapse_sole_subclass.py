@@ -425,7 +425,15 @@ class CollapseSoleSubclassOperation(ClassRedirectOperationABC):
             NeedsInput.fail_if(bool(xfer_dec_lines) or xfer_dc, f'`{base.qualname}` is directly constructed and `{child.qualname}` adds class decorator(s); cannot alter constructed `{base.qualname}` semantics.', NeededInput.PROOF)
             NeedsInput.fail_if(bool(overlapping_names), f'`{base.qualname}` is directly constructed and `{child.qualname}` overrides {sorted(overlapping_names)}; folding upward would alter constructed `{base.qualname}` behavior.', NeededInput.PROOF)
             NeedsInput.fail_if(bool(child_method_names & base_anc_members), f'`{base.qualname}` is directly constructed and `{child.qualname}` overrides inherited {sorted(child_method_names & base_anc_members)}; folding upward would alter `{base.qualname}`.', NeededInput.PROOF)
-            NeedsInput.fail_if(bool(child_other_stmts), f'`{base.qualname}` is directly constructed and `{child.qualname}` declares class attributes; cannot safely alter `{base.qualname}` class attributes.', NeededInput.PROOF)
+            if child_other_stmts:
+                child_other_names: set[str] = set()
+                for st_o in child_other_stmts:
+                    nm_o = _statement_name(st_o)
+                    if not nm_o or not isinstance(st_o, (ast.Assign, ast.AnnAssign)) or nm_o.startswith('__') or nm_o in base_members or nm_o in base_anc_members:
+                        raise NeedsInput(f'`{base.qualname}` is directly constructed and `{child.qualname}` declares colliding or non-attribute statement `{nm_o or "?"}`; cannot safely alter `{base.qualname}` class attributes.', NeededInput.PROOF)
+                    child_other_names.add(nm_o)
+                if (probe_err_o := _has_dynamic_attr_probe_for_names(snapshot, frozenset(child_other_names))):
+                    raise NeedsInput(probe_err_o, NeededInput.PROOF)
             if child_field_stmts:
                 NeedsInput.fail_if(not (base_is_dc and child_is_dc), f'`{base.qualname}` is directly constructed; hoisting fields requires both classes to be `@dataclass`.', NeededInput.PROOF)
                 NeedsInput.fail_if(_has_registered_or_special_ancestor(snapshot, base), f'`{base.qualname}` is a constructed `WireRecord`/`DeclaredFamily`/registered dataclass; hoisting fields would alter its wire schema.', NeededInput.PROOF)

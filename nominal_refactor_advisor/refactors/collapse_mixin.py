@@ -373,7 +373,7 @@ def init_subclass_is_validation_only(fn: ast.FunctionDef) -> bool:
     return not any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ('append', 'add', 'extend', 'update', 'setdefault', 'register', 'insert', '__setitem__') for n in ast.walk(fn))
 
 
-def init_subclass_is_non_enumerating(fn: ast.FunctionDef) -> bool:
+def init_subclass_is_non_enumerating(fn: ast.FunctionDef, *, allow_cls_key_table: bool = True) -> bool:
     if init_subclass_is_validation_only(fn): return True
     cls_param = fn.args.args[0].arg if fn.args.args else 'cls'
     opt_in_kws: set[str] = set()
@@ -394,7 +394,7 @@ def init_subclass_is_non_enumerating(fn: ast.FunctionDef) -> bool:
                 if isinstance(st, ast.If): checked_nodes.append(st.test)
                 else: checked_nodes.append(st.iter)
                 return all(_stmt_ok(s) for s in (*b, *o))
-            case ast.Assign(targets=[ast.Subscript(slice=ast.Name(id=key_id))]) if key_id == cls_param:
+            case ast.Assign(targets=[ast.Subscript(slice=ast.Name(id=key_id))]) if allow_cls_key_table and key_id == cls_param:
                 checked_nodes.append(st); return True
             case ast.Assign(targets=[ast.Subscript(value=ast.Name(id=d_id))]) if d_id in cls_dict_locals:
                 checked_nodes.append(st); return True
@@ -417,12 +417,12 @@ def init_subclass_is_non_enumerating(fn: ast.FunctionDef) -> bool:
     return not any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ('append', 'add', 'extend', 'update', 'setdefault', 'register', 'insert') for root in checked_nodes for n in ast.walk(root))
 
 
-def _ancestor_init_subclass_is_non_enumerating(snapshot: CodemodSourceSnapshot, sym: str) -> bool:
+def _ancestor_init_subclass_is_non_enumerating(snapshot: CodemodSourceSnapshot, sym: str, *, allow_cls_key_table: bool = True) -> bool:
     if sym not in snapshot.overlap_class_index.classes_by_symbol: return False
     try: anc_cls = OverlapClass.for_symbol(snapshot, sym)
     except ValueError: return False
     fn = next((st for st in anc_cls.node.body if isinstance(st, ast.FunctionDef) and st.name == '__init_subclass__'), None)
-    return fn is not None and init_subclass_is_non_enumerating(fn)
+    return fn is not None and init_subclass_is_non_enumerating(fn, allow_cls_key_table=allow_cls_key_table)
 
 
 def _has_inherited_unimplemented_abstract(snapshot: CodemodSourceSnapshot, mixin: OverlapClass) -> bool:

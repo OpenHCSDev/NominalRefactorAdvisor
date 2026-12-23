@@ -130,12 +130,39 @@ def _mro_or_self(verdicts, symbol: str) -> tuple[str, ...]:
     except (ValueError, NeedsInput): return (symbol,)
 
 
+_SOURCE_BYTE_LINES_CACHE: dict[tuple[int, int], tuple[bytes, ...]] = {}
+
+
+def _fast_source_segment(source: str, node: ast.AST) -> str | None:
+    lineno = getattr(node, 'lineno', None)
+    end_lineno = getattr(node, 'end_lineno', None)
+    col_offset = getattr(node, 'col_offset', None)
+    end_col_offset = getattr(node, 'end_col_offset', None)
+    if lineno is None or end_lineno is None or col_offset is None or end_col_offset is None:
+        return None
+    ck = (id(source), len(source))
+    blines = _SOURCE_BYTE_LINES_CACHE.get(ck)
+    if blines is None:
+        if len(_SOURCE_BYTE_LINES_CACHE) >= 2048:
+            _SOURCE_BYTE_LINES_CACHE.clear()
+        blines = tuple(ln.encode('utf-8') for ln in source.splitlines(keepends=True))
+        _SOURCE_BYTE_LINES_CACHE[ck] = blines
+    if lineno < 1 or end_lineno > len(blines):
+        return None
+    if lineno == end_lineno:
+        return blines[lineno - 1][col_offset:end_col_offset].decode('utf-8')
+    parts = [blines[lineno - 1][col_offset:]]
+    parts.extend(blines[lineno:end_lineno - 1])
+    parts.append(blines[end_lineno - 1][:end_col_offset])
+    return b''.join(parts).decode('utf-8')
+
+
 def _source_segment_single_line(source: str, node: ast.AST) -> str:
-    return seg if (seg := ast.get_source_segment(source, node)) is not None else ast.unparse(node)
+    return seg if (seg := _fast_source_segment(source, node)) is not None else ast.unparse(node)
 
 
 def _source_segment(source: str, node: ast.AST) -> str:
-    seg = ast.get_source_segment(source, node)
+    seg = _fast_source_segment(source, node)
     return seg if seg is not None and '\n' not in seg else ast.unparse(node)
 
 

@@ -1461,10 +1461,12 @@ class NamedClass(ClassBinding):
 
 def _class_body_bound_names(snapshot: CodemodSourceSnapshot, symbol: str) -> frozenset[str]:
     decl = snapshot.compact_class_index.classes_by_symbol[symbol]
-    scope: ast.AST = snapshot.module_nodes_by_file_path[decl.file_path]
+    scope: ast.Module | ast.ClassDef = snapshot.module_nodes_by_file_path[decl.file_path]
     for part in decl.qualname.split('.'):
-        scope = next(s for s in scope.body if isinstance(s, ast.ClassDef) and s.name == part)  # type: ignore[attr-defined]
-    assert isinstance(scope, ast.ClassDef)
+        found = next((s for s in scope.body if isinstance(s, ast.ClassDef) and s.name == part), None)
+        if found is None:
+            return frozenset()
+        scope = found
     return LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(scope.body)
 
 
@@ -1842,10 +1844,14 @@ class MethodReference:
     @property
     def where(self) -> str:
         return f'{self.file_path}:{self.attribute.lineno}'
-    def may_pass_keyword(self, name: str) -> bool: return self._fn_may_pass_keyword(self, name)
-    def may_bind_signatures(self, signatures: tuple[CompactFunctionSignature, ...]) -> bool: return self._fn_may_bind_signatures(self, signatures)
-    def require_parameter_invocation(self, where: str) -> ast.Call: return self._fn_require_parameter_invocation(self, where)
-    def answer(self, owner: AnsweredMethod, binding: ReceiverBinding) -> AnsweredUse: return self._fn_answer(self, owner, binding)
+    def may_pass_keyword(self, name: str) -> bool: return self._fn_may_pass_keyword(self, name) if self._fn_may_pass_keyword is not None else True
+    def may_bind_signatures(self, signatures: tuple[CompactFunctionSignature, ...]) -> bool: return self._fn_may_bind_signatures(self, signatures) if self._fn_may_bind_signatures is not None else True
+    def require_parameter_invocation(self, where: str) -> ast.Call:
+        if self._fn_require_parameter_invocation is not None: return self._fn_require_parameter_invocation(self, where)
+        raise NeedsInput(f'{where} needs original super invocation binding', NeededInput.PROOF)
+    def answer(self, owner: AnsweredMethod, binding: ReceiverBinding) -> AnsweredUse:
+        if self._fn_answer is not None: return self._fn_answer(self, owner, binding)
+        raise ValueError(f'{self.where} uses {owner.name!r} other than by calling it')
 
 
 def _calledmethodreference_may_pass_keyword(self, name: str) -> bool: return bool((kw := CallKeywords.of(self._state[0].keywords)).splats) or name in kw.names

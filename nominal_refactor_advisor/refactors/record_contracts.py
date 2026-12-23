@@ -320,7 +320,8 @@ class RecordContractIndex:
                     continue
                 for sym in observation.carried_symbols(self.typing):
                     self._lazy_by_class_mut[sym].append(observation)
-    def require_consumers_preserved(self, changed_symbols: frozenset[str], *, ignore_formatting: bool = False) -> None:
+    def require_consumers_preserved(self, changed_symbols: frozenset[str], *, ignore_formatting: bool = False, ignore_dataclass_schema: bool = False) -> None:
+        _dc_schema_fns = frozenset((native_identity(asdict), native_identity(astuple), native_identity(fields)))
         for symbol in sorted(changed_symbols):
             self._ensure_decl_scanned(symbol)
             self._ensure_schema_scanned(symbol)
@@ -332,4 +333,6 @@ class RecordContractIndex:
                         continue
                     if isinstance(observation, RecordCallObservation) and observation.is_type_name_only and observation.callee.qualified_native(self.typing) == native_identity(type):
                         continue
+                if ignore_dataclass_schema and isinstance(observation, RecordCallObservation) and observation.callee.qualified_native(self.typing) in _dc_schema_fns:
+                    continue
                 observation.require_boundary_preserved(self.typing)
