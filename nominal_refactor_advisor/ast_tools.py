@@ -362,7 +362,7 @@ class ParsedModule(ModulePathRecord):
         for module in modules:
             if (found := module.family_cache_dir) is not None: return found
         return None
-    _LIVE_AST_LIMIT: ClassVar[int] = 64
+    _LIVE_AST_LIMIT: ClassVar[int] = 1024
     _live_ast_modules: ClassVar[OrderedDict[int, weakref.ref[ParsedModule]]] = OrderedDict()
     def __getattr__(self, name: str) -> object:
         if name == 'module':

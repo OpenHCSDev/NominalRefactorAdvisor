@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -14,6 +15,7 @@ from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
 from nominal_refactor_advisor.declared_family import DeclaredFamily
+from nominal_refactor_advisor.declared_receivers import DeclaredReceiverTyping
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
 from nominal_refactor_advisor.refactors.classitis_codemods import (
@@ -30,8 +32,11 @@ from nominal_refactor_advisor.refactors.collapse_mixin import (
     _append_import_lines_edit,
     _bindings_for_parsed_module,
     _class_line_bounds,
+    _count_unmerged_import_lines,
+    _merge_or_append_import_lines_edits,
     _open_extension_ancestor_refusal_reason,
     _registered_family_refusal_reason,
+    _snapshot_modules_by_token,
     _string_import_refusal_reason,
 )
 from nominal_refactor_advisor.refactors.collapse_protocol import _decorator_leaf_name, _has_dataclass_decorator
@@ -470,12 +475,8 @@ class _PrivateFieldAccessIndex:
 
     @classmethod
     def _build(cls, snapshot: CodemodSourceSnapshot) -> _PrivateFieldAccessIndex:
-        by_mention: dict[str, list[str]] = defaultdict(list)
-        for parsed in snapshot.parsed_modules:
-            fp = parsed.file_path
-            for nm in parsed.fact(_ModuleImportAndMentionFact).mentioned_names:
-                by_mention[nm].append(fp)
-        return cls(modules_by_mention={k: tuple(v) for k, v in by_mention.items()})
+        by_tok = _snapshot_modules_by_token(snapshot)
+        return cls(modules_by_mention={k: tuple(m.file_path for m in ms) for k, ms in by_tok.items()})
 
 
 def _private_field_external_read_reason(
@@ -533,11 +534,6 @@ def _private_field_external_read_reason(
                 if leaf_name in rd.scope_mentions:
                     if rd.recv_ann_names and base_simple not in rd.recv_ann_names and leaf_name not in rd.recv_ann_names:
                         continue
-                    # Allow `return Leaf(fname=arg.fname)` where `arg` is an input passed directly into constructing `Leaf`, not an instance of `Leaf`.
-                    if not rd.recv_ann_names and rd.recv_name and leaf_name not in fact.annotated_names:
-                        src_ln = fp_parsed.source.splitlines()[rd.lineno - 1] if 1 <= rd.lineno <= len(fp_parsed.source.splitlines()) else ''
-                        if f'{leaf_name}(' in src_ln and f'{rd.recv_name}.{fname}' in src_ln and f'{rd.recv_name} = {leaf_name}(' not in src_ln:
-                            continue
                     return f'`{fp}:{rd.lineno}` reads `.{fname}` in scope mentioning `{leaf_name}`; cannot keep private in `_state`.'
     return None
 
@@ -593,42 +589,231 @@ def _collect_base_attr_ctor_classmethods(mro_nodes: Sequence[ast.ClassDef]) -> d
     return found
 
 
+def _coalesce_from_imports(import_lines: Sequence[str]) -> list[str]:
+    """Merge multiple `from mod import a` lines for the same module into one line."""
+    grouped: dict[str, list[str]] = {}
+    order: list[tuple[bool, str]] = []
+    seen_other: set[str] = set()
+    for raw in import_lines:
+        s = raw.strip()
+        if not s:
+            continue
+        if s.startswith('from ') and ' import ' in s and ' as ' not in s and '(' not in s:
+            mod, names_s = s[5:].split(' import ', 1)
+            mod = mod.strip()
+            names = [n.strip() for n in names_s.split(',') if n.strip()]
+            if mod not in grouped:
+                grouped[mod] = []
+                order.append((True, mod))
+            for nm in names:
+                if nm not in grouped[mod]:
+                    grouped[mod].append(nm)
+        else:
+            if s not in seen_other:
+                seen_other.add(s)
+                order.append((False, s))
+    out: list[str] = []
+    for is_from, key in order:
+        if is_from:
+            out.append(f"from {key} import {', '.join(grouped[key])}")
+        else:
+            out.append(key)
+    return out
+
+
+def _collect_base_expr_classmethods(mro_nodes: Sequence[ast.ClassDef]) -> dict[str, tuple[str, tuple[str, ...], ast.expr]]:
+    """Return `{mname: (cls_param, param_names, return_expr)}` for single-return `@classmethod`s that only read `cls.<attr>`."""
+    found: dict[str, tuple[str, tuple[str, ...], ast.expr]] = {}
+    seen: set[str] = set()
+    for anc_n in mro_nodes:
+        for st in anc_n.body:
+            mname = ''
+            cls_p = ''
+            extra_args: list[ast.arg] = []
+            ret_expr: ast.expr | None = None
+            if isinstance(st, ast.FunctionDef) and not st.name.startswith('__') and any(_decorator_leaf_name(d) == 'classmethod' for d in st.decorator_list) and not _fn_is_abstract(st):
+                if st.args.args and not st.args.posonlyargs and not st.args.kwonlyargs and not st.args.vararg and not st.args.kwarg and not st.args.defaults:
+                    body = [s for s in st.body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant) and isinstance(s.value.value, str))]
+                    if len(body) == 1 and isinstance(body[0], ast.Return) and body[0].value is not None:
+                        mname = st.name
+                        cls_p = st.args.args[0].arg
+                        extra_args = list(st.args.args[1:])
+                        ret_expr = body[0].value
+            elif isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name) and not st.targets[0].id.startswith('__') and isinstance(st.value, ast.Call) and name_id(st.value.func) == 'classmethod' and len(st.value.args) == 1 and isinstance(st.value.args[0], ast.Lambda):
+                lam = st.value.args[0]
+                if lam.args.args and not lam.args.posonlyargs and not lam.args.kwonlyargs and not lam.args.vararg and not lam.args.kwarg and not lam.args.defaults:
+                    mname = st.targets[0].id
+                    cls_p = lam.args.args[0].arg
+                    extra_args = list(lam.args.args[1:])
+                    ret_expr = lam.body
+            if not mname or mname in seen or ret_expr is None:
+                continue
+            seen.add(mname)
+            cls_attr_val_ids = {id(sub.value) for sub in ast.walk(ret_expr) if isinstance(sub, ast.Attribute) and isinstance(sub.value, ast.Name) and sub.value.id == cls_p}
+            if not cls_attr_val_ids:
+                continue
+            if any(isinstance(sub, ast.Name) and sub.id == cls_p and id(sub) not in cls_attr_val_ids for sub in ast.walk(ret_expr)):
+                continue
+            if any(isinstance(sub, ast.Call) and name_id(sub.func) == 'super' for sub in ast.walk(ret_expr)):
+                continue
+            found[mname] = (cls_p, tuple(a.arg for a in extra_args), ret_expr)
+    return found
+
+
+def _inline_cls_attr_classmethod_call(
+    cls_param: str,
+    param_names: tuple[str, ...],
+    ret_expr: ast.expr,
+    call_node: ast.Call,
+    const_map: Mapping[str, str],
+) -> str | None:
+    """Substitute `cls.<attr>` with known constant values and formal params with call arguments; return expression source or None."""
+    if any(isinstance(a, ast.Starred) for a in call_node.args) or any(kw.arg is None for kw in call_node.keywords):
+        return None
+    if len(call_node.args) + len(call_node.keywords) != len(param_names):
+        return None
+    arg_by_name: dict[str, ast.expr] = {}
+    for pn, av in zip(param_names, call_node.args):
+        arg_by_name[pn] = av
+    for kw in call_node.keywords:
+        assert kw.arg is not None
+        if kw.arg not in param_names or kw.arg in arg_by_name:
+            return None
+        arg_by_name[kw.arg] = kw.value
+    if len(arg_by_name) != len(param_names):
+        return None
+    # Verify every `cls.<attr>` is in `const_map` and no free name outside params/builtins is referenced
+    attr_nodes: dict[str, ast.expr] = {}
+    for sub in ast.walk(ret_expr):
+        if isinstance(sub, ast.Attribute) and isinstance(sub.value, ast.Name) and sub.value.id == cls_param:
+            if sub.attr not in const_map:
+                return None
+            if sub.attr not in attr_nodes:
+                try:
+                    attr_nodes[sub.attr] = ast.parse(const_map[sub.attr], mode='eval').body
+                except SyntaxError:
+                    return None
+        elif isinstance(sub, ast.Name) and sub.id != cls_param and sub.id not in arg_by_name and sub.id not in _BUILTINS_OK:
+            return None
+
+    class _Subst(ast.NodeTransformer):
+        def visit_Attribute(self, n: ast.Attribute) -> ast.AST:
+            if isinstance(n.value, ast.Name) and n.value.id == cls_param and n.attr in attr_nodes:
+                return ast.copy_location(ast.parse(const_map[n.attr], mode='eval').body, n)
+            return self.generic_visit(n)
+
+        def visit_Name(self, n: ast.Name) -> ast.AST:
+            if n.id in arg_by_name and is_load_context(n.ctx):
+                return ast.copy_location(ast.parse(ast.unparse(arg_by_name[n.id]), mode='eval').body, n)
+            return n
+
+    copied = ast.parse(ast.unparse(ret_expr), mode='eval').body
+    transformed = _Subst().visit(copied)
+    ast.fix_missing_locations(transformed)
+    out = ast.unparse(transformed)
+    return out if '\n' not in out else None
+
+
 def _build_pure_factory_call_checker(snapshot: CodemodSourceSnapshot):
-    """Build a cached checker `(callee_name, arg_pos, kw_name) -> bool` proving a bare callable arg is ONLY called."""
+    """Build a cached lazy checker `(callee_name, arg_pos, kw_name) -> bool` proving a bare callable arg is ONLY called."""
     def _build():
-        fn_defs_by_name: dict[str, list[ast.FunctionDef]] = defaultdict(list)
-        dc_defs_by_name: dict[str, list[tuple[str, ast.ClassDef, str]]] = defaultdict(list)
         parsed_by_path: dict[str, ParsedModule] = {m.file_path: m for m in snapshot.parsed_modules}
         access_idx = _PrivateFieldAccessIndex.for_snapshot(snapshot)
-        for m in snapshot.parsed_modules:
-            for st in m.syntax_index.module.body:
-                if isinstance(st, ast.FunctionDef):
-                    fn_defs_by_name[st.name].append(st)
-                elif isinstance(st, ast.ClassDef) and _has_dataclass_decorator(st):
-                    dc_defs_by_name[st.name].append((m.file_path, st, m.source))
+        fn_defs_cache: dict[str, list[tuple[ast.FunctionDef, bool]]] = {}
+        dc_defs_cache: dict[str, list[tuple[str, ast.ClassDef, str]]] = {}
         memo: dict[tuple[str, int | None, str | None], bool] = {}
+        attr_memo: dict[str, bool] = {}
+        in_progress: set[tuple[str, int | None, str | None]] = set()
+
+        def _lookup_defs(callee_name: str) -> tuple[list[tuple[ast.FunctionDef, bool]], list[tuple[str, ast.ClassDef, str]]]:
+            if callee_name in fn_defs_cache:
+                return (fn_defs_cache[callee_name], dc_defs_cache[callee_name])
+            fns: list[tuple[ast.FunctionDef, bool]] = []
+            dcs: list[tuple[str, ast.ClassDef, str]] = []
+            def_pat = f'def {callee_name}('
+            cls_pat = f'class {callee_name}'
+            for fp in access_idx.modules_by_mention.get(callee_name, ()):
+                m = parsed_by_path[fp]
+                if def_pat not in m.source and cls_pat not in m.source:
+                    continue
+                for st in m.syntax_index.module.body:
+                    if isinstance(st, ast.FunctionDef) and st.name == callee_name:
+                        fns.append((st, False))
+                    elif isinstance(st, ast.ClassDef):
+                        if st.name == callee_name and _has_dataclass_decorator(st):
+                            dcs.append((fp, st, m.source))
+                        if def_pat in m.source:
+                            for cst in st.body:
+                                if isinstance(cst, ast.FunctionDef) and cst.name == callee_name:
+                                    is_static = any(_decorator_leaf_name(d) == 'staticmethod' for d in cst.decorator_list)
+                                    fns.append((cst, not is_static))
+            fn_defs_cache[callee_name] = fns
+            dc_defs_cache[callee_name] = dcs
+            return (fns, dcs)
+
+        def _is_pure_attr_factory(attr_name: str) -> bool:
+            if (cached := attr_memo.get(attr_name)) is not None:
+                return cached
+            cand_fps = access_idx.modules_by_mention.get(attr_name, ())
+            called_once = False
+            bad_use = False
+            for cfp in cand_fps:
+                fact_c = parsed_by_path[cfp].fact(_ModuleScopedAttrFact)
+                for rd_c in fact_c.reads_by_attr.get(attr_name, ()):
+                    if rd_c.is_call:
+                        called_once = True
+                    else:
+                        bad_use = True
+                        break
+                if bad_use:
+                    break
+            res = called_once and not bad_use
+            attr_memo[attr_name] = res
+            return res
 
         def _is_pure_factory_slot(callee_name: str, arg_pos: int | None, kw_name: str | None) -> bool:
+            if callee_name == '__attr__' and kw_name is not None:
+                return _is_pure_attr_factory(kw_name)
             key = (callee_name, arg_pos, kw_name)
             if (cached := memo.get(key)) is not None:
                 return cached
+            if key in in_progress:
+                return False
+            in_progress.add(key)
             res = False
-            if (fns := fn_defs_by_name.get(callee_name)) and len(fns) == 1:
-                fn = fns[0]
+            fns, dcs = _lookup_defs(callee_name)
+            if len(fns) == 1:
+                fn, has_recv = fns[0]
                 pname = ''
                 if kw_name is not None:
                     if any(a.arg == kw_name for a in (*fn.args.args, *fn.args.kwonlyargs)):
                         pname = kw_name
                 elif arg_pos is not None:
                     pos_all = [*fn.args.posonlyargs, *fn.args.args]
-                    if 0 <= arg_pos < len(pos_all):
-                        pname = pos_all[arg_pos].arg
+                    eff_pos = arg_pos + (1 if has_recv else 0)
+                    if 0 <= eff_pos < len(pos_all):
+                        pname = pos_all[eff_pos].arg
                 if pname:
-                    call_f_ids = {id(sub.func) for sub in ast.walk(fn) if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == pname}
+                    call_f_ids: set[int] = set()
+                    fwd_ok_ids: set[int] = set()
+                    for sub in ast.walk(fn):
+                        if isinstance(sub, ast.Call):
+                            if isinstance(sub.func, ast.Name) and sub.func.id == pname:
+                                call_f_ids.add(id(sub.func))
+                            else:
+                                sub_callee = name_id(sub.func) or (sub.func.attr if isinstance(sub.func, ast.Attribute) else None)
+                                if sub_callee and sub_callee != callee_name:
+                                    for si, sa in enumerate(sub.args):
+                                        if isinstance(sa, ast.Name) and sa.id == pname and _is_pure_factory_slot(sub_callee, si, None):
+                                            fwd_ok_ids.add(id(sa))
+                                    for skw in sub.keywords:
+                                        if skw.arg is not None and isinstance(skw.value, ast.Name) and skw.value.id == pname and _is_pure_factory_slot(sub_callee, None, skw.arg):
+                                            fwd_ok_ids.add(id(skw.value))
                     all_uses = [sub for st_b in fn.body for sub in ast.walk(st_b) if isinstance(sub, ast.Name) and sub.id == pname]
-                    if call_f_ids and all(id(u) in call_f_ids for u in all_uses):
+                    ok_ids = call_f_ids | fwd_ok_ids
+                    if ok_ids and all(id(u) in ok_ids for u in all_uses):
                         res = True
-            elif (dcs := dc_defs_by_name.get(callee_name)) and len(dcs) == 1:
+            elif len(dcs) == 1:
                 dc_fp, dc_node, dc_src = dcs[0]
                 dc_fields, dc_err = _extract_dc_fields_only(dc_node, dc_src)
                 if not dc_err and dc_fields:
@@ -641,29 +826,30 @@ def _build_pure_factory_call_checker(snapshot: CodemodSourceSnapshot):
                         if 0 <= arg_pos < len(pos_f):
                             slot_name = pos_f[arg_pos].name
                     if slot_name:
-                        cand_fps = frozenset(access_idx.modules_by_mention.get(callee_name, ())) | {dc_fp}
-                        called_once = False
-                        bad_use = False
-                        for cfp in cand_fps:
-                            cm = parsed_by_path[cfp]
-                            mtree = cm.syntax_index.module
-                            c_func_ids = {id(n.func) for n in ast.walk(mtree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == slot_name}
-                            if c_func_ids:
-                                called_once = True
-                            for sub in ast.walk(mtree):
-                                if isinstance(sub, ast.Attribute) and sub.attr == slot_name and is_load_context(sub.ctx):
-                                    if id(sub) not in c_func_ids:
+                        if _is_pure_attr_factory(slot_name):
+                            res = True
+                        else:
+                            cand_fps = frozenset(access_idx.modules_by_mention.get(callee_name, ())) | {dc_fp}
+                            called_once = False
+                            bad_use = False
+                            for cfp in cand_fps:
+                                fact_c = parsed_by_path[cfp].fact(_ModuleScopedAttrFact)
+                                for rd_c in fact_c.reads_by_attr.get(slot_name, ()):
+                                    if rd_c.is_call:
+                                        called_once = True
+                                    else:
                                         bad_use = True
                                         break
-                            if bad_use:
-                                break
-                        if called_once and not bad_use:
-                            res = True
+                                if bad_use:
+                                    break
+                            if called_once and not bad_use:
+                                res = True
+            in_progress.discard(key)
             memo[key] = res
             return res
 
         return _is_pure_factory_slot
-    return snapshot.retained_operation_derivation(('pure_factory_call_checker',), _build)
+    return snapshot.retained_operation_derivation(('pure_factory_call_checker_v2',), _build)
 
 
 def _collect_base_pure_ctor_classmethods(mro_nodes: Sequence[ast.ClassDef]) -> frozenset[str]:
@@ -714,6 +900,7 @@ def _scan_and_rewrite_factory_leaf_refs(
     leaf_own_attrs: Mapping[str, frozenset[str]] = (),  # type: ignore[assignment]
     base_ctor_classmethods: frozenset[str] = frozenset(),
     base_attr_ctor_classmethods: Mapping[str, str] = (),  # type: ignore[assignment]
+    base_expr_classmethods: Mapping[str, tuple[str, tuple[str, ...], ast.expr]] = (),  # type: ignore[assignment]
     pure_factory_call_checker=None,
     source_lines: Sequence[str] = (),
 ) -> tuple[dict[str, str], dict[str, list[_TextSpanEdit]], set[str]]:
@@ -743,8 +930,30 @@ def _scan_and_rewrite_factory_leaf_refs(
                 for b in node.bases:
                     if isinstance(b, ast.Name) and b.id in active_names:
                         unsafe_by_leaf.setdefault(b.id, f'Class `{node.name}` at line {node.lineno} subclasses collapsed leaf `{b.id}`.')
-                for child in (*node.decorator_list, *node.bases, *(kw.value for kw in node.keywords), *node.body):
+                for child in (*node.decorator_list, *node.bases, *(kw.value for kw in node.keywords)):
                     _visit(child)
+                for st_c in node.body:
+                    if (
+                        pure_factory_call_checker is not None
+                        and isinstance(st_c, ast.Assign)
+                        and len(st_c.targets) == 1
+                        and isinstance(st_c.targets[0], ast.Name)
+                        and isinstance(st_c.value, ast.Name)
+                        and st_c.value.id in active_names
+                        and pure_factory_call_checker('__attr__', None, st_c.targets[0].id)
+                    ):
+                        continue
+                    if (
+                        pure_factory_call_checker is not None
+                        and isinstance(st_c, ast.AnnAssign)
+                        and isinstance(st_c.target, ast.Name)
+                        and isinstance(st_c.value, ast.Name)
+                        and st_c.value.id in active_names
+                        and pure_factory_call_checker('__attr__', None, st_c.target.id)
+                    ):
+                        _rewrite_type_expr(st_c.annotation)
+                        continue
+                    _visit(st_c)
             case ast.FunctionDef() | ast.AsyncFunctionDef():
                 for dec in node.decorator_list:
                     _visit(dec)
@@ -792,6 +1001,20 @@ def _scan_and_rewrite_factory_leaf_refs(
                     for kw in node.keywords:
                         _visit(kw.value)
                     return
+                if isinstance(node.func, ast.IfExp) and (
+                    (isinstance(node.func.body, ast.Name) and node.func.body.id in active_names)
+                    or (isinstance(node.func.orelse, ast.Name) and node.func.orelse.id in active_names)
+                ):
+                    _visit(node.func.test)
+                    if not (isinstance(node.func.body, ast.Name) and node.func.body.id in active_names):
+                        _visit(node.func.body)
+                    if not (isinstance(node.func.orelse, ast.Name) and node.func.orelse.id in active_names):
+                        _visit(node.func.orelse)
+                    for a in node.args:
+                        _visit(a)
+                    for kw in node.keywords:
+                        _visit(kw.value)
+                    return
                 if (
                     isinstance(node.func, ast.Attribute)
                     and isinstance(node.func.value, ast.Name)
@@ -833,6 +1056,28 @@ def _scan_and_rewrite_factory_leaf_refs(
                     if (val_s := leaf_const_attrs.get(lname, {}).get(attr_nm)):
                         spans_by_leaf[lname].append(_TextSpanEdit(node.lineno, node.col_offset, node.end_col_offset, f'{lname}({val_s})'))
                         return
+                if (
+                    isinstance(node.func, ast.Attribute)
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id in active_names
+                    and base_expr_classmethods
+                    and node.func.attr in base_expr_classmethods
+                    and node.func.attr not in leaf_own_attrs.get(node.func.value.id, ())
+                    and node.lineno == node.end_lineno
+                    and node.end_col_offset is not None
+                ):
+                    lname = node.func.value.id
+                    cls_p, p_names, ret_e = base_expr_classmethods[node.func.attr]
+                    cmap = dict(leaf_const_attrs.get(lname, {}))
+                    if leaf_declared_names and lname in leaf_declared_names:
+                        cmap['declared_name'] = repr(leaf_declared_names[lname])
+                    if (inlined := _inline_cls_attr_classmethod_call(cls_p, p_names, ret_e, node, cmap)) is not None:
+                        spans_by_leaf[lname].append(_TextSpanEdit(node.lineno, node.col_offset, node.end_col_offset, inlined))
+                        for a in node.args:
+                            _visit(a)
+                        for kw in node.keywords:
+                            _visit(kw.value)
+                        return
                 if fn_name == 'field':
                     for a in node.args:
                         _visit(a)
@@ -858,20 +1103,35 @@ def _scan_and_rewrite_factory_leaf_refs(
                         else:
                             _visit(kw.value)
                     return
-                if fn_name in ('defaultdict', 'map', 'partial') and node.args and isinstance(node.args[0], ast.Name) and node.args[0].id in active_names:
-                    for a in node.args[1:]:
-                        _visit(a)
-                    for kw in node.keywords:
-                        _visit(kw.value)
-                    return
-                if pure_factory_call_checker is not None and fn_name is not None:
-                    _visit(node.func)
-                    for idx_a, a in enumerate(node.args):
-                        if isinstance(a, ast.Name) and a.id in active_names and pure_factory_call_checker(fn_name, idx_a, None):
+                if fn_name in ('defaultdict', 'map', 'partial') and node.args:
+                    p_target = name_id(node.args[0]) if fn_name == 'partial' else None
+                    if not (isinstance(node.args[0], ast.Name) and node.args[0].id in active_names):
+                        _visit(node.args[0])
+                    for idx_p, a in enumerate(node.args[1:]):
+                        if fn_name == 'partial' and pure_factory_call_checker is not None and p_target and isinstance(a, ast.Name) and a.id in active_names and pure_factory_call_checker(p_target, idx_p, None):
                             continue
                         _visit(a)
                     for kw in node.keywords:
-                        if kw.arg is not None and isinstance(kw.value, ast.Name) and kw.value.id in active_names and pure_factory_call_checker(fn_name, None, kw.arg):
+                        if (
+                            fn_name == 'partial'
+                            and pure_factory_call_checker is not None
+                            and kw.arg is not None
+                            and isinstance(kw.value, ast.Name)
+                            and kw.value.id in active_names
+                            and ((p_target and pure_factory_call_checker(p_target, None, kw.arg)) or pure_factory_call_checker('__attr__', None, kw.arg))
+                        ):
+                            continue
+                        _visit(kw.value)
+                    return
+                callee_lookup = fn_name or (node.func.attr if isinstance(node.func, ast.Attribute) else None)
+                if pure_factory_call_checker is not None and callee_lookup is not None:
+                    _visit(node.func)
+                    for idx_a, a in enumerate(node.args):
+                        if isinstance(a, ast.Name) and a.id in active_names and pure_factory_call_checker(callee_lookup, idx_a, None):
+                            continue
+                        _visit(a)
+                    for kw in node.keywords:
+                        if kw.arg is not None and isinstance(kw.value, ast.Name) and kw.value.id in active_names and pure_factory_call_checker(callee_lookup, None, kw.arg):
                             continue
                         _visit(kw.value)
                     return
@@ -880,6 +1140,9 @@ def _scan_and_rewrite_factory_leaf_refs(
                 if isinstance(node.value, ast.Name) and node.value.id in active_names:
                     lname = node.value.id
                     if is_load_context(node.ctx) and node.end_col_offset is not None and node.lineno == node.end_lineno:
+                        if node.attr == '__name__':
+                            spans_by_leaf[lname].append(_TextSpanEdit(node.lineno, node.col_offset, node.end_col_offset, repr(lname)))
+                            return
                         if node.attr == 'declared_name' and leaf_declared_names and lname in leaf_declared_names:
                             spans_by_leaf[lname].append(_TextSpanEdit(node.lineno, node.col_offset, node.end_col_offset, repr(leaf_declared_names[lname])))
                             return
@@ -1096,6 +1359,17 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
             folded_mixin_methods: dict[str, tuple[str, _BodyMethodDecl]] = {}
             if len(leaf.node.bases) > 1:
                 leaf_direct_base_src = {base_simple_name(b): ast.unparse(b) for b in leaf.node.bases}
+                # Map every indirect extra ancestor symbol to a direct extra base expression on `leaf` that inherits it
+                direct_extra_by_anc: dict[str, str] = {}
+                for b_sym_d in leaf.facts.resolved_base_symbols:
+                    if b_sym_d == base.symbol or b_sym_d in bmro_set:
+                        continue
+                    d_src = leaf_direct_base_src.get(b_sym_d.rsplit('.', 1)[-1], '')
+                    if not d_src:
+                        continue
+                    for anc_d in verdicts.linearized(b_sym_d):
+                        if anc_d not in bmro_set:
+                            direct_extra_by_anc.setdefault(anc_d, d_src)
                 leaf_mro = verdicts.linearized(leaf.symbol)
                 extra_ancs = [s for s in leaf_mro[1:] if s not in bmro_set and s.rsplit('.', 1)[-1] not in ('object', 'ABC', 'Generic')]
                 if not extra_ancs:
@@ -1141,7 +1415,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                         extra_ok = False
                         break
                     if eext.methods:
-                        eb_ref_src = leaf_direct_base_src.get(enm, '')
+                        eb_ref_src = leaf_direct_base_src.get(enm, '') or direct_extra_by_anc.get(esym, '')
                         if not eb_ref_src or len(eext.methods) > _MAX_FACTORY_METHODS:
                             extra_ok = False
                             break
@@ -1155,14 +1429,17 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                                     continue
                                 extra_ok = False
                                 break
-                            if any(_decorator_leaf_name(d) == 'classmethod' for d in em_fn.decorator_list):
-                                extra_ok = False
-                                break
-                            ebd = _extract_dispatchable_method_decl(em_fn, esrc, esrc_lines, allow_classmethod=False, allow_staticmethod=True, allow_super=False)
+                            is_cm_e = any(_decorator_leaf_name(d) == 'classmethod' for d in em_fn.decorator_list)
+                            ebd = _extract_dispatchable_method_decl(em_fn, esrc, esrc_lines, allow_classmethod=True, allow_staticmethod=True, allow_super=False)
                             if ebd is None:
                                 extra_ok = False
                                 break
-                            ref_expr = f'{eb_ref_src}.{em_fn.name}.fget' if ebd.kind == 'property' else f'{eb_ref_src}.{em_fn.name}'
+                            if is_cm_e:
+                                ref_expr = f'{eb_ref_src}.{em_fn.name}.__func__'
+                            elif ebd.kind == 'property':
+                                ref_expr = f'{eb_ref_src}.{em_fn.name}.fget'
+                            else:
+                                ref_expr = f'{eb_ref_src}.{em_fn.name}'
                             folded_mixin_methods[em_fn.name] = (ref_expr, ebd)
                         if not extra_ok:
                             break
@@ -1232,18 +1509,36 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
             cand_ref_files.update(access_index.modules_by_mention.get(lname, ()))
         leaf_decl_names = {sp.simple_name: sp.declared_name for sp in specs if uses_df and sp.declared_name}
         leaf_lit_attrs: dict[str, dict[str, str]] = {}
+        leaf_expr_attrs: dict[str, dict[str, tuple[str, frozenset[str]]]] = {}
         leaf_own_attr_names: dict[str, frozenset[str]] = {}
         for sp in specs:
             leaf_own_attr_names[sp.simple_name] = frozenset((*sp.class_attrs, *sp.trivial_methods, *sp.body_methods, *sp.mixin_method_refs, *(f.name for f in sp.extra_fields)))
             lits: dict[str, str] = {}
+            exprs: dict[str, tuple[str, frozenset[str]]] = {}
             for ak, av in sp.class_attrs.items():
                 try:
                     ast.literal_eval(av)
+                    lits[ak] = av
                 except (ValueError, SyntaxError):
-                    continue
-                lits[ak] = av
+                    if '\n' not in av:
+                        try:
+                            av_ast = ast.parse(av, mode='eval').body
+                        except SyntaxError:
+                            continue
+                        def _is_pure_const_expr(n: ast.expr) -> bool:
+                            if isinstance(n, (ast.Constant, ast.Name)): return True
+                            if isinstance(n, ast.Attribute): return _is_pure_const_expr(n.value)
+                            if isinstance(n, (ast.Tuple, ast.List, ast.Set)): return all(_is_pure_const_expr(e) for e in n.elts)
+                            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ('frozenset', 'tuple', 'set') and not n.keywords:
+                                return all(_is_pure_const_expr(a) for a in n.args)
+                            return False
+                        if _is_pure_const_expr(av_ast):
+                            free_req = frozenset(n.id for n in ast.walk(av_ast) if isinstance(n, ast.Name) and is_load_context(n.ctx) and n.id not in _BUILTINS_OK)
+                            exprs[ak] = (av, free_req)
             if lits:
                 leaf_lit_attrs[sp.simple_name] = lits
+            if exprs:
+                leaf_expr_attrs[sp.simple_name] = exprs
         base_inherited_safe_attrs: set[str] = set()
         for anc_n in mro_nodes:
             for st in anc_n.body:
@@ -1259,6 +1554,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
         frozen_base_safe_attrs = frozenset(base_inherited_safe_attrs)
         base_ctor_classmethods = _collect_base_pure_ctor_classmethods(mro_nodes)
         base_attr_ctor_classmethods = _collect_base_attr_ctor_classmethods(mro_nodes)
+        base_expr_classmethods = _collect_base_expr_classmethods(mro_nodes)
         pure_factory_call_checker = _build_pure_factory_call_checker(snapshot)
         for fp_ref in sorted(cand_ref_files):
             parsed = parsed_by_path[fp_ref]
@@ -1271,7 +1567,15 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
             if not active:
                 continue
             excl = frozenset(id(parsed.syntax_index.classes_by_line[sp.cls_obj.node.lineno]) for sp in active.values() if sp.cls_obj.file_path == parsed.file_path and sp.cls_obj.node.lineno in parsed.syntax_index.classes_by_line)
-            u_map, sp_by_leaf, bimp_leaves = _scan_and_rewrite_factory_leaf_refs(tree_mod, active_names=frozenset(active), excluded_class_ids=excl, base_name=base.facts.simple_name, leaf_declared_names=leaf_decl_names, leaf_const_attrs=leaf_lit_attrs, base_inherited_attrs=frozen_base_safe_attrs, leaf_own_attrs=leaf_own_attr_names, base_ctor_classmethods=base_ctor_classmethods, base_attr_ctor_classmethods=base_attr_ctor_classmethods, pure_factory_call_checker=pure_factory_call_checker, source_lines=parsed.source.splitlines())
+            mod_const_attrs: dict[str, dict[str, str]] = {}
+            for ln_a in active:
+                m_lits = dict(leaf_lit_attrs.get(ln_a, ()))
+                for ak_e, (av_e, req_e) in leaf_expr_attrs.get(ln_a, {}).items():
+                    if req_e <= bindings.all_bound:
+                        m_lits[ak_e] = av_e
+                if m_lits:
+                    mod_const_attrs[ln_a] = m_lits
+            u_map, sp_by_leaf, bimp_leaves = _scan_and_rewrite_factory_leaf_refs(tree_mod, active_names=frozenset(active), excluded_class_ids=excl, base_name=base.facts.simple_name, leaf_declared_names=leaf_decl_names, leaf_const_attrs=mod_const_attrs, base_inherited_attrs=frozen_base_safe_attrs, leaf_own_attrs=leaf_own_attr_names, base_ctor_classmethods=base_ctor_classmethods, base_attr_ctor_classmethods=base_attr_ctor_classmethods, base_expr_classmethods=base_expr_classmethods, pure_factory_call_checker=pure_factory_call_checker, source_lines=parsed.source.splitlines())
             for lname, ureason in u_map.items():
                 unsafe_leaf_reasons.setdefault(lname, f'`{parsed.file_path}`: {ureason}')
             if sp_by_leaf or bimp_leaves:
@@ -1287,7 +1591,8 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
 
         # Decide mode for extra fields:
         # Mode B (uniform_hoist): full collapse, >=2 leaves, base has 0 fields, all leaves declare identical non-empty field schema -> hoist onto Base & use partial().
-        # Mode C (private_state): any leaf adding fields keeps them private in `_state=(...)` via `def Leaf(...)` factory, provided 0 external reads of those fields!
+        # Mode C (private_state): extra fields with 0 external reads stay private in `_state=(...)` via `def Leaf(...)`.
+        # Mode D (public_kw_hoist): extra fields read externally (or on 0-method leaves) hoist onto Base under `_: KW_ONLY` as `fname: T | None = None` so `obj.fname` works natively!
         any_extra_fields = any(sp.extra_fields for sp in specs)
         uniform_hoist = False
         hoisted_fields: list[_DataclassFieldDecl] = []
@@ -1304,8 +1609,30 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                 hoisted_fields.extend(specs[0].extra_fields)
                 existing_param_names = existing_param_names | frozenset(f.name for f in hoisted_fields)
 
+        pre_collapsed_syms = frozenset(sp.cls_obj.symbol for sp in specs)
+        pre_surviving_desc_fields: set[str] = set()
+        for dsym in index.descendant_symbols(base.symbol):
+            if dsym in pre_collapsed_syms or dsym not in index.classes_by_symbol:
+                continue
+            try:
+                dc_cls = OverlapClass.for_symbol(snapshot, dsym)
+            except ValueError:
+                continue
+            for st_d in dc_cls.node.body:
+                if isinstance(st_d, ast.AnnAssign) and isinstance(st_d.target, ast.Name):
+                    pre_surviving_desc_fields.add(st_d.target.id)
+                elif isinstance(st_d, ast.Assign):
+                    for td_n in st_d.targets:
+                        if isinstance(td_n, ast.Name):
+                            pre_surviving_desc_fields.add(td_n.id)
+        all_leaf_attr_method_names = frozenset(
+            n for sp in specs for n in (*sp.class_attrs, *sp.trivial_methods, *sp.body_methods, *sp.mixin_method_refs)
+        )
+
         needs_private_state = any_extra_fields and not uniform_hoist
         leaf_private_fields: dict[str, tuple[_DataclassFieldDecl, ...]] = {}
+        public_hoisted_extra: dict[str, tuple[str, str]] = {}  # fname -> (raw_ann_or_empty, src_fp)
+        public_hoisted_extra_order: list[str] = []
         leaf_field_defaults: dict[tuple[str, str], tuple[str, str]] = {}  # (leaf_name, field_name) -> (default_src, factory_src)
         leaf_base_overrides: dict[str, dict[str, str]] = {}
         if needs_private_state:
@@ -1322,16 +1649,19 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                 sp_ovr: dict[str, str] = {}
                 for f in sp.extra_fields:
                     if f.name not in base_bare_ann_names and (f.name in existing_param_names or f.name in base_mro_member_names):
-                        if (
-                            f.name in existing_param_names
-                            and f.has_default
-                            and f.default_src
-                            and f.source_expr_nodes
-                            and not _is_field_call_rhs(f.source_expr_nodes[0])
-                            and not _is_mutable_literal_expr(f.source_expr_nodes[0])
-                        ):
-                            sp_ovr[f.name] = f.default_src
-                            continue
+                        if f.name in existing_param_names:
+                            if (
+                                f.has_default
+                                and f.default_src
+                                and f.source_expr_nodes
+                                and not _is_field_call_rhs(f.source_expr_nodes[0])
+                                and not _is_mutable_literal_expr(f.source_expr_nodes[0])
+                            ):
+                                sp_ovr[f.name] = f.default_src
+                                continue
+                            if not f.has_default:
+                                sp_ovr[f.name] = ''
+                                continue
                         field_bad = f'Leaf `{sp.cls_obj.qualname}` field `{f.name}` collides with base member; skip private `_state` factory.'
                         break
                     if f.has_default and f.source_expr_nodes:
@@ -1349,37 +1679,75 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                 if field_bad:
                     last_priv_err = field_bad
                     continue
-                if sp_priv_list and not sp.trivial_methods and not sp.body_methods:
-                    last_priv_err = f'Field-adding leaf `{sp.cls_obj.qualname}` has 0 methods; its fields are public data and cannot be hidden in `_state`.'
-                    continue
                 priv_names = frozenset(f.name for f in sp_priv_list if f.name not in base_bare_ann_names)
                 callable_priv_names = frozenset(
                     f.name for f in sp_priv_list
                     if f.name in priv_names and (not f.normalized_type or any(tok in f.normalized_type for tok in ('Callable', 'object', 'Any')))
                 )
-                if priv_names and (ext_err := _private_field_external_read_reason(snapshot, base_simple=base.facts.simple_name, leaf_spec=sp, private_names=priv_names, callable_private_names=callable_priv_names, mro_nodes=mro_nodes, access_index=access_index, parsed_by_path=parsed_by_path)) is not None:
-                    last_priv_err = ext_err
-                    continue
+                ext_err: str | None = None
+                uses_replace_on_priv = bool(
+                    priv_names
+                    and any(
+                        isinstance(sub, ast.Call)
+                        and (name_id(sub.func) == 'replace' or (isinstance(sub.func, ast.Attribute) and sub.func.attr == 'replace'))
+                        and any(kw.arg in priv_names for kw in sub.keywords)
+                        for mnode in sp.method_nodes.values()
+                        for sub in ast.walk(mnode)
+                    )
+                )
+                needs_public_hoist = bool(sp_priv_list and not sp.trivial_methods and not sp.body_methods) or uses_replace_on_priv
+                if not needs_public_hoist and priv_names:
+                    ext_err = _private_field_external_read_reason(snapshot, base_simple=base.facts.simple_name, leaf_spec=sp, private_names=priv_names, callable_private_names=callable_priv_names, mro_nodes=mro_nodes, access_index=access_index, parsed_by_path=parsed_by_path)
+                    if ext_err is not None:
+                        needs_public_hoist = True
+                if needs_public_hoist:
+                    hoist_candidates = [f for f in sp_priv_list if f.name not in base_bare_ann_names]
+                    can_public_hoist = (
+                        not custom_init_mode
+                        and bool(hoist_candidates)
+                        and all(
+                            f.name not in existing_param_names
+                            and f.name not in base_mro_member_names
+                            and f.name not in pre_surviving_desc_fields
+                            and f.name not in all_leaf_attr_method_names
+                            and not f.name.startswith('_fn_')
+                            and f.name not in ('_variant', '_state')
+                            for f in hoist_candidates
+                        )
+                    )
+                    if not can_public_hoist:
+                        last_priv_err = ext_err or f'Field-adding leaf `{sp.cls_obj.qualname}` has 0 methods; its fields are public data and cannot be hidden in `_state`.'
+                        continue
+                    for hf_p in hoist_candidates:
+                        if hf_p.name not in public_hoisted_extra:
+                            public_hoisted_extra[hf_p.name] = (hf_p.annotation_src, sp.cls_obj.file_path)
+                            public_hoisted_extra_order.append(hf_p.name)
+                        else:
+                            prev_ann, _ = public_hoisted_extra[hf_p.name]
+                            if prev_ann != hf_p.annotation_src:
+                                public_hoisted_extra[hf_p.name] = ('object', base.file_path)
                 if sp_ovr:
                     leaf_base_overrides[sp.simple_name] = sp_ovr
-                    merged_ca = dict(sp.class_attrs)
-                    merged_ca.update(sp_ovr)
-                    sp = _FactoryLeafSpec(
-                        cls_obj=sp.cls_obj,
-                        module_name=sp.module_name,
-                        declared_name=sp.declared_name,
-                        base_expr_src=sp.base_expr_src,
-                        class_attrs=merged_ca,
-                        class_attr_types=sp.class_attr_types,
-                        trivial_methods=sp.trivial_methods,
-                        body_methods=sp.body_methods,
-                        method_nodes=sp.method_nodes,
-                        extra_fields=tuple(sp_priv_list),
-                        is_dataclass=sp.is_dataclass,
-                        is_frozen=sp.is_frozen,
-                        mixin_method_refs=sp.mixin_method_refs,
-                    )
-                if sp_priv_list:
+                    non_req_ovr = {k: v for k, v in sp_ovr.items() if v}
+                    if non_req_ovr:
+                        merged_ca = dict(sp.class_attrs)
+                        merged_ca.update(non_req_ovr)
+                        sp = _FactoryLeafSpec(
+                            cls_obj=sp.cls_obj,
+                            module_name=sp.module_name,
+                            declared_name=sp.declared_name,
+                            base_expr_src=sp.base_expr_src,
+                            class_attrs=merged_ca,
+                            class_attr_types=sp.class_attr_types,
+                            trivial_methods=sp.trivial_methods,
+                            body_methods=sp.body_methods,
+                            method_nodes=sp.method_nodes,
+                            extra_fields=tuple(sp_priv_list),
+                            is_dataclass=sp.is_dataclass,
+                            is_frozen=sp.is_frozen,
+                            mixin_method_refs=sp.mixin_method_refs,
+                        )
+                if sp_priv_list or any(v == '' for v in sp_ovr.values()):
                     leaf_private_fields[sp.simple_name] = tuple(sp_priv_list)
                 for fn_k, fd_v in sp_fdefs.items():
                     leaf_field_defaults[(sp.simple_name, fn_k)] = fd_v
@@ -1388,10 +1756,20 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                 raise NeedsInput(last_priv_err or f'No eligible leaves left for `{base.qualname}`.', NeededInput.SOURCE_CHANGE)
             specs = kept_specs
             is_full_collapse = len(specs) == len(all_direct_syms)
-            needs_private_state = bool(leaf_private_fields)
+            needs_private_state = any(
+                any(f.name not in base_bare_ann_names and f.name not in public_hoisted_extra for f in flds)
+                for flds in leaf_private_fields.values()
+            )
 
         # Record contract check (cached per snapshot via retained_operation_derivation; filter per-leaf BEFORE collecting attrs/methods!)
-        contracts = snapshot.retained_operation_derivation((RecordContractIndex,), lambda: RecordContractIndex.from_modules(ParsedModuleSet.of(snapshot.parsed_modules)))
+        contracts = snapshot.retained_operation_derivation(
+            (RecordContractIndex, 'no_fmt'),
+            lambda: RecordContractIndex.from_modules(
+                ParsedModuleSet.of(snapshot.parsed_modules),
+                declared_typing=DeclaredReceiverTyping.from_projections(snapshot.overlap_class_projections, snapshot.overlap_class_index),
+                include_formatting=False,
+            ),
+        )
         contracts.require_consumers_preserved(frozenset({base.symbol}), ignore_formatting=True)
         rc_kept: list[_FactoryLeafSpec] = []
         last_rc_err: NeedsInput | None = None
@@ -1408,7 +1786,13 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
             specs = rc_kept
             is_full_collapse = len(specs) == len(all_direct_syms)
             leaf_private_fields = {k: v for k, v in leaf_private_fields.items() if any(sp.simple_name == k for sp in specs)}
-            needs_private_state = bool(leaf_private_fields)
+            used_pub = {f.name for flds in leaf_private_fields.values() for f in flds}
+            public_hoisted_extra = {k: v for k, v in public_hoisted_extra.items() if k in used_pub}
+            public_hoisted_extra_order = [k for k in public_hoisted_extra_order if k in public_hoisted_extra]
+            needs_private_state = any(
+                any(f.name not in base_bare_ann_names and f.name not in public_hoisted_extra for f in flds)
+                for flds in leaf_private_fields.values()
+            )
 
         # Collect attrs and methods across surviving specs.
         # For any private-field leaf, promote its trivial methods that access `self` into `body_order` so `_state` rewrite runs uniformly!
@@ -1528,7 +1912,11 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
         reused_fn_methods: dict[str, tuple[bool, bool]] = {}
         for mname in (*triv_only_order, *body_order):
             if f'_fn_{mname}' in existing_param_names:
-                existing_disp = _inspect_existing_fn_dispatch(base_fn_by_name.get(mname), mname)
+                mro_fn = base_fn_by_name.get(mname) or next(
+                    (st_m for anc_n in mro_nodes[1:] for st_m in anc_n.body if isinstance(st_m, ast.FunctionDef) and st_m.name == mname),
+                    None,
+                )
+                existing_disp = _inspect_existing_fn_dispatch(mro_fn, mname)
                 if existing_disp is None or (mname in body_order and (not existing_disp[0] or not existing_disp[1])):
                     raise NeedsInput(f'`{base.qualname}` already declares `_fn_{mname}` from an earlier collapse; skip re-dispatching `{mname}`.', NeededInput.PROOF)
                 reused_fn_methods[mname] = existing_disp
@@ -1609,7 +1997,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
             for sp in specs
         ]
         has_empty_leaf = any(not sp.class_attrs and not sp.trivial_methods and not sp.body_methods and not sp.mixin_method_refs and not sp.extra_fields for sp in specs)
-        base_directly_called = bool(contracts.constructors_by_class.get(base.symbol))
+        base_directly_called = bool(contracts.constructors_for_class(base.symbol))
         needs_variant_tag = uses_df or len(set(sig_keys)) < len(sig_keys) or (has_empty_leaf and (len(specs) > 1 or not is_full_collapse or base_directly_called))
         base_concrete_methods = frozenset(mn for mn, fn in base_fn_by_name.items() if not _fn_is_abstract(fn))
         base_dispatched_methods = frozenset((*triv_only_order, *body_order))
@@ -1624,6 +2012,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                         raise NeedsInput(f'Leaf `{sp.cls_obj.qualname}.{bd_s.name}` calls `super().{sa}` which is not resolved on `{base.qualname}` MRO.', NeededInput.PROOF)
 
         surviving_desc_fields: set[str] = set()
+        surviving_desc_unannotated_attrs: set[str] = set()
         for dsym in index.descendant_symbols(base.symbol):
             if dsym in collapsed_syms or dsym not in index.classes_by_symbol:
                 continue
@@ -1638,6 +2027,11 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                     for td_n in st_d.targets:
                         if isinstance(td_n, ast.Name):
                             surviving_desc_fields.add(td_n.id)
+                            surviving_desc_unannotated_attrs.add(td_n.id)
+        if public_hoisted_extra and (coll_pub := frozenset(public_hoisted_extra) & surviving_desc_fields):
+            raise NeedsInput(f'Publicly hoisted leaf field(s) {sorted(coll_pub)} collide with surviving subclass attribute(s) of `{base.qualname}`.', NeededInput.PROOF)
+        if not is_full_collapse and (shad_a := (frozenset(attr_order) - existing_param_names) & surviving_desc_unannotated_attrs):
+            raise NeedsInput(f'Injecting dataclass field(s) {sorted(shad_a)} onto `{base.qualname}` would shadow unannotated class attribute(s) on surviving subclass(es).', NeededInput.PROOF)
 
         tag_field_name = '_variant'
         if needs_variant_tag and tag_field_name in attr_order:
@@ -1739,6 +2133,14 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
             kw_added_fields.append(f"{body_indent}{tag_field_name}: str = ''\n")
         if needs_private_state and state_field_name not in existing_param_names:
             kw_added_fields.append(f'{body_indent}{state_field_name}: tuple[object, ...] = ()\n')
+        for pub_fn in public_hoisted_extra_order:
+            if pub_fn in existing_param_names:
+                continue
+            raw_p_ann, p_fp = public_hoisted_extra[pub_fn]
+            p_ann_s = _safe_ann(raw_p_ann, p_fp)
+            if p_ann_s != 'object' and 'None' not in p_ann_s:
+                p_ann_s = f'{p_ann_s} | None'
+            kw_added_fields.append(f'{body_indent}{pub_fn}: {p_ann_s} = None\n')
 
         in_place_kw_ok = base_is_kw or (needs_dataclass_imp and not hoisted_field_lines and not base_bare_ann_names)
         for aname in attr_order:
@@ -2026,7 +2428,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
             leaf_src_lines = lp.source.splitlines()
             leaf_indent = ' ' * sp.cls_obj.node.col_offset
             sp_priv = leaf_private_fields.get(sp.simple_name, ())
-            sp_priv_state = tuple(f for f in sp_priv if f.name not in base_bare_ann_names)
+            sp_priv_state = tuple(f for f in sp_priv if f.name not in base_bare_ann_names and f.name not in public_hoisted_extra)
             priv_idx = {f.name: i for i, f in enumerate(sp_priv_state)}
 
             kw_parts: list[str] = []
@@ -2147,7 +2549,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                         lam = f'lambda {lp_str}: {ret_s}' if lp_str else f'lambda: {ret_s}'
                         kw_parts.append(f'_fn_{mname}={lam}')
 
-            if sp_priv:
+            if sp_priv or sp.simple_name in leaf_private_fields:
                 # Emit `def Leaf(base_pos..., leaf_pos..., *, base_kw..., leaf_kw...) -> Base: return Base(..., _state=(...), ...)`
                 pos_params: list[str] = []
                 kw_params: list[str] = []
@@ -2159,25 +2561,37 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                         continue
                     if bp_name in bound_kw_names or bp_name.startswith('_fn_'):
                         continue
+                    bp_fwd_expr = bp_name
                     if bp_name in sp_ovr_map:
-                        p_decl = f'{bp_name}={sp_ovr_map[bp_name]}'
+                        p_decl = f'{bp_name}={sp_ovr_map[bp_name]}' if sp_ovr_map[bp_name] else bp_name
                     elif bp_has_def:
                         eff_def = bp_def
                         if bp_def_node is not None:
                             if _is_field_call_rhs(bp_def_node):
                                 d_src_b = ''
+                                fac_src_b = ''
                                 ok_b = False
                                 if isinstance(bp_def_node, ast.Call):
-                                    has_fac_b = any(kw.arg == 'default_factory' for kw in bp_def_node.keywords)
                                     for kw_b in bp_def_node.keywords:
-                                        if kw_b.arg == 'default' and not has_fac_b:
+                                        if kw_b.arg == 'default':
                                             d_src_b = ast.unparse(kw_b.value)
-                                            ok_b = '\n' not in d_src_b and not _is_mutable_literal_expr(kw_b.value)
-                                            free_ns_b = {n.id for n in ast.walk(kw_b.value) if isinstance(n, ast.Name) and is_load_context(n.ctx) and n.id not in _BUILTINS_OK}
-                                            if fp != base.file_path and any(n not in lb.all_bound for n in free_ns_b):
-                                                ok_b = False
+                                        elif kw_b.arg == 'default_factory':
+                                            fac_src_b = ast.unparse(kw_b.value)
+                                    if fac_src_b and '\n' not in fac_src_b:
+                                        fac_ast = ast.parse(fac_src_b, mode='eval')
+                                        free_ns_f = {n.id for n in ast.walk(fac_ast) if isinstance(n, ast.Name) and is_load_context(n.ctx) and n.id not in _BUILTINS_OK}
+                                        if fp == base.file_path or all(n in lb.all_bound for n in free_ns_f):
+                                            ok_b = True
+                                            eff_def = 'None'
+                                            bp_fwd_expr = f'({fac_src_b}() if {bp_name} is None else {bp_name})'
+                                    elif d_src_b and '\n' not in d_src_b:
+                                        val_b = next(kw_b.value for kw_b in bp_def_node.keywords if kw_b.arg == 'default')
+                                        if not _is_mutable_literal_expr(val_b):
+                                            free_ns_b = {n.id for n in ast.walk(val_b) if isinstance(n, ast.Name) and is_load_context(n.ctx) and n.id not in _BUILTINS_OK}
+                                            if fp == base.file_path or all(n in lb.all_bound for n in free_ns_b):
+                                                ok_b = True
+                                                eff_def = d_src_b
                                 NeedsInput.fail_if(not ok_b, f'Base `{base.qualname}` field `{bp_name}` uses `field(...)`; cannot synthesize factory wrapper for `{sp.cls_obj.qualname}`.', NeededInput.PROOF)
-                                eff_def = d_src_b
                             else:
                                 NeedsInput.fail_if(_is_mutable_literal_expr(bp_def_node), f'Base `{base.qualname}` field `{bp_name}` has mutable default; skip factory wrapper.', NeededInput.PROOF)
                                 free_ns = {n.id for n in ast.walk(bp_def_node) if isinstance(n, ast.Name) and is_load_context(n.ctx) and n.id not in _BUILTINS_OK}
@@ -2187,7 +2601,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                     else:
                         p_decl = bp_name
                     (kw_params if bp_kw else pos_params).append(p_decl)
-                    fwd_base_args.append(f'{bp_name}={bp_name}')
+                    fwd_base_args.append(f'{bp_name}={bp_fwd_expr}')
                 state_items: list[str] = []
                 for lf in sp_priv:
                     f_ovr = leaf_field_defaults.get((sp.simple_name, lf.name))
@@ -2202,11 +2616,17 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                     else:
                         p_decl = f'{lf.name}: {lf.annotation_src} = {lf.default_src}' if (lf.has_default and lf.default_src) else f'{lf.name}: {lf.annotation_src}'
                         val_expr = lf.name
-                    if lf.name in base_bare_ann_names:
+                    if lf.name in base_bare_ann_names or lf.name in public_hoisted_extra:
                         fwd_base_args.append(f'{lf.name}={val_expr}')
                     else:
                         state_items.append(val_expr)
                     (kw_params if lf.kw_only else pos_params).append(p_decl)
+                seen_pos_def = False
+                for pp in pos_params:
+                    if '=' in pp:
+                        seen_pos_def = True
+                    elif seen_pos_def:
+                        raise NeedsInput(f'Synthesized factory `{sp.simple_name}` would place required positional arg `{pp}` after a defaulted positional arg.', NeededInput.PROOF)
                 sig_parts = [*pos_params, *(('*', *kw_params) if kw_params else ())]
                 state_part = (f'{state_field_name}=({state_items[0]},)' if len(state_items) == 1 else f"{state_field_name}=({', '.join(state_items)})",) if state_items else ()
                 call_args = [*fwd_base_args, *state_part, *kw_parts]
@@ -2246,11 +2666,44 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                 tuple(t.id for t in st_an.targets if isinstance(t, ast.Name)) if isinstance(st_an, ast.Assign) else ()
             )
         )
-        kw_collides_anc = bool((anc_body_names | existing_param_names) & frozenset((*attr_order, *(f'_fn_{m}' for m in (*triv_only_order, *body_order)), *((tag_field_name,) if needs_variant_tag else ()), *((state_field_name,) if needs_private_state else ()))))
-        needs_kw_sentinel = (not is_full_collapse) or kw_collides_anc or bool(base_params) or bool(hoisted_field_lines)
+        has_surviving_req_dc_sub = False
+        if not is_full_collapse:
+            for dsym in index.descendant_symbols(base.symbol):
+                if dsym in collapsed_syms or dsym not in index.classes_by_symbol:
+                    continue
+                for anc_ds in verdicts.linearized(dsym):
+                    if anc_ds in bmro_set or anc_ds not in index.classes_by_symbol:
+                        continue
+                    try:
+                        dc_sub = OverlapClass.for_symbol(snapshot, anc_ds)
+                    except ValueError:
+                        continue
+                    if _has_dataclass_decorator(dc_sub.node) and not _class_has_dataclass_flag(dc_sub.node, 'kw_only'):
+                        sub_kw = False
+                        for st_s in dc_sub.node.body:
+                            if isinstance(st_s, ast.AnnAssign) and isinstance(st_s.target, ast.Name):
+                                if _normalize_type_expr(st_s.annotation).strip('\'"').rsplit('.', 1)[-1] == 'KW_ONLY':
+                                    sub_kw = True
+                                    continue
+                                if sub_kw or _annotation_is_classvar_or_initvar(st_s.annotation):
+                                    continue
+                                if st_s.value is None:
+                                    has_surviving_req_dc_sub = True
+                                    break
+                                has_d, f_kw, is_in = _dataclass_rhs_flags(st_s.value, False)
+                                if is_in and not has_d and not f_kw:
+                                    has_surviving_req_dc_sub = True
+                                    break
+                    if has_surviving_req_dc_sub:
+                        break
+                if has_surviving_req_dc_sub:
+                    break
+        kw_collides_anc = bool((anc_body_names | existing_param_names) & frozenset((*attr_order, *public_hoisted_extra_order, *(f'_fn_{m}' for m in (*triv_only_order, *body_order)), *((tag_field_name,) if needs_variant_tag else ()), *((state_field_name,) if needs_private_state else ()))))
+        needs_kw_sentinel = has_surviving_req_dc_sub or kw_collides_anc
+        base_is_already_kw_only = _has_kw_only_sentinel(base.node) or _class_has_dataclass_flag(base.node, 'kw_only')
         added_fields: list[str] = [*hoisted_field_lines]
         if kw_added_fields:
-            if base_is_dc and not _has_kw_only_sentinel(base.node) and needs_kw_sentinel:
+            if base_is_dc and not base_is_already_kw_only and needs_kw_sentinel:
                 added_fields.append(f'{body_indent}_: KW_ONLY\n')
                 needs_kw_only_imp = True
             added_fields.extend(kw_added_fields)
@@ -2269,6 +2722,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
             base_extra_imports.append('from dataclasses import KW_ONLY')
         if base.file_path in partial_import_files and 'partial' not in base_bindings.all_bound:
             base_extra_imports.append('from functools import partial')
+        base_extra_imports = _coalesce_from_imports(base_extra_imports)
 
         extra_leaf_partial_imps = 0
         for pfp in sorted(partial_import_files):
@@ -2276,12 +2730,13 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
                 continue
             lb = _get_leaf_bindings(pfp)
             if 'partial' not in lb.all_bound:
-                extra_leaf_partial_imps += 1
+                extra_leaf_partial_imps += _count_unmerged_import_lines(parsed_by_path[pfp].source, lb.import_nodes, ('from functools import partial',), frozenset(leaf_replaced_lines_by_file.get(pfp, ())))
 
         # Strict net-LOC compression gate: zero bloat! Credit deleted base lines in base_raw_spans + stub removal!
         only_stub = len(base.node.body) == 1 and (isinstance(base.node.body[0], ast.Pass) or (isinstance(base.node.body[0], ast.Expr) and isinstance(base.node.body[0].value, ast.Constant) and base.node.body[0].value.value is Ellipsis))
         base_raw_delta = sum(len(ls) - (e - s + 1) for s, e, ls in base_raw_spans) - (1 if only_stub and (added_fields or added_methods) else 0)
-        base_added_lines_count = (1 if needs_dataclass_imp else 0) + len(added_fields) + len(added_methods) + len(base_extra_imports) + extra_leaf_partial_imps + base_raw_delta
+        base_unmerged_imps = _count_unmerged_import_lines(base_parsed.source, base_bindings.import_nodes, base_extra_imports, frozenset(leaf_replaced_lines_by_file.get(base.file_path, ())))
+        base_added_lines_count = (1 if needs_dataclass_imp else 0) + len(added_fields) + len(added_methods) + base_unmerged_imps + extra_leaf_partial_imps + base_raw_delta
         net_est = base_added_lines_count + total_added_leaf_lines - total_deleted_leaf_lines
         max_allowed_net = 0 if len(specs) == 1 else (4 if len(specs) == 2 else min(16, 3 * len(specs)))
         if net_est > max_allowed_net:
@@ -2290,11 +2745,11 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
         dc_dec_line = f'{base_indent}@dataclass(frozen=True, kw_only=True)\n' if target_base_frozen else f'{base_indent}@dataclass(kw_only=True)\n'
         if hoisted_field_lines or (needs_dataclass_imp and base_bare_ann_names):
             dc_dec_line = f'{base_indent}@dataclass(frozen=True)\n' if target_base_frozen else f'{base_indent}@dataclass\n'
-            if kw_added_fields and not _has_kw_only_sentinel(base.node) and needs_kw_sentinel and not needs_kw_only_imp:
+            if kw_added_fields and not base_is_already_kw_only and needs_kw_sentinel and not needs_kw_only_imp:
                 added_fields.insert(len(hoisted_field_lines), f'{body_indent}_: KW_ONLY\n')
                 needs_kw_only_imp = True
-                if 'KW_ONLY' not in base_bindings.all_bound and 'from dataclasses import KW_ONLY' not in base_extra_imports:
-                    base_extra_imports.append('from dataclasses import KW_ONLY')
+                if 'KW_ONLY' not in base_bindings.all_bound:
+                    base_extra_imports = _coalesce_from_imports([*base_extra_imports, 'from dataclasses import KW_ONLY'])
 
         is_single_line_base = bool(base.node.body) and base.node.body[0].lineno == base.node.lineno
         if is_single_line_base and (added_fields or added_methods or base_raw_spans or needs_dataclass_imp):
@@ -2338,7 +2793,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
         for s, e, ls in base_raw_spans:
             edits.append(SourceSpanEdit.from_replacement_lines(file_path=base.file_path, start_line=s, end_line=e, replacement_lines=ls, rationale=rationale))
         if base_extra_imports:
-            edits.append(_append_import_lines_edit(base.file_path, base_parsed.source, base_parsed.syntax_index.module, base_bindings.import_nodes, tuple(base_extra_imports), frozenset(leaf_replaced_lines_by_file.get(base.file_path, ())), rationale))
+            edits.extend(_merge_or_append_import_lines_edits(base.file_path, base_parsed.source, base_parsed.syntax_index.module, base_bindings.import_nodes, tuple(base_extra_imports), frozenset(leaf_replaced_lines_by_file.get(base.file_path, ())), rationale))
 
         extra_imports_by_file: dict[str, list[str]] = defaultdict(list)
         for pfp in sorted(partial_import_files):
@@ -2358,7 +2813,7 @@ class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperatio
         for fp, imps in extra_imports_by_file.items():
             lp = parsed_by_path[fp]
             lb = _get_leaf_bindings(fp)
-            edits.append(_append_import_lines_edit(fp, lp.source, lp.syntax_index.module, lb.import_nodes, tuple(dict.fromkeys(imps)), frozenset(leaf_replaced_lines_by_file.get(fp, ())), rationale))
+            edits.extend(_merge_or_append_import_lines_edits(fp, lp.source, lp.syntax_index.module, lb.import_nodes, tuple(dict.fromkeys(imps)), frozenset(leaf_replaced_lines_by_file.get(fp, ())), rationale))
 
         return tuple(edits)
 

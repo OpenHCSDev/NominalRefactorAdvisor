@@ -345,7 +345,13 @@ class AutoFixPlanCoverage(DataclassJsonReport):
     remaining_autofix_count: int = 0
     total_autofix_count: int = 0
     remaining_autofix_files: tuple[str, ...] = ()
+    def coverage_percent(self) -> float: return 100.0 if self.total_autofix_count <= 0 else round(100.0 * self.gone_autofix_count / self.total_autofix_count, 1)
     def bulk_plan_command(self) -> str: return f"nra fix {(' '.join(self.remaining_autofix_files) if 0 < len(self.remaining_autofix_files) <= 4 else '.')} --apply --drop-failing"
+    def coverage_line(self) -> str: return f'Auto-fixable plan coverage: {self.gone_autofix_count} / {self.total_autofix_count} ({self.coverage_percent():.1f}%) — {self.remaining_autofix_count} 1-command ops remaining'
+    def promoted_bulk_plan_line(self) -> str | None:
+        if self.remaining_autofix_count <= 0: return None
+        file_count = len(self.remaining_autofix_files)
+        return f"BULK PLAN (1 command -> -{self.remaining_autofix_count} findings{(f' across {file_count} file(s)' if file_count > 0 else '')}): `{self.bulk_plan_command()}`"
 
 @dataclass(frozen=True)
 class YieldGateVerdict(DataclassJsonReport, LineReport):
