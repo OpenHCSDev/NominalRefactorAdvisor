@@ -1,5 +1,6 @@
 from __future__ import annotations
 import ast
+import copy
 import re
 from collections import defaultdict
 from collections.abc import Callable, Sequence
@@ -91,9 +92,51 @@ def _meets_line_bound(stmts: Sequence[ast.stmt], limit: int) -> bool:
             case _: count += 1
     return count >= limit
 
+_NON_LOCAL_BINDINGS = frozenset({'self', 'cls', '_'})
+
+def _alpha_rename_body_stmts(stmts: Sequence[ast.stmt]) -> tuple[ast.stmt, ...]:
+    local_map: dict[str, str] = {}
+    def _bind(target: ast.AST) -> None:
+        match target:
+            case ast.Name(id=nm) if nm not in _NON_LOCAL_BINDINGS and nm not in local_map:
+                local_map[nm] = f'_l{len(local_map)}'
+            case ast.Tuple(elts=elts) | ast.List(elts=elts):
+                for elt in elts: _bind(elt)
+            case ast.Starred(value=val): _bind(val)
+    for stmt in stmts:
+        for node in ast.walk(stmt):
+            match node:
+                case ast.Assign(targets=targets):
+                    for t in targets: _bind(t)
+                case ast.AnnAssign(target=t) | ast.AugAssign(target=t) | ast.NamedExpr(target=t):
+                    _bind(t)
+                case ast.For(target=t) | ast.AsyncFor(target=t):
+                    _bind(t)
+                case ast.With(items=items) | ast.AsyncWith(items=items):
+                    for item in items:
+                        if item.optional_vars is not None: _bind(item.optional_vars)
+                case ast.ExceptHandler(name=nm) if nm and nm not in _NON_LOCAL_BINDINGS and nm not in local_map:
+                    local_map[nm] = f'_l{len(local_map)}'
+    if not local_map:
+        return tuple(stmts)
+    cloned = tuple(copy.deepcopy(stmt) for stmt in stmts)
+    for stmt in cloned:
+        for node in ast.walk(stmt):
+            if isinstance(node, ast.Name) and (rep := local_map.get(node.id)) is not None:
+                node.id = rep
+            elif isinstance(node, ast.ExceptHandler) and node.name and (rep := local_map.get(node.name)) is not None:
+                node.name = rep
+    return cloned
+
 def _normalize_body_lines(stmts: Sequence[ast.stmt]) -> tuple[str, ...]:
     if not _meets_line_bound((eff := statements_without_docstring(stmts)), _MIN_SIBLING_BODY_LINES): return ()
-    return tuple(dict.fromkeys((_UNIT_DIM_RE.sub('N', _SELECTOR_ID_RE.sub('#ID', _SELF_ATTR_RE.sub('self._ATTR', cleaned))) for stmt in eff for raw in ast.unparse(stmt).splitlines() if len((cleaned := _WHITESPACE_RE.sub(' ', raw).strip())) >= 10)))
+    renamed = _alpha_rename_body_stmts(eff)
+    return tuple(dict.fromkeys((
+        _UNIT_DIM_RE.sub('N', _SELECTOR_ID_RE.sub('#ID', _SELF_ATTR_RE.sub('self._ATTR', cleaned)))
+        for stmt in renamed
+        for raw in ast.unparse(stmt).splitlines()
+        if len((cleaned := _WHITESPACE_RE.sub(' ', raw).strip())) >= 10
+    )))
 
 def _render_template(node: ast.AST) -> str:
     match node:
@@ -177,7 +220,7 @@ class NearDuplicateTemplateBlockDetector(CompactClassIndexMultiProjectionDetecto
         by_base_and_name: dict[tuple[str, str], list[SiblingMethodBodyRecord]] = defaultdict(list)
         for rec in all_methods:
             cls_sym, mname = rec.owner_and_method
-            for anc_sym in class_index.ancestor_symbols(cls_sym):
+            for anc_sym in (cls_sym, *class_index.ancestor_symbols(cls_sym)):
                 if anc_sym in class_index.classes_by_symbol: by_base_and_name[anc_sym, mname].append(rec)
         for (base_sym, mname), recs in sorted(by_base_and_name.items(), key=lambda item: (len(item[1]), item[0])):
             if not 2 <= len(recs) <= _MAX_SIBLING_PAIR_SCAN or (in_scope_paths and not any((r.location.file_path in in_scope_paths for r in recs))): continue
@@ -213,13 +256,13 @@ class NearDuplicateTemplateBlockDetector(CompactClassIndexMultiProjectionDetecto
             wanted_by_anc: dict[str, set[str]] = defaultdict(set)
             for rec in in_scope_methods:
                 owner_sym, mname = rec.owner_and_method
-                for anc in class_index.ancestor_symbols(owner_sym):
+                for anc in (owner_sym, *class_index.ancestor_symbols(owner_sym)):
                     if anc in class_index.classes_by_symbol: wanted_by_anc[anc].add(mname)
             classes = class_index.classes_by_symbol
             visited = set(in_scope_paths) | needed_peer_paths
             for anc, wanted in wanted_by_anc.items():
-                for desc in class_index.descendant_symbols(anc):
-                    if (dcls := classes.get(desc)) is not None and (pp := dcls.file_path) not in visited and not is_test_module_path(pp) and not wanted.isdisjoint(dcls.method_names):
+                for peer_sym in (anc, *class_index.descendant_symbols(anc)):
+                    if (dcls := classes.get(peer_sym)) is not None and (pp := dcls.file_path) not in visited and not is_test_module_path(pp) and not wanted.isdisjoint(dcls.method_names):
                         needed_peer_paths.add(pp)
                         visited.add(pp)
         if (peer_mods := tuple((m for m in modules.modules if m.file_path in needed_peer_paths))):

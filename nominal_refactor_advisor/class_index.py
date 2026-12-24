@@ -1285,7 +1285,12 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
     @classmethod
     def focused_scope(cls, modules: Iterable[ParsedModule], includes_path: Callable[[Path], bool], *, require_class_source: bool=True) -> tuple[tuple[ParsedModule, ...], frozenset[str], Self, frozenset[str]] | None:
         all_modules = tuple(modules)
-        if not (target_modules := tuple((m for m in all_modules if includes_path(m.path)))) or (require_class_source and all(('class ' not in m.source for m in target_modules))): return None
+        has_decl_markers = ('class ', 'declare_', 'make_dataclass', 'new_class', 'register_member')
+        target_modules = tuple(m for m in all_modules if includes_path(m.path))
+        if not target_modules or (
+            require_class_source and all(not any(mk in m.source for mk in has_decl_markers) for m in target_modules)
+        ):
+            return None
         target_paths = frozenset((m.file_path for m in target_modules))
         class_index = cls.from_modules(all_modules)
         return None if not (target_symbols := frozenset((sym for sym, indexed in class_index.classes_by_symbol.items() if indexed.file_path in target_paths))) else (target_modules, target_paths, class_index, target_symbols)

@@ -188,6 +188,34 @@ class PatternId(IntEnum):
     INTRA_CLASS_NEAR_DUPLICATE_SIBLING_METHODS = _pattern(stable_id=181, display_name='Intra-Class Near-Duplicate Sibling Methods', required_relation='Sibling methods on the same class executing the same multi-step state machine with minor input differences must share one parameterized helper instead of duplicating the control-flow body.', witness_capabilities=(CapabilityTag.AUTHORITATIVE_DISPATCH, CapabilityTag.NOMINAL_IDENTITY))
     SPLIT_PREDICATE_FEATURE_ENVY = _pattern(stable_id=182, display_name='Split-Predicate Feature-Envy Invariant Check', required_relation='Callers that repeatedly extract multiple scalar bounds from the same owner object and re-implement the same boolean bound check inline must delegate to one predicate method owned by that object.', witness_capabilities=(CapabilityTag.AUTHORITATIVE_DISPATCH, CapabilityTag.NOMINAL_IDENTITY))
     DYNAMIC_CLASS_FACTORY = _pattern(stable_id=183, display_name='Dynamic Class Factory Launders Nominal Class Inflation', required_relation='Do not synthesize nominal classes dynamically with 3-arg `type(...)`, `types.new_class(...)`, `dataclasses.make_dataclass(...)`, or `declare_*` / `@register_member` class factories; collapse data-only variants into parameterized instances or data tables, and declare genuine surviving authorities as real Python `class` statements.', witness_capabilities=(CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.TYPE_LINEAGE))
+    TUPLE_SUBSCRIPT_SIDE_EFFECT = _pattern(
+        stable_id=184,
+        display_name='Subscripted Tuple Literal Sequences Side Effects Inside an Expression',
+        required_relation=(
+            'Do not pack side-effecting calls or walrus assignments into a constant-indexed tuple literal '
+            '(`(side_effect(), value_expr)[1]`) to squeeze statements onto one line; write separate statements cleanly.'
+        ),
+        witness_capabilities=(CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.PROVENANCE),
+    )
+    NONE_CHECK_INFLATION = _pattern(
+        stable_id=185,
+        display_name='Diff Inflates `is None` / `is not None` Checks Alongside Class Growth or Zero Cleared Debt',
+        required_relation=(
+            'Do not grow `is None` / `is not None` probing alongside new classes or without clearing existing debt; '
+            'model absence nominally at the owner instead of multiplying `None` branches (Paper1 Thm 4.6; IDEN-3 / IMPL-9).'
+        ),
+        witness_capabilities=(CapabilityTag.CLOSED_FAMILY_DISPATCH, CapabilityTag.NOMINAL_IDENTITY),
+    )
+    MANUFACTURED_ABSENCE = _pattern(
+        stable_id=186,
+        display_name='Manufactured `None` via Non-Optional Mapping `.get()` or Lazy Nullable `self._x = None` Field',
+        required_relation=(
+            'Do not manufacture `V | None` from a non-optional `dict[K, V]` via `.get(k)` followed by `is None` '
+            '(use membership check or `try`/`KeyError`), nor park lazy nullable `self._x: T | None = None` fields '
+            'probed across methods instead of `@cached_property` or nominal state subtypes (IDEN-3 / IMPL-9).'
+        ),
+        witness_capabilities=(CapabilityTag.CLOSED_FAMILY_DISPATCH, CapabilityTag.NOMINAL_IDENTITY),
+    )
     is_micro_split: bool
     def __new__(cls, stable_id: int, display_name: str, required_relation: str, witness_capabilities: tuple[CapabilityTag, ...], is_micro_split: bool=False) -> PatternId:
         member = int.__new__(cls, stable_id)

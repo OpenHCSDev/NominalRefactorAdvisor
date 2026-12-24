@@ -580,7 +580,14 @@ class StructuralCouplingDelta(CodeSizeDelta):
         removed_edges = _edges_absent_from_untouched_subpackages(base_edges - head_edges, head_modules, target_paths)
         effective_size_delta = size_delta if size_delta is not None else compute_changed_code_size_delta(repo_root=repo_root, head_modules=head_modules, base_modules=base_modules, changed_files=changed_files)
         return cls(class_delta=head_classes - base_classes, loc_delta=effective_size_delta.loc_delta, ast_node_delta=effective_size_delta.ast_node_delta, none_check_delta=head_none - base_none, type_check_delta=head_type - base_type, new_cross_package_edges=new_edges, removed_cross_package_edges=removed_edges)
-    def shows_class_inflation(self, *, gone_count: int) -> bool: return gone_count > 0 and self.class_delta >= 3 and (self.none_check_delta >= 0) and (self.type_check_delta >= 0)
+    def shows_class_inflation(self, *, gone_count: int) -> bool:
+        return (self.class_delta >= 3 and self.none_check_delta > 0) or (
+            gone_count > 0 and self.class_delta >= 3 and self.none_check_delta >= 0 and self.type_check_delta >= 0
+        )
+    def triggers_none_check_inflation_gate(self, *, gone_count: int) -> bool:
+        return (self.class_delta >= 3 and self.none_check_delta > 0) or (
+            gone_count == 0 and self.none_check_delta >= 4
+        )
     def format_lines(self, *, gone_count: int) -> tuple[str, ...]:
         summary = f'Structure: classes {self.class_delta:+d} | net-LOC {self.loc_delta:+d} | net-AST {self.ast_node_delta:+d} | is-None {self.none_check_delta:+d} | type-checks {self.type_check_delta:+d} | cross-pkg edges {len(self.new_cross_package_edges) - len(self.removed_cross_package_edges):+d}'
         if self.new_cross_package_edges:
@@ -1509,6 +1516,55 @@ def _thinleafcreation_summary(self) -> str:
     rec = self._state[0]
     return f'Minted thin leaf `{rec.symbol}` ({rec.data_field_count} field(s)) into dense family `{rec.family_owner}` ({rec.existing_sibling_count} existing sibling(s), {rec.thin_sibling_count} thin; net classes {rec.class_delta:+d}). Prefer an Enum variant or optional field on the existing owner rather than adding another thin leaf.'
 def ThinLeafCreation(location, record: ThinLeafCreationRecord) -> _LocatedGateFinding: return _LocatedGateFinding(location=location, _state=(record,), pattern_id=PatternId.THIN_LEAF_CREATION, detector_id='thin_leaf_creation', title='Thin-leaf creation: new thin subclass/DTO minted into an already-dense family', why='Minting another thin leaf class (0-2 data fields, no non-trivial methods) into an already-dense family grows classitis at PR creation time when an Enum variant or optional field on the existing owner carries the same information (IMPL-13).', capability_gap='Enum variant or optional field on the existing owner instead of a new thin leaf class', relation_context='newly added thin leaf class in changed files whose parent family already has >=4 siblings (or >=6 thin @dataclass leaves in the same module) while net class count grew', capability_tags=(CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE), observation_tags=(ObservationTag.PARTIAL_VIEW,), _fn_summary=_thinleafcreation_summary)
+def _none_check_inflation_summary(self) -> str:
+    delta, gone_count = self._state
+    return (
+        f'Diff inflated `is None` / `is not None` checks by {delta.none_check_delta:+d} '
+        f'(classes {delta.class_delta:+d}, type-checks {delta.type_check_delta:+d}, GONE {gone_count}); '
+        f'model absence nominally at the owning type or split non-optional paths instead of multiplying `None` branches.'
+    )
+
+def NoneCheckInflation(location: SourceLocation, delta: StructuralCouplingDelta, gone_count: int) -> _LocatedGateFinding:
+    return _LocatedGateFinding(
+        location=location,
+        _state=(delta, gone_count),
+        pattern_id=PatternId.NONE_CHECK_INFLATION,
+        detector_id='none_check_inflation',
+        title='Diff inflates `is None` / `is not None` checks',
+        why='Growing `is None` / `is not None` checks alongside new classes or zero cleared findings adds absence branching outside nominal types (Paper1 Thm 4.6; IDEN-3 / IMPL-9).',
+        capability_gap='nominal absent/present subtypes or non-optional interfaces instead of `is None` branching',
+        relation_context='net `is None`/`is not None` check growth in changed files (`classes >= +3` & `is-None > 0`, or `is-None >= +4` with `GONE == 0`)',
+        capability_tags=(CapabilityTag.CLOSED_FAMILY_DISPATCH, CapabilityTag.NOMINAL_IDENTITY),
+        observation_tags=(ObservationTag.PARTIAL_VIEW,),
+        _fn_summary=_none_check_inflation_summary,
+    )
+
+def _top_none_check_growth_location(head_modules: ParsedModuleSet, base_modules: ParsedModuleSet, *, repo_root: Path, changed_files: Sequence[str]) -> SourceLocation:
+    resolved_root = repo_root.resolve()
+    head_by_rel = {relative_posix_path(m.resolved_file_path, repo_root): m for m in head_modules}
+    base_by_rel = {relative_posix_path(m.resolved_file_path, repo_root): m for m in base_modules}
+    best_rel, best_line, best_delta = (changed_files[0] if changed_files else '', 1, -1)
+    for rel in changed_files:
+        head_mod = head_by_rel.get(rel)
+        if head_mod is None: continue
+        target_set = frozenset((str((resolved_root / rel).resolve()),))
+        _, h_none, _, _ = _measure_changed_modules(ParsedModuleSet.of((head_mod,)), target_set)
+        base_mod = base_by_rel.get(rel)
+        _, b_none, _, _ = _measure_changed_modules(ParsedModuleSet.of((base_mod,)), target_set) if base_mod is not None else (0, 0, 0, frozenset())
+        if (diff := h_none - b_none) > best_delta:
+            best_delta = diff
+            best_rel = rel
+            best_line = next(
+                (
+                    n.lineno for n in ast.walk(head_mod.module)
+                    if isinstance(n, ast.Compare)
+                    and any(isinstance(op, (ast.Is, ast.IsNot)) for op in n.ops)
+                    and any(isinstance(v, ast.Constant) and v.value is None for v in (n.left, *n.comparators))
+                ),
+                1,
+            )
+    return SourceLocation(best_rel, best_line, best_rel)
+
 def newly_introduced_type_widening_findings(*, repo_root: Path, head_modules: Sequence[ParsedModule], base_modules: Sequence[ParsedModule], changed_files: Sequence[str]) -> tuple[RefactorFinding, ...]:
     return tuple((TypeAnnotationWideningEscape(location=SourceLocation(rec.rel_path, rec.line, rec.symbol_key), record=rec).finding() for rec in collect_type_widening_records(repo_root=repo_root, head_modules=head_modules, base_modules=base_modules, changed_files=changed_files)))
 _CAPABILITY_CLASS_SUFFIXES = ('Capability', 'Policy', 'Mixin', 'Controller')
@@ -2246,7 +2302,34 @@ def run_diff_base_analysis(requested_paths: Sequence[Path], *, base_ref: str, co
                 gen_tax_records = detect_generalization_tax(size_delta, repo_root=repo_root, head_modules=head_modules, changed_files=changed_files, context_roots=requested_context_roots, cross_repo_net_loc=cross_repo_delta)
                 gen_tax_findings: tuple[RefactorFinding, ...] = tuple((GeneralizationTax(location=SourceLocation(rec.rel_path, rec.line, rec.symbol), record=rec).finding() for rec in gen_tax_records))
                 thin_leaf_records = size_delta.detect_thin_leaf_creation(repo_root=repo_root, head_modules=head_modules)
-                if (extra_diff_findings := (*cycle_findings, *widening_findings, *split_findings, *gen_tax_findings, *tuple((ThinLeafCreation(location=SourceLocation(rec.rel_path, rec.line, rec.symbol), record=rec).finding() for rec in thin_leaf_records)), *adoption_gate_findings, *orphaned_reader_findings, *stale_read_findings, *written_text_findings)):
+                none_growth_findings: tuple[RefactorFinding, ...] = (
+                    (
+                        NoneCheckInflation(
+                            _top_none_check_growth_location(head_modules, base_modules, repo_root=repo_root, changed_files=changed_files),
+                            structural_delta,
+                            len(gone_findings),
+                        ).finding(),
+                    )
+                    if structural_delta.triggers_none_check_inflation_gate(gone_count=len(gone_findings))
+                    else ()
+                )
+                thin_leaf_findings = tuple(
+                    ThinLeafCreation(location=SourceLocation(rec.rel_path, rec.line, rec.symbol), record=rec).finding()
+                    for rec in thin_leaf_records
+                )
+                extra_diff_findings = (
+                    *cycle_findings,
+                    *widening_findings,
+                    *split_findings,
+                    *gen_tax_findings,
+                    *none_growth_findings,
+                    *thin_leaf_findings,
+                    *adoption_gate_findings,
+                    *orphaned_reader_findings,
+                    *stale_read_findings,
+                    *written_text_findings,
+                )
+                if extra_diff_findings:
                     new_findings = (*new_findings, *extra_diff_findings)
                 proactive_clean_clusters, proactive_taint_reports = compute_proactive_stratum_nudges(head_import_graph=head_import_graph, repo_root=repo_root, changed_files=changed_files, stratum_graph=DeclaredRoot.stratum_graph_for(repo_root))
                 next_related_batch = _build_next_related_unedited_batch(unchanged_findings=unchanged_findings, gone_findings=gone_findings, changed_files=changed_files, touched_family_contexts=touched_family_contexts, head_import_graph=head_import_graph, repo_root=repo_root)

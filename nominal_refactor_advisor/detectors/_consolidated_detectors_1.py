@@ -924,12 +924,15 @@ class OmittedOptionalCapabilityArgDetector(SourceContextFindingRecipeSynthesizer
         proof = PassAvailableOptionalArgProof.proved(snapshot, target, call_loc.line, param_name)
         return self.prove_operation_for_finding(finding, snapshot, PassAvailableOptionalArgOperation(target=target, call_line=call_loc.line, param_name=param_name), proof.rationale())
 _DISPATCH_DECORATOR_NAMES = frozenset({'singledispatch', 'singledispatchmethod'})
+_NONE_TYPE_NAMES = frozenset({'None', 'NoneType', 'types.NoneType'})
+_ERASED_DISPATCH_NAMES = frozenset({'object', 'Any'})
 @dataclass(frozen=True)
 class OwnedSingleDispatchSite(RestatingSite):
     module_name: str
     dispatcher_name: str
     decorator_name: str
     registered_targets: tuple[tuple[tuple[str, ...], int], ...]
+    base_dispatches_object_fallback: bool = False
 @dataclass(frozen=True)
 class OwnedSingleDispatchCandidate:
     file_path: str
@@ -938,17 +941,44 @@ class OwnedSingleDispatchCandidate:
     decorator_name: str
     owned_target_symbols: tuple[str, ...]
     registration_lines: tuple[int, ...]
-def _decorator_simple_name(decorator: ast.expr) -> str | None: return decorator.id if isinstance(decorator, ast.Name) else decorator.attr if isinstance(decorator, ast.Attribute) else None
+    degenerate_absence_target: str = ''
+def _decorator_simple_name(decorator: ast.expr) -> str | None:
+    return decorator.id if isinstance(decorator, ast.Name) else decorator.attr if isinstance(decorator, ast.Attribute) else None
 def _extract_registered_type_chains(expr: ast.expr) -> tuple[tuple[str, ...], ...]:
-    return (*_extract_registered_type_chains(expr.left), *_extract_registered_type_chains(expr.right)) if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.BitOr) else tuple((_item for elt in expr.elts for _item in _extract_registered_type_chains(elt))) if isinstance(expr, ast.Tuple) else _extract_registered_type_chains(expr.slice) if isinstance(expr, ast.Subscript) and _decorator_simple_name(expr.value) == 'Union' else (chain,) if (chain := ExpressionReference.decoded(expr).attribute_chain) else ()
+    if isinstance(expr, ast.Constant) and expr.value is None:
+        return (('None',),)
+    if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id == 'type' and len(expr.args) == 1 and isinstance(expr.args[0], ast.Constant) and expr.args[0].value is None:
+        return (('None',),)
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.BitOr):
+        return (*_extract_registered_type_chains(expr.left), *_extract_registered_type_chains(expr.right))
+    if isinstance(expr, ast.Tuple):
+        return tuple((_item for elt in expr.elts for _item in _extract_registered_type_chains(elt)))
+    if isinstance(expr, ast.Subscript) and _decorator_simple_name(expr.value) == 'Union':
+        return _extract_registered_type_chains(expr.slice)
+    return (chain,) if (chain := ExpressionReference.decoded(expr).attribute_chain) else ()
 def _first_dispatched_parameter_annotation(node: ast.FunctionDef | ast.AsyncFunctionDef, *, is_method: bool) -> ast.expr | None:
     positional = (*node.args.posonlyargs, *node.args.args)
     index = 1 if is_method else 0
     return None if len(positional) <= index else positional[index].annotation
-def _register_call_target_and_arg(dec: ast.expr) -> tuple[str, ast.expr] | None: return None if not isinstance(dec, ast.Call) or not dec.args else (func.value.id, dec.args[0]) if isinstance((func := dec.func), ast.Attribute) and func.attr == 'register' and isinstance(func.value, ast.Name) else None
+def _is_object_fallback_dispatcher(node: ast.FunctionDef | ast.AsyncFunctionDef, *, is_method: bool) -> bool:
+    ann = _first_dispatched_parameter_annotation(node, is_method=is_method)
+    if ann is not None and (ExpressionReference.decoded(ann).terminal_name or '') not in _ERASED_DISPATCH_NAMES:
+        return False
+    eff = [
+        stmt for stmt in node.body
+        if not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str))
+    ]
+    return bool(eff) and not isinstance(eff[-1], ast.Raise)
+def _register_call_target_and_arg(dec: ast.expr) -> tuple[str, ast.expr] | None:
+    if not isinstance(dec, ast.Call) or not dec.args:
+        return None
+    func = dec.func
+    if isinstance(func, ast.Attribute) and func.attr == 'register' and isinstance(func.value, ast.Name):
+        return (func.value.id, dec.args[0])
+    return None
 def _collect_module_singledispatch_sites(module: ParsedModule) -> tuple[OwnedSingleDispatchSite, ...]:
     if 'singledispatch' not in module.source: return ()
-    dispatchers: dict[str, tuple[int, str, bool]] = {}
+    dispatchers: dict[str, tuple[int, str, bool, bool]] = {}
     registered_by_dispatcher: dict[str, list[tuple[tuple[str, ...], int]]] = defaultdict(list)
     def _visit_block(statements: Sequence[ast.stmt], *, enclosing_class: str | None=None) -> None:
         for stmt in statements:
@@ -959,18 +989,44 @@ def _collect_module_singledispatch_sites(module: ParsedModule) -> tuple[OwnedSin
             qualname = f'{enclosing_class}.{stmt.name}' if enclosing_class is not None else stmt.name
             for dec in stmt.decorator_list:
                 if (dec_name := _decorator_simple_name(dec)) in _DISPATCH_DECORATOR_NAMES:
-                    dispatchers[qualname] = (stmt.lineno, dec_name, dec_name == 'singledispatchmethod' or enclosing_class is not None)
+                    is_method = dec_name == 'singledispatchmethod' or enclosing_class is not None
+                    dispatchers[qualname] = (
+                        stmt.lineno,
+                        dec_name,
+                        is_method,
+                        _is_object_fallback_dispatcher(stmt, is_method=is_method),
+                    )
                     continue
                 if (reg_call := _register_call_target_and_arg(dec)) is not None:
                     base_name, first_arg = reg_call
                     target_name = f'{enclosing_class}.{base_name}' if enclosing_class is not None and f'{enclosing_class}.{base_name}' in dispatchers else base_name
-                    for chain in _extract_registered_type_chains(first_arg): registered_by_dispatcher[target_name].append((chain, stmt.lineno))
+                    for chain in _extract_registered_type_chains(first_arg):
+                        registered_by_dispatcher[target_name].append((chain, stmt.lineno))
                 elif isinstance(dec, ast.Attribute) and dec.attr == 'register' and isinstance(dec.value, ast.Name):
                     target_name = f'{enclosing_class}.{dec.value.id}' if enclosing_class is not None and f'{enclosing_class}.{dec.value.id}' in dispatchers else dec.value.id
-                    if (ann := _first_dispatched_parameter_annotation(stmt, is_method=dispatchers[target_name][2] if target_name in dispatchers else enclosing_class is not None)) is not None:
-                        for chain in _extract_registered_type_chains(ann): registered_by_dispatcher[target_name].append((chain, stmt.lineno))
+                    is_m = dispatchers[target_name][2] if target_name in dispatchers else enclosing_class is not None
+                    if (ann := _first_dispatched_parameter_annotation(stmt, is_method=is_m)) is not None:
+                        for chain in _extract_registered_type_chains(ann):
+                            registered_by_dispatcher[target_name].append((chain, stmt.lineno))
     _visit_block(module.module.body)
-    return tuple((OwnedSingleDispatchSite(file_path=module.file_path, lineno=line, symbol=dispatcher_name, group=dispatcher_name, detail=tuple(('.'.join(chain) for chain, _ln in regs)), module_name=module.module_name, dispatcher_name=dispatcher_name, decorator_name=decorator_name, registered_targets=tuple(regs)) for dispatcher_name, (line, decorator_name, _is_method) in sorted(dispatchers.items(), key=lambda item: (item[1][0], item[0])) if (regs := registered_by_dispatcher.get(dispatcher_name, ()))))
+    return tuple(
+        OwnedSingleDispatchSite(
+            file_path=module.file_path,
+            lineno=line,
+            symbol=dispatcher_name,
+            group=dispatcher_name,
+            detail=tuple('.'.join(chain) for chain, _ln in regs),
+            module_name=module.module_name,
+            dispatcher_name=dispatcher_name,
+            decorator_name=decorator_name,
+            registered_targets=tuple(regs),
+            base_dispatches_object_fallback=is_obj_fallback,
+        )
+        for dispatcher_name, (line, decorator_name, _is_method, is_obj_fallback) in sorted(
+            dispatchers.items(), key=lambda item: (item[1][0], item[0])
+        )
+        if (regs := registered_by_dispatcher.get(dispatcher_name, ()))
+    )
 def _owned_single_dispatch_projection_family_sites(parsed_module: ParsedModule) -> Iterator[OwnedSingleDispatchSite]:
     yield from _collect_module_singledispatch_sites(parsed_module)
 OwnedSingleDispatchProjectionFamily = site_family('OwnedSingleDispatchProjectionFamily', _owned_single_dispatch_projection_family_sites)
@@ -992,17 +1048,68 @@ class OwnedSingleDispatchDetector(CompactMultiProjectionCandidateDetector[OwnedS
         candidates: list[OwnedSingleDispatchCandidate] = []
         for mod in site_modules:
             for site in mod.sites:
+                if not isinstance(site, OwnedSingleDispatchSite):
+                    continue
                 owned_symbols: list[str] = []
                 reg_lines: list[int] = []
+                all_reg_lines: list[int] = []
+                distinct_types: list[str] = []
                 for chain, reg_line in site.registered_targets:
-                    if (sym := resolver.symbol_for(module_name=site.module_name, reference_parts=chain, allow_unique_unqualified=False)) and sym in index.classes_by_symbol:
+                    type_name = '.'.join(chain)
+                    if type_name not in distinct_types:
+                        distinct_types.append(type_name)
+                    if reg_line not in all_reg_lines:
+                        all_reg_lines.append(reg_line)
+                    sym = resolver.symbol_for(
+                        module_name=site.module_name, reference_parts=chain, allow_unique_unqualified=False
+                    )
+                    if sym and sym in index.classes_by_symbol:
                         if sym not in owned_symbols: owned_symbols.append(sym)
                         if reg_line not in reg_lines: reg_lines.append(reg_line)
-                if not owned_symbols: continue
-                candidates.append(OwnedSingleDispatchCandidate(file_path=site.file_path, line=site.lineno, dispatcher_name=site.dispatcher_name, decorator_name=site.decorator_name, owned_target_symbols=tuple(owned_symbols), registration_lines=tuple(reg_lines)))
+                if owned_symbols:
+                    candidates.append(
+                        OwnedSingleDispatchCandidate(
+                            file_path=site.file_path,
+                            line=site.lineno,
+                            dispatcher_name=site.dispatcher_name,
+                            decorator_name=site.decorator_name,
+                            owned_target_symbols=tuple(owned_symbols),
+                            registration_lines=tuple(reg_lines),
+                        )
+                    )
+                    continue
+                non_none = tuple(t for t in distinct_types if t not in _NONE_TYPE_NAMES)
+                has_none = any(t in _NONE_TYPE_NAMES for t in distinct_types)
+                if len(non_none) == 1 and (has_none or site.base_dispatches_object_fallback):
+                    candidates.append(
+                        OwnedSingleDispatchCandidate(
+                            file_path=site.file_path,
+                            line=site.lineno,
+                            dispatcher_name=site.dispatcher_name,
+                            decorator_name=site.decorator_name,
+                            owned_target_symbols=(),
+                            registration_lines=tuple(all_reg_lines),
+                            degenerate_absence_target=non_none[0],
+                        )
+                    )
         return tuple(sorted(candidates, key=lambda item: (item.file_path, item.line, item.dispatcher_name)))
     def _finding_for_candidate(self, candidate: OwnedSingleDispatchCandidate) -> RefactorFinding:
-        return self.build_finding(f"""`@{candidate.decorator_name}` on `{candidate.dispatcher_name}` dispatches externally over {len(candidate.owned_target_symbols)} owned class(es) ({', '.join((f"`{sym.rsplit('.', 1)[-1]}`" for sym in candidate.owned_target_symbols[:6]))}{(f' (+{len(candidate.owned_target_symbols) - 6} more)' if len(candidate.owned_target_symbols) > 6 else '')}) (IMPL-3 / IMPL-4); move the default onto the family base and each registered arm onto its owning class.""", (SourceLocation(candidate.file_path, candidate.line, candidate.dispatcher_name),))
+        if candidate.degenerate_absence_target:
+            return self.build_finding(
+                f'`@{candidate.decorator_name}` on `{candidate.dispatcher_name}` is a degenerate 2-branch dispatcher '
+                f'over `object`/`None` + `{candidate.degenerate_absence_target}` laundering an `if x is None:` check '
+                f'(IMPL-3 / IMPL-9 / IDEN-3); model absence nominally at the caller boundary or split into '
+                f'non-optional paths instead of disguising `None` branching behind `@singledispatch`.',
+                (SourceLocation(candidate.file_path, candidate.line, candidate.dispatcher_name),),
+            )
+        shown = ', '.join(f"`{sym.rsplit('.', 1)[-1]}`" for sym in candidate.owned_target_symbols[:6])
+        extra = f' (+{len(candidate.owned_target_symbols) - 6} more)' if len(candidate.owned_target_symbols) > 6 else ''
+        return self.build_finding(
+            f'`@{candidate.decorator_name}` on `{candidate.dispatcher_name}` dispatches externally over '
+            f'{len(candidate.owned_target_symbols)} owned class(es) ({shown}{extra}) (IMPL-3 / IMPL-4); '
+            f'move the default onto the family base and each registered arm onto its owning class.',
+            (SourceLocation(candidate.file_path, candidate.line, candidate.dispatcher_name),),
+        )
 _HF_MODEL_CLASS_PREFIXES = ('AutoModel',)
 _HF_MODEL_CLASS_SUFFIXES = ('ForCausalLM', 'ForImageTextToText', 'ForConditionalGeneration', 'ForVision2Seq', 'ForSequenceClassification', 'ForTokenClassification', 'ForMaskedLM', 'ForQuestionAnswering', 'PreTrainedModel')
 _DIRECT_DEVICE_LOAD_KWARGS = frozenset({'device_map', 'low_cpu_mem_usage'})

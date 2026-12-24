@@ -47,7 +47,49 @@ def _strip_outer_not(expr: ast.expr) -> ast.expr:
     while isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.Not): expr = expr.operand
     return expr
 
+def _extract_set_literal_elts(expr: ast.expr) -> tuple[ast.expr, ...] | None:
+    if isinstance(expr, ast.Set) and expr.elts:
+        return tuple(expr.elts)
+    if (
+        isinstance(expr, ast.Call)
+        and isinstance(expr.func, ast.Name)
+        and expr.func.id in {'set', 'frozenset'}
+        and len(expr.args) == 1
+        and not expr.keywords
+        and isinstance(expr.args[0], (ast.Tuple, ast.List, ast.Set))
+        and expr.args[0].elts
+    ):
+        return tuple(expr.args[0].elts)
+    return None
+
+def _canonical_uniform_membership_key(expr: ast.AST) -> str | None:
+    if isinstance(expr, ast.Compare) and len(expr.ops) == 1 and len(expr.comparators) == 1:
+        op, left, right = expr.ops[0], expr.left, expr.comparators[0]
+        if isinstance(op, (ast.Eq, ast.LtE)) and (l_elts := _extract_set_literal_elts(left)) and (r_elts := _extract_set_literal_elts(right)):
+            if len(l_elts) >= 2 and len(r_elts) == 1:
+                items = sorted(ast.unparse(e) for e in l_elts)
+                return f'_all_eq({ast.unparse(r_elts[0])}; {", ".join(items)})'
+            if isinstance(op, ast.Eq) and len(r_elts) >= 2 and len(l_elts) == 1:
+                items = sorted(ast.unparse(e) for e in r_elts)
+                return f'_all_eq({ast.unparse(l_elts[0])}; {", ".join(items)})'
+    if isinstance(expr, ast.BoolOp) and isinstance(expr.op, ast.And) and len(expr.values) >= 2:
+        pairs: list[tuple[str, str]] = []
+        for term in expr.values:
+            if not (isinstance(term, ast.Compare) and len(term.ops) == 1 and isinstance(term.ops[0], (ast.Eq, ast.Is)) and len(term.comparators) == 1):
+                return None
+            pairs.append((ast.unparse(term.left), ast.unparse(term.comparators[0])))
+        for target in {pairs[0][0], pairs[0][1]}:
+            subjects: list[str] = []
+            for lhs, rhs in pairs:
+                if rhs == target: subjects.append(lhs)
+                elif lhs == target: subjects.append(rhs)
+                else: break
+            else:
+                return f'_all_eq({target}; {", ".join(sorted(subjects))})'
+    return None
+
 def _is_nontrivial_predicate(node: ast.AST) -> bool:
+    if _canonical_uniform_membership_key(node) is not None: return True
     if isinstance(node, ast.Call): return isinstance(node.func, ast.Name) and node.func.id in _QUANTIFIER_BUILTINS and len(node.args) == 1 and isinstance(node.args[0], (ast.GeneratorExp, ast.ListComp, ast.SetComp))
     if isinstance(node, ast.BoolOp): return len(node.values) >= 2 and _expr_node_count(node) >= _MIN_BOOLOP_EXPR_NODES and any(not _is_trivial_guard_term(v) for v in node.values)
     return not _contains_none_identity_compare(node) and (len(node.ops) >= 2 or _expr_node_count(node) >= _MIN_COMPARE_EXPR_NODES) if isinstance(node, ast.Compare) else False
@@ -83,11 +125,16 @@ def _normalize_predicate_key(expr: ast.expr) -> str:
             if isinstance(val, list): setattr(node, field_name, [rewrite(v) if isinstance(v, ast.AST) else v for v in val])
             elif isinstance(val, ast.AST): setattr(node, field_name, rewrite(val))
         return node
-    return ast.unparse(rewrite(ast.parse(ast.unparse(expr), mode='eval').body))
+    rewritten = rewrite(ast.parse(ast.unparse(expr), mode='eval').body)
+    if (uniform := _canonical_uniform_membership_key(rewritten)) is not None:
+        return uniform
+    return ast.unparse(rewritten)
 
 def _iter_method_predicates(method: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterator[tuple[int, str, str]]:
     for node in function_nodes(method):
         if isinstance(node, (ast.If, ast.IfExp, ast.While, ast.Assert)) and _is_nontrivial_predicate((cand := _strip_outer_not(node.test))):
+            yield (node.lineno, _normalize_predicate_key(cand), ast.unparse(cand))
+        elif isinstance(node, ast.Return) and node.value is not None and _is_nontrivial_predicate((cand := _strip_outer_not(node.value))):
             yield (node.lineno, _normalize_predicate_key(cand), ast.unparse(cand))
 
 class _ClassBodyCollector:
