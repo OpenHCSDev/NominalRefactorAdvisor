@@ -50,6 +50,14 @@ from nominal_refactor_advisor.refactors.horizontal_collapse import (
     _node_accesses_subclasses_dunder,
     _prune_all_exports_edits,
 )
+from nominal_refactor_advisor.refactors.spec_table_hooks import (
+    InitSubclassSpecHookPlan,
+    is_replayable_init_subclass_ast,
+    plan_init_subclass_spec_hooks,
+    plan_super_ancestor_dual_edits,
+    render_init_subclass_hook_edits,
+    safe_super_methods_for_mro,
+)
 from nominal_refactor_advisor.semantic_match import base_simple_name, is_load_context, name_id
 
 _BLOCKED_BASE_NAMES: frozenset[str] = frozenset({
@@ -171,12 +179,42 @@ class _LeafRefScan:
     needs_base_import_files: frozenset[str]
 
 
+def _pack_table_items(indent: str, items: Sequence[str], *, max_width: int = 118, force_trailing_comma: bool = False) -> tuple[str, ...]:
+    """Pack short comma-separated spec entries onto <= `max_width`-char lines cleanly."""
+    if not items:
+        return ()
+    body_indent = f'{indent}    '
+    lines: list[str] = []
+    cur = body_indent
+    for i, item in enumerate(items):
+        is_last = i == len(items) - 1
+        sep = ', ' if not is_last else (',' if (force_trailing_comma and len(items) == 1) else '')
+        if cur == body_indent:
+            cur = f'{body_indent}{item}{sep}'
+        elif len(cur) + len(item) + len(sep) <= max_width:
+            cur = f'{cur}{item}{sep}'
+        else:
+            lines.append(cur.rstrip() + '\n')
+            cur = f'{body_indent}{item}{sep}'
+    if cur != body_indent:
+        lines.append(cur.rstrip() + '\n')
+    return tuple(lines)
+
+
 class _SpecTableMode(ABC):
     @abstractmethod
     def lookup_expr(self, key: str) -> str: ...
 
     @abstractmethod
     def render_table_lines(self, indent: str, entries: Sequence[tuple[str, str]]) -> tuple[str, ...]: ...
+
+    def render_batched_table_lines(self, indent: str, batches: Sequence[Sequence[tuple[str, str]]]) -> tuple[str, ...]:
+        if not batches:
+            return ()
+        out: list[str] = []
+        for batch in batches:
+            out.extend(self.render_table_lines(indent, batch))
+        return tuple(out)
 
     @abstractmethod
     def extra_imports_for_consumer(self, base_module: str, table_module: str, *, need_table: bool, need_base: bool) -> list[str]: ...
@@ -190,9 +228,13 @@ class _ValueFamilySpecMode(_SpecTableMode):
         return f'{self.base_name}.member_named({key!r})'
 
     def render_table_lines(self, indent: str, entries: Sequence[tuple[str, str]]) -> tuple[str, ...]:
+        ctors = [ctor for _, ctor in entries]
+        single = f"{indent}{self.base_name}.register_all(({', '.join(ctors)}{',' if len(ctors) == 1 else ''}))\n"
+        if len(single) <= 119:
+            return (single,)
         return (
             f'{indent}{self.base_name}.register_all((\n',
-            *(f'{indent}    {ctor},\n' for _, ctor in entries),
+            *_pack_table_items(indent, ctors, force_trailing_comma=True),
             f'{indent}))\n',
         )
 
@@ -211,13 +253,24 @@ class _AutoRegisterSpecMode(_SpecTableMode):
         return f'{self.root_name}.__registry__[{key!r}]'
 
     def render_table_lines(self, indent: str, entries: Sequence[tuple[str, str]]) -> tuple[str, ...]:
+        ctors = [ctor for _, ctor in entries]
         return (
             f'{indent}{self.table_name}: tuple[{self.base_name}, ...] = (\n',
-            *(f'{indent}    {ctor},\n' for _, ctor in entries),
+            *_pack_table_items(indent, ctors, force_trailing_comma=True),
             f'{indent})\n',
-            f'{indent}for _spec in {self.table_name}:\n',
-            f'{indent}    {self.root_name}.__registry__[_spec.{self.registry_key_attr}] = _spec\n',
+            f'{indent}for _spec in {self.table_name}: {self.root_name}.__registry__[_spec.{self.registry_key_attr}] = _spec\n',
         )
+
+    def render_batched_table_lines(self, indent: str, batches: Sequence[Sequence[tuple[str, str]]]) -> tuple[str, ...]:
+        if len(batches) <= 1:
+            return self.render_table_lines(indent, batches[0]) if batches else ()
+        out = list(self.render_table_lines(indent, batches[0]))
+        for batch in batches[1:]:
+            ctors = [ctor for _, ctor in batch]
+            out.append(f'{indent}for _spec in (\n')
+            out.extend(_pack_table_items(indent, ctors, force_trailing_comma=True))
+            out.append(f'{indent}): {self.root_name}.__registry__[_spec.{self.registry_key_attr}] = _spec\n')
+        return tuple(out)
 
     def extra_imports_for_consumer(self, base_module: str, table_module: str, *, need_table: bool, need_base: bool) -> list[str]:
         out: list[str] = []
@@ -237,10 +290,25 @@ class _DeclaredFamilySpecMode(_SpecTableMode):
         return f'{self.base_name}.member_named({key!r})'
 
     def render_table_lines(self, indent: str, entries: Sequence[tuple[str, str]]) -> tuple[str, ...]:
+        empty_ctor = f'{self.base_name}()'
+        if len(entries) >= 3 and all(ctor == empty_ctor for _, ctor in entries):
+            keys = [repr(key) for key, _ in entries]
+            single = f"{indent}{self.base_name}.register_specs(*((k, {empty_ctor}) for k in ({', '.join(keys)})))\n"
+            if len(single) <= 119:
+                return (single,)
+            return (
+                f'{indent}{self.base_name}.register_specs(*((k, {empty_ctor}) for k in (\n',
+                *_pack_table_items(indent, keys, force_trailing_comma=True),
+                f'{indent})))\n',
+            )
+        items = [f'({key!r}, {ctor})' for key, ctor in entries]
+        single = f"{indent}{self.base_name}.register_specs({', '.join(items)})\n"
+        if len(single) <= 119:
+            return (single,)
         return (
-            f'{indent}{self.base_name}.register_specs((\n',
-            *(f'{indent}    ({key!r}, {ctor}),\n' for key, ctor in entries),
-            f'{indent}))\n',
+            f'{indent}{self.base_name}.register_specs(\n',
+            *_pack_table_items(indent, items),
+            f'{indent})\n',
         )
 
     def extra_imports_for_consumer(self, base_module: str, table_module: str, *, need_table: bool, need_base: bool) -> list[str]:
@@ -255,11 +323,36 @@ class _DetachedDeclaredFamilySpecMode(_SpecTableMode):
         return f'{self.base_name}.member_named({key!r})'
 
     def render_table_lines(self, indent: str, entries: Sequence[tuple[str, str]]) -> tuple[str, ...]:
+        if len(entries) >= 3 and all(ctor == f'{self.base_name}({key!r})' for key, ctor in entries):
+            keys = [repr(key) for key, _ in entries]
+            single = f"{indent}{self.base_name}._specs = tuple({self.base_name}(k) for k in ({', '.join(keys)}))\n"
+            if len(single) <= 119:
+                return (single,)
+            return (
+                f'{indent}{self.base_name}._specs = tuple({self.base_name}(k) for k in (\n',
+                *_pack_table_items(indent, keys, force_trailing_comma=True),
+                f'{indent}))\n',
+            )
+        ctors = [ctor for _, ctor in entries]
+        single = f"{indent}{self.base_name}._specs = ({', '.join(ctors)}{',' if len(ctors) == 1 else ''})\n"
+        if len(single) <= 119:
+            return (single,)
         return (
             f'{indent}{self.base_name}._specs = (\n',
-            *(f'{indent}    {ctor},\n' for _, ctor in entries),
+            *_pack_table_items(indent, ctors, force_trailing_comma=True),
             f'{indent})\n',
         )
+
+    def render_batched_table_lines(self, indent: str, batches: Sequence[Sequence[tuple[str, str]]]) -> tuple[str, ...]:
+        if len(batches) <= 1:
+            return self.render_table_lines(indent, batches[0]) if batches else ()
+        out = list(self.render_table_lines(indent, batches[0]))
+        for batch in batches[1:]:
+            ctors = [ctor for _, ctor in batch]
+            out.append(f'{indent}{self.base_name}._specs += (\n')
+            out.extend(_pack_table_items(indent, ctors, force_trailing_comma=True))
+            out.append(f'{indent})\n')
+        return tuple(out)
 
     def extra_imports_for_consumer(self, base_module: str, table_module: str, *, need_table: bool, need_base: bool) -> list[str]:
         return [f'from {base_module} import {self.base_name}'] if (need_table or need_base) else []
@@ -274,11 +367,26 @@ class _DictTableSpecMode(_SpecTableMode):
         return f'{self.table_name}[{key!r}]'
 
     def render_table_lines(self, indent: str, entries: Sequence[tuple[str, str]]) -> tuple[str, ...]:
+        items = [f'{key!r}: {ctor}' for key, ctor in entries]
+        single = f"{indent}{self.table_name}: dict[str, {self.base_name}] = {{{', '.join(items)}}}\n"
+        if len(single) <= 119:
+            return (single,)
         return (
             f'{indent}{self.table_name}: dict[str, {self.base_name}] = {{\n',
-            *(f'{indent}    {key!r}: {ctor},\n' for key, ctor in entries),
+            *_pack_table_items(indent, items),
             f'{indent}}}\n',
         )
+
+    def render_batched_table_lines(self, indent: str, batches: Sequence[Sequence[tuple[str, str]]]) -> tuple[str, ...]:
+        if len(batches) <= 1:
+            return self.render_table_lines(indent, batches[0]) if batches else ()
+        out = list(self.render_table_lines(indent, batches[0]))
+        for batch in batches[1:]:
+            items = [f'{key!r}: {ctor}' for key, ctor in batch]
+            out.append(f'{indent}{self.table_name}.update({{\n')
+            out.extend(_pack_table_items(indent, items))
+            out.append(f'{indent}}})\n')
+        return tuple(out)
 
     def extra_imports_for_consumer(self, base_module: str, table_module: str, *, need_table: bool, need_base: bool) -> list[str]:
         out: list[str] = []
@@ -384,6 +492,8 @@ class SpecTablePlan:
     module_type_ann_edits: Mapping[str, tuple[_TextSpanEdit, ...]] = field(default_factory=dict)
     deleted_intermediates: tuple[OverlapClass, ...] = ()
     needs_dual_method_class: bool = False
+    init_subclass_hooks: tuple[InitSubclassSpecHookPlan, ...] = ()
+    table_batch_breaks: frozenset[int] = frozenset()
 
 
 def _is_pure_spec_value_expr(node: ast.expr) -> bool:
@@ -782,7 +892,7 @@ def _extract_spec_leaf_parts(
             return None
     if not found_base:
         return None
-    body = _extract_class_body_attrs(cls_node, source, lower_descriptor_properties=False)
+    body = _extract_class_body_attrs(cls_node, source, lower_descriptor_properties=False, unwrap_staticmethod=True)
     if body.unsupported_reason:
         return None
     attrs: dict[str, str] = {}
@@ -792,6 +902,10 @@ def _extract_spec_leaf_parts(
     for aname in body.attr_order:
         if aname not in body.attr_values or (raw_node := body.attr_nodes.get(aname)) is None:
             return None
+        unwrapped_sm = False
+        if isinstance(raw_node, ast.Call) and name_id(raw_node.func) == 'staticmethod' and len(raw_node.args) == 1 and not raw_node.keywords:
+            raw_node = raw_node.args[0]
+            unwrapped_sm = True
         if not _is_pure_spec_value_expr(raw_node):
             return None
         sub_res = _substitute_intra_class_refs(raw_node, attr_nodes)
@@ -799,7 +913,7 @@ def _extract_spec_leaf_parts(
             return None
         resolved_node, resolved_src = sub_res
         seg = body.attr_values[aname]
-        use_src = resolved_src if resolved_node is not raw_node or '\n' in seg else seg
+        use_src = ast.unparse(resolved_node) if unwrapped_sm else (resolved_src if resolved_node is not raw_node or '\n' in seg else seg)
         if '\n' in use_src:
             use_src = ast.unparse(resolved_node)
         if '\n' in use_src:
@@ -829,7 +943,7 @@ def is_pure_data_mixin_ast(cls_node: ast.ClassDef, source: str) -> bool:
     """Fast AST check: class contains only pure-spec-value class attrs, constant methods, or empty marker body."""
     if _has_dataclass_decorator(cls_node):
         return False
-    body = _extract_class_body_attrs(cls_node, source, lower_descriptor_properties=False)
+    body = _extract_class_body_attrs(cls_node, source, lower_descriptor_properties=False, unwrap_staticmethod=True)
     if body.unsupported_reason:
         return False
     for aname in body.attr_order:
@@ -956,6 +1070,7 @@ def _plan_promoted_classmethods(
     const_method_names: frozenset[str],
     is_full_collapse: bool,
     has_declared_name: bool = False,
+    safe_super_methods: frozenset[str] = frozenset(),
 ) -> tuple[SpecTablePromotedClassmethodPlan, ...]:
     candidates = _base_classmethods_reading_attrs(base.node, attr_names, skip_names=const_method_names)
     if not candidates:
@@ -966,32 +1081,32 @@ def _plan_promoted_classmethods(
     base_node_id = id(base.node)
 
     if not use_dual:
-        # Reject any direct `Base.<method>` call/read anywhere outside `base.node`.
+        # If any direct `Base.<method>` call/read or non-promoted @classmethod caller exists, switch to `@_DualMethod` cleanly.
+        has_direct_class_call = False
         for parsed in _snapshot_modules_by_token(snapshot).get(base_simple, ()):
             def _check_direct(node: ast.AST) -> None:
-                if id(node) == base_node_id:
+                nonlocal has_direct_class_call
+                if has_direct_class_call or id(node) == base_node_id:
                     return
                 if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == base_simple and node.attr in cand_name_set:
-                    raise NeedsInput(
-                        f'`{parsed.file_path}:{node.lineno}` calls/reads `{base_simple}.{node.attr}` directly on the class; cannot promote `@classmethod` to an instance method.',
-                        NeededInput.SOURCE_CHANGE,
-                    )
+                    has_direct_class_call = True
+                    return
                 visit_children(node, _check_direct)
             _check_direct(parsed.syntax_index.module)
-
-        # Reject any non-promoted @classmethod on Base calling `cls.<promoted_method>` directly.
-        for st in base.node.body:
-            if not isinstance(st, ast.FunctionDef) or st.name in cand_name_set or not st.args.args:
-                continue
-            if not any(_decorator_leaf_name(d) == 'classmethod' for d in st.decorator_list):
-                continue
-            other_cls = st.args.args[0].arg
-            for sub in ast.walk(st):
-                if isinstance(sub, ast.Attribute) and isinstance(sub.value, ast.Name) and sub.value.id == other_cls and sub.attr in cand_name_set:
-                    raise NeedsInput(
-                        f'`{base.qualname}.{st.name}` calls `{other_cls}.{sub.attr}` directly; cannot promote `{sub.attr}` to an instance method.',
-                        NeededInput.SOURCE_CHANGE,
-                    )
+            if has_direct_class_call:
+                break
+        if not has_direct_class_call:
+            for st in base.node.body:
+                if not isinstance(st, ast.FunctionDef) or st.name in cand_name_set or not st.args.args:
+                    continue
+                if not any(_decorator_leaf_name(d) == 'classmethod' for d in st.decorator_list):
+                    continue
+                other_cls = st.args.args[0].arg
+                if any(isinstance(sub, ast.Attribute) and isinstance(sub.value, ast.Name) and sub.value.id == other_cls and sub.attr in cand_name_set for sub in ast.walk(st)):
+                    has_direct_class_call = True
+                    break
+        if has_direct_class_call:
+            use_dual = True
 
     plans: list[SpecTablePromotedClassmethodPlan] = []
     for mname, fn in candidates:
@@ -1011,7 +1126,9 @@ def _plan_promoted_classmethods(
             for st in fn.body:
                 for sub in ast.walk(st):
                     if isinstance(sub, ast.Call) and name_id(sub.func) == 'super':
-                        raise NeedsInput(f'`{base.qualname}.{mname}` calls `super()`; cannot convert `@classmethod` to `@_DualMethod`.', NeededInput.PROOF)
+                        par_s = parent_by_id_d.get(id(sub))
+                        if sub.args or sub.keywords or not (isinstance(par_s, ast.Attribute) and par_s.value is sub and par_s.attr in safe_super_methods):
+                            raise NeedsInput(f'`{base.qualname}.{mname}` calls `super()`; cannot convert `@classmethod` to `@_DualMethod`.', NeededInput.PROOF)
                     if isinstance(sub, ast.Name) and sub.id == cls_param and is_load_context(sub.ctx):
                         par_d = parent_by_id_d.get(id(sub))
                         if isinstance(par_d, ast.Attribute) and par_d.value is sub and par_d.attr in _UNSAFE_CLASS_DUNDERS:
@@ -1053,7 +1170,9 @@ def _plan_promoted_classmethods(
         for st in fn.body:
             for sub in ast.walk(st):
                 if isinstance(sub, ast.Call) and name_id(sub.func) == 'super':
-                    raise NeedsInput(f'`{base.qualname}.{mname}` calls `super()`; cannot promote `@classmethod` to an instance method.', NeededInput.PROOF)
+                    par_s = parent_by_id.get(id(sub))
+                    if sub.args or sub.keywords or not (isinstance(par_s, ast.Attribute) and par_s.value is sub and par_s.attr in safe_super_methods):
+                        raise NeedsInput(f'`{base.qualname}.{mname}` calls `super()`; cannot promote `@classmethod` to an instance method.', NeededInput.PROOF)
                 if isinstance(sub, ast.arg) and sub.arg in (cls_param, 'self'):
                     raise NeedsInput(f'`{base.qualname}.{mname}` shadows `{sub.arg}` in a nested scope.', NeededInput.PROOF)
                 if isinstance(sub, ast.Name):
@@ -1530,17 +1649,19 @@ def _check_zero_laundering_and_compression(
         total_after_lines += len(after.splitlines())
         total_before_chars += len(before)
         total_after_chars += len(after)
+        before_lines = before.splitlines()
         for edit in file_edits:
+            old_chunk = '\n'.join(before_lines[edit.start_line - 1 : edit.end_line]) if isinstance(edit, SourceSpanEdit) else ''
             for added in edit.replacement_lines:
                 stripped = added.strip()
                 if not stripped:
                     continue
-                if _PASCAL_DEF_SHIM_RE.match(added):
+                if _PASCAL_DEF_SHIM_RE.match(added) and stripped not in old_chunk:
                     raise NeedsInput(f'Zero-shim gate refused PascalCase forwarding shim `{stripped[:60]}` while collapsing `{base_qualname}`.', NeededInput.PROOF)
                 for bad in _FORBIDDEN_LAUNDERING_TOKENS:
-                    if bad in stripped:
+                    if bad in stripped and bad not in old_chunk:
                         raise NeedsInput(f'Zero-laundering gate refused `{bad}` in generated line `{stripped[:60]}` for `{base_qualname}`.', NeededInput.PROOF)
-                if _TYPE_CALL_RE.search(stripped):
+                if _TYPE_CALL_RE.search(stripped) and not _TYPE_CALL_RE.search(old_chunk):
                     raise NeedsInput(f'Zero-laundering gate refused dynamic `type(...)` in generated line `{stripped[:60]}` for `{base_qualname}`.', NeededInput.PROOF)
     net_loc = total_after_lines - total_before_lines
     net_chars = total_after_chars - total_before_chars
@@ -1631,9 +1752,10 @@ def _classify_family_contract(snapshot: CodemodSourceSnapshot, base: OverlapClas
             for hook in ('__init__', '__new__'):
                 if hook in anc_facts.method_names:
                     raise NeedsInput(f'`{anc_facts.qualname}.{hook}` defines a custom constructor; cannot collapse `{base.qualname}` to a spec table.', NeededInput.PROOF)
-        if any(isinstance(st, ast.FunctionDef) and st.name == '__init_subclass__' for st in anc_cls.node.body):
+        init_sub_fn = next((st for st in anc_cls.node.body if isinstance(st, ast.FunctionDef) and st.name == '__init_subclass__'), None)
+        if init_sub_fn is not None:
             if anc_leaf not in _DECLARED_FAMILY_NAMES and anc_leaf != 'ValueFamily':
-                if not _ancestor_init_subclass_is_non_enumerating(snapshot, anc_sym, allow_cls_key_table=True):
+                if not _ancestor_init_subclass_is_non_enumerating(snapshot, anc_sym, allow_cls_key_table=True) and not is_replayable_init_subclass_ast(init_sub_fn):
                     raise NeedsInput(f'`{anc_cls.qualname}` defines enumerating `__init_subclass__`.', NeededInput.PROOF)
         if anc_sym == base.symbol and _node_accesses_subclasses_dunder(anc_cls.node) and not uses_vf and not uses_autoreg:
             raise NeedsInput(f'`{anc_cls.qualname}` reads `.__subclasses__()`.', NeededInput.PROOF)
@@ -2419,7 +2541,25 @@ def plan_spec_table_collapse(
     collapsed_and_interm_syms = collapsed_syms | deleted_interm_syms
     is_full_collapse = all(sym in collapsed_and_interm_syms for sym in index.descendant_symbols(base.symbol))
 
-    cm_attr_names = frozenset(attr_order) | frozenset(base_mro_defaults) | ({'declared_name'} if (contract.uses_declared_family and not contract.uses_value_family) else frozenset())
+    init_subclass_hooks = plan_init_subclass_spec_hooks(
+        snapshot,
+        base,
+        contract.linearized_mro,
+        frozenset(attr_order) | frozenset(base_mro_defaults),
+        has_declared_name=contract.uses_declared_family,
+    )
+    super_ancestor_hooks = plan_super_ancestor_dual_edits(snapshot, base, contract.linearized_mro, init_subclass_hooks)
+    all_ancestor_hooks = (*init_subclass_hooks, *super_ancestor_hooks)
+    hook_called_methods = frozenset(m for hp in all_ancestor_hooks for m in hp.called_method_names)
+    hook_promoted_methods = frozenset(ed.method_name for hp in all_ancestor_hooks for ed in hp.ancestor_dual_edits)
+    safe_super_methods = safe_super_methods_for_mro(snapshot, base, contract.linearized_mro, all_ancestor_hooks)
+    cm_attr_names = (
+        frozenset(attr_order)
+        | frozenset(base_mro_defaults)
+        | hook_called_methods
+        | hook_promoted_methods
+        | ({'declared_name'} if (contract.uses_declared_family and not contract.uses_value_family) else frozenset())
+    )
     promoted_classmethods: tuple[SpecTablePromotedClassmethodPlan, ...] = ()
     if not contract.uses_value_family:
         promoted_classmethods = _plan_promoted_classmethods(
@@ -2429,6 +2569,7 @@ def plan_spec_table_collapse(
             const_method_names=frozenset(const_method_order) | frozenset(template_method_groups),
             is_full_collapse=is_full_collapse,
             has_declared_name=contract.uses_declared_family,
+            safe_super_methods=safe_super_methods,
         )
 
     detach_df = _can_detach_declared_family(snapshot, base, contract, is_full_collapse=is_full_collapse)
@@ -2533,6 +2674,54 @@ def plan_spec_table_collapse(
     if ref_scan.unsafe_by_leaf:
         first_leaf, first_reason = next(iter(ref_scan.unsafe_by_leaf.items()))
         raise NeedsInput(f'Cannot collapse `{first_leaf}` into `{base.qualname}` spec table: {first_reason}', NeededInput.PROOF)
+
+    # Rewrite intra-table references from later leaves to earlier collapsed siblings (e.g. `dominates = KlAnchorLossTerm`).
+    leaf_name_to_idx_key: dict[str, tuple[int, str]] = {lp.leaf.simple_name: (i, lp.spec_key) for i, lp in enumerate(leaf_plans)}
+    sibling_ref_fields: set[str] = set()
+    table_batch_breaks: set[int] = set()
+    rewritten_leaf_plans: list[SpecTableLeafPlan] = []
+    batch_start_idx = 0
+    for i, lp in enumerate(leaf_plans):
+        new_kvs: list[tuple[str, str]] = []
+        new_consts = dict(lp.const_attrs)
+        needs_new_batch = False
+        for k, v in lp.ctor_kwargs:
+            try:
+                v_tree = ast.parse(v, mode='eval')
+            except SyntaxError:
+                new_kvs.append((k, v))
+                continue
+            ref_hits = [
+                n.id for n in ast.walk(v_tree)
+                if isinstance(n, ast.Name) and is_load_context(n.ctx) and n.id in leaf_name_to_idx_key
+            ]
+            if not ref_hits:
+                new_kvs.append((k, v))
+                continue
+            for nm in ref_hits:
+                ref_i, _ = leaf_name_to_idx_key[nm]
+                if ref_i >= i:
+                    raise NeedsInput(f'`{lp.leaf.cls_obj.qualname}.{k}` forward-references collapsed sibling `{nm}`.', NeededInput.PROOF)
+                if ref_i >= batch_start_idx:
+                    needs_new_batch = True
+            def _rw_sib(node: ast.AST) -> ast.AST | None:
+                if isinstance(node, ast.Name) and is_load_context(node.ctx) and node.id in leaf_name_to_idx_key:
+                    _, rk = leaf_name_to_idx_key[node.id]
+                    return ast.parse(mode.lookup_expr(rk), mode='eval').body
+                return None
+            rw_v = rewrite_ast(v_tree.body, _rw_sib, preorder=True)
+            v_str = ast.unparse(rw_v) if isinstance(rw_v, ast.expr) else v
+            new_kvs.append((k, v_str))
+            if k in new_consts:
+                new_consts[k] = v_str
+            sibling_ref_fields.add(k)
+        if needs_new_batch:
+            table_batch_breaks.add(i)
+            batch_start_idx = i
+        rewritten_leaf_plans.append(SpecTableLeafPlan(leaf=lp.leaf, spec_key=lp.spec_key, ctor_kwargs=tuple(new_kvs), const_attrs=new_consts))
+    leaf_plans = rewritten_leaf_plans
+    if sibling_ref_fields and detach_df and 'member_named' not in detached_df_apis:
+        detached_df_apis = detached_df_apis | {'member_named'}
 
     slots_delete_spans: list[tuple[int, int]] = []
     if attr_order or const_method_order or detach_df:
@@ -2640,7 +2829,7 @@ def plan_spec_table_collapse(
             ))
             continue
         b_ann, b_def, cv_st = _base_mro_attr_annotation_and_default(snapshot, base, contract.linearized_mro, aname)
-        ann = _safe_ann(b_ann or attr_types_merged.get(aname, ''))
+        ann = 'object' if aname in sibling_ref_fields else _safe_ann(b_ann or attr_types_merged.get(aname, ''))
         is_reg_key = contract.uses_autoregister and aname == contract.autoregister_key
         all_leaves_supply = all(aname in sp.class_attrs for sp in specs) and is_full_collapse
 
@@ -2790,7 +2979,7 @@ def plan_spec_table_collapse(
             contract.declared_family_root,
             base,
             has_zero_arg_calls=ref_scan.has_zero_arg_calls,
-            has_leaf_refs=ref_scan.has_any_refs,
+            has_leaf_refs=ref_scan.has_any_refs or bool(sibling_ref_fields),
         )
         if emit_df_helpers and contract.declared_family_root is not None
         else frozenset()
@@ -2977,6 +3166,8 @@ def plan_spec_table_collapse(
         module_type_ann_edits=module_type_ann_edits,
         deleted_intermediates=tuple(deleted_interm_list),
         needs_dual_method_class=any(bool(pm.decorator_replacement) for pm in promoted_classmethods) and '_DualMethod' not in base_bindings.all_bound,
+        init_subclass_hooks=all_ancestor_hooks,
+        table_batch_breaks=frozenset(table_batch_breaks),
     )
 
 
@@ -2995,28 +3186,90 @@ def render_spec_table_edits(
     edits: list[NominalSourceEdit] = []
     leaf_lines_by_file: dict[str, set[int]] = defaultdict(set)
 
+    field_default_by_name: dict[str, str] = {fp.name: fp.default_rhs for fp in plan.fields if fp.default_rhs}
+
     def _format_ctor(lp: SpecTableLeafPlan) -> str:
         if not plan.positional_field_order:
             return f"{base.facts.simple_name}({', '.join(f'{k}={v}' for k, v in lp.ctor_kwargs)})"
         kw_map = dict(lp.ctor_kwargs)
         parts: list[str] = []
         used: set[str] = set()
-        for fname in plan.positional_field_order:
+        pos_order = plan.positional_field_order
+        idx_p = 0
+        while idx_p < len(pos_order):
+            fname = pos_order[idx_p]
             if fname in kw_map:
                 parts.append(kw_map[fname])
                 used.add(fname)
-            else:
-                break
+                idx_p += 1
+                continue
+            # Bridge 1-2 short omitted defaults positionally when shorter than keyword arguments for following fields
+            bridge: list[str] = []
+            j = idx_p
+            while j < len(pos_order) and j - idx_p < 2 and pos_order[j] not in kw_map:
+                d_rhs = field_default_by_name.get(pos_order[j], '')
+                if not d_rhs or len(d_rhs) > 8 or 'field(' in d_rhs:
+                    bridge = []
+                    break
+                bridge.append(d_rhs)
+                j += 1
+            if bridge and j < len(pos_order) and pos_order[j] in kw_map:
+                saved = sum(len(pos_order[k]) + 1 for k in range(j, len(pos_order)) if pos_order[k] in kw_map)
+                cost = sum(len(d) + 2 for d in bridge)
+                if cost < saved:
+                    parts.extend(bridge)
+                    idx_p = j
+                    continue
+            break
         for k, v in lp.ctor_kwargs:
             if k not in used:
                 parts.append(f'{k}={v}')
         return f"{base.facts.simple_name}({', '.join(parts)})"
 
-    # 1. Leaf deletions + ONE declarative spec table at the first leaf in table_file_path (or after base if cross-file)
+    # 1. Leaf deletions + ONE declarative spec table placed after all referenced module-level definitions
     table_entries = tuple((lp.spec_key, _format_ctor(lp)) for lp in plan.leaves)
-    table_leaf_idx = next((i for i, lp in enumerate(plan.leaves) if lp.leaf.cls_obj.file_path == plan.table_file_path), None)
+    table_batches: list[list[tuple[str, str]]] = [[]]
+    for idx_e, entry in enumerate(table_entries):
+        if idx_e in plan.table_batch_breaks and table_batches[-1]:
+            table_batches.append([])
+        table_batches[-1].append(entry)
+    table_ref_names: set[str] = set()
+    for lp in plan.leaves:
+        for _, v in lp.ctor_kwargs:
+            try:
+                vt = ast.parse(v, mode='eval')
+            except SyntaxError:
+                continue
+            for sub in ast.walk(vt):
+                if isinstance(sub, ast.Name) and is_load_context(sub.ctx):
+                    table_ref_names.add(sub.id)
+    deleted_in_table_ids = {id(lp.leaf.cls_obj.node) for lp in plan.leaves if lp.leaf.cls_obj.file_path == plan.table_file_path} | {
+        id(ic.node) for ic in plan.deleted_intermediates if ic.file_path == plan.table_file_path
+    }
+    max_dep_line = 0
+    for st in plan.table_parsed.syntax_index.module.body:
+        if id(st) in deleted_in_table_ids:
+            continue
+        bound_here: set[str] = set()
+        if isinstance(st, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            bound_here.add(st.name)
+        elif isinstance(st, ast.Assign):
+            for t in st.targets:
+                if (nid := name_id(t)) is not None:
+                    bound_here.add(nid)
+        elif isinstance(st, ast.AnnAssign) and (nid := name_id(st.target)) is not None:
+            bound_here.add(nid)
+        elif isinstance(st, (ast.Import, ast.ImportFrom)):
+            for al in st.names:
+                bound_here.add(al.asname or al.name.split('.', 1)[0])
+        if bound_here & table_ref_names:
+            max_dep_line = max(max_dep_line, st.end_lineno or st.lineno)
+    table_leaf_idx = next(
+        (i for i, lp in enumerate(plan.leaves) if lp.leaf.cls_obj.file_path == plan.table_file_path and lp.leaf.cls_obj.node.lineno > max_dep_line),
+        None,
+    )
     first_leaf_indent = ' ' * (plan.leaves[table_leaf_idx].leaf.cls_obj.node.col_offset if table_leaf_idx is not None else base.node.col_offset)
-    table_lines = plan.mode.render_table_lines(first_leaf_indent, table_entries)
+    table_lines = plan.mode.render_batched_table_lines(first_leaf_indent, table_batches)
     for idx, lp in enumerate(plan.leaves):
         lf_path = lp.leaf.cls_obj.file_path
         lf_src_lines = parsed_by_path[lf_path].source.splitlines()
@@ -3088,17 +3341,33 @@ def render_spec_table_edits(
         for coalesced in _coalesce_line_span_edits(base.file_path, base_parsed.source, base_text_edits, frozenset(), use_rationale):
             base_raw_spans.append((coalesced.start_line, coalesced.end_line, coalesced.replacement_lines))
 
+    hook_edits: list[PhysicalSourceEdit] = []
+    hook_base_lines: list[str] = []
+    hook_dual_in_base_file = False
+    if plan.init_subclass_hooks:
+        hook_edits, hook_base_lines, hook_dual_in_base_file = render_init_subclass_hook_edits(
+            parsed_by_path,
+            plan.init_subclass_hooks,
+            base=base,
+            rationale=use_rationale,
+        )
+        edits.extend(hook_edits)
+        added_methods.extend(hook_base_lines)
+
     root_added_lines: list[str] = []
     df_root = plan.contract.declared_family_root
+    has_register_hook = any(bool(hp.register_method_name) for hp in plan.init_subclass_hooks)
+    hook_replay_stmt = '; s._register_spec()' if has_register_hook else ''
     if plan.detach_header_edit is not None:
         bname = base.facts.simple_name
+        if has_register_hook:
+            added_methods.append(f'{body_indent}def __post_init__(self) -> None: self._register_spec()\n')
         added_methods.append(f'{body_indent}_specs: ClassVar[tuple[{bname}, ...]] = ()\n')
         if 'members_with' in plan.detached_df_apis:
-            cap_pred = '(isinstance(m, capability) or any(issubclass(c, capability) for c in m.capabilities))' if plan.needs_capabilities_field else 'isinstance(m, capability)'
+            cap_pred = '(isinstance(m, c) or any(issubclass(x, c) for x in m.capabilities))' if plan.needs_capabilities_field else 'isinstance(m, c)'
             added_methods.extend((
                 f'{body_indent}@classmethod\n',
-                f'{body_indent}def members_with(cls, capability: type) -> tuple[{bname}, ...]:\n',
-                f'{body_indent}    return tuple(m for m in cls._specs if {cap_pred})\n',
+                f'{body_indent}def members_with(cls, c: type) -> tuple[{bname}, ...]: return tuple(m for m in cls._specs if {cap_pred})\n',
             ))
         if 'member_named' in plan.detached_df_apis:
             added_methods.extend((
@@ -3110,42 +3379,42 @@ def render_spec_table_edits(
         if 'names' in plan.detached_df_apis:
             added_methods.extend((
                 f'{body_indent}@classmethod\n',
-                f'{body_indent}def names(cls) -> tuple[str, ...]:\n',
-                f'{body_indent}    return tuple(m.declared_name for m in cls._specs)\n',
+                f'{body_indent}def names(cls) -> tuple[str, ...]: return tuple(m.declared_name for m in cls._specs)\n',
             ))
     elif plan.emit_df_root_helpers and df_root is not None:
         ro_name = df_root.facts.simple_name
         ro_indent = (' ' * df_root.node.col_offset + '    ') if df_root.symbol != base.symbol else body_indent
         target_buf = root_added_lines if df_root.symbol != base.symbol else added_methods
-        cap_check = '(isinstance(m, cap) or any(issubclass(c, cap) for c in m.capabilities))' if plan.needs_capabilities_field else 'isinstance(m, cap)'
+        cap_check = '(isinstance(m, c) or any(issubclass(x, c) for x in m.capabilities))' if plan.needs_capabilities_field else 'isinstance(m, c)'
         target_buf.extend((
             f'{ro_indent}_specs: ClassVar[list[tuple[str, {ro_name}]]] = []\n',
+            *((f'{ro_indent}capabilities: ClassVar[tuple[type, ...]] = ()\n',) if plan.needs_capabilities_field and df_root.symbol != base.symbol and not _class_body_has_binding(df_root.node, 'capabilities') else ()),
             f'{ro_indent}@classmethod\n',
-            f'{ro_indent}def register_specs(cls, specs: tuple[tuple[str, {ro_name}], ...]) -> None:\n',
-            f"{ro_indent}    for k, s in specs: object.__setattr__(s, 'declared_name', k); {ro_name}._specs.append((k, s))\n",
+            f'{ro_indent}def register_specs(cls, *specs: tuple[str, {ro_name}]) -> None:\n',
+            f"{ro_indent}    for k, s in specs: object.__setattr__(s, 'declared_name', k){hook_replay_stmt}; {ro_name}._specs.append((k, s))\n",
         ))
         if '__call__' in plan.df_root_apis:
             target_buf.append(f'{ro_indent}def __call__(self) -> {ro_name}: return self\n')
         if 'members_with' in plan.df_root_apis:
             target_buf.extend((
                 f'{ro_indent}@classmethod\n',
-                f'{ro_indent}def members_with(cls, cap: type) -> tuple[object, ...]:\n',
-                f'{ro_indent}    return (*super().members_with(cap), *(m for _, m in {ro_name}._specs if isinstance(m, cls) and {cap_check}))\n',
+                f'{ro_indent}def members_with(cls, c: type) -> tuple[object, ...]: return (*super().members_with(c), *(m for _, m in {ro_name}._specs if isinstance(m, cls) and {cap_check}))\n',
             ))
         if 'member_named' in plan.df_root_apis:
             target_buf.extend((
                 f'{ro_indent}@classmethod\n',
-                f'{ro_indent}def member_named(cls, name: str) -> object:\n',
-                f'{ro_indent}    return next((m for k, m in {ro_name}._specs if isinstance(m, cls) and k == name), None) or super().member_named(name)\n',
+                f'{ro_indent}def member_named(cls, n: str) -> object: return next((m for k, m in {ro_name}._specs if isinstance(m, cls) and k == n), None) or super().member_named(n)\n',
             ))
+    elif has_register_hook and not (plan.contract.uses_declared_family and not plan.contract.uses_value_family):
+        added_methods.append(f'{body_indent}def __post_init__(self) -> None: self._register_spec()\n')
 
     dual_class_lines: tuple[str, ...] = (
         (
             'class _DualMethod:\n',
-            '    def __init__(self, fn): self._fn = fn\n',
-            '    def __get__(self, obj, owner=None): return self._fn.__get__(owner if obj is None else obj)\n',
+            '    def __init__(self, f): self._f = f\n',
+            '    def __get__(self, o, c=None): return self._f.__get__(c if o is None else o)\n',
         )
-        if plan.needs_dual_method_class
+        if plan.needs_dual_method_class and not hook_dual_in_base_file
         else ()
     )
     only_stub = len(base.node.body) == 1 and (

@@ -263,7 +263,7 @@ def extract_descriptor_property_decl(name: str, val: ast.expr, source: str, ann_
     return None
 
 
-def _extract_class_body_attrs(cls_node: ast.ClassDef, source: str, *, lower_descriptor_properties: bool = False) -> _ClassBodyAttrs:
+def _extract_class_body_attrs(cls_node: ast.ClassDef, source: str, *, lower_descriptor_properties: bool = False, unwrap_staticmethod: bool = False) -> _ClassBodyAttrs:
     docstring = ''
     attr_order: list[str] = []
     attr_annotations: dict[str, str] = {}
@@ -299,6 +299,8 @@ def _extract_class_body_attrs(cls_node: ast.ClassDef, source: str, *, lower_desc
                     return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'declares dunder attribute `{name}`', attr_nodes, descriptor_properties)
                 stripped = (ast.get_source_segment(source, ann) or ast.unparse(ann)).strip()
                 unwrapped_ann = next((stripped[len(p):-1].strip() for p in ('ClassVar[', 'typing.ClassVar[') if stripped.startswith(p) and stripped.endswith(']')), stripped)
+                if unwrap_staticmethod and isinstance(val, ast.Call) and name_id(val.func) == 'staticmethod' and len(val.args) == 1 and not val.keywords:
+                    val = val.args[0]
                 if val is not None and _is_descriptor_factory_call(val):
                     if lower_descriptor_properties and (desc_prop := extract_descriptor_property_decl(name, val, source, unwrapped_ann)) is not None:
                         descriptor_properties[name] = desc_prop
@@ -329,6 +331,8 @@ def _extract_class_body_attrs(cls_node: ast.ClassDef, source: str, *, lower_desc
                     return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'declares dunder attribute `{name}`', attr_nodes, descriptor_properties)
                 if isinstance(val, ast.Call) and ((name_id(val.func) or '').rsplit('.', 1)[-1] == 'abstractmethod' or (isinstance(val.func, ast.Attribute) and val.func.attr == 'abstractmethod')):
                     continue
+                if unwrap_staticmethod and isinstance(val, ast.Call) and name_id(val.func) == 'staticmethod' and len(val.args) == 1 and not val.keywords:
+                    val = val.args[0]
                 if _is_descriptor_factory_call(val):
                     if lower_descriptor_properties and (desc_prop := extract_descriptor_property_decl(name, val, source)) is not None:
                         descriptor_properties[name] = desc_prop
