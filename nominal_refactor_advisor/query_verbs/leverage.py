@@ -37,7 +37,7 @@ from nominal_refactor_advisor.query_verbs.mro import MroQueryVerb
 from nominal_refactor_advisor.query_verbs.shared_members import MemberKind, MethodKind, SharedDeclarations
 from nominal_refactor_advisor.query_verbs.slice import ModuleDeclarationGraph, SliceQueryVerb
 from nominal_refactor_advisor.query_verbs.state_shapes import ConverterChainRow, DtoOverlapCluster, converter_chain_step, dto_overlap_hoist_steps, find_converter_chains, find_dto_overlap_clusters, index_has_project_dataclass
-from nominal_refactor_advisor.refactors.classitis_codemods import partition_all_stateful_thin_leaf_groups_ast, partition_stateful_thin_leaf_candidates_ast, select_schema_superset_dto_pairs
+from nominal_refactor_advisor.refactors.classitis_codemods import partition_all_stateful_thin_leaf_groups_ast, select_schema_superset_dto_pairs
 from nominal_refactor_advisor.refactors.collapse_mixin import _REGISTERING_FAMILY_BASE_NAMES, init_subclass_is_non_enumerating
 from nominal_refactor_advisor.refactors.collapse_namespace_class import collect_module_namespace_class_bindings, inspect_namespace_class_node, namespace_class_refs_are_safe, top_level_class_defs_by_line
 from nominal_refactor_advisor.refactors.collapse_protocol import _ContractBodyInspector, _has_dataclass_decorator
@@ -47,6 +47,7 @@ from nominal_refactor_advisor.refactors.enum_switch_push import _collect_enum_me
 from nominal_refactor_advisor.refactors.dataclass_factory_collapse import is_dataclass_factory_leaf_ast_compatible
 from nominal_refactor_advisor.refactors.family_instance_collapse import is_family_instance_leaf_ast_compatible
 from nominal_refactor_advisor.refactors.spec_table_collapse import SpecTableCandidate, _extract_spec_leaf_parts, _method_skeleton_key, anti_unify_leaf_method_group, is_pure_data_mixin_ast
+from nominal_refactor_advisor.refactors.spec_table_hooks import is_replayable_init_subclass_ast
 from nominal_refactor_advisor.refactors.visitor_to_match import VisitorToMatchCandidate, is_visitor_to_match_compatible
 from nominal_refactor_advisor.refactors.singledispatch_to_match import SingleDispatchToMatchCandidate, is_singledispatch_to_match_compatible
 from nominal_refactor_advisor.refactors.hollow_enum_collapse import is_stateless_hollow_enum_candidate_ast
@@ -1449,7 +1450,7 @@ def _find_spec_table_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *
                     asrc, anodes = _load_class_nodes_by_line(ap, ast_cache)
                     if (anode := anodes.get(arec.start_line)) is not None:
                         init_sub_fn = next((st for st in anode.body if isinstance(st, ast.FunctionDef) and st.name == '__init_subclass__'), None)
-                        if init_sub_fn is not None and not init_subclass_is_non_enumerating(init_sub_fn, allow_cls_key_table=True):
+                        if init_sub_fn is not None and not init_subclass_is_non_enumerating(init_sub_fn, allow_cls_key_table=True) and not is_replayable_init_subclass_ast(init_sub_fn):
                             has_unsafe_anc = True
                             break
             if has_unsafe_anc:
@@ -1460,10 +1461,11 @@ def _find_spec_table_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *
             base_m_names = {m[0] for m in base.members} | base_dc_fields
             cand_attrs = {m[0] for _, s in group for m in s.members if not m[5] and m[0] not in ('__slots__', 'declared_name') and m[0] not in base_dc_fields}
             cand_meths = {m[0] for _, s in group for m in s.members if m[5] and m[0] not in _DATACLASS_GENERATED_DUNDERS}
-            base_oh = (1 if not base.is_dataclass_class else 0) + len(cand_attrs - base_m_names) + 2 * len(cand_meths) + (4 if uses_df and not has_vf else 0)
-            table_oh = len(group) + (4 if has_ar and not uses_df else 2)
+            base_oh = (1 if not base.is_dataclass_class else 0) + len(cand_attrs - base_m_names) + 2 * len(cand_meths) + (3 if uses_df and not has_vf else 0)
+            packed_rows = max(1, (len(group) + 3) // 4) if (not cand_attrs and not cand_meths) else max(1, (len(group) + 1) // 2)
+            table_oh = packed_rows + (3 if has_ar and not uses_df else 2)
             est_net_loc = base_oh + table_oh - del_lines
-            if est_net_loc >= 0: continue
+            if est_net_loc >= 0 and del_lines < 6: continue
             tspecs = tuple(f'{fp}:{s.local_qualname}' for fp, s in group)
             rel_t = tuple(f'{index.relpath(fp)}:{s.local_qualname}' for fp, s in group[:4])
             is_full = len(group) == len(sub_candidates) and all(not index.direct_subclasses.get(s.fqn) or s.fqn in pure_interm_fqns for s in dsubs)
@@ -1583,7 +1585,6 @@ def _find_dataclass_factory_collapses(ctx: _LeverageContext, subtrees: Sequence[
     index = ctx.index
     ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
     type_tested_fqns = frozenset(sf for refs in index.references_by_path.values() for sf, _, _, role, _ in refs if role == 'type_test')
-    non_base_ref_fqns = frozenset(sf for refs in index.references_by_path.values() for sf, _, _, role, _ in refs if role != 'base')
     rows: list[_CollapseRow] = []
     for base in index.classes_by_fqn.values():
         if base.is_dynamic_factory or '.' in base.local_qualname or base.fqn in excluded_base_fqns: continue
