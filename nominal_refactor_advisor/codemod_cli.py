@@ -76,6 +76,7 @@ from nominal_refactor_advisor.refactors.horizontal_collapse import CollapseHollo
 from nominal_refactor_advisor.refactors.function_operations import InlineForwarderOperation
 from nominal_refactor_advisor.refactors.indirection_solver import (
     IndirectionFixpointSolver,
+    bind_indirection_solver_index,
     collapse_indirection_chain_operation,
 )
 from nominal_refactor_advisor.refactors.merge_fact_pair import MergeFactPairOperation
@@ -1579,12 +1580,14 @@ class ChainCodemodVerb(CodemodCliVerb):
         first = next(iter(snapshot.parsed_modules), None)
         repo_ctx = nullcontext() if first is None else InstalledModule.in_repo(first.path.resolve())
         chain_path_roots = tuple((Path(root) for root in args.root)) if args.root else snapshot.writable_roots
+        round_index: RepositoryQueryIndex | None = None
         with ScanCache.scope(), repo_ctx, _codemod_path_roots(chain_path_roots):
             if args.plan is not None or bool(args.step):
                 initial_tokens: list[list[str]] = _load_chain_step_tokens(args)
             elif fixpoint_mode:
                 CodemodProgress.phase(f'fixpoint round 1/{max_rounds}: discovering net-negative targets')
-                plan = LeverageQueryVerb.collect_chain_plan(_load_current_query_index(), subtrees=subtrees, min_net_loc=min_net_loc, limit=round_limit)
+                round_index = _load_current_query_index()
+                plan = LeverageQueryVerb.collect_chain_plan(round_index, subtrees=subtrees, min_net_loc=min_net_loc, limit=round_limit)
                 initial_tokens = [list(step) for step in plan.steps]
                 del plan
                 release_process_heap_pages()
@@ -1599,7 +1602,8 @@ class ChainCodemodVerb(CodemodCliVerb):
                         CodemodProgress.phase(f'fixpoint stopped before round {round_idx}/{max_rounds}: wall-time budget reached ({budget.summary()}); committing {len(proved_operations)} proved step(s)')
                         break
                     CodemodProgress.phase(f'fixpoint round {round_idx}/{max_rounds}: re-discovering cascading targets')
-                    plan = LeverageQueryVerb.collect_chain_plan(_load_current_query_index(), subtrees=subtrees, min_net_loc=min_net_loc, limit=round_limit, exclude_step_keys=frozenset(attempted_step_keys))
+                    round_index = _load_current_query_index()
+                    plan = LeverageQueryVerb.collect_chain_plan(round_index, subtrees=subtrees, min_net_loc=min_net_loc, limit=round_limit, exclude_step_keys=frozenset(attempted_step_keys))
                     discovered_steps = plan.steps
                     del plan
                     release_process_heap_pages()
@@ -1620,7 +1624,22 @@ class ChainCodemodVerb(CodemodCliVerb):
                 next_step_index += len(items)
                 round_started = monotonic()
                 CodemodProgress.phase(f'round {round_idx}/{max_rounds}: evaluating {len(items)} step(s)')
-                if not (outcome := _execute_disjoint_waves(items, active_snapshot, anchor_snapshot=snapshot, round_index=round_idx, skipped_steps=skipped_steps, internal_errors=internal_errors, budget=budget)).proved_operations:
+                has_indirection = any(v == 'collapse-indirection' for _i, v, _b in items)
+                if has_indirection and round_index is None:
+                    round_index = _load_current_query_index()
+                indirection_ctx = bind_indirection_solver_index(round_index) if has_indirection else nullcontext()
+                with indirection_ctx:
+                    outcome = _execute_disjoint_waves(
+                        items,
+                        active_snapshot,
+                        anchor_snapshot=snapshot,
+                        round_index=round_idx,
+                        skipped_steps=skipped_steps,
+                        internal_errors=internal_errors,
+                        budget=budget,
+                    )
+                round_index = None
+                if not outcome.proved_operations:
                     if round_idx == 1:
                         if outcome.budget_exhausted: raise ValueError(f'chain stopped at wall-time budget ({budget.summary()}) with 0 proved steps ({len(skipped_steps)} skipped, {outcome.remaining_step_count} pending)')
                         details_parts = [f'step {s.step_index} ({s.verb_name}) [INTERNAL {s.error_type}]: {s.error}' for s in internal_errors] + [f'step {s.step_index} ({s.verb_name}): {s.error}' for s in skipped_steps]

@@ -23,6 +23,7 @@ from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
 from nominal_refactor_advisor.compound_classitis import find_wrapper_tower_candidates, split_camel_tokens
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
+from nominal_refactor_advisor.indirection_graph import ContractibleChain, IndirectionGraph
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.query import QueryProgress
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
@@ -79,7 +80,16 @@ _SUBSYSTEM_ROLLUP_KINDS = frozenset({'dto_overlap', 'converter_chain', 'motif', 
 _DEFAULT_DEAD_MODULE_BUILD_HOOKS = frozenset({'hatch_build.py', 'setup.py', 'conftest.py'})
 _DEFAULT_DEAD_MODULE_NON_PROD_DIRS = frozenset({'docs', 'examples', 'benchmarks', 'tools'})
 _FAST_CHAIN_VERBS = frozenset({'delete-dead-module', 'dissolve', 'inline-thin-module', 'delete-unused-declaration', 'drop-restated-bases', 'collapse-phantom-abc', 'collapse-mixin', 'collapse-sole-subclass', 'collapse-namespace-class', 'collapse-single-caller-wrapper', 'collapse-wrapper-tower', 'collapse-shadow-enum-strategy', 'collapse-hollow-to-enum', 'factor-cartesian-family', 'collapse-family-to-spec-table', 'collapse-visitor-to-match', 'collapse-singledispatch-to-match', 'collapse-family-to-instances', 'collapse-dataclass-leaves-to-factory', 'collapse-stateful-leaves-to-enum', 'collapse-hollow-subclasses', 'push-enum-switch', 'merge-parallel-classes', 'collapse-converter-chain'})
-_ALL_CHAIN_VERBS = _FAST_CHAIN_VERBS | frozenset({'method-to-classvar', 'inline-forwarder', 'delete-member', 'adopt-mixin', 'extract-mixin'})
+_ALL_CHAIN_VERBS = _FAST_CHAIN_VERBS | frozenset(
+    {
+        'method-to-classvar',
+        'collapse-indirection',
+        'inline-forwarder',
+        'delete-member',
+        'adopt-mixin',
+        'extract-mixin',
+    }
+)
 _THIN_LEAF_MAX_LOC, _CLASS_DENSE_MIN_CLASSES, _CLASS_DENSE_MAX_AVG_LOC = 15, 25, 35.0
 _THIN_MODULE_MAX_LINES, _THIN_MODULE_MAX_SYMBOLS, _DEFAULT_FULL_MAX_MODULES = 120, 6, 400
 _PhaseT = TypeVar('_PhaseT')
@@ -2183,6 +2193,32 @@ def _find_pure_forwarders(ctx: _LeverageContext, subtrees: Sequence[str]) -> lis
     return rows
 
 
+def _forwarder_target_spec(row: _CollapseRow) -> str:
+    qual = f"{row.local_qualname}.{row.extra['method_name']}" if len(row.step) == 4 else row.local_qualname
+    return f'{row.file_path}:{qual}'
+
+
+def _find_indirection_chain_collapses(
+    ctx: _LeverageContext,
+    subtrees: Sequence[str],
+    *,
+    dropped: frozenset[str] = frozenset(),
+) -> tuple[list[ContractibleChain], frozenset[str]]:
+    report = IndirectionGraph.analyze(ctx.index, subtrees=subtrees, siblings=ctx.siblings)
+    chains: list[ContractibleChain] = []
+    covered: set[str] = set()
+    for chain in report.contractible_chains:
+        root = chain.root
+        root_spec = f'{root.file_path}:{root.local_qualname}'
+        cls_spec = f"{root.file_path}:{root.local_qualname.rsplit('.', 1)[0]}" if '.' in root.local_qualname else ''
+        if root_spec in dropped or (cls_spec and cls_spec in dropped):
+            continue
+        chains.append(chain)
+        for node in chain.nodes:
+            covered.add(f'{node.file_path}:{node.local_qualname}')
+    return (chains, frozenset(covered))
+
+
 def _subpackage_key(rel_path: str) -> str:
     if not (clean := rel_path.split(':', 1)[0].strip().lstrip('./')) or clean.startswith('/') or not (parts := [p for p in Path(clean).parts if p not in ('', '.')]): return ''
     if parts[-1].endswith('.py'): parts = parts[:-1]
@@ -2650,7 +2686,19 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         parser.add_argument('--min-motif-loc', type=int, default=30, help='Minimum estimated removable prod LOC for cross-module motif clusters (default: 30)')
         parser.add_argument('--min-net-loc', type=int, default=0, help='Minimum estimated LOC reduction for net-negative targets / --emit-chain (default: 0)')
         parser.add_argument('--emit-chain', '--emit-plan', dest='emit_plan', action='store_true', help="Emit one unified dependency-ordered JSON plan (`{'steps': [...]}`) combining all executable net-negative targets (fast zero-mypy class collapses first, then extract-mixin, delete-member, inline-forwarder) pipeable into `nra codemod chain --skip-unproved --plan -`")
-        parser.add_argument('--verbs', default='', help='Comma-separated subset of chain verbs for --emit-chain (delete-dead-module,dissolve,inline-thin-module,collapse-phantom-abc,collapse-mixin,collapse-sole-subclass,collapse-namespace-class,collapse-single-caller-wrapper,collapse-wrapper-tower,collapse-shadow-enum-strategy,collapse-hollow-to-enum,factor-cartesian-family,collapse-family-to-spec-table,collapse-stateful-leaves-to-enum,collapse-hollow-subclasses,push-enum-switch,push-type-switch,merge-parallel-classes,extract-mixin,delete-member,inline-forwarder)')
+        parser.add_argument(
+            '--verbs',
+            default='',
+            help=(
+                'Comma-separated subset of chain verbs for --emit-chain '
+                '(delete-dead-module,dissolve,inline-thin-module,collapse-phantom-abc,collapse-mixin,'
+                'collapse-sole-subclass,collapse-namespace-class,collapse-single-caller-wrapper,'
+                'collapse-wrapper-tower,collapse-shadow-enum-strategy,collapse-hollow-to-enum,'
+                'factor-cartesian-family,collapse-family-to-spec-table,collapse-stateful-leaves-to-enum,'
+                'collapse-hollow-subclasses,push-enum-switch,push-type-switch,merge-parallel-classes,'
+                'extract-mixin,delete-member,collapse-indirection,inline-forwarder)'
+            ),
+        )
         parser.add_argument('--exclude-verbs', '--exclude-ops', dest='exclude_verbs', default='', help='Comma-separated chain verbs to omit from --emit-chain (e.g. --exclude-ops inline-forwarder)')
         parser.add_argument('--full', action='store_true', help=f'Run all deep cross-module leverage phases even on large repos (> {_DEFAULT_FULL_MAX_MODULES} modules)')
         parser.add_argument('--fast-only', action='store_true', help='Restrict report and --emit-chain to fast zero-mypy classitis/module collapse targets + IMPL-1/2/3 dispatch switches (skips slow adoption/parallel/monolith scans; default --limit 40 in report mode)')
@@ -2820,7 +2868,17 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         for zr in zero_callers:
             if not zr.unresolved_external_bases and (cr := index.classes_by_fqn.get(zr.capability_fqn)) is not None and not cr.is_dynamic_factory:
                 _add(3, ('delete-member', str(index.module_source_path(cr.owner_module)), cr.local_qualname, zr.method), 'delete-member', -8, 0)
-        for fw in (_find_pure_forwarders(ctx, norm_sub) if 'inline-forwarder' in allowed else ()): _add(4, fw.step, 'inline-forwarder', fw.estimated_net_loc, 0)
+        indirection_covered: frozenset[str] = frozenset()
+        if 'collapse-indirection' in allowed:
+            ind_chains, indirection_covered = _find_indirection_chain_collapses(
+                ctx, norm_sub, dropped=frozenset(dropped)
+            )
+            for ind in ind_chains:
+                bonus = 6 if (ind.hop_count >= 2 or ind.is_delegation_facade) else 4
+                _add(3, ind.chain_step(), 'collapse-indirection', ind.cost.net_loc, 0, bonus)
+        for fw in (_find_pure_forwarders(ctx, norm_sub) if 'inline-forwarder' in allowed else ()):
+            if _forwarder_target_spec(fw) not in indirection_covered:
+                _add(4, fw.step, 'inline-forwarder', fw.estimated_net_loc, 0)
         cands.sort(key=lambda it: (it[2], it[3], -it[1], it[0], it[5]))
         sel = sorted(limit.take(cands), key=lambda it: (it[0], it[3], -it[1], it[5]))
         breakdown = dict.fromkeys((*_ALL_CHAIN_VERBS, 'push-type-switch', 'collapse-converter-chain'), 0)
@@ -2885,6 +2943,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         ext_abc_excl = supp_motifs = 0
         meth_clusters: list[_ParallelMethodCluster] = []
         motif_clusters: list[_MotifClusterRow] = []
+        indirection_chains: list[ContractibleChain] = []
         pure_fwds: list[_CollapseRow] = []
         shared_hoists = []
         convs: list[ConverterChainRow] = []
@@ -2903,7 +2962,18 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             sd_matrices = find_singledispatch_matrices(index, subtrees)
             motif_clusters = sorted((m for m in all_motifs if m.estimated_removable_loc >= min_motif), key=lambda m: (-m.estimated_removable_loc, -m.score, m.location))
             supp_motifs = len(all_motifs) - len(motif_clusters)
-            pure_fwds = _run('pure_forwarders', lambda: _find_pure_forwarders(ctx, subtrees))
+            indirection_chains, indirection_covered = _run(
+                'indirection_chains',
+                lambda: _find_indirection_chain_collapses(ctx, subtrees),
+            )
+            pure_fwds = _run(
+                'pure_forwarders',
+                lambda: [
+                    fw
+                    for fw in _find_pure_forwarders(ctx, subtrees)
+                    if _forwarder_target_spec(fw) not in indirection_covered
+                ],
+            )
             scls = [r for r in index.classes_by_fqn.values() if not subtrees or matches_subtrees(index.relpath(index.module_source_path(r.owner_module)), subtrees)]
             shared_hoists = [b for b in (*SharedDeclarations(index, MemberKind, scls).blocks(2), *SharedDeclarations(index, MethodKind, scls).blocks(1)) if b.estimated_net_loc <= -6]
             convs = _run('converter_chains', lambda: find_converter_chains(index, subtrees, target_filter=''))
@@ -2960,6 +3030,18 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             sc_n, tot_n = int(sl.extra['subclass_count']), int(sl.extra['total_subclass_count'] or sl.extra['subclass_count'])  # type: ignore[arg-type]
             _add('collapse_stateful_leaves_to_enum', sl.local_qualname, sl.location, sl.estimated_net_loc, sl.net_classes, f"stateful thin-leaf hierarchy ({f'{sc_n} dataclass leaves' if sc_n == tot_n else f'{sc_n}/{tot_n} thin leaves'} -> parameterized owner + Enum tag)", sl.command, executable=bool(sl.extra['executable']), sib=ctx.sibling_for_class(sl.cls_fqn, sl.local_qualname.rsplit('.', 1)[-1]))
         for esp in enum_pushes: _add('push_enum_switch', f"{esp.extra['enclosing_name']} -> {esp.extra['enum_local_qualname']}", esp.location, esp.estimated_net_loc, 0, f"external `{esp.extra['enum_local_qualname']}` {esp.extra['mode']} switch -> Enum property/method", esp.command)
+        for ind in indirection_chains:
+            root = ind.root
+            _add(
+                'collapse_indirection',
+                f'{root.local_qualname} -> {ind.sink_display}',
+                f'{root.rel_path}:{root.start_line}',
+                ind.cost.net_loc,
+                0,
+                f'{ind.hop_count}-hop {root.edge.edge_kind} indirection chain ({ind.cost.net_loc:+d}L, {ind.cost.net_chars:+d}c)',
+                ind.cli_command(index.root),
+                sib=ctx.sibling_for_class(root.fqn, root.local_qualname.rsplit('.', 1)[-1]),
+            )
         for fw in pure_fwds: _add('inline_forwarder', f"{fw.local_qualname}.{fw.extra['method_name']} -> {fw.extra['target_method']}", fw.location, fw.estimated_net_loc, 0, 'pure alias forwarder (inlines at every caller)', fw.command, sib=ctx.sibling_for_class(fw.cls_fqn, fw.local_qualname.rsplit('.', 1)[-1]))
         for zr in zero_callers: _add('suitcase', f'{zr.capability}.{zr.method}', zr.location, -8, 0, f'zero-caller suitcase (subclasses={zr.subclass_count})', adopt_cmd)
         for rt in bypasses:
@@ -2971,10 +3053,76 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             _add('unrooted_contract', sig, mc.members[0][1] if mc.members else str(index.root), -mc.estimated_removable_loc, 0, f'unrooted contract across {mc.member_count} disjoint classes ({mc.module_count} modules)', mc.codemod_hint or par_cmd, executable=False, proposal=DesignProposal('extract_shared_protocol_or_base', round(min(0.9, 0.45 + 0.08 * min(mc.member_count, 5) + 0.05 * min(mc.module_count, 3)), 2), f'declare a shared base/protocol owning `{sig}` across {mc.member_count} disjoint classes in {mc.module_count} modules'))
         items.sort(key=NetNegativeCollapseItem.rank_key)
         zoom_root = _suggest_zoom_out_root(index.root, subtrees)
-        subtree_depleted = zoom_root is not None and not hand_wired and not zero_callers and len(meth_clusters) <= 2 and max((m.estimated_removable_loc for m in motif_clusters), default=0) < 50 and not any((dead_classes, phantom_abcs, single_consumers, ns_classes, sc_wrappers, wrapper_towers, shadow_enums, hollow_enums, stateful_enums, enum_pushes, pure_fwds, shared_hoists, dtos, convs))
+        subtree_depleted = (
+            zoom_root is not None
+            and not hand_wired
+            and not zero_callers
+            and len(meth_clusters) <= 2
+            and max((m.estimated_removable_loc for m in motif_clusters), default=0) < 50
+            and not any(
+                (
+                    dead_classes,
+                    phantom_abcs,
+                    single_consumers,
+                    ns_classes,
+                    sc_wrappers,
+                    wrapper_towers,
+                    shadow_enums,
+                    hollow_enums,
+                    stateful_enums,
+                    enum_pushes,
+                    indirection_chains,
+                    pure_fwds,
+                    shared_hoists,
+                    dtos,
+                    convs,
+                )
+            )
+        )
+        deep_summary = (
+            ''
+            if fast_only
+            else (
+                f' | indirection_chains={len(indirection_chains)}'
+                f' | pure_forwarders={len(pure_fwds)}'
+                f' | shared_member_hoists={len(shared_hoists)}'
+                f' | dto_converter_clusters={len(dtos) + len(convs)}'
+                f' | by_hand_capabilities={len(hand_wired)}'
+                f' | zero_caller_suitcases={len(zero_callers)}'
+                f' | unrooted_contracts={len(meth_clusters)}'
+                f' | singledispatch_matrices={len(sd_matrices)}'
+                f' | convergent_motifs={len(motif_clusters)}'
+                f' | impl13_roots={len(bypasses)}'
+                f' | impl13_leaf_pairs={sum(len(r.leaves) for r in bypasses)}'
+                f' | pure_carve_monoliths(>={min_lines}L,~0_LOC)={len(monoliths)}'
+                f"{(f' | suppressed_low_value_motifs(<{min_motif}L)={supp_motifs}' if supp_motifs else '')}"
+                f"{(f' | external_abc_overrides_excluded={ext_abc_excl}' if ext_abc_excl else '')}"
+            )
+        )
+        subtree_note = f" in {', '.join(subtrees)}" if subtrees else ''
         lines = [
-            f"LEVERAGE REPORT root={index.root}{(f''' in {', '.join(subtrees)}''' if subtrees else '')} ({len(index.modules)} modules){(f' | with_siblings={len(ctx.siblings)}' if ctx.siblings else '')}{(' | mode=fast-only' if fast_only else '')}",
-            f'  summary: net_negative_targets={len(items)} | dead_modules={len(dead_mods)} | thin_module_inlines={len(thin_mods)} | dead_classes={len(dead_classes)} | dead_private_methods={len(dead_priv)} | phantom_abc_collapses={len(phantom_abcs)} | single_consumer_collapses={len(single_consumers)} | single_consumer_excluded={len(single_excluded)} | namespace_class_collapses={len(ns_classes)} | single_caller_wrappers={len(sc_wrappers)} | wrapper_tower_collapses={len(wrapper_towers)} | shadow_enum_strategies={len(shadow_enums)} | dispatch_switches={len(disp_switches)}' + ('' if fast_only else f" | pure_forwarders={len(pure_fwds)} | shared_member_hoists={len(shared_hoists)} | dto_converter_clusters={len(dtos) + len(convs)} | by_hand_capabilities={len(hand_wired)} | zero_caller_suitcases={len(zero_callers)} | unrooted_contracts={len(meth_clusters)} | singledispatch_matrices={len(sd_matrices)} | convergent_motifs={len(motif_clusters)} | impl13_roots={len(bypasses)} | impl13_leaf_pairs={sum(len(r.leaves) for r in bypasses)} | pure_carve_monoliths(>={min_lines}L,~0_LOC)={len(monoliths)}{(f' | suppressed_low_value_motifs(<{min_motif}L)={supp_motifs}' if supp_motifs else '')}{(f' | external_abc_overrides_excluded={ext_abc_excl}' if ext_abc_excl else '')}"),
+            (
+                f'LEVERAGE REPORT root={index.root}{subtree_note}'
+                f' ({len(index.modules)} modules)'
+                f"{(f' | with_siblings={len(ctx.siblings)}' if ctx.siblings else '')}"
+                f"{(' | mode=fast-only' if fast_only else '')}"
+            ),
+            (
+                f'  summary: net_negative_targets={len(items)}'
+                f' | dead_modules={len(dead_mods)}'
+                f' | thin_module_inlines={len(thin_mods)}'
+                f' | dead_classes={len(dead_classes)}'
+                f' | dead_private_methods={len(dead_priv)}'
+                f' | phantom_abc_collapses={len(phantom_abcs)}'
+                f' | single_consumer_collapses={len(single_consumers)}'
+                f' | single_consumer_excluded={len(single_excluded)}'
+                f' | namespace_class_collapses={len(ns_classes)}'
+                f' | single_caller_wrappers={len(sc_wrappers)}'
+                f' | wrapper_tower_collapses={len(wrapper_towers)}'
+                f' | shadow_enum_strategies={len(shadow_enums)}'
+                f' | dispatch_switches={len(disp_switches)}'
+                + deep_summary
+            ),
         ]
         if subtree_depleted and zoom_root is not None:
             lines.extend(['  SUBTREE DEPLETED: few net-negative deletion targets remain in this scope — zoom out instead of nibbling tiny local helpers or adding wrapper classes:', f'    nra query leverage {zoom_root}', f'    nra query shared-members {zoom_root} --kind member --emit-chain | nra codemod chain --root {zoom_root} --skip-unproved --plan -', f'    nra query parallel-paths {zoom_root}', f'    nra fix --frontier {zoom_root}'])
@@ -3052,7 +3200,9 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             'phantom_abc_collapses': [r.to_payload() for r in shown.take(phantom_abcs)], 'single_consumer_collapses': [r.to_payload() for r in shown.take(single_consumers)],
             'single_consumer_exclusions': list(shown.take(single_excluded)), 'namespace_class_collapses': [r.to_payload() for r in shown.take(ns_classes)],
             'single_caller_wrappers': [r.to_payload() for r in shown.take(sc_wrappers)], 'wrapper_tower_collapses': [r.to_payload() for r in shown.take(wrapper_towers)],
-            'shadow_enum_strategies': [r.to_payload() for r in shown.take(shadow_enums)], 'pure_forwarders': [r.to_payload() for r in shown.take(pure_fwds)],
+            'shadow_enum_strategies': [r.to_payload() for r in shown.take(shadow_enums)],
+            'indirection_chains': [c.to_payload(index.root) for c in shown.take(indirection_chains)],
+            'pure_forwarders': [r.to_payload() for r in shown.take(pure_fwds)],
             'shared_member_hoists': [b.to_payload() for b in shown.take(shared_hoists)], 'dto_overlaps': [d.to_payload() for d in shown.take(dtos)],
             'converter_chains': [c.to_payload() for c in shown.take(convs)], 'hand_wired_capabilities': [r.to_payload() for r in shown.take(hand_wired)],
             'zero_caller_suitcases': [r.to_payload() for r in shown.take(zero_callers)], 'unrooted_contracts': [r.to_payload() for r in shown.take(meth_clusters)],
