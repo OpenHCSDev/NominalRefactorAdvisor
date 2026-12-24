@@ -716,8 +716,9 @@ class ContractibleChain:
     def is_delegation_facade(self) -> bool:
         return any(n.edge.matches_delegation_filter() for n in self.nodes)
 
-    def chain_step(self) -> tuple[str, ...]:
-        return ('collapse-indirection', self.root.file_path, self.root.local_qualname)
+    def chain_step(self, *, fast_only: bool = False) -> tuple[str, ...]:
+        base = ('collapse-indirection', self.root.file_path, self.root.local_qualname)
+        return (*base, '--fast-only') if fast_only else base
 
     def cli_command(self, root_path: Path) -> str:
         node = self.root
@@ -1352,6 +1353,13 @@ class _ParsedModuleContext(CompactModuleIdentity):
     all_exports: frozenset[str]
     top_level_names: frozenset[str]
     class_nodes: Mapping[str, ast.ClassDef]  # class_fqn -> ClassDef
+    non_doc_strings: tuple[tuple[str, str], ...]
+    dynamic_attr_strings: frozenset[str]
+    reexported_fqns: frozenset[str]
+    identity_referenced_classes: frozenset[str]
+    load_names_by_id: Mapping[str, tuple[ast.Name, ...]]
+    load_attrs_by_name: Mapping[str, tuple[ast.Attribute, ...]]
+    mod_attr_refs: tuple[tuple[str, ast.Attribute], ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1604,6 +1612,21 @@ class IndirectionGraph:
     def _in_subtrees(rel_path: str, norm_subtrees: Sequence[str]) -> bool:
         return not norm_subtrees or matches_subtrees(rel_path, norm_subtrees)
 
+    @staticmethod
+    def _merge_parsed_mod_facts(
+        pmod: _ParsedModuleContext,
+        *,
+        non_doc_strings: dict[str, list[str]],
+        dynamic_attr_strings: set[str],
+        reexported_fqns: set[str],
+        identity_referenced_classes: set[str],
+    ) -> None:
+        for val, loc in pmod.non_doc_strings:
+            non_doc_strings[val].append(loc)
+        dynamic_attr_strings.update(pmod.dynamic_attr_strings)
+        reexported_fqns.update(pmod.reexported_fqns)
+        identity_referenced_classes.update(pmod.identity_referenced_classes)
+
     @classmethod
     def _parse_module_context(
         cls,
@@ -1612,10 +1635,6 @@ class IndirectionGraph:
         *,
         source: str | None = None,
         parsed_module: ParsedModule | None = None,
-        non_doc_strings: dict[str, list[str]],
-        dynamic_attr_strings: set[str],
-        reexported_fqns: set[str],
-        identity_referenced_classes: set[str],
     ) -> _ParsedModuleContext | None:
         src_path = str(mod.source_path)
         rel_path = index.relpath(src_path)
@@ -1656,7 +1675,14 @@ class IndirectionGraph:
 
         all_exports = _extract_module_all_exports(tree)
         is_init = Path(src_path).name == '__init__.py' or Path(src_path).stem == 'codemod'
-        reexported_fqns.update(_extract_reexported_fqns(tree, is_init))
+        mod_reexports = frozenset(_extract_reexported_fqns(tree, is_init))
+        tracked_names = frozenset(imports) | frozenset(top_names)
+        mod_non_doc_strings: list[tuple[str, str]] = []
+        mod_dynamic_attrs: set[str] = set()
+        mod_identity_classes: set[str] = set()
+        load_names: dict[str, list[ast.Name]] = defaultdict(list)
+        load_attrs: dict[str, list[ast.Attribute]] = defaultdict(list)
+        mod_attrs: list[tuple[str, ast.Attribute]] = []
 
         parents: dict[ast.AST, ast.AST] = {}
         stack: list[ast.AST] = [tree]
@@ -1666,29 +1692,36 @@ class IndirectionGraph:
                 parents[child] = node
                 stack.append(child)
             match node:
+                case ast.Name(id=nid, ctx=ast.Load()):
+                    if nid in tracked_names:
+                        load_names[nid].append(node)
+                case ast.Attribute(value=attr_val, attr=attr_name, ctx=ast.Load()):
+                    load_attrs[attr_name].append(node)
+                    if isinstance(attr_val, ast.Name) and (mod_target_name := mod_imports.get(attr_val.id)) is not None:
+                        mod_attrs.append((mod_target_name, node))
                 case ast.Constant(value=str() as val) if val:
                     if not _is_docstring_constant(node, parents):
                         if len(val) <= 120 and (val.isidentifier() or '.' in val):
-                            non_doc_strings[val].append(f'{rel_path}:{node.lineno}')
+                            mod_non_doc_strings.append((val, f'{rel_path}:{node.lineno}'))
                         elif len(val) <= 400 and ('import ' in val or '(' in val):
                             for tok in _IDENT_TOKEN_RE.findall(val):
                                 if tok.startswith('_') and len(tok) >= 4:
-                                    non_doc_strings[tok].append(f'{rel_path}:{node.lineno}')
+                                    mod_non_doc_strings.append((tok, f'{rel_path}:{node.lineno}'))
                         p = parents.get(node)
                         if isinstance(p, ast.Call) and _decorator_name(p.func) in _DYNAMIC_ATTR_CALLS:
-                            dynamic_attr_strings.add(val)
+                            mod_dynamic_attrs.add(val)
                 case ast.Call(func=fn_expr, args=[_, second_arg, *_]):
                     if _decorator_name(fn_expr) in _IDENTITY_TYPE_TEST_CALLS:
                         cls._collect_class_refs_in_expr(
-                            second_arg, mod.import_name, imports, class_nodes, identity_referenced_classes
+                            second_arg, mod.import_name, imports, class_nodes, mod_identity_classes
                         )
                 case ast.MatchClass(cls=match_cls):
                     cls._collect_class_refs_in_expr(
-                        match_cls, mod.import_name, imports, class_nodes, identity_referenced_classes
+                        match_cls, mod.import_name, imports, class_nodes, mod_identity_classes
                     )
                 case ast.ExceptHandler(type=ast.expr() as exc_type):
                     cls._collect_class_refs_in_expr(
-                        exc_type, mod.import_name, imports, class_nodes, identity_referenced_classes
+                        exc_type, mod.import_name, imports, class_nodes, mod_identity_classes
                     )
 
         return _ParsedModuleContext(
@@ -1704,6 +1737,13 @@ class IndirectionGraph:
             all_exports=all_exports,
             top_level_names=frozenset(top_names),
             class_nodes=class_nodes,
+            non_doc_strings=tuple(mod_non_doc_strings),
+            dynamic_attr_strings=frozenset(mod_dynamic_attrs),
+            reexported_fqns=mod_reexports,
+            identity_referenced_classes=frozenset(mod_identity_classes),
+            load_names_by_id={k: tuple(v) for k, v in load_names.items()},
+            load_attrs_by_name={k: tuple(v) for k, v in load_attrs.items()},
+            mod_attr_refs=tuple(mod_attrs),
         )
 
     @staticmethod
@@ -1905,13 +1945,16 @@ class IndirectionGraph:
                 index,
                 source=sources_by_file_path.get(sp),
                 parsed_module=parsed_modules_by_path.get(sp),
-                non_doc_strings=non_doc_strings,
-                dynamic_attr_strings=dynamic_attr_strings,
-                reexported_fqns=reexported_fqns,
-                identity_referenced_classes=identity_referenced_classes,
             )
             if pmod is not None:
                 parsed_mods[mod_rec.import_name] = pmod
+                cls._merge_parsed_mod_facts(
+                    pmod,
+                    non_doc_strings=non_doc_strings,
+                    dynamic_attr_strings=dynamic_attr_strings,
+                    reexported_fqns=reexported_fqns,
+                    identity_referenced_classes=identity_referenced_classes,
+                )
             return pmod
 
         def _ensure_class_mro_parsed(cfqn: str) -> None:
@@ -2022,13 +2065,16 @@ class IndirectionGraph:
                     index,
                     source=text,
                     parsed_module=pm_hit,
-                    non_doc_strings=non_doc_strings,
-                    dynamic_attr_strings=dynamic_attr_strings,
-                    reexported_fqns=reexported_fqns,
-                    identity_referenced_classes=identity_referenced_classes,
                 )
                 if pmod_hit is not None:
                     parsed_mods[mod_rec.import_name] = pmod_hit
+                    cls._merge_parsed_mod_facts(
+                        pmod_hit,
+                        non_doc_strings=non_doc_strings,
+                        dynamic_attr_strings=dynamic_attr_strings,
+                        reexported_fqns=reexported_fqns,
+                        identity_referenced_classes=identity_referenced_classes,
+                    )
 
         if include_call_cost:
             func_call_sites, func_escapes, method_call_sites, method_escapes = cls._collect_all_references(
@@ -2089,6 +2135,38 @@ class IndirectionGraph:
         )
 
     @classmethod
+    def _resolve_module_context(
+        cls,
+        mod: QueryModuleRecord,
+        index: RepositoryQueryIndex,
+        *,
+        sources_by_file_path: Mapping[str, str],
+        parsed_modules_by_path: Mapping[str, ParsedModule],
+        module_context_cache: dict[str, tuple[str, _ParsedModuleContext]],
+    ) -> _ParsedModuleContext | None:
+        sp = str(mod.source_path)
+        pm_hit = parsed_modules_by_path.get(sp)
+        src_override = sources_by_file_path.get(sp)
+        text_hint = pm_hit.source if pm_hit is not None else src_override
+        if (cached := module_context_cache.get(mod.import_name)) is not None:
+            if text_hint is None:
+                try:
+                    text_hint = Path(sp).read_text(encoding='utf-8')
+                except (OSError, UnicodeDecodeError):
+                    text_hint = None
+            if text_hint is not None and cached[0] == text_hint:
+                return cached[1]
+        pmod = cls._parse_module_context(
+            mod,
+            index,
+            source=text_hint if src_override is None else src_override,
+            parsed_module=pm_hit,
+        )
+        if pmod is not None:
+            module_context_cache[mod.import_name] = (pmod.source, pmod)
+        return pmod
+
+    @classmethod
     def analyze(
         cls,
         index: RepositoryQueryIndex,
@@ -2097,9 +2175,13 @@ class IndirectionGraph:
         siblings: Sequence[RepositoryQueryIndex] = (),
         sources_by_file_path: Mapping[str, str] = {},
         parsed_modules_by_path: Mapping[str, ParsedModule] = {},
+        module_context_cache: dict[str, tuple[str, _ParsedModuleContext]] | None = None,
     ) -> IndirectionGraphReport:
         norm_subtrees = normalize_subtree_prefixes(subtrees)
         entry_points = ProjectEntryPoints.declared_for(Path(m.source_path) for m in index.modules)
+        active_cache: dict[str, tuple[str, _ParsedModuleContext]] = (
+            {} if module_context_cache is None else module_context_cache
+        )
 
         parsed_mods: dict[str, _ParsedModuleContext] = {}
         non_doc_strings: dict[str, list[str]] = defaultdict(list)
@@ -2108,19 +2190,24 @@ class IndirectionGraph:
         identity_referenced_classes: set[str] = set()
 
         for mod in index.modules:
-            sp = str(mod.source_path)
-            pmod = cls._parse_module_context(
+            pmod = cls._resolve_module_context(
                 mod,
                 index,
-                source=sources_by_file_path.get(sp),
-                parsed_module=parsed_modules_by_path.get(sp),
-                non_doc_strings=non_doc_strings,
-                dynamic_attr_strings=dynamic_attr_strings,
-                reexported_fqns=reexported_fqns,
-                identity_referenced_classes=identity_referenced_classes,
+                sources_by_file_path=sources_by_file_path,
+                parsed_modules_by_path=parsed_modules_by_path,
+                module_context_cache=active_cache,
             )
             if pmod is not None:
                 parsed_mods[mod.import_name] = pmod
+                cls._merge_parsed_mod_facts(
+                    pmod,
+                    non_doc_strings=non_doc_strings,
+                    dynamic_attr_strings=dynamic_attr_strings,
+                    reexported_fqns=reexported_fqns,
+                    identity_referenced_classes=identity_referenced_classes,
+                )
+        for stale in tuple(k for k in active_cache if k not in parsed_mods):
+            del active_cache[stale]
 
         sib_fqns: set[str] = set()
         sib_names: set[str] = set()
@@ -2516,59 +2603,59 @@ class IndirectionGraph:
                 return f'{pmod.module_name}.{fn_name}'
             return None
 
-        for node in fast_ast_nodes(pmod.tree):
-            match node:
-                case ast.Name(id=nid, ctx=ast.Load()):
-                    ref_fqn = local_to_func.get(nid)
-                    if ref_fqn is None:
-                        continue
-                    parent = pmod.parents.get(node)
-                    if isinstance(parent, ast.Call) and parent.func is node:
-                        func_call_sites[ref_fqn].append(
-                            _IndexedCallSite.from_site(
-                                pmod, parent, receiver_expr=None, enclosing_fqn=_enclosing_fqn(parent)
-                            )
+        for local_name, ref_fqn in local_to_func.items():
+            for name_node in pmod.load_names_by_id.get(local_name, ()):
+                parent = pmod.parents.get(name_node)
+                if isinstance(parent, ast.Call) and parent.func is name_node:
+                    func_call_sites[ref_fqn].append(
+                        _IndexedCallSite.from_site(
+                            pmod, parent, receiver_expr=None, enclosing_fqn=_enclosing_fqn(parent)
                         )
-                    else:
-                        func_escapes[ref_fqn] += 1
-                case ast.Attribute(value=attr_val, attr=attr_name, ctx=ast.Load()):
-                    if isinstance(attr_val, ast.Name) and attr_val.id in pmod.module_imports:
-                        mod_target = f'{pmod.module_imports[attr_val.id]}.{attr_name}'
-                        if mod_target in candidate_func_fqns:
-                            parent = pmod.parents.get(node)
-                            if isinstance(parent, ast.Call) and parent.func is node:
-                                func_call_sites[mod_target].append(
-                                    _IndexedCallSite.from_site(
-                                        pmod, parent, receiver_expr=None, enclosing_fqn=_enclosing_fqn(parent)
-                                    )
-                                )
-                            else:
-                                func_escapes[mod_target] += 1
-                            continue
-                    if attr_name not in candidate_method_names:
-                        continue
-                    matching_fqns = method_by_name.get(attr_name, ())
-                    target_mfqn: str | None = (
-                        matching_fqns[0]
-                        if len(matching_fqns) == 1
-                        else cls._disambiguate_method_attr(node, pmod, index, matching_fqns)
                     )
-                    if target_mfqn is None:
-                        continue
-                    parent = pmod.parents.get(node)
-                    if isinstance(parent, ast.Call) and parent.func is node:
-                        method_call_sites[target_mfqn].append(
-                            _IndexedCallSite.from_site(
-                                pmod, parent, receiver_expr=attr_val, enclosing_fqn=_enclosing_fqn(parent)
-                            )
+                else:
+                    func_escapes[ref_fqn] += 1
+
+        handled_attr_ids: set[int] = set()
+        for mod_target_name, attr_node in pmod.mod_attr_refs:
+            mod_target = f'{mod_target_name}.{attr_node.attr}'
+            if mod_target in candidate_func_fqns:
+                handled_attr_ids.add(id(attr_node))
+                parent = pmod.parents.get(attr_node)
+                if isinstance(parent, ast.Call) and parent.func is attr_node:
+                    func_call_sites[mod_target].append(
+                        _IndexedCallSite.from_site(
+                            pmod, parent, receiver_expr=None, enclosing_fqn=_enclosing_fqn(parent)
                         )
-                    else:
-                        method_call_sites[target_mfqn].append(
-                            _IndexedCallSite.from_site(
-                                pmod, node, receiver_expr=attr_val, enclosing_fqn=_enclosing_fqn(node)
-                            )
+                    )
+                else:
+                    func_escapes[mod_target] += 1
+
+        for attr_name in candidate_method_names & pmod.load_attrs_by_name.keys():
+            matching_fqns = method_by_name.get(attr_name, ())
+            for attr_node in pmod.load_attrs_by_name[attr_name]:
+                if id(attr_node) in handled_attr_ids:
+                    continue
+                target_mfqn: str | None = (
+                    matching_fqns[0]
+                    if len(matching_fqns) == 1
+                    else cls._disambiguate_method_attr(attr_node, pmod, index, matching_fqns)
+                )
+                if target_mfqn is None:
+                    continue
+                parent = pmod.parents.get(attr_node)
+                if isinstance(parent, ast.Call) and parent.func is attr_node:
+                    method_call_sites[target_mfqn].append(
+                        _IndexedCallSite.from_site(
+                            pmod, parent, receiver_expr=attr_node.value, enclosing_fqn=_enclosing_fqn(parent)
                         )
-                        method_escapes[target_mfqn] += 1
+                    )
+                else:
+                    method_call_sites[target_mfqn].append(
+                        _IndexedCallSite.from_site(
+                            pmod, attr_node, receiver_expr=attr_node.value, enclosing_fqn=_enclosing_fqn(attr_node)
+                        )
+                    )
+                    method_escapes[target_mfqn] += 1
 
     @staticmethod
     def _disambiguate_method_attr(

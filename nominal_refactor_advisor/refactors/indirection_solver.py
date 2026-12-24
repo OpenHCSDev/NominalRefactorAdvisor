@@ -25,6 +25,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic
 
 from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
@@ -58,6 +59,7 @@ from nominal_refactor_advisor.indirection_graph import (
     IndirectionGraph,
     IndirectionGraphReport,
     _follow_unprotected_chain,
+    _ParsedModuleContext,
     compose_chain_call_expr,
 )
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
@@ -68,6 +70,7 @@ from nominal_refactor_advisor.refactors.answered_method import (
     AnsweredMethod,
     AnsweredProperty,
     AnsweredUse,
+    MypyProofRequired,
 )
 from nominal_refactor_advisor.refactors.collapse_mixin import (
     CollapseSingleConsumerMixinOperation,
@@ -356,6 +359,10 @@ _ACTIVE_SOLVER_REPORT: ContextVar[IndirectionGraphReport | None] = ContextVar(
     'nra_indirection_solver_report',
     default=None,
 )
+_ACTIVE_DEFERRED_MYPY_TARGETS: ContextVar[set[str] | None] = ContextVar(
+    'nra_indirection_deferred_mypy_targets',
+    default=None,
+)
 
 
 @contextmanager
@@ -633,36 +640,41 @@ class CollapseIndirectionChainOperation(RepositorySourceReprovedOperation):
         sink_node = chain_nodes[-1]
         total_rewritten_calls = 0
 
-        for hop_idx, node in enumerate(chain_nodes):
-            sub_chain = chain_nodes[hop_idx:]
-            live_fn = live_fns[node.fqn]
-            if '.' not in node.local_qualname:
-                calls_here = self._collect_and_rewrite_function_calls(
-                    snapshot=snapshot,
-                    node=node,
-                    live_fn=live_fn,
-                    sub_chain=sub_chain,
-                    inside_deleted=_inside_deleted_chain,
-                    replacements=replacements,
-                    imported_func_removals=imported_func_removals,
-                    caller_files_needing_sink_imports=caller_files_needing_sink_imports,
-                )
-            else:
-                calls_here = self._collect_and_rewrite_method_calls(
-                    snapshot=snapshot,
-                    node=node,
-                    live_fn=live_fn,
-                    sub_chain=sub_chain,
-                    inside_deleted=_inside_deleted_chain,
-                    replacements=replacements,
-                    caller_files_needing_sink_imports=caller_files_needing_sink_imports,
-                    declared_receivers_only=self.declared_receivers_only,
-                )
-            caller_prots: list[BoundaryProtection] = []
-            node.edge.append_caller_count_protections(node.fqn, calls_here, caller_prots)
-            if caller_prots:
-                raise NeedsInput(caller_prots[0].format_reason(), NeededInput.PROOF)
-            total_rewritten_calls += calls_here
+        try:
+            for hop_idx, node in enumerate(chain_nodes):
+                sub_chain = chain_nodes[hop_idx:]
+                live_fn = live_fns[node.fqn]
+                if '.' not in node.local_qualname:
+                    calls_here = self._collect_and_rewrite_function_calls(
+                        snapshot=snapshot,
+                        node=node,
+                        live_fn=live_fn,
+                        sub_chain=sub_chain,
+                        inside_deleted=_inside_deleted_chain,
+                        replacements=replacements,
+                        imported_func_removals=imported_func_removals,
+                        caller_files_needing_sink_imports=caller_files_needing_sink_imports,
+                    )
+                else:
+                    calls_here = self._collect_and_rewrite_method_calls(
+                        snapshot=snapshot,
+                        node=node,
+                        live_fn=live_fn,
+                        sub_chain=sub_chain,
+                        inside_deleted=_inside_deleted_chain,
+                        replacements=replacements,
+                        caller_files_needing_sink_imports=caller_files_needing_sink_imports,
+                        declared_receivers_only=self.declared_receivers_only,
+                    )
+                caller_prots: list[BoundaryProtection] = []
+                node.edge.append_caller_count_protections(node.fqn, calls_here, caller_prots)
+                if caller_prots:
+                    raise NeedsInput(caller_prots[0].format_reason(), NeededInput.PROOF)
+                total_rewritten_calls += calls_here
+        except MypyProofRequired:
+            if (deferred := _ACTIVE_DEFERRED_MYPY_TARGETS.get()) is not None:
+                deferred.add(root_fqn)
+            raise
 
         NeedsInput.fail_if(
             total_rewritten_calls == 0,
@@ -863,7 +875,6 @@ class CollapseIndirectionChainOperation(RepositorySourceReprovedOperation):
             else AnsweredMethod(snapshot, src_cls, live_fn)
         )
         answered.require_sole_dispatch('collapsing indirection')
-        _require_no_reflective_lookup(answered)
 
         is_classmethod = 'classmethod' in node.decorators
 
@@ -891,12 +902,14 @@ class CollapseIndirectionChainOperation(RepositorySourceReprovedOperation):
             outer_parent = parents.get(use.node)
             return (rewritten_ast, outer_parent is not None and _needs_parentheses(rewritten_ast, outer_parent))
 
+        allow_mypy = not declared_receivers_only
         uses = tuple(
             answered.answering_calls(
                 prevalidate_use=_rewrite_use,
-                allow_mypy=not declared_receivers_only,
+                allow_mypy=allow_mypy,
             )
         )
+        _require_no_reflective_lookup(answered, allow_mypy=allow_mypy)
         calls_rewritten = 0
         for use in uses:
             geometry = SourceTextGeometry(snapshot.sources_by_file_path[use.file_path])
@@ -931,12 +944,20 @@ class ProvedIndirectionStage:
     stage_report: CodemodPlanSequenceStageReport
 
 
-@dataclass(frozen=True, slots=True)
-class IndirectionFixpointResult:
+@dataclass(frozen=True, kw_only=True)
+class BudgetedSnapshotOutcome:
+    """Shared active-snapshot and wall-time budget state across multi-wave codemod outcomes."""
+
+    active_snapshot: CodemodSourceSnapshot
+    budget_exhausted: bool = False
+    remaining_step_count: int = 0
+
+
+@dataclass(frozen=True, kw_only=True)
+class IndirectionFixpointResult(BudgetedSnapshotOutcome):
     """Self-contained outcome of multi-round in-memory indirection contraction."""
 
     initial_snapshot: CodemodSourceSnapshot
-    active_snapshot: CodemodSourceSnapshot
     stages: tuple[ProvedIndirectionStage, ...]
     skipped: tuple[IndirectionSkipRecord, ...]
     rounds_executed: int
@@ -1076,6 +1097,7 @@ class IndirectionFixpointSolver:
         include_cascade: bool = True,
         delegation_only: bool = False,
         fast_only: bool = False,
+        max_seconds: float | None = None,
     ) -> IndirectionFixpointResult:
         active = snapshot
         active_index = _snapshot_query_index(active, primary_root, include_tests=False)
@@ -1084,9 +1106,10 @@ class IndirectionFixpointSolver:
         changed_paths: set[str] = set()
         deleted_paths: set[str] = set()
         attempted: set[tuple[str, str]] = set()
-        rounds_executed = 0
+        deadline = monotonic() + max_seconds if max_seconds is not None and max_seconds > 0 else None
         index_token = _ACTIVE_SOLVER_QUERY_INDEX.set(active_index)
         report_token = _ACTIVE_SOLVER_REPORT.set(None)
+        deferred_token = _ACTIVE_DEFERRED_MYPY_TARGETS.set(None)
         try:
             return cls._run_fixpoint_rounds(
                 initial_snapshot=snapshot,
@@ -1099,14 +1122,15 @@ class IndirectionFixpointSolver:
                 include_cascade=include_cascade,
                 delegation_only=delegation_only,
                 fast_only=fast_only,
+                deadline=deadline,
                 proved_stages=proved_stages,
                 skipped=skipped,
                 changed_paths=changed_paths,
                 deleted_paths=deleted_paths,
                 attempted=attempted,
-                rounds_executed=rounds_executed,
             )
         finally:
+            _ACTIVE_DEFERRED_MYPY_TARGETS.reset(deferred_token)
             _ACTIVE_SOLVER_REPORT.reset(report_token)
             _ACTIVE_SOLVER_QUERY_INDEX.reset(index_token)
 
@@ -1124,23 +1148,159 @@ class IndirectionFixpointSolver:
         include_cascade: bool,
         delegation_only: bool,
         fast_only: bool,
+        deadline: float | None,
         proved_stages: list[ProvedIndirectionStage],
         skipped: list[IndirectionSkipRecord],
         changed_paths: set[str],
         deleted_paths: set[str],
         attempted: set[tuple[str, str]],
-        rounds_executed: int,
     ) -> IndirectionFixpointResult:
+        module_context_cache: dict[str, tuple[str, _ParsedModuleContext]] = {}
+        rounds_executed = 0
+        budget_exhausted = False
+        remaining_step_count = 0
 
-        for _round_idx in range(1, max(max_rounds, 1) + 1):
+        def _budget_hit() -> bool:
+            return deadline is not None and monotonic() >= deadline
+
+        def _analyze_active() -> IndirectionGraphReport:
             parsed_by_path = {pm.file_path: pm for pm in active.parsed_modules}
             report = IndirectionGraph.analyze(
                 active_index,
                 subtrees=subtrees,
                 sources_by_file_path=active.sources_by_file_path,
                 parsed_modules_by_path=parsed_by_path,
+                module_context_cache=module_context_cache,
             )
             _ACTIVE_SOLVER_REPORT.set(report)
+            return report
+
+        def _commit_group(
+            group: Sequence[tuple[str, str, RefactorRecipeOperation, CodemodPlanDocumentPreflight]],
+            mutated_changed: set[str],
+            mutated_deleted: set[str],
+        ) -> int:
+            nonlocal active
+            if not group:
+                return 0
+            committed, err = _try_commit_wave([entry[3] for entry in group], active)
+            if committed is not None:
+                after, stage_report, stage_changed, stage_deleted = committed
+                step_loc, step_chars = _snapshot_diff_deltas(active, after, stage_changed, stage_deleted)
+                if step_loc < 0 and step_chars < 0:
+                    active = after
+                    _ACTIVE_SOLVER_REPORT.set(None)
+                    proved_stages.append(
+                        ProvedIndirectionStage(
+                            operations=tuple(entry_op for _verb, _fqn, entry_op, _pf in group),
+                            stage_report=stage_report,
+                        )
+                    )
+                    changed_paths.update(stage_changed)
+                    deleted_paths.update(stage_deleted)
+                    changed_paths.difference_update(stage_deleted)
+                    mutated_changed.update(stage_changed)
+                    mutated_deleted.update(stage_deleted)
+                    return len(group)
+                if len(group) == 1:
+                    verb0, fqn0, _op0, _pf0 = group[0]
+                    skipped.append(
+                        IndirectionSkipRecord(
+                            fqn0,
+                            verb0,
+                            'NonNegativeDelta',
+                            f'simulated delta net_loc={step_loc:+d}, net_chars={step_chars:+d}',
+                        )
+                    )
+                    return 0
+            elif len(group) == 1:
+                verb0, fqn0, _op0, _pf0 = group[0]
+                skipped.append(IndirectionSkipRecord(fqn0, verb0, type(err).__name__, str(err)))
+                return 0
+            mid = len(group) // 2
+            committed_count = 0
+            for half in (group[:mid], group[mid:]):
+                rebuilt: list[tuple[str, str, RefactorRecipeOperation, CodemodPlanDocumentPreflight]] = []
+                for h_verb, h_fqn, h_op, _h_pf in half:
+                    re_pf, re_skip = _try_preflight_candidate(active, h_verb, h_fqn, h_op)
+                    if re_skip is not None or re_pf is None:
+                        if re_skip is not None:
+                            skipped.append(re_skip)
+                        continue
+                    rebuilt.append((h_verb, h_fqn, h_op, re_pf))
+                committed_count += _commit_group(rebuilt, mutated_changed, mutated_deleted)
+            return committed_count
+
+        def _execute_phase_candidates(
+            phase_candidates: Sequence[tuple[str, str, str, RefactorRecipeOperation]],
+            *,
+            deferred_mypy_roots: set[str],
+            collect_mypy_deferrals: bool,
+            mutated_changed: set[str],
+            mutated_deleted: set[str],
+        ) -> int:
+            nonlocal active_index, budget_exhausted, remaining_step_count
+            wave_entries: list[tuple[str, str, RefactorRecipeOperation, CodemodPlanDocumentPreflight]] = []
+            wave_structural: set[str] = set()
+            wave_edits_by_file: dict[str, list[PhysicalSourceEdit]] = defaultdict(list)
+            wave_touched_classes: set[str] = set()
+            wave_mro: set[str] = set()
+
+            _ACTIVE_DEFERRED_MYPY_TARGETS.set(deferred_mypy_roots if collect_mypy_deferrals else None)
+            try:
+                for idx, (verb, fqn, decl_file, op) in enumerate(phase_candidates):
+                    if _budget_hit():
+                        budget_exhausted = True
+                        remaining_step_count = len(phase_candidates) - idx
+                        break
+                    if decl_file in wave_structural:
+                        continue
+                    attempted.add((verb, fqn))
+                    preflight, skip_rec = _try_preflight_candidate(active, verb, fqn, op)
+                    if skip_rec is not None or preflight is None:
+                        if fqn in deferred_mypy_roots:
+                            attempted.discard((verb, fqn))
+                        elif skip_rec is not None:
+                            skipped.append(skip_rec)
+                        continue
+                    if wave_entries and not preflight.can_compose_with(
+                        wave_structural, wave_edits_by_file, wave_touched_classes, wave_mro
+                    ):
+                        attempted.discard((verb, fqn))
+                        continue
+                    wave_entries.append((verb, fqn, op, preflight))
+                    wave_structural.update(preflight.structural_file_paths)
+                    for pe in preflight.required_edit_batch.physical_edits:
+                        wave_edits_by_file[pe.file_path].append(pe)
+                    wave_touched_classes.update(preflight.touched_class_symbols)
+                    wave_mro.update(preflight.affected_mro_symbols)
+            finally:
+                _ACTIVE_DEFERRED_MYPY_TARGETS.set(None)
+
+            if not wave_entries:
+                return 0
+            phase_changed: set[str] = set()
+            phase_deleted: set[str] = set()
+            proved_here = _commit_group(wave_entries, phase_changed, phase_deleted)
+            if proved_here > 0:
+                mutated_changed.update(phase_changed)
+                mutated_deleted.update(phase_deleted)
+                active_index = _snapshot_query_index(
+                    active,
+                    primary_root,
+                    base_index=active_index,
+                    changed_paths=phase_changed,
+                    deleted_paths=phase_deleted,
+                    include_tests=False,
+                )
+                _ACTIVE_SOLVER_QUERY_INDEX.set(active_index)
+            return proved_here
+
+        for _round_idx in range(1, max(max_rounds, 1) + 1):
+            if _budget_hit():
+                budget_exhausted = True
+                break
+            report = _analyze_active()
 
             candidates: list[tuple[str, str, str, RefactorRecipeOperation]] = []
             for chain in report.contractible_chains:
@@ -1159,7 +1319,7 @@ class IndirectionFixpointSolver:
                             chain.root.local_qualname,
                             follow_chain=True,
                             require_net_negative=True,
-                            declared_receivers_only=fast_only,
+                            declared_receivers_only=True,
                         ),
                     )
                 )
@@ -1213,110 +1373,49 @@ class IndirectionFixpointSolver:
             if not candidates:
                 break
 
-            # Preflight all disjoint candidates on the SAME warm snapshot, then commit in ONE wave!
-            wave_entries: list[tuple[str, str, RefactorRecipeOperation, CodemodPlanDocumentPreflight]] = []
-            wave_structural: set[str] = set()
-            wave_edits_by_file: dict[str, list[PhysicalSourceEdit]] = defaultdict(list)
-            wave_touched_classes: set[str] = set()
-            wave_mro: set[str] = set()
-
-            for verb, fqn, decl_file, op in candidates:
-                if decl_file in wave_structural:
-                    continue
-                attempted.add((verb, fqn))
-                preflight, skip_rec = _try_preflight_candidate(active, verb, fqn, op)
-                if skip_rec is not None or preflight is None:
-                    if skip_rec is not None:
-                        skipped.append(skip_rec)
-                    continue
-                if wave_entries and not preflight.can_compose_with(
-                    wave_structural, wave_edits_by_file, wave_touched_classes, wave_mro
-                ):
-                    # Leave for next round with fresh index
-                    attempted.discard((verb, fqn))
-                    continue
-                wave_entries.append((verb, fqn, op, preflight))
-                wave_structural.update(preflight.structural_file_paths)
-                for pe in preflight.required_edit_batch.physical_edits:
-                    wave_edits_by_file[pe.file_path].append(pe)
-                wave_touched_classes.update(preflight.touched_class_symbols)
-                wave_mro.update(preflight.affected_mro_symbols)
-
-            if not wave_entries:
-                break
-
-            round_proved = 0
             round_changed: set[str] = set()
             round_deleted: set[str] = set()
+            deferred_mypy_roots: set[str] = set()
+            round_proved = _execute_phase_candidates(
+                candidates,
+                deferred_mypy_roots=deferred_mypy_roots,
+                collect_mypy_deferrals=not fast_only,
+                mutated_changed=round_changed,
+                mutated_deleted=round_deleted,
+            )
 
-            def _commit_group(
-                group: Sequence[tuple[str, str, RefactorRecipeOperation, CodemodPlanDocumentPreflight]],
-                mutated_changed: set[str],
-                mutated_deleted: set[str],
-            ) -> None:
-                nonlocal active, round_proved
-                if not group:
-                    return
-                committed, err = _try_commit_wave([entry[3] for entry in group], active)
-                if committed is not None:
-                    after, stage_report, stage_changed, stage_deleted = committed
-                    step_loc, step_chars = _snapshot_diff_deltas(active, after, stage_changed, stage_deleted)
-                    if step_loc < 0 and step_chars < 0:
-                        active = after
-                        _ACTIVE_SOLVER_REPORT.set(None)
-                        proved_stages.append(
-                            ProvedIndirectionStage(
-                                operations=tuple(entry_op for _verb, _fqn, entry_op, _pf in group),
-                                stage_report=stage_report,
-                            )
-                        )
-                        changed_paths.update(stage_changed)
-                        deleted_paths.update(stage_deleted)
-                        changed_paths.difference_update(stage_deleted)
-                        mutated_changed.update(stage_changed)
-                        mutated_deleted.update(stage_deleted)
-                        round_proved += len(group)
-                        return
-                    if len(group) == 1:
-                        verb0, fqn0, _op0, _pf0 = group[0]
-                        skipped.append(
-                            IndirectionSkipRecord(
-                                fqn0,
-                                verb0,
-                                'NonNegativeDelta',
-                                f'simulated delta net_loc={step_loc:+d}, net_chars={step_chars:+d}',
-                            )
-                        )
-                        return
-                elif len(group) == 1:
-                    verb0, fqn0, _op0, _pf0 = group[0]
-                    skipped.append(IndirectionSkipRecord(fqn0, verb0, type(err).__name__, str(err)))
-                    return
-                mid = len(group) // 2
-                for half in (group[:mid], group[mid:]):
-                    rebuilt: list[tuple[str, str, RefactorRecipeOperation, CodemodPlanDocumentPreflight]] = []
-                    for h_verb, h_fqn, h_op, _h_pf in half:
-                        re_pf, re_skip = _try_preflight_candidate(active, h_verb, h_fqn, h_op)
-                        if re_skip is not None or re_pf is None:
-                            if re_skip is not None:
-                                skipped.append(re_skip)
-                            continue
-                        rebuilt.append((h_verb, h_fqn, h_op, re_pf))
-                    _commit_group(rebuilt, mutated_changed, mutated_deleted)
+            if deferred_mypy_roots and not budget_exhausted:
+                phase2_report = _analyze_active() if round_proved > 0 else report
+                mypy_candidates = [
+                    (
+                        'collapse-indirection',
+                        chain.root.fqn,
+                        chain.root.file_path,
+                        collapse_indirection_chain_operation(
+                            chain.root.file_path,
+                            chain.root.local_qualname,
+                            follow_chain=True,
+                            require_net_negative=True,
+                            declared_receivers_only=False,
+                        ),
+                    )
+                    for chain in phase2_report.contractible_chains
+                    if chain.root.fqn in deferred_mypy_roots
+                    and ('collapse-indirection', chain.root.fqn) not in attempted
+                ]
+                round_proved += _execute_phase_candidates(
+                    mypy_candidates,
+                    deferred_mypy_roots=set(),
+                    collect_mypy_deferrals=False,
+                    mutated_changed=round_changed,
+                    mutated_deleted=round_deleted,
+                )
 
-            _commit_group(wave_entries, round_changed, round_deleted)
             if round_proved == 0:
                 break
             rounds_executed += 1
-            active_index = _snapshot_query_index(
-                active,
-                primary_root,
-                base_index=active_index,
-                changed_paths=round_changed,
-                deleted_paths=round_deleted,
-                include_tests=False,
-            )
-            _ACTIVE_SOLVER_QUERY_INDEX.set(active_index)
+            if budget_exhausted:
+                break
 
         return IndirectionFixpointResult(
             initial_snapshot=initial_snapshot,
@@ -1324,6 +1423,8 @@ class IndirectionFixpointSolver:
             stages=tuple(proved_stages),
             skipped=tuple(skipped),
             rounds_executed=rounds_executed,
+            budget_exhausted=budget_exhausted,
+            remaining_step_count=remaining_step_count,
         )
 
 

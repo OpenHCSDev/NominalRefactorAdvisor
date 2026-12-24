@@ -55,6 +55,17 @@ MAPPING_TYPES: frozenset[str] = frozenset({'dict', 'Mapping', 'MutableMapping'})
 HOPS: int = 3
 
 
+class MypyProofRequired(NeedsInput):
+    """Nominal refusal raised when allow_mypy=False encounters unannotated receivers."""
+
+    @classmethod
+    def for_member(cls, symbol: str, member: str, count: int) -> MypyProofRequired:
+        return cls(
+            f'`{symbol}.{member}` has {count} unannotated receiver(s) requiring mypy (skipped under --fast-only)',
+            NeededInput.PROOF,
+        )
+
+
 def _is_unshadowed_in_enclosing_scopes(parsed: ParsedModule, read: ast.Name, *, include_module: bool) -> bool:
     name = read.id
     parents = parsed.fact(ModuleNodeIndex).parents
@@ -533,11 +544,7 @@ class AnsweredMethod:
             if blocking_needs:
                 NeedsInput.refuse_all([NeedsInput(need, NeededInput.SOURCE_CHANGE) for need in blocking_needs])
             if not allow_mypy:
-                n_unannotated = len(undeclared) + len(multi_undeclared)
-                raise NeedsInput(
-                    f'`{self.symbol}.{self.name}` has {n_unannotated} unannotated receiver(s) requiring mypy (skipped under --fast-only)',
-                    NeededInput.PROOF,
-                )
+                raise MypyProofRequired.for_member(self.symbol, self.name, len(undeclared) + len(multi_undeclared))
             if reached and prevalidate_use is not None:
                 for use in self.answered_uses(reached):
                     prevalidate_use(use)
@@ -808,7 +815,7 @@ class AnsweredMethod:
                 found.extend(f'{parsed.file_path}:{lineno}' for lineno, text in entries if name in text and word.search(text))
             return tuple(found)
         return self.snapshot.retained_operation_derivation(('answered_method_string_spelling', name), _build)
-    def lookups_reaching_family(self) -> tuple[str, ...]:
+    def lookups_reaching_family(self, *, allow_mypy: bool = True) -> tuple[str, ...]:
         found: list[str] = []
         receivers: list[TypedReceiver] = []
         unbounded: list[TypedReceiver] = []
@@ -853,13 +860,17 @@ class AnsweredMethod:
         if receivers:
             CodemodProgress.phase(f'reflective lookup for {self.name!r}: typing {len(receivers)} lookup receiver(s)')
         try:
-            found.extend(r.where for r, _ in self.reaching(receivers))
+            found.extend(r.where for r, _ in self.reaching(receivers, allow_mypy=allow_mypy))
+        except MypyProofRequired:
+            raise
         except ValueError as error:
             found.append(str(error))
         if namespaces:
             CodemodProgress.phase(f'reflective lookup for {self.name!r}: typing {len(namespaces)} namespace receiver(s)')
         try:
-            found.extend(owner.where for r, binding in self.reaching(namespaces) for owner in binding.namespace_owners(r))
+            found.extend(owner.where for r, binding in self.reaching(namespaces, allow_mypy=allow_mypy) for owner in binding.namespace_owners(r))
+        except MypyProofRequired:
+            raise
         except ValueError as error:
             found.append(str(error))
         if unbounded or unbounded_namespaces:

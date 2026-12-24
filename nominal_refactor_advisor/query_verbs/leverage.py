@@ -79,11 +79,19 @@ _PARALLEL_CONCEPT_SUFFIXES = ('CliCommand', 'Command', 'Options', 'Result', 'Too
 _SUBSYSTEM_ROLLUP_KINDS = frozenset({'dto_overlap', 'converter_chain', 'motif', 'unrooted_contract', 'shared_members', 'collapse_hollow_to_enum', 'collapse_stateful_leaves_to_enum', 'factor_cartesian_family', 'collapse_family_to_spec_table', 'collapse_visitor_to_match', 'collapse_singledispatch_to_match', 'collapse_family_to_instances', 'collapse_dataclass_leaves_to_factory', 'collapse_hollow_subclasses', 'collapse_mixin', 'collapse_phantom_abc', 'collapse_wrapper_tower', 'collapse_shadow_enum_strategy'})
 _DEFAULT_DEAD_MODULE_BUILD_HOOKS = frozenset({'hatch_build.py', 'setup.py', 'conftest.py'})
 _DEFAULT_DEAD_MODULE_NON_PROD_DIRS = frozenset({'docs', 'examples', 'benchmarks', 'tools'})
-_FAST_CHAIN_VERBS = frozenset({'delete-dead-module', 'dissolve', 'inline-thin-module', 'delete-unused-declaration', 'drop-restated-bases', 'collapse-phantom-abc', 'collapse-mixin', 'collapse-sole-subclass', 'collapse-namespace-class', 'collapse-single-caller-wrapper', 'collapse-wrapper-tower', 'collapse-shadow-enum-strategy', 'collapse-hollow-to-enum', 'factor-cartesian-family', 'collapse-family-to-spec-table', 'collapse-visitor-to-match', 'collapse-singledispatch-to-match', 'collapse-family-to-instances', 'collapse-dataclass-leaves-to-factory', 'collapse-stateful-leaves-to-enum', 'collapse-hollow-subclasses', 'push-enum-switch', 'merge-parallel-classes', 'collapse-converter-chain'})
+_FAST_CHAIN_VERBS = frozenset({
+    'delete-dead-module', 'dissolve', 'inline-thin-module', 'delete-unused-declaration',
+    'drop-restated-bases', 'collapse-phantom-abc', 'collapse-mixin', 'collapse-sole-subclass',
+    'collapse-namespace-class', 'collapse-single-caller-wrapper', 'collapse-wrapper-tower',
+    'collapse-shadow-enum-strategy', 'collapse-hollow-to-enum', 'factor-cartesian-family',
+    'collapse-family-to-spec-table', 'collapse-visitor-to-match', 'collapse-singledispatch-to-match',
+    'collapse-family-to-instances', 'collapse-dataclass-leaves-to-factory',
+    'collapse-stateful-leaves-to-enum', 'collapse-hollow-subclasses', 'push-enum-switch',
+    'merge-parallel-classes', 'collapse-converter-chain', 'collapse-indirection',
+})
 _ALL_CHAIN_VERBS = _FAST_CHAIN_VERBS | frozenset(
     {
         'method-to-classvar',
-        'collapse-indirection',
         'inline-forwarder',
         'delete-member',
         'adopt-mixin',
@@ -2709,7 +2717,22 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
 
     @classmethod
     @_with_leverage_ast_session
-    def collect_chain_plan(cls, index: RepositoryQueryIndex, *, subtrees: Sequence[str] = (), siblings: Sequence[RepositoryQueryIndex] = (), min_net_loc: int = 0, limit: ResultLimit = FirstRows(60), exclude_step_keys: frozenset[tuple[str, ...]] = frozenset(), verbs: frozenset[str] | None = None, max_thin_lines: int = _THIN_MODULE_MAX_LINES, max_thin_symbols: int = _THIN_MODULE_MAX_SYMBOLS, allow_internal: bool = False, explicit_with_roots: tuple[str, ...] = ()) -> LeverageChainPlan:
+    def collect_chain_plan(
+        cls,
+        index: RepositoryQueryIndex,
+        *,
+        subtrees: Sequence[str] = (),
+        siblings: Sequence[RepositoryQueryIndex] = (),
+        min_net_loc: int = 0,
+        limit: ResultLimit = FirstRows(60),
+        exclude_step_keys: frozenset[tuple[str, ...]] = frozenset(),
+        verbs: frozenset[str] | None = None,
+        max_thin_lines: int = _THIN_MODULE_MAX_LINES,
+        max_thin_symbols: int = _THIN_MODULE_MAX_SYMBOLS,
+        allow_internal: bool = False,
+        explicit_with_roots: tuple[str, ...] = (),
+        fast_only: bool = False,
+    ) -> LeverageChainPlan:
         norm_sub = normalize_subtree_prefixes(subtrees)
         with_roots = explicit_with_roots or tuple(str(s.root) for s in siblings)
         ctx = _LeverageContext.build(index, siblings)
@@ -2875,7 +2898,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             )
             for ind in ind_chains:
                 bonus = 6 if (ind.hop_count >= 2 or ind.is_delegation_facade) else 4
-                _add(3, ind.chain_step(), 'collapse-indirection', ind.cost.net_loc, 0, bonus)
+                _add(3, ind.chain_step(fast_only=fast_only), 'collapse-indirection', ind.cost.net_loc, 0, bonus)
         for fw in (_find_pure_forwarders(ctx, norm_sub) if 'inline-forwarder' in allowed else ()):
             if _forwarder_target_spec(fw) not in indirection_covered:
                 _add(4, fw.step, 'inline-forwarder', fw.estimated_net_loc, 0)
@@ -2909,7 +2932,21 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         max_tl, max_ts, allow_int = max(int(args.max_thin_lines), 0), max(int(args.max_thin_symbols), 0), bool(args.allow_internal)
         limit: ResultLimit = args.limit if args.limit is not None else FirstRows(60 if args.emit_plan else 40 if fast_only else 8)
         if args.emit_plan:
-            payload = cls.collect_chain_plan(index, subtrees=subtrees, siblings=exp_sibs, min_net_loc=min_net, limit=limit, verbs=_parse_chain_verbs(str(args.verbs), fast_only=fast_only, raw_exclude_verbs=str(args.exclude_verbs)), max_thin_lines=max_tl, max_thin_symbols=max_ts, allow_internal=allow_int, explicit_with_roots=exp_roots).to_payload()
+            payload = cls.collect_chain_plan(
+                index,
+                subtrees=subtrees,
+                siblings=exp_sibs,
+                min_net_loc=min_net,
+                limit=limit,
+                verbs=_parse_chain_verbs(
+                    str(args.verbs), fast_only=fast_only, raw_exclude_verbs=str(args.exclude_verbs)
+                ),
+                max_thin_lines=max_tl,
+                max_thin_symbols=max_ts,
+                allow_internal=allow_int,
+                explicit_with_roots=exp_roots,
+                fast_only=fast_only,
+            ).to_payload()
             return QueryResult.from_lines([json.dumps(payload, indent=2)], payload)
         timings: list[tuple[str, float]] = []
         def _run(phase: str, fn: Callable[[], _PhaseT]) -> _PhaseT:
