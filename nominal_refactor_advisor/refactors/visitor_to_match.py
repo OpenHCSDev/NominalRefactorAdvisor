@@ -794,7 +794,7 @@ def plan_visitor_to_match(
     target: SourceRewriteTarget,
 ) -> VisitorToMatchPlan:
     """Build and validate the single canonical VisitorToMatchPlan IR for collapse-visitor-to-match."""
-    NeedsInput.fail_if('.' in target.qualname, 'collapse-visitor-to-match requires a top-level class name.', NeededInput.OPERATION)
+    NeedsInput.fail_if(target.qualname is None or '.' in target.qualname, 'collapse-visitor-to-match requires a top-level class name.', NeededInput.OPERATION)
     cls_obj = OverlapClass.require(snapshot, target)
     parsed = snapshot.parsed_module_for_source_path(cls_obj.file_path)
     descendants = snapshot.compact_class_index.descendant_symbols(cls_obj.facts.symbol)

@@ -366,7 +366,8 @@ def plan_singledispatch_to_match(
     target: SourceRewriteTarget,
 ) -> SingleDispatchToMatchPlan:
     """Build and validate the single canonical SingleDispatchToMatchPlan IR for collapse-singledispatch-to-match."""
-    NeedsInput.fail_if('.' in target.qualname, 'collapse-singledispatch-to-match requires a top-level @singledispatch function name.', NeededInput.OPERATION)
+    NeedsInput.fail_if(target.qualname is None or target.file_path is None or '.' in target.qualname, 'collapse-singledispatch-to-match requires a top-level @singledispatch function name.', NeededInput.OPERATION)
+    assert target.qualname is not None and target.file_path is not None
     parsed = snapshot.parsed_module_for_source_path(target.file_path)
     tree = parsed.syntax_index.module
     dispatcher_name = target.qualname

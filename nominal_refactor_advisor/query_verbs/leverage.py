@@ -1326,7 +1326,7 @@ def _find_spec_table_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *
         if mfqn in mixin_pure_cache:
             return mixin_pure_cache[mfqn]
         for anc_fqn in index.c3_mro(mfqn):
-            if anc_fqn in base_mro_set or anc_fqn.rsplit('.', 1)[-1] in ('DeclaredFamily', 'FamilyMember', 'ABC', 'object'):
+            if anc_fqn in base_mro_set or anc_fqn.rsplit('.', 1)[-1] in (DeclaredFamily.__name__, 'FamilyMember', 'ABC', 'object'):
                 continue
             anc_rec = index.classes_by_fqn.get(anc_fqn)
             if anc_rec is None or anc_rec.is_dynamic_factory or anc_rec.is_dataclass_class:
@@ -1440,7 +1440,7 @@ def _find_spec_table_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *
         if groups_to_emit:
             has_unsafe_anc = False
             for af in (base.fqn, *bmro):
-                if af.rsplit('.', 1)[-1] in ('DeclaredFamily', 'FamilyMember', 'ValueFamily', 'AutoRegisterMeta', 'KeyedAutoRegistry', 'AutoRegistry', 'ABC', 'object'):
+                if af.rsplit('.', 1)[-1] in (DeclaredFamily.__name__, 'FamilyMember', 'ValueFamily', 'AutoRegisterMeta', 'KeyedAutoRegistry', 'AutoRegistry', 'ABC', 'object'):
                     continue
                 if af in ctx.subclasses_dunder_receivers or af.rsplit('.', 1)[-1] in ctx.subclasses_dunder_receivers:
                     has_unsafe_anc = True

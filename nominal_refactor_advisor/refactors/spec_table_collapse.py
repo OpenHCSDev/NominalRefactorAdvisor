@@ -7,12 +7,13 @@ from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import cast
 from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.ast_tools import ParsedModule, rewrite_ast
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceInsertion, SourceSpanEdit
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, PhysicalSourceEdit, SourceInsertion, SourceSpanEdit
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.local_dataflow import names_stored_in
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
@@ -1479,36 +1480,20 @@ def _scan_module_leaf_refs(
     return (unsafe, spans, has_runtime_args, has_zero_args, has_value_refs, referenced, needs_table, needs_base)
 
 
-def _simulate_file_after_edits(source: str, edits: Sequence[NominalSourceEdit]) -> str:
+def _simulate_file_after_edits(source: str, edits: Sequence[PhysicalSourceEdit]) -> str:
     lines = source.splitlines(keepends=True)
-    ops: list[tuple[int, int, int, tuple[str, ...]]] = []
-    for edit in edits:
-        match edit:
-            case SourceSpanEdit(start_line=sl, end_line=el, replacement_lines=rl):
-                ops.append((sl, 1, el, rl))
-            case SourceInsertion(insertion_line=il, inserted_lines=ins):
-                ops.append((il, 0, il - 1, ins))
-    for start_line, _kind, end_line, repl in sorted(ops, key=lambda item: (item[0], item[1], item[2]), reverse=True):
-        lines[start_line - 1 : end_line] = list(repl)
+    for edit in sorted(edits, key=lambda e: (e.start_line, e.end_line), reverse=True):
+        lines[edit.start_line - 1 : edit.end_line] = list(edit.replacement_lines)
     return ''.join(lines)
-
-
-def _added_lines_from_edit(edit: NominalSourceEdit) -> tuple[str, ...]:
-    match edit:
-        case SourceSpanEdit(replacement_lines=rl):
-            return rl
-        case SourceInsertion(inserted_lines=ins):
-            return ins
-    return ()
 
 
 def _check_zero_laundering_and_compression(
     sources_by_path: Mapping[str, str],
-    edits: Sequence[NominalSourceEdit],
+    edits: Sequence[PhysicalSourceEdit],
     base_qualname: str,
     leaf_count: int,
 ) -> None:
-    edits_by_file: dict[str, list[NominalSourceEdit]] = defaultdict(list)
+    edits_by_file: dict[str, list[PhysicalSourceEdit]] = defaultdict(list)
     for edit in edits:
         edits_by_file[edit.file_path].append(edit)
     total_before_lines = 0
@@ -1523,7 +1508,7 @@ def _check_zero_laundering_and_compression(
         total_before_chars += len(before)
         total_after_chars += len(after)
         for edit in file_edits:
-            for added in _added_lines_from_edit(edit):
+            for added in edit.replacement_lines:
                 stripped = added.strip()
                 if not stripped:
                     continue
@@ -2858,7 +2843,7 @@ def plan_spec_table_collapse(
         kept_bases = [ast.unparse(b) for b in base.node.bases if base_simple_name(b) not in (_DECLARED_FAMILY_NAMES | {'ABC', 'object'})]
         bases_str = f"({', '.join(kept_bases)})" if kept_bases else ''
         detach_header_edit = (base.node.lineno, hdr_end, f'{base_indent}class {base.facts.simple_name}{bases_str}:\n')
-        prune_df_import = not _module_uses_name_outside_class_and_imports(base_parsed.syntax_index.module, id(base.node), 'DeclaredFamily')
+        prune_df_import = not _module_uses_name_outside_class_and_imports(base_parsed.syntax_index.module, id(base.node), DeclaredFamily.__name__)
     if detach_df or (is_full_collapse and promoted_classmethods):
         base_start_ln, base_end_ln = _class_line_bounds(base.node)
         base_type_ann_edits = _collect_type_base_annotation_edits(base.node, base.facts.simple_name)
@@ -3133,7 +3118,7 @@ def render_spec_table_edits(
     # Base file imports
     base_skip_imp_lines = set(leaf_lines_by_file.get(base.file_path, ()))
     if plan.prune_declared_family_import:
-        pruned_df_edits, pruned_df_lines = _prune_dropped_import_edits(base.file_path, base_parsed.source, base_parsed.syntax_index.module, frozenset({'DeclaredFamily'}), use_rationale)
+        pruned_df_edits, pruned_df_lines = _prune_dropped_import_edits(base.file_path, base_parsed.source, base_parsed.syntax_index.module, frozenset({DeclaredFamily.__name__}), use_rationale)
         edits.extend(pruned_df_edits)
         base_skip_imp_lines.update(pruned_df_lines)
     base_bindings = _bindings_for_parsed_module(base_parsed, base_parsed.module_name, base.file_path)
@@ -3189,7 +3174,7 @@ def render_spec_table_edits(
                 edits.extend(_merge_or_append_import_lines_edits(fp, pm.source, pm.syntax_index.module, cb.import_nodes, tuple(add_imps), frozenset(skip_lns), use_rationale))
 
     # 4. Hard zero-laundering & strictly negative net LOC / net chars gate
-    _check_zero_laundering_and_compression(snapshot.sources_by_file_path, edits, base.qualname, len(plan.leaves))
+    _check_zero_laundering_and_compression(snapshot.sources_by_file_path, cast(Sequence[PhysicalSourceEdit], edits), base.qualname, len(plan.leaves))
     return tuple(edits)
 
 
