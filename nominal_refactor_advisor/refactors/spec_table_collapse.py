@@ -916,6 +916,21 @@ def _base_classmethods_reading_attrs(
         cms.append((st.name, st))
     needed: set[str] = set(attr_names) | set(skip_names)
     selected: set[str] = set()
+    bare_cls_seeded: set[str] = set()
+    for nm, st in cms:
+        cls_param = st.args.args[0].arg
+        par_map: dict[int, ast.AST] = {}
+        for par in ast.walk(st):
+            for ch in ast.iter_child_nodes(par):
+                par_map[id(ch)] = par
+        for n in ast.walk(st):
+            if isinstance(n, ast.Name) and n.id == cls_param and is_load_context(n.ctx):
+                p = par_map.get(id(n))
+                if not (isinstance(p, ast.Attribute) and p.value is n) and not (isinstance(p, ast.Call) and p.func is n):
+                    bare_cls_seeded.add(nm)
+                    break
+    selected.update(bare_cls_seeded)
+    needed.update(bare_cls_seeded)
     changed = True
     while changed:
         changed = False
@@ -940,6 +955,7 @@ def _plan_promoted_classmethods(
     *,
     const_method_names: frozenset[str],
     is_full_collapse: bool,
+    has_declared_name: bool = False,
 ) -> tuple[SpecTablePromotedClassmethodPlan, ...]:
     candidates = _base_classmethods_reading_attrs(base.node, attr_names, skip_names=const_method_names)
     if not candidates:
@@ -991,6 +1007,7 @@ def _plan_promoted_classmethods(
                 for par in ast.walk(st):
                     for ch in ast.iter_child_nodes(par):
                         parent_by_id_d[id(ch)] = par
+            dual_text_edits: list[_TextSpanEdit] = []
             for st in fn.body:
                 for sub in ast.walk(st):
                     if isinstance(sub, ast.Call) and name_id(sub.func) == 'super':
@@ -998,14 +1015,17 @@ def _plan_promoted_classmethods(
                     if isinstance(sub, ast.Name) and sub.id == cls_param and is_load_context(sub.ctx):
                         par_d = parent_by_id_d.get(id(sub))
                         if isinstance(par_d, ast.Attribute) and par_d.value is sub and par_d.attr in _UNSAFE_CLASS_DUNDERS:
-                            raise NeedsInput(f'`{base.qualname}.{mname}` reads class dunder `{cls_param}.{par_d.attr}`.', NeededInput.PROOF)
+                            if has_declared_name and par_d.attr == '__name__' and par_d.end_lineno == par_d.lineno and par_d.end_col_offset is not None:
+                                dual_text_edits.append(_TextSpanEdit(par_d.lineno, par_d.col_offset, par_d.end_col_offset, f'{cls_param}.declared_name'))
+                            else:
+                                raise NeedsInput(f'`{base.qualname}.{mname}` reads class dunder `{cls_param}.{par_d.attr}`.', NeededInput.PROOF)
                         if isinstance(par_d, ast.Call) and par_d.func is sub:
                             raise NeedsInput(f'`{base.qualname}.{mname}` instantiates `{cls_param}(...)`; cannot convert `@classmethod` to `@_DualMethod`.', NeededInput.PROOF)
             dec_indent = ' ' * fn.col_offset
             plans.append(SpecTablePromotedClassmethodPlan(
                 name=mname,
                 decorator_delete_span=(cm_dec.lineno, cm_dec.end_lineno or cm_dec.lineno),
-                text_edits=(),
+                text_edits=tuple(dual_text_edits),
                 decorator_replacement=(f'{dec_indent}@_DualMethod\n',),
             ))
             continue
@@ -1045,6 +1065,9 @@ def _plan_promoted_classmethods(
                         parent = parent_by_id.get(id(sub))
                         if isinstance(parent, ast.Attribute) and parent.value is sub:
                             if parent.attr in _UNSAFE_CLASS_DUNDERS:
+                                if has_declared_name and parent.attr == '__name__' and parent.end_lineno == parent.lineno and parent.end_col_offset is not None:
+                                    text_edits.append(_TextSpanEdit(parent.lineno, parent.col_offset, parent.end_col_offset, 'self.declared_name'))
+                                    continue
                                 raise NeedsInput(f'`{base.qualname}.{mname}` reads class dunder `{cls_param}.{parent.attr}`.', NeededInput.PROOF)
                         elif isinstance(parent, ast.Call) and parent.func is sub:
                             raise NeedsInput(f'`{base.qualname}.{mname}` instantiates `{cls_param}(...)`; cannot promote `@classmethod` to an instance method.', NeededInput.PROOF)
@@ -1610,9 +1633,9 @@ def _classify_family_contract(snapshot: CodemodSourceSnapshot, base: OverlapClas
                     raise NeedsInput(f'`{anc_facts.qualname}.{hook}` defines a custom constructor; cannot collapse `{base.qualname}` to a spec table.', NeededInput.PROOF)
         if any(isinstance(st, ast.FunctionDef) and st.name == '__init_subclass__' for st in anc_cls.node.body):
             if anc_leaf not in _DECLARED_FAMILY_NAMES and anc_leaf != 'ValueFamily':
-                if not _ancestor_init_subclass_is_non_enumerating(snapshot, anc_sym, allow_cls_key_table=False):
+                if not _ancestor_init_subclass_is_non_enumerating(snapshot, anc_sym, allow_cls_key_table=True):
                     raise NeedsInput(f'`{anc_cls.qualname}` defines enumerating `__init_subclass__`.', NeededInput.PROOF)
-        if _node_accesses_subclasses_dunder(anc_cls.node) and not uses_vf and not uses_autoreg:
+        if anc_sym == base.symbol and _node_accesses_subclasses_dunder(anc_cls.node) and not uses_vf and not uses_autoreg:
             raise NeedsInput(f'`{anc_cls.qualname}` reads `.__subclasses__()`.', NeededInput.PROOF)
 
     if (open_ref := _open_extension_ancestor_refusal_reason(snapshot, base)):
@@ -1907,9 +1930,13 @@ def _check_extra_base_capabilities(
             if pm.file_path in seen_mods:
                 continue
             seen_mods.add(pm.file_path)
-            for node in ast.walk(pm.syntax_index.module):
-                if id(node) in collapsed_leaf_file_ids:
-                    continue
+
+            def _visit(node: ast.AST) -> str | None:
+                nonlocal needs_caps
+                if id(node) in collapsed_leaf_file_ids or isinstance(node, (ast.Import, ast.ImportFrom)):
+                    return None
+                if isinstance(node, ast.ClassDef) and node.name in extra_base_names:
+                    return None
                 match node:
                     case ast.Call(func=ast.Attribute(attr='members_with' | 'has_capability'), args=args):
                         if any((name_id(a) or '') in extra_base_names for a in args):
@@ -1918,7 +1945,16 @@ def _check_extra_base_capabilities(
                         target_names = {n.id for n in ast.walk(target_arg) if isinstance(n, ast.Name)}
                         hit = target_names & extra_base_names
                         if hit:
-                            return (False, f'`{pm.file_path}:{node.lineno}` uses direct `{name_id(node.func)}(..., {sorted(hit)[0]})` on a collapsed mixin base.')
+                            return f'`{pm.file_path}:{node.lineno}` uses direct `{name_id(node.func)}(..., {sorted(hit)[0]})` on a collapsed mixin base.'
+                    case ast.Name(id=nid) if nid in extra_base_names:
+                        needs_caps = True
+                for ch in ast.iter_child_nodes(node):
+                    if (err := _visit(ch)) is not None:
+                        return err
+                return None
+
+            if (err := _visit(pm.syntax_index.module)) is not None:
+                return (False, err)
     return (needs_caps, None)
 
 
@@ -2392,6 +2428,7 @@ def plan_spec_table_collapse(
             cm_attr_names,
             const_method_names=frozenset(const_method_order) | frozenset(template_method_groups),
             is_full_collapse=is_full_collapse,
+            has_declared_name=contract.uses_declared_family,
         )
 
     detach_df = _can_detach_declared_family(snapshot, base, contract, is_full_collapse=is_full_collapse)
@@ -2590,6 +2627,18 @@ def plan_spec_table_collapse(
     for aname in attr_order:
         if aname in existing_param_names and aname not in base_classvar_nodes:
             continue
+        if aname == 'declared_name' and contract.uses_declared_family and not contract.uses_value_family:
+            if any(fp.name == 'declared_name' for fp in field_plans):
+                continue
+            field_plans.append(SpecTableFieldPlan(
+                name='declared_name',
+                annotation='str',
+                default_rhs="''",
+                is_registry_key=False,
+                replace_line_span=None,
+                delete_assign_spans=(),
+            ))
+            continue
         b_ann, b_def, cv_st = _base_mro_attr_annotation_and_default(snapshot, base, contract.linearized_mro, aname)
         ann = _safe_ann(b_ann or attr_types_merged.get(aname, ''))
         is_reg_key = contract.uses_autoregister and aname == contract.autoregister_key
@@ -2747,11 +2796,49 @@ def plan_spec_table_collapse(
         else frozenset()
     )
 
-    # Order appended field_plans so non-defaulted fields precede defaulted fields, and most-supplied fields first (maximizing positional spec args)
+    # Order appended field_plans so non-defaulted fields precede defaulted fields, and most-supplied fields first (maximizing positional spec args).
+    # When adding @dataclass for the first time (`needs_dc`), also relocate low-frequency defaulted in-place fields after higher-frequency appended fields.
     appended_fplans = [fp for fp in field_plans if fp.replace_line_span is None]
     inplace_fplans = [fp for fp in field_plans if fp.replace_line_span is not None]
-    appended_supply_count = {fp.name: sum(1 for lp in leaf_plans if any(k == fp.name for k, _ in lp.ctor_kwargs)) for fp in appended_fplans}
-    appended_fplans.sort(key=lambda fp: (bool(fp.default_rhs), -appended_supply_count[fp.name]))
+    all_supply_count = {
+        nm: sum(1 for lp in leaf_plans if any(k == nm for k, _ in lp.ctor_kwargs))
+        for nm in ({fp.name for fp in field_plans} | set(base_plain_ann_nodes))
+    }
+    relocated_inplace_names: set[str] = set()
+    if needs_dc and appended_fplans:
+        max_appended_def_supply = max((all_supply_count[fp.name] for fp in appended_fplans if fp.default_rhs), default=0)
+        kept_inplace: list[SpecTableFieldPlan] = []
+        for fp in inplace_fplans:
+            if fp.default_rhs and fp.replace_line_span is not None and all_supply_count[fp.name] < max_appended_def_supply:
+                relocated_inplace_names.add(fp.name)
+                appended_fplans.append(SpecTableFieldPlan(
+                    name=fp.name,
+                    annotation=fp.annotation,
+                    default_rhs=fp.default_rhs,
+                    is_registry_key=fp.is_registry_key,
+                    replace_line_span=None,
+                    delete_assign_spans=(*fp.delete_assign_spans, fp.replace_line_span),
+                ))
+            else:
+                kept_inplace.append(fp)
+        inplace_fplans = kept_inplace
+        inplace_names_now = {fp.name for fp in inplace_fplans} | {fp.name for fp in appended_fplans}
+        for pnm, plain_st in base_plain_ann_nodes.items():
+            if pnm in inplace_names_now or plain_st.value is None:
+                continue
+            if all_supply_count.get(pnm, 0) < max_appended_def_supply:
+                p_ann = _safe_ann(ast.unparse(plain_st.annotation))
+                p_def = _field_default_rhs(ast.unparse(plain_st.value), plain_st.value)
+                relocated_inplace_names.add(pnm)
+                appended_fplans.append(SpecTableFieldPlan(
+                    name=pnm,
+                    annotation=p_ann,
+                    default_rhs=p_def,
+                    is_registry_key=False,
+                    replace_line_span=None,
+                    delete_assign_spans=((plain_st.lineno, plain_st.end_lineno or plain_st.lineno),),
+                ))
+    appended_fplans.sort(key=lambda fp: (bool(fp.default_rhs), -all_supply_count.get(fp.name, 0)))
     field_plans = [*inplace_fplans, *appended_fplans]
 
     # Compute exact Python dataclass field order and check if positional construction is 100% valid
@@ -2773,6 +2860,8 @@ def plan_spec_table_collapse(
     for st in base.node.body:
         if isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name):
             nm = st.target.id
+            if nm in relocated_inplace_names:
+                continue
             if nm in inplace_by_name:
                 body_dc_order.append((nm, bool(inplace_by_name[nm].default_rhs)))
                 seen_body_fields.add(nm)
