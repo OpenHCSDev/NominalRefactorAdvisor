@@ -90,8 +90,12 @@ from nominal_refactor_advisor.refactors.spec_table_collapse import (
     _upper_snake,
 )
 from nominal_refactor_advisor.refactors.spec_table_hooks import (
+    AncestorDualMethodEdit,
     InitSubclassSpecHookPlan,
+    _ancestor_dual_ready_methods,
+    _classmethod_is_dual_safe,
     _collect_ancestor_dual_method_edits,
+    is_default_falsy_kwarg_noop_init_subclass,
     is_replayable_init_subclass_ast,
     plan_init_subclass_spec_hooks,
     plan_super_ancestor_dual_edits,
@@ -158,6 +162,47 @@ class _RootLookupDeclaredFamilySpecMode(_DeclaredFamilySpecMode):
         if need_table:
             out.append(f'from {self.root_module} import {self.root_name}')
         if need_base and self.base_name != self.root_name:
+            out.append(f'from {base_module} import {self.base_name}')
+        return out
+
+
+@dataclass(frozen=True, slots=True)
+class _IndexedDetachedSpecMode(_DetachedDeclaredFamilySpecMode):
+    """Detached DeclaredFamily spec mode indexing `Base._specs[i]` when zero name-based lookups exist."""
+
+    index_by_key: Mapping[str, int]
+
+    def lookup_expr(self, key: str) -> str:
+        return f'{self.base_name}._specs[{self.index_by_key[key]}]'
+
+
+@dataclass(frozen=True, slots=True)
+class _IndexedTupleSpecMode(_SpecTableMode):
+    """Compact tuple table `TABLE = (Base(...), ...)` with `TABLE[i]` lookup for non-registering families."""
+
+    base_name: str
+    table_name: str
+    index_by_key: Mapping[str, int]
+
+    def lookup_expr(self, key: str) -> str:
+        return f'{self.table_name}[{self.index_by_key[key]}]'
+
+    def render_table_lines(self, indent: str, entries: Sequence[tuple[str, str]]) -> tuple[str, ...]:
+        ctors = [ctor for _, ctor in entries]
+        single = f"{indent}{self.table_name} = ({', '.join(ctors)}{',' if len(ctors) == 1 else ''})\n"
+        if len(single) <= _MAX_EMITTED_LINE_LEN + 1:
+            return (single,)
+        return (
+            f'{indent}{self.table_name} = (\n',
+            *_pack_table_items(indent, ctors, force_trailing_comma=True),
+            f'{indent})\n',
+        )
+
+    def extra_imports_for_consumer(self, base_module: str, table_module: str, *, need_table: bool, need_base: bool) -> list[str]:
+        out: list[str] = []
+        if need_table:
+            out.append(f'from {table_module} import {self.table_name}')
+        if need_base:
             out.append(f'from {base_module} import {self.base_name}')
         return out
 
@@ -267,7 +312,7 @@ def _plan_extra_base_dual_classmethods(
                     return False
         return True
 
-    known_dual: set[str] = set(already_promoted) | set(const_method_names) | set(ancestor_dual_names) | {'selection_key'}
+    known_dual: set[str] = set(already_promoted) | set(const_method_names) | set(ancestor_dual_names) | {'selection_key', 'declared_name'}
     selected: list[str] = []
     selected_set: set[str] = set(already_promoted) | set(const_method_names)
     changed = True
@@ -727,6 +772,8 @@ class CartesianCellSpec:
     data_a_key: str = ''  # Mode 2: axis A key
     data_b_key: str = ''  # Mode 2: axis B key
     residual_values: tuple[tuple[str, str], ...] = ()  # Mode 2: cell-only (col, expr)
+    owner_cls_symbol: str = ''  # Non-empty when instantiated via a kept behavioral intermediate subtype
+    owner_cls_name: str = ''
 
 
 @dataclass(frozen=True)
@@ -796,6 +843,8 @@ class CartesianFamilyPlan:
     needs_selection_key_dual: bool = False
     base_field_defaults: Mapping[str, str] = field(default_factory=dict)
     surviving_noop_init_classes: tuple[OverlapClass, ...] = ()
+    dc_positional_fields: tuple[str, ...] = ()
+    kept_behavioral_intermediates: tuple[OverlapClass, ...] = ()
 
 
 def _non_doc_stmts(body: Sequence[ast.stmt]) -> list[ast.stmt]:
@@ -1285,6 +1334,7 @@ def _rewrite_classmethod_to_step(
     base_name: str,
     is_coop: bool,
     owner_redirect_attrs: frozenset[str],
+    emit_root_stub: bool = True,
 ) -> CartesianCooperativeStepEdit | None:
     """Rewrite a mixin `@classmethod def m(cls, ...)` in place to `@classmethod def _step_m(cls, owner: Base, [_acc: Ret,] ...)`."""
     if not fn.args.args:
@@ -1335,12 +1385,14 @@ def _rewrite_classmethod_to_step(
             line_txt = line_txt[:c0] + rep + line_txt[c1:]
         new_lines.append(line_txt + '\n')
 
-    # Build 1-line base stub on `root_cls`
+    # Build 1-line base stub on `root_cls` (omitted for unrooted union axes where every arm implements `_step_*`)
     _, r_end = _class_line_bounds(root_cls.node)
     r_indent = ' ' * root_cls.node.col_offset + '    '
-    if is_coop:
+    if not emit_root_stub:
+        root_body: tuple[str, ...] = ()
+    elif is_coop:
         root_one = f'{r_indent}def {step_name}({full_sig}){ret_part}: return _acc\n'
-        root_body: tuple[str, ...] = (
+        root_body = (
             (f'{r_indent}@classmethod\n', root_one)
             if len(root_one) <= _MAX_EMITTED_LINE_LEN + 1
             else (f'{r_indent}@classmethod\n', *_wrap_call_line(r_indent, f'{r_indent}def {step_name}({full_sig}){ret_part}:\n'), f'{r_indent}    return _acc\n')
@@ -1912,12 +1964,16 @@ def _discover_mi_axes_for_leaves(
                 call_kind: Literal['classmethod_direct', 'instance_unbound', 'classmethod_step'] = 'instance_unbound'
                 step_mname = ''
             elif mkind == 'classmethod' and mn in methods_needing_owner:
-                # Mode 1B-a formatter calling `cls.<base_method>` (e.g. JsonPollFormatterMixin.format_payload -> cls.encode_payload)
-                if common_root_sym is None or common_root_sym not in base_mro_syms:
+                # Mode 1B-a formatter/capability calling `cls.<base_method>` (rooted on base MRO OR unrooted union where every arm defines `mn`)
+                has_rooted_step = common_root_sym is not None and common_root_sym in base_mro_syms
+                has_unrooted_union = common_root_sym is None and all(
+                    s in all_profiles and mn in sym_to_direct_meths[s] for s in unique_syms
+                )
+                if not has_rooted_step and not has_unrooted_union:
                     return None
                 if any(_has_external_mixin_refs(snapshot, s, allowed_mixin_sub_syms, parsed_by_path) for s in unique_syms if s in all_profiles):
                     return None
-                r_cls = OverlapClass.for_symbol(snapshot, common_root_sym)
+                r_cls = OverlapClass.for_symbol(snapshot, common_root_sym) if (has_rooted_step and common_root_sym is not None) else base
                 for s in unique_syms:
                     if s not in all_profiles or mn not in sym_to_direct_meths[s]:
                         continue
@@ -1931,6 +1987,7 @@ def _discover_mi_axes_for_leaves(
                         base_name=base.facts.simple_name,
                         is_coop=False,
                         owner_redirect_attrs=base_mro_member_names,
+                        emit_root_stub=has_rooted_step,
                     )
                     if ed is None:
                         return None
@@ -2691,6 +2748,113 @@ def _class_has_declared_name_none(cls_node: ast.ClassDef) -> bool:
     return False
 
 
+def _owner_has_unimplemented_abstract_methods(
+    snapshot: CodemodSourceSnapshot,
+    owner_sym: str,
+) -> bool:
+    """Return True iff `owner_sym` still has any unimplemented `@abstractmethod` in its linearized MRO."""
+    index = snapshot.overlap_class_index
+    if owner_sym not in index.classes_by_symbol:
+        return True
+    try:
+        mro = snapshot.class_overlap_verdicts.linearized(owner_sym)
+    except (ValueError, NeedsInput):
+        return True
+    abstract_names: set[str] = set()
+    for sym in reversed(mro):
+        if sym not in index.classes_by_symbol:
+            continue
+        cls_o = OverlapClass.for_symbol(snapshot, sym)
+        for st in cls_o.node.body:
+            if isinstance(st, ast.FunctionDef):
+                if _fn_is_abstract(st):
+                    abstract_names.add(st.name)
+                else:
+                    abstract_names.discard(st.name)
+    return bool(abstract_names)
+
+
+def _is_safe_kept_behavioral_intermediate(
+    snapshot: CodemodSourceSnapshot,
+    child: OverlapClass,
+    base_mro_syms: frozenset[str],
+    parsed_by_path: Mapping[str, ParsedModule],
+    *,
+    require_declared_name_none: bool,
+) -> tuple[dict[str, str], dict[str, str], dict[str, ast.expr], tuple[OverlapClass, ...]] | None:
+    """Return `(inherited_attrs, attr_types, attr_nodes, extra_mro)` iff `child` is a safe kept subtype owner."""
+    if _has_dataclass_decorator(child.node) or child.node.decorator_list:
+        return None
+    if require_declared_name_none and not _class_has_declared_name_none(child.node):
+        return None
+    for kw in child.node.keywords:
+        if kw.arg == 'affix':
+            return None
+    index = snapshot.overlap_class_index
+    try:
+        mro = snapshot.class_overlap_verdicts.linearized(child.symbol)
+    except (ValueError, NeedsInput):
+        return None
+    extra_mro: list[OverlapClass] = []
+    for asym in mro:
+        if asym in base_mro_syms or asym.rsplit('.', 1)[-1] in _SKIP_AXIS_ANCESTORS:
+            continue
+        if asym not in index.classes_by_symbol:
+            return None
+        ac = OverlapClass.for_symbol(snapshot, asym)
+        if _has_dataclass_decorator(ac.node):
+            return None
+        extra_mro.append(ac)
+    attrs: dict[str, str] = {}
+    attr_types: dict[str, str] = {}
+    attr_nodes: dict[str, ast.expr] = {}
+    for ac in reversed(extra_mro):
+        ap = parsed_by_path.get(ac.file_path)
+        if ap is None:
+            return None
+        for st in ac.node.body:
+            match st:
+                case ast.Expr(value=ast.Constant(value=str())) | ast.Pass():
+                    continue
+                case ast.Assign(targets=[ast.Name(id=nm)], value=val):
+                    if nm == '__slots__':
+                        if not (isinstance(val, (ast.Tuple, ast.List)) and not val.elts):
+                            return None
+                        continue
+                    if nm.startswith('__'):
+                        return None
+                    attrs[nm] = (ast.get_source_segment(ap.source, val) or ast.unparse(val)).strip()
+                    attr_nodes[nm] = val
+                case ast.AnnAssign(target=ast.Name(id=nm), annotation=ann_node, value=val):
+                    if nm.startswith('__'):
+                        return None
+                    ann_raw = (ast.get_source_segment(ap.source, ann_node) or ast.unparse(ann_node)).strip()
+                    for pref in _CLASSVAR_PREFIXES:
+                        if ann_raw.startswith(pref) and ann_raw.endswith(']'):
+                            ann_raw = ann_raw[len(pref):-1].strip()
+                            break
+                    if ann_raw:
+                        attr_types[nm] = ann_raw
+                    if val is not None:
+                        attrs[nm] = (ast.get_source_segment(ap.source, val) or ast.unparse(val)).strip()
+                        attr_nodes[nm] = val
+                case ast.FunctionDef(name=fn_name):
+                    if fn_name == '__new__':
+                        return None
+                    if fn_name == '__init__' and not _is_cooperative_noop_init(st):
+                        return None
+                    if fn_name == '__init_subclass__':
+                        if (
+                            not init_subclass_is_non_enumerating(st, allow_cls_key_table=True)
+                            and not is_default_falsy_kwarg_noop_init_subclass(st, ())
+                            and not is_replayable_init_subclass_ast(st)
+                        ):
+                            return None
+                case _:
+                    return None
+    return (attrs, attr_types, attr_nodes, tuple(extra_mro))
+
+
 def _is_foldable_hollow_intermediate_ast(
     cls_node: ast.ClassDef,
     source: str,
@@ -2958,67 +3122,112 @@ def plan_cartesian_family_factor(
                 existing_base_names.add(st.name)
     base_mro_member_names = frozenset(existing_base_names) | frozenset(base_mro_attr_names)
 
-    # Multi-level BFS through foldable hollow intermediate sub-bases
-    # Each entry: (leaf_cls, interm_chain) where each item in interm_chain is (interm_cls, attrs, types, nodes, profs)
+    # Multi-level BFS through foldable hollow intermediates AND kept behavioral subtype intermediates
+    # Each entry: (leaf_cls, hollow_chain, owner_cls, kept_extra_mro, kept_attrs, kept_types, kept_nodes)
     type _IntermStep = tuple[OverlapClass, dict[str, str], dict[str, str], dict[str, ast.expr], tuple[_AxisMixinProfile, ...]]
-    cand_leaf_entries: list[tuple[OverlapClass, tuple[_IntermStep, ...]]] = []
+    type _LeafWalkEntry = tuple[
+        OverlapClass,
+        tuple[_IntermStep, ...],
+        OverlapClass | None,
+        tuple[OverlapClass, ...],
+        dict[str, str],
+        dict[str, str],
+        dict[str, ast.expr],
+    ]
+    cand_leaf_entries: list[_LeafWalkEntry] = []
     foldable_interms_by_sym: dict[str, OverlapClass] = {}
+    kept_behavioral_by_sym: dict[str, OverlapClass] = {}
     require_dn_none = contract.uses_declared_family or contract.uses_value_family
 
-    def _walk_descendants(parent_cls: OverlapClass, chain: tuple[_IntermStep, ...], visited_syms: set[str]) -> None:
+    def _walk_descendants(
+        parent_cls: OverlapClass,
+        chain: tuple[_IntermStep, ...],
+        visited_syms: set[str],
+        owner_cls: OverlapClass | None,
+        kept_extra_mro: tuple[OverlapClass, ...],
+        kept_attrs: dict[str, str],
+        kept_types: dict[str, str],
+        kept_nodes: dict[str, ast.expr],
+    ) -> None:
         children = sorted(
             (OverlapClass.for_symbol(snapshot, cs) for cs in index.children_by_symbol.get(parent_cls.symbol, ()) if cs in index.classes_by_symbol),
             key=lambda c: (c.file_path, c.node.lineno),
         )
-        chain_syms = {base.symbol, *(step[0].symbol for step in chain)}
+        chain_syms = {base.symbol, *(step[0].symbol for step in chain), *(kc.symbol for kc in kept_extra_mro)}
         for child in children:
             if child.symbol in visited_syms:
                 continue
             visited_syms.add(child.symbol)
             if not index.children_by_symbol.get(child.symbol):
-                cand_leaf_entries.append((child, chain))
+                cand_leaf_entries.append((child, chain, owner_cls, kept_extra_mro, kept_attrs, kept_types, kept_nodes))
                 continue
-            # Check if `child` is a pure hollow intermediate sub-base that can be folded into its leaves
             if _has_dataclass_decorator(child.node):
                 continue
             c_parsed = parsed_by_path.get(child.file_path)
             if c_parsed is None:
                 continue
+            # 1. Try pure foldable hollow intermediate first (deletable when 0 non-base refs)
             hollow_parts = _is_foldable_hollow_intermediate_ast(
                 child.node, c_parsed.source, require_declared_name_none=require_dn_none,
             )
-            if hollow_parts is None:
-                continue
-            i_attrs, i_types, i_nodes = hollow_parts
-            i_extra_syms = [
-                rb for rb in child.facts.resolved_base_symbols
-                if rb not in chain_syms and rb.rsplit('.', 1)[-1] not in ('ABC', 'object')
-            ]
-            i_raw_extra = [
-                bn for b in child.node.bases
-                if (bn := base_simple_name(b)) is not None
-                and bn != parent_cls.facts.simple_name
-                and bn != base.facts.simple_name
-                and bn not in ('ABC', 'object')
-            ]
-            if len(i_extra_syms) != len(i_raw_extra):
-                continue
-            i_profs: list[_AxisMixinProfile] = []
-            i_ok = True
-            for esym in i_extra_syms:
-                prof = _classify_axis_mixin_snapshot(
-                    snapshot, esym, base_mro_syms, parsed_by_path, base_mro_member_names=base_mro_member_names,
+            if hollow_parts is not None:
+                i_attrs, i_types, i_nodes = hollow_parts
+                i_extra_syms = [
+                    rb for rb in child.facts.resolved_base_symbols
+                    if rb not in chain_syms and rb.rsplit('.', 1)[-1] not in ('ABC', 'object')
+                ]
+                i_raw_extra = [
+                    bn for b in child.node.bases
+                    if (bn := base_simple_name(b)) is not None
+                    and bn != parent_cls.facts.simple_name
+                    and bn != base.facts.simple_name
+                    and bn not in {kc.facts.simple_name for kc in kept_extra_mro}
+                    and bn not in ('ABC', 'object')
+                ]
+                if len(i_extra_syms) == len(i_raw_extra):
+                    i_profs: list[_AxisMixinProfile] = []
+                    i_ok = True
+                    for esym in i_extra_syms:
+                        prof = _classify_axis_mixin_snapshot(
+                            snapshot, esym, base_mro_syms, parsed_by_path, base_mro_member_names=base_mro_member_names,
+                        )
+                        if prof is None:
+                            i_ok = False
+                            break
+                        i_profs.append(prof)
+                    if i_ok and (not (contract.uses_declared_family or contract.uses_value_family or contract.uses_autoregister) or all(p.kind in ('marker', 'data') for p in i_profs)):
+                        foldable_interms_by_sym[child.symbol] = child
+                        _walk_descendants(
+                            child,
+                            (*chain, (child, i_attrs, i_types, i_nodes, tuple(i_profs))),
+                            visited_syms,
+                            owner_cls,
+                            kept_extra_mro,
+                            kept_attrs,
+                            kept_types,
+                            kept_nodes,
+                        )
+                        continue
+            # 2. Kept behavioral subtype intermediate (keeps `child` as concrete MRO owner; folds its descendants!)
+            if contract.uses_declared_family or contract.uses_value_family or contract.uses_autoregister:
+                kept_parts = _is_safe_kept_behavioral_intermediate(
+                    snapshot, child, base_mro_syms, parsed_by_path, require_declared_name_none=require_dn_none,
                 )
-                if prof is None:
-                    i_ok = False
-                    break
-                i_profs.append(prof)
-            if not i_ok:
-                continue
-            foldable_interms_by_sym[child.symbol] = child
-            _walk_descendants(child, (*chain, (child, i_attrs, i_types, i_nodes, tuple(i_profs))), visited_syms)
+                if kept_parts is not None:
+                    k_attrs, k_types, k_nodes, k_extra_mro = kept_parts
+                    kept_behavioral_by_sym[child.symbol] = child
+                    _walk_descendants(
+                        child,
+                        chain,
+                        visited_syms,
+                        child,
+                        k_extra_mro,
+                        k_attrs,
+                        k_types,
+                        k_nodes,
+                    )
 
-    _walk_descendants(base, (), {base.symbol})
+    _walk_descendants(base, (), {base.symbol}, None, (), {}, {}, {})
     cand_leaf_entries.sort(key=lambda it: (it[0].file_path, it[0].node.lineno))
     if subclasses:
         wanted = {OverlapClass.require(snapshot, st).symbol for st in subclasses}
@@ -3026,14 +3235,31 @@ def plan_cartesian_family_factor(
 
     NeedsInput.fail_if(len(cand_leaf_entries) < min_leaves, f'`{base.qualname}` has fewer than {min_leaves} leaf subclasses.', NeededInput.PROOF)
 
-    # Extract leaf parts + classify extra-base mixins (direct and folded through hollow intermediates)
+    # Pre-scan leaf attribute names across candidates so kept behavioral intermediates only forward overridden/base fields
+    all_leaf_defined_attrs: set[str] = set(base_mro_attr_names)
+    for leaf_pre, interm_pre, owner_pre, _kmro_pre, _ka_pre, _kt_pre, _kn_pre in cand_leaf_entries:
+        for _ic, ia_pre, _it, _in, _ip in interm_pre:
+            all_leaf_defined_attrs.update(ia_pre)
+        for st_p in leaf_pre.node.body:
+            if isinstance(st_p, ast.Assign) and len(st_p.targets) == 1 and isinstance(st_p.targets[0], ast.Name) and not st_p.targets[0].id.startswith('__'):
+                all_leaf_defined_attrs.add(st_p.targets[0].id)
+            elif isinstance(st_p, ast.AnnAssign) and isinstance(st_p.target, ast.Name) and not st_p.target.id.startswith('__'):
+                all_leaf_defined_attrs.add(st_p.target.id)
+
+    # Extract leaf parts + classify extra-base mixins (direct and folded through hollow/kept intermediates)
     mi_candidates: list[tuple[_SpecLeafRecord, tuple[_AxisMixinProfile, ...]]] = []
     data_candidates: list[_SpecLeafRecord] = []
     data_markers_by_sym: dict[str, tuple[str, ...]] = {}
     data_marker_profs_by_sym: dict[str, tuple[_AxisMixinProfile, ...]] = {}
     foldable_data_extra: list[tuple[_SpecLeafRecord, tuple[_AxisMixinProfile, ...]]] = []
-    lattice_candidates: list[tuple[_SpecLeafRecord, tuple[str, ...], tuple[str, ...]]] = []
-    # For each lattice candidate: (folded_spec_rec, raw_extra_cap_syms, interm_chain_syms)
+    lattice_candidates: list[tuple[_SpecLeafRecord, tuple[str, ...], tuple[str, ...], OverlapClass | None, tuple[OverlapClass, ...]]] = []
+    # For each lattice candidate: (folded_spec_rec, raw_extra_cap_syms, hollow_interm_chain_syms, kept_owner_cls, kept_extra_mro)
+    abstract_owner_cache: dict[str, bool] = {}
+
+    def _is_abstract_owner(osym: str) -> bool:
+        if osym not in abstract_owner_cache:
+            abstract_owner_cache[osym] = _owner_has_unimplemented_abstract_methods(snapshot, osym)
+        return abstract_owner_cache[osym]
 
     def _pure_data_attr_expr(prof: _AxisMixinProfile, an: str, dv: str) -> str:
         if dv:
@@ -3045,11 +3271,19 @@ def plan_cartesian_family_factor(
                 pass
         return f'{prof.simple_name}.{an}'
 
-    for leaf, interm_chain in cand_leaf_entries:
+    for leaf, interm_chain, owner_cls, kept_extra_mro, kept_attrs, kept_types, kept_nodes in cand_leaf_entries:
         if index.children_by_symbol.get(leaf.symbol):
             continue
+        effective_owner_sym = owner_cls.symbol if owner_cls is not None else base.symbol
         l_parsed = parsed_by_path[leaf.file_path]
-        parent_short = interm_chain[-1][0].facts.simple_name if interm_chain else base.facts.simple_name
+        # Direct parent short name in leaf's bases (could be hollow interm, kept owner, or base)
+        direct_parent_candidates = [
+            *(step[0].facts.simple_name for step in reversed(interm_chain)),
+            *((owner_cls.facts.simple_name,) if owner_cls is not None else ()),
+            base.facts.simple_name,
+        ]
+        leaf_base_names = {bn for b in leaf.node.bases if (bn := base_simple_name(b)) is not None}
+        parent_short = next((pn for pn in direct_parent_candidates if pn in leaf_base_names), direct_parent_candidates[0])
         parts = _extract_cartesian_leaf_parts(
             leaf.node,
             l_parsed.source,
@@ -3067,8 +3301,8 @@ def plan_cartesian_family_factor(
             if (contract.uses_declared_family or contract.uses_value_family)
             else ''
         )
-        chain_syms = {base.symbol, *(step[0].symbol for step in interm_chain)}
-        chain_names = {base.facts.simple_name, *(step[0].facts.simple_name for step in interm_chain)}
+        chain_syms = {base.symbol, *(step[0].symbol for step in interm_chain), *(kc.symbol for kc in kept_extra_mro)}
+        chain_names = {base.facts.simple_name, *(step[0].facts.simple_name for step in interm_chain), *(kc.facts.simple_name for kc in kept_extra_mro)}
         extra_bases = tuple(eb for eb in extra_bases if eb not in chain_names)
         resolved_extra_syms: list[str] = []
         extra_ok = True
@@ -3092,14 +3326,14 @@ def plan_cartesian_family_factor(
         if not extra_ok:
             continue
 
-        # Build folded attrs (intermediates + pure-data extra bases + leaf own attrs + __init_subclass__ const assigns)
+        # Build folded attrs (kept intermediates + hollow intermediates + pure-data extra bases + leaf own attrs + __init_subclass__ const assigns)
         combined_profs: list[_AxisMixinProfile] = []
         for _icls, _ia, _it, _in, iprofs in interm_chain:
             combined_profs.extend(iprofs)
         combined_profs.extend(leaf_profs)
 
         all_pure_data_or_marker = all(p.kind in ('marker', 'data') for p in combined_profs)
-        if not interm_chain:
+        if not interm_chain and owner_cls is None:
             sp_rec = _SpecLeafRecord(
                 cls_obj=leaf,
                 module_name=l_parsed.module_name,
@@ -3124,11 +3358,20 @@ def plan_cartesian_family_factor(
             else:
                 data_candidates.append(sp_rec)
 
-        # Build folded record for Mode 1D (marker_capability_lattice) or multi-level Mode 1A/1B/1C
-        if all_pure_data_or_marker:
+        # Build folded record for Mode 1D (marker_capability_lattice / kept behavioral subtype trees) or multi-level Mode 1A/1B/1C
+        if all_pure_data_or_marker and not _is_abstract_owner(effective_owner_sym):
             merged_attrs: dict[str, str] = {}
             merged_types: dict[str, str] = {}
             merged_nodes: dict[str, ast.expr] = {}
+            # 0. Kept behavioral intermediate class attrs (only attrs declared on base MRO or overridden by leaves)
+            for an_k, av_k in kept_attrs.items():
+                if an_k in all_leaf_defined_attrs:
+                    merged_attrs[an_k] = av_k
+                    if an_k in kept_nodes:
+                        merged_nodes[an_k] = kept_nodes[an_k]
+            for an_k, at_k in kept_types.items():
+                if an_k in all_leaf_defined_attrs:
+                    merged_types[an_k] = at_k
             # 1. Pure-data extra base attrs (outer-to-inner)
             for p in combined_profs:
                 if p.kind == 'data':
@@ -3172,8 +3415,10 @@ def plan_cartesian_family_factor(
                 folded_rec,
                 tuple(p.symbol for p in combined_profs),
                 tuple(step[0].symbol for step in interm_chain),
+                owner_cls,
+                kept_extra_mro,
             ))
-        elif interm_chain and any(p.kind != 'marker' for p in combined_profs):
+        elif interm_chain and owner_cls is None and any(p.kind != 'marker' for p in combined_profs):
             # Multi-level hollow intermediate carrying method-bearing orthogonal MI mixins (e.g. GameDataCorpus)
             merged_attrs_m: dict[str, str] = {}
             merged_types_m: dict[str, str] = {}
@@ -3217,6 +3462,8 @@ def plan_cartesian_family_factor(
     data_leaf_pairs: list[tuple[str, str]] = []
     deleted_interm_syms: set[str] = set()
     kept_interm_syms: set[str] = set()
+    leaf_owner_classes: list[OverlapClass | None] = []
+    used_kept_behavioral_mro: dict[str, OverlapClass] = {}
     restated_facts_removed = 0
 
     # Priority 1: Mode 1A/1B/1C (mi_axis_composition) when orthogonal non-marker MI axes exist
@@ -3314,12 +3561,88 @@ def plan_cartesian_family_factor(
                 leaf_markers = [folded_markers_by_sym.get(sp.cls_obj.symbol, ()) for sp in chosen_specs]
                 mode_chosen = 'data_axis_product'
 
-    # Priority 3: Mode 1D (marker_capability_lattice) — M x 2^k marker/data capability lattice + multi-level hollow sub-base folding
+    # Priority 3: Mode 1D (marker_capability_lattice / kept behavioral subtype trees) — M x 2^k capability lattice + multi-level folding
+    if not chosen_specs and len(lattice_candidates) >= min_leaves:
+        # Pre-filter kept behavioral intermediates whose concrete `@classmethod`s touching spec/base attrs cannot be promoted
+        # to `@_DualMethod`, leaving those branches as untouched surviving subclasses instead of aborting the entire family.
+        if any(ocls is not None for _, _, _, ocls, _ in lattice_candidates):
+            cand_spec_attrs_pre: set[str] = set(base_mro_attr_names)
+            if contract.uses_declared_family or contract.uses_value_family:
+                cand_spec_attrs_pre.update(('declared_name', 'selection_key'))
+            for sp_pre, _, _, _, _ in lattice_candidates:
+                cand_spec_attrs_pre.update(sp_pre.class_attrs)
+            base_ready_pre: set[str] = set(safe_super_methods_for_mro(snapshot, base, contract.linearized_mro, ()))
+            for asym_p in reversed(contract.linearized_mro):
+                if asym_p not in index.classes_by_symbol or asym_p.rsplit('.', 1)[-1] in _SKIP_AXIS_ANCESTORS:
+                    continue
+                ac_p = OverlapClass.for_symbol(snapshot, asym_p)
+                base_ready_pre.update(_ancestor_dual_ready_methods(ac_p))
+                for st_p in ac_p.node.body:
+                    if (
+                        isinstance(st_p, ast.FunctionDef)
+                        and not st_p.name.startswith('__')
+                        and st_p.name not in _SKIP_DUAL_CM_NAMES
+                        and st_p.args.args
+                    ):
+                        decs_p = {_decorator_name(d) for d in st_p.decorator_list}
+                        if 'classmethod' in decs_p and 'abstractmethod' not in decs_p and _classmethod_is_dual_safe(st_p, safe_super_methods=frozenset(base_ready_pre)):
+                            base_ready_pre.add(st_p.name)
+            bad_kept_owners: set[str] = set()
+            owner_mro_map: dict[str, tuple[OverlapClass, ...]] = {}
+            for _, _, _, ocls_p, kmro_p in lattice_candidates:
+                if ocls_p is not None and ocls_p.symbol not in owner_mro_map:
+                    owner_mro_map[ocls_p.symbol] = kmro_p
+            for osym_p, kmro_p in owner_mro_map.items():
+                topo_p = sorted(
+                    kmro_p,
+                    key=lambda kc: (len(snapshot.class_overlap_verdicts.linearized(kc.symbol)), kc.file_path, kc.node.lineno),
+                )
+                ready_p: dict[str, set[str]] = {}
+                owner_bad = False
+                for kc_p in topo_p:
+                    kc_mro_p = snapshot.class_overlap_verdicts.linearized(kc_p.symbol)
+                    kc_safe_p = set(base_ready_pre)
+                    for anc_s in kc_mro_p[1:]:
+                        if anc_s in ready_p:
+                            kc_safe_p.update(ready_p[anc_s])
+                    kc_now_p = set(_ancestor_dual_ready_methods(kc_p))
+                    for st_k in kc_p.node.body:
+                        if (
+                            not isinstance(st_k, ast.FunctionDef)
+                            or st_k.name.startswith('__')
+                            or st_k.name in _SKIP_DUAL_CM_NAMES
+                            or not st_k.args.args
+                        ):
+                            continue
+                        decs_kp = {_decorator_name(d) for d in st_k.decorator_list}
+                        if 'classmethod' not in decs_kp or 'abstractmethod' in decs_kp:
+                            continue
+                        if _classmethod_is_dual_safe(st_k, safe_super_methods=frozenset(kc_safe_p)):
+                            kc_now_p.add(st_k.name)
+                        else:
+                            cpar_kp = st_k.args.args[0].arg
+                            if any(
+                                isinstance(n, ast.Attribute)
+                                and isinstance(n.value, ast.Name)
+                                and n.value.id == cpar_kp
+                                and (n.attr in cand_spec_attrs_pre or n.attr in kc_safe_p)
+                                for n in ast.walk(st_k)
+                            ):
+                                owner_bad = True
+                                break
+                    if owner_bad:
+                        break
+                    ready_p[kc_p.symbol] = kc_safe_p | kc_now_p
+                if owner_bad:
+                    bad_kept_owners.add(osym_p)
+            if bad_kept_owners:
+                lattice_candidates = [it for it in lattice_candidates if it[3] is None or it[3].symbol not in bad_kept_owners]
     if not chosen_specs and len(lattice_candidates) >= min_leaves:
         lattice_candidates.sort(key=lambda it: (it[0].cls_obj.file_path, it[0].cls_obj.node.lineno))
-        used_interm_syms = {isym for _, _, ichain in lattice_candidates for isym in ichain}
-        collapsed_and_interm = frozenset(sp.cls_obj.symbol for sp, _, _ in lattice_candidates) | frozenset(used_interm_syms)
-        # Partition folded intermediates into kept (referenced outside base lists OR inherited by surviving/kept classes) vs deleted
+        used_interm_syms = {isym for _, _, ichain, _, _ in lattice_candidates for isym in ichain}
+        used_kept_owners = {ocls.symbol for _, _, _, ocls, _ in lattice_candidates if ocls is not None}
+        collapsed_and_interm = frozenset(sp.cls_obj.symbol for sp, _, _, _, _ in lattice_candidates) | frozenset(used_interm_syms)
+        # Partition folded hollow intermediates into kept (referenced outside base lists OR inherited by surviving/kept classes) vs deleted
         for isym in sorted(used_interm_syms):
             icls = foldable_interms_by_sym[isym]
             has_surviving_desc = any(dsym not in collapsed_and_interm for dsym in index.descendant_symbols(isym))
@@ -3334,7 +3657,7 @@ def plan_cartesian_family_factor(
                     changed_k = True
         deleted_interm_syms.update(used_interm_syms - kept_interm_syms)
         resolved_cap_syms: list[tuple[str, ...]] = []
-        for _sp, extra_caps, ichain in lattice_candidates:
+        for _sp, extra_caps, ichain, _ocls, _kmro in lattice_candidates:
             raw_caps: list[str] = list(extra_caps)
             for isym in ichain:
                 if isym in kept_interm_syms:
@@ -3342,8 +3665,32 @@ def plan_cartesian_family_factor(
             pruned_syms = _prune_redundant_capability_symbols(snapshot, raw_caps)
             resolved_cap_syms.append(pruned_syms)
         leaves_with_caps = sum(1 for cs in resolved_cap_syms if cs)
-        if leaves_with_caps >= 2 or len(deleted_interm_syms) >= 2:
-            chosen_specs = [sp for sp, _, _ in lattice_candidates]
+        all_dc_lattice = all(_has_dataclass_decorator(sp.cls_obj.node) for sp, _, _, _, _ in lattice_candidates)
+        varying_attr_cols = {
+            an
+            for sp, _, _, _, _ in lattice_candidates
+            for an in sp.class_attrs
+        } | {
+            mn
+            for sp, _, _, _, _ in lattice_candidates
+            for mn in sp.const_methods
+        }
+        is_multi_attr_registering = (
+            (contract.uses_declared_family or contract.uses_value_family or contract.uses_autoregister)
+            and (len(varying_attr_cols) >= 2 or len(lattice_candidates) >= 5 or all_dc_lattice)
+        )
+        if (
+            leaves_with_caps >= 2
+            or len(used_interm_syms) >= 1
+            or bool(used_kept_owners)
+            or all_dc_lattice
+            or is_multi_attr_registering
+        ):
+            chosen_specs = [sp for sp, _, _, _, _ in lattice_candidates]
+            leaf_owner_classes = [ocls for _, _, _, ocls, _ in lattice_candidates]
+            for _, _, _, _ocls, kmro in lattice_candidates:
+                for kc in kmro:
+                    used_kept_behavioral_mro[kc.symbol] = kc
             leaf_marker_syms = resolved_cap_syms
             leaf_markers = [
                 tuple(OverlapClass.for_symbol(snapshot, s).facts.simple_name for s in cs)
@@ -3351,7 +3698,7 @@ def plan_cartesian_family_factor(
             ]
             leaf_axis_kwargs = [{} for _ in chosen_specs]
             mode_chosen = 'marker_capability_lattice'
-            restated_facts_removed = sum(len(ms) for ms in leaf_markers) + len(deleted_interm_syms)
+            restated_facts_removed = sum(len(ms) for ms in leaf_markers) + len(used_interm_syms) + len(used_kept_owners)
 
     NeedsInput.fail_if(
         not chosen_specs,
@@ -3475,6 +3822,7 @@ def plan_cartesian_family_factor(
         contract.linearized_mro,
         all_spec_attr_names,
         has_declared_name=contract.uses_declared_family or contract.uses_value_family,
+        leaf_nodes=[sp.cls_obj.node for sp in chosen_specs],
     )
     super_hooks = plan_super_ancestor_dual_edits(snapshot, base, contract.linearized_mro, init_subclass_hooks)
     if super_hooks:
@@ -3546,6 +3894,116 @@ def plan_cartesian_family_factor(
     if extra_base_duals:
         promoted_cms = (*promoted_cms, *extra_base_duals)
 
+    # Promote concrete `@classmethod`s on used kept behavioral intermediates (and their extra MRO mixins) to `@_DualMethod`
+    kept_behavioral_classes = tuple(
+        sorted(used_kept_behavioral_mro.values(), key=lambda c: (c.file_path, c.node.lineno))
+    )
+    if kept_behavioral_classes:
+        base_ready_methods = (
+            set(safe_super)
+            | {pm_i.name for pm_i in promoted_cms}
+            | set(_ancestor_dual_ready_methods(base))
+        )
+        kept_dual_edits_list: list[AncestorDualMethodEdit] = []
+        kept_dual_files: set[str] = set()
+        seen_kept_dual: set[tuple[str, str]] = {
+            (ed.class_symbol, ed.method_name) for hp in init_subclass_hooks for ed in hp.ancestor_dual_edits
+        }
+        # Order kept classes topologically (ancestors before descendants) via MRO length
+        topo_kept = sorted(
+            kept_behavioral_classes,
+            key=lambda kc: (len(snapshot.class_overlap_verdicts.linearized(kc.symbol)), kc.file_path, kc.node.lineno),
+        )
+        kept_ready_by_sym: dict[str, set[str]] = {}
+        spec_check_attrs = all_spec_attr_names | ({'declared_name', 'selection_key'} if (contract.uses_declared_family or contract.uses_value_family) else set())
+        for kc in topo_kept:
+            kc_mro = snapshot.class_overlap_verdicts.linearized(kc.symbol)
+            kc_safe_super = set(base_ready_methods)
+            for anc_s in kc_mro[1:]:
+                if anc_s in kept_ready_by_sym:
+                    kc_safe_super.update(kept_ready_by_sym[anc_s])
+            kc_ready_now = set(_ancestor_dual_ready_methods(kc))
+            for st in kc.node.body:
+                if (
+                    not isinstance(st, ast.FunctionDef)
+                    or st.name.startswith('__')
+                    or st.name in _SKIP_DUAL_CM_NAMES
+                    or not st.args.args
+                ):
+                    continue
+                decs_k = {_decorator_name(d) for d in st.decorator_list}
+                if 'classmethod' not in decs_k or 'abstractmethod' in decs_k:
+                    continue
+                kkey = (kc.symbol, st.name)
+                if kkey in seen_kept_dual:
+                    kc_ready_now.add(st.name)
+                    continue
+                if _classmethod_is_dual_safe(st, safe_super_methods=frozenset(kc_safe_super)):
+                    cm_dec_k = next(d for d in st.decorator_list if _decorator_name(d) == 'classmethod')
+                    kept_dual_edits_list.append(AncestorDualMethodEdit(
+                        file_path=kc.file_path,
+                        class_symbol=kc.symbol,
+                        method_name=st.name,
+                        decorator_start_line=cm_dec_k.lineno,
+                        decorator_end_line=cm_dec_k.end_lineno or cm_dec_k.lineno,
+                        decorator_indent=' ' * st.col_offset,
+                    ))
+                    kept_dual_files.add(kc.file_path)
+                    seen_kept_dual.add(kkey)
+                    kc_ready_now.add(st.name)
+                else:
+                    cpar_k = st.args.args[0].arg
+                    touches_spec = any(
+                        isinstance(n, ast.Attribute)
+                        and isinstance(n.value, ast.Name)
+                        and n.value.id == cpar_k
+                        and (n.attr in spec_check_attrs or n.attr in kc_safe_super)
+                        for n in ast.walk(st)
+                    )
+                    if touches_spec:
+                        raise NeedsInput(
+                            f'Kept intermediate `{kc.qualname}.{st.name}` cannot be promoted to `@_DualMethod`.',
+                            NeededInput.PROOF,
+                        )
+            kept_ready_by_sym[kc.symbol] = kc_safe_super | kc_ready_now
+        if kept_dual_edits_list:
+            init_subclass_hooks = (
+                *init_subclass_hooks,
+                InitSubclassSpecHookPlan(
+                    ancestor=kept_behavioral_classes[0],
+                    register_method_name='',
+                    register_method_lines=(),
+                    called_method_names=frozenset(),
+                    assigned_attr_names=frozenset(),
+                    ancestor_dual_edits=tuple(kept_dual_edits_list),
+                    needs_dual_files=frozenset(kept_dual_files),
+                ),
+            )
+        # Also replay any replayable `__init_subclass__` on kept behavioral intermediates (e.g. `VisualKindShardSpec`)
+        already_hook_syms = {hp.ancestor.symbol for hp in init_subclass_hooks if hp.register_method_name}
+        for kc in topo_kept:
+            if kc.symbol in already_hook_syms:
+                continue
+            kc_init_sub = next((st for st in kc.node.body if isinstance(st, ast.FunctionDef) and st.name == '__init_subclass__'), None)
+            if kc_init_sub is None:
+                continue
+            if (
+                init_subclass_is_non_enumerating(kc_init_sub, allow_cls_key_table=True)
+                or is_default_falsy_kwarg_noop_init_subclass(kc_init_sub, ())
+            ):
+                continue
+            kc_hooks = plan_init_subclass_spec_hooks(
+                snapshot,
+                kc,
+                (kc.symbol,),
+                all_spec_attr_names,
+                has_declared_name=contract.uses_declared_family or contract.uses_value_family,
+                leaf_nodes=[sp.cls_obj.node for sp in chosen_specs],
+            )
+            if kc_hooks:
+                init_subclass_hooks = (*init_subclass_hooks, *kc_hooks)
+                already_hook_syms.add(kc.symbol)
+
     # On partial collapse, `@_DualMethod` receives `Base` on instances and `type[Base]` on classes;
     # widen `type[Base]` return annotations on promoted dual methods to `Base | type[Base]`.
     if not is_full_collapse and promoted_cms:
@@ -3585,7 +4043,91 @@ def plan_cartesian_family_factor(
     if contract.uses_declared_family and not contract.uses_value_family and not detach_df:
         attr_order = [an for an in attr_order if an != 'declared_name']
 
-    prelim_detached_apis = _detached_df_required_apis(snapshot, base, has_leaf_refs=True) if detach_df else frozenset()
+    def _scoped_detached_df_apis(has_refs: bool) -> frozenset[str]:
+        raw_apis = _detached_df_required_apis(snapshot, base, has_leaf_refs=has_refs)
+        if 'declared_name' not in raw_apis or has_refs or 'member_named' in raw_apis or 'names' in raw_apis:
+            return raw_apis
+        # `_detached_df_required_apis` adds `declared_name` whenever ANY unrelated class in a consumer module reads `.declared_name`;
+        # verify whether `base` itself, its MRO, or any scope referencing `base` / collapsed leaves actually reads `.declared_name`.
+        bname_d = base.facts.simple_name
+        relevant_toks = {bname_d, *(sp.cls_obj.facts.simple_name for sp in chosen_specs)}
+        if any(
+            isinstance(n, ast.Attribute)
+            and n.attr == 'declared_name'
+            and isinstance(n.value, ast.Name)
+            and n.value.id in {'cls', 'self', bname_d}
+            for asym in contract.linearized_mro
+            if asym in index.classes_by_symbol and asym.rsplit('.', 1)[-1] not in _SKIP_AXIS_ANCESTORS
+            for n in ast.walk(OverlapClass.for_symbol(snapshot, asym).node)
+        ):
+            return raw_apis
+        for parsed_d in _snapshot_modules_by_token(snapshot).get(bname_d, ()):
+            for top_st in parsed_d.syntax_index.module.body:
+                if isinstance(top_st, ast.ClassDef) and top_st.name == bname_d:
+                    continue
+                if isinstance(top_st, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                    sub_scopes = (
+                        [m for m in top_st.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))]
+                        if isinstance(top_st, ast.ClassDef)
+                        else [top_st]
+                    )
+                    for sc in sub_scopes:
+                        has_dn = False
+                        has_rel = False
+                        for sub_n in ast.walk(sc):
+                            if isinstance(sub_n, ast.Attribute) and sub_n.attr == 'declared_name':
+                                has_dn = True
+                            elif isinstance(sub_n, ast.Name) and sub_n.id in relevant_toks:
+                                has_rel = True
+                            if has_dn and has_rel:
+                                break
+                        if has_dn and has_rel:
+                            # If `bname_d` ONLY appears in `for <var> in Base.members_with(...)` and `<var>` is never
+                            # passed as an argument/stored and `<var>.declared_name` is never read, `declared_name` is unused here.
+                            base_name_nodes = [n for n in ast.walk(sc) if isinstance(n, ast.Name) and n.id in relevant_toks]
+                            loop_vars: set[str] = set()
+                            covered_nodes: set[int] = set()
+                            for st_l in ast.walk(sc):
+                                match st_l:
+                                    case ast.For(
+                                        target=ast.Name(id=lv),
+                                        iter=ast.Call(
+                                            func=ast.Attribute(value=ast.Name(id=bn0) as bn0_n, attr='members_with'),
+                                            args=[ast.Name(id=bn1) as bn1_n],
+                                            keywords=[],
+                                        ),
+                                    ) if bn0 == bname_d and bn1 == bname_d:
+                                        loop_vars.add(lv)
+                                        covered_nodes.add(id(bn0_n))
+                                        covered_nodes.add(id(bn1_n))
+                            if loop_vars and all(id(n) in covered_nodes for n in base_name_nodes):
+                                lv_par: dict[int, ast.AST] = {}
+                                for par_n in ast.walk(sc):
+                                    for ch_n in ast.iter_child_nodes(par_n):
+                                        lv_par[id(ch_n)] = par_n
+                                lv_safe = True
+                                for n_lv in ast.walk(sc):
+                                    if isinstance(n_lv, ast.Name) and n_lv.id in loop_vars and is_load_context(n_lv.ctx):
+                                        p_lv = lv_par.get(id(n_lv))
+                                        if not (isinstance(p_lv, ast.Attribute) and p_lv.value is n_lv and p_lv.attr != 'declared_name'):
+                                            lv_safe = False
+                                            break
+                                if lv_safe:
+                                    continue
+                            return raw_apis
+                else:
+                    has_dn = False
+                    has_rel = False
+                    for sub_n in ast.walk(top_st):
+                        if isinstance(sub_n, ast.Attribute) and sub_n.attr == 'declared_name':
+                            has_dn = True
+                        elif isinstance(sub_n, ast.Name) and sub_n.id in relevant_toks:
+                            has_rel = True
+                        if has_dn and has_rel:
+                            return raw_apis
+        return raw_apis - frozenset({'declared_name'})
+
+    prelim_detached_apis = _scoped_detached_df_apis(has_refs=True) if detach_df else frozenset()
     df_root_is_strict_anc = (
         contract.uses_declared_family
         and not contract.uses_value_family
@@ -3623,6 +4165,12 @@ def plan_cartesian_family_factor(
 
     detached_df_apis: frozenset[str] = frozenset()
     root_lookup_mod: str | None = None
+    chosen_leaf_name_set = frozenset(sp.cls_obj.facts.simple_name for sp in chosen_specs)
+    has_intra_leaf_refs_pre = any(
+        any(tok in v for tok in chosen_leaf_name_set)
+        for sp in chosen_specs
+        for v in sp.class_attrs.values()
+    )
     if contract.uses_value_family:
         table_mode: _SpecTableMode = _ValueFamilySpecMode(base_name=base.facts.simple_name)
         ref_scan = _run_repo_leaf_scan(snapshot, base, table_file_path, base_params, scan_plans, table_mode, direct_construct=False)
@@ -3630,9 +4178,27 @@ def plan_cartesian_family_factor(
         table_mode = _AutoRegisterSpecMode(base_name=base.facts.simple_name, root_name=contract.root_name, registry_key_attr=contract.autoregister_key, table_name=table_name)
         ref_scan = _run_repo_leaf_scan(snapshot, base, table_file_path, base_params, scan_plans, table_mode, direct_construct=False)
     elif detach_df:
-        table_mode = _DetachedDeclaredFamilySpecMode(base_name=base.facts.simple_name)
-        ref_scan = _run_repo_leaf_scan(snapshot, base, table_file_path, base_params, scan_plans, table_mode, direct_construct=False)
-        detached_df_apis = _detached_df_required_apis(snapshot, base, has_leaf_refs=ref_scan.has_any_refs)
+        raw_no_ref_apis = _scoped_detached_df_apis(has_refs=False)
+        # Paper 1 Thm 3.2: dropping `declared_name` is only sound if every collapsed leaf stays
+        # distinct by its own retained fields/methods/capabilities; otherwise distinct nominal
+        # members collapse into equal frozen dataclass instances (`A() == B()`).
+        non_dn_sigs = [
+            tuple((k, v) for k, v in lp.ctor_kwargs if k != 'declared_name')
+            for lp in scan_plans
+        ]
+        if len(set(non_dn_sigs)) < len(scan_plans):
+            raw_no_ref_apis = raw_no_ref_apis | frozenset({'declared_name'})
+        if not has_intra_leaf_refs_pre and not (raw_no_ref_apis & {'member_named', 'names'}):
+            idx_map_det = {lp.spec_key: i for i, lp in enumerate(scan_plans)}
+            table_mode = _IndexedDetachedSpecMode(base_name=base.facts.simple_name, index_by_key=idx_map_det)
+            ref_scan = _run_repo_leaf_scan(snapshot, base, table_file_path, base_params, scan_plans, table_mode, direct_construct=False)
+            detached_df_apis = raw_no_ref_apis
+        else:
+            table_mode = _DetachedDeclaredFamilySpecMode(base_name=base.facts.simple_name)
+            ref_scan = _run_repo_leaf_scan(snapshot, base, table_file_path, base_params, scan_plans, table_mode, direct_construct=False)
+            detached_df_apis = _scoped_detached_df_apis(has_refs=ref_scan.has_any_refs)
+            if len(set(non_dn_sigs)) < len(scan_plans):
+                detached_df_apis = detached_df_apis | frozenset({'declared_name'})
         if ('declared_name' in detached_df_apis) != ('declared_name' in prelim_detached_apis):
             scan_plans = _build_scan_leaf_plans('declared_name' in detached_df_apis)
     elif contract.uses_declared_family:
@@ -3652,7 +4218,11 @@ def plan_cartesian_family_factor(
             table_mode = _DeclaredFamilySpecMode(base_name=base.facts.simple_name, root_name=contract.root_name)
         ref_scan = _run_repo_leaf_scan(snapshot, base, table_file_path, base_params, scan_plans, table_mode, direct_construct=False)
     else:
-        dict_mode = _DictTableSpecMode(base_name=base.facts.simple_name, table_name=table_name)
+        if not has_intra_leaf_refs_pre:
+            idx_map_tup = {lp.spec_key: i for i, lp in enumerate(scan_plans)}
+            dict_mode: _SpecTableMode = _IndexedTupleSpecMode(base_name=base.facts.simple_name, table_name=table_name, index_by_key=idx_map_tup)
+        else:
+            dict_mode = _DictTableSpecMode(base_name=base.facts.simple_name, table_name=table_name)
         ref_scan = _run_repo_leaf_scan(snapshot, base, table_file_path, base_params, scan_plans, dict_mode, direct_construct=False)
         if ref_scan.has_runtime_arg_calls:
             table_mode = _DirectConstructSpecMode(base_name=base.facts.simple_name)
@@ -3742,6 +4312,7 @@ def plan_cartesian_family_factor(
         '0': 'int',
         '0.0': 'float',
         'False': 'bool',
+        'None': 'type(None)',
         '()': 'tuple',
         '[]': 'list',
         '{}': 'dict',
@@ -3751,11 +4322,14 @@ def plan_cartesian_family_factor(
     # On partial collapse, detect attr names defined on sibling mixins of surviving subclasses (not on `base` itself);
     # emitting a plain default `attr = val` on `base` would shadow those sibling mixins in surviving subclasses' MROs!
     surviving_sibling_mixin_attrs: set[str] = set()
+    has_surviving_dc_descendant = False
     if not is_full_collapse:
         base_mro_set = frozenset(contract.linearized_mro)
         for ssym in surviving_desc_syms:
             if ssym not in index.classes_by_symbol:
                 continue
+            if _has_dataclass_decorator(OverlapClass.for_symbol(snapshot, ssym).node):
+                has_surviving_dc_descendant = True
             try:
                 s_mro = snapshot.class_overlap_verdicts.linearized(ssym)
             except (ValueError, NeedsInput):
@@ -3774,6 +4348,7 @@ def plan_cartesian_family_factor(
 
     field_plans: list[SpecTableFieldPlan] = []
     base_known_defaults: dict[str, str] = {}
+    forced_explicit_defaults: dict[str, str] = {}
     if detach_df and 'declared_name' in detached_df_apis and 'declared_name' not in base_dc_field_names and 'declared_name' not in base_plain_ann_nodes and 'declared_name' not in base_classvar_nodes:
         field_plans.append(SpecTableFieldPlan(name='declared_name', annotation='str', default_rhs='', is_registry_key=False, replace_line_span=None, delete_assign_spans=()))
     existing_fp_names = {fp.name for fp in field_plans}
@@ -3847,6 +4422,11 @@ def plan_cartesian_family_factor(
                 if (zfac := _BUILTIN_ZERO_FACTORIES.get(b_def.strip())) is not None:
                     needs_field_imp = True
                     def_rhs = f'field(default_factory={zfac})'
+                elif not has_surviving_dc_descendant and not base_is_dc:
+                    # Emit required annotation-only field (zero `base.__dict__` entry -> zero sibling-mixin shadowing)
+                    # and supply `b_def` explicitly on collapsed cells that omit `aname`.
+                    def_rhs = ''
+                    forced_explicit_defaults[aname] = b_def
                 else:
                     raise NeedsInput(
                         f'Adding dataclass field `{aname}` on `{base.qualname}` would shadow sibling mixin attribute on surviving subclass.',
@@ -3946,7 +4526,11 @@ def plan_cartesian_family_factor(
     needs_partial_sub_dict_clear = False
     surviving_noop_inits: tuple[OverlapClass, ...] = ()
     if not is_full_collapse and needs_dc:
-        surviving_subs = [c for c in direct_children if c.symbol not in collapsed_syms and c.symbol not in deleted_interm_syms]
+        kept_behav_syms = frozenset(used_kept_behavioral_mro)
+        surviving_subs = [
+            c for c in direct_children
+            if c.symbol not in collapsed_syms and c.symbol not in deleted_interm_syms and c.symbol not in kept_behav_syms
+        ]
         if surviving_subs and all(
             not _has_dataclass_decorator(sc.node)
             and not any(isinstance(st, ast.FunctionDef) and st.name == '__init__' for st in sc.node.body)
@@ -4033,10 +4617,65 @@ def plan_cartesian_family_factor(
         if emit_df_helpers and contract.declared_family_root is not None
         else frozenset()
     )
+    # Drop unused `member_named` on `df_root` when zero collapsed-leaf refs are rewritten and no repo consumer calls `member_named`
+    if (
+        'member_named' in df_root_apis
+        and not ref_scan.has_any_refs
+        and contract.declared_family_root is not None
+    ):
+        mn_targets = {contract.declared_family_root.facts.simple_name, base.facts.simple_name}
+        by_tok_mn = _snapshot_modules_by_token(snapshot)
+        mn_used = False
+        for tn in sorted(mn_targets):
+            for pm_m in by_tok_mn.get(tn, ()):
+                if 'member_named' in pm_m.source:
+                    mn_used = True
+                    break
+            if mn_used:
+                break
+        if not mn_used:
+            df_root_apis = df_root_apis - frozenset({'member_named'})
+    # Drop unused `def __call__(self)` on pure classmethod-only `DeclaredFamily` roots when zero instance methods exist
+    if (
+        '__call__' in df_root_apis
+        and not ref_scan.has_zero_arg_calls
+        and not base_is_dc
+        and not has_stateful_tuple
+        and not any(dm.call_kind == 'instance_unbound' for ax in mi_axes for dm in ax.delegated_methods)
+        and contract.declared_family_root is not None
+    ):
+        fam_syms_chk = (
+            *contract.linearized_mro,
+            *index.descendant_symbols(contract.declared_family_root.symbol),
+        )
+        has_inst_method = False
+        for fsym in fam_syms_chk:
+            if fsym not in index.classes_by_symbol or fsym.rsplit('.', 1)[-1] in _SKIP_AXIS_ANCESTORS:
+                continue
+            fcls = OverlapClass.for_symbol(snapshot, fsym)
+            if _has_dataclass_decorator(fcls.node):
+                has_inst_method = True
+                break
+            for fst in fcls.node.body:
+                if isinstance(fst, ast.FunctionDef) and not (fst.name.startswith('__') and fst.name.endswith('__')):
+                    fdecs = {_decorator_name(d) for d in fst.decorator_list}
+                    if not (fdecs & {'classmethod', 'staticmethod'}):
+                        has_inst_method = True
+                        break
+            if has_inst_method:
+                break
+        if not has_inst_method:
+            df_root_apis = df_root_apis - frozenset({'__call__'})
 
     # Build final CartesianCellSpec list
     cells: list[CartesianCellSpec] = []
     for idx, lp in enumerate(scan_plans):
+        cell_kws = lp.ctor_kwargs
+        if forced_explicit_defaults:
+            present_k = {k for k, _ in cell_kws}
+            extra_k = tuple((k, v) for k, v in forced_explicit_defaults.items() if k not in present_k)
+            if extra_k:
+                cell_kws = (*cell_kws, *extra_k)
         if mode_chosen == 'data_axis_product':
             ak, bk = data_leaf_pairs[idx]
             ov = data_residual_overrides[idx] if idx < len(data_residual_overrides) else {}
@@ -4044,16 +4683,19 @@ def plan_cartesian_family_factor(
             cells.append(CartesianCellSpec(
                 leaf=lp.leaf,
                 spec_key=lp.spec_key,
-                ctor_kwargs=lp.ctor_kwargs,
+                ctor_kwargs=cell_kws,
                 data_a_key=ak,
                 data_b_key=bk,
                 residual_values=res_vals,
             ))
         else:
+            ocls = leaf_owner_classes[idx] if idx < len(leaf_owner_classes) else None
             cells.append(CartesianCellSpec(
                 leaf=lp.leaf,
                 spec_key=lp.spec_key,
-                ctor_kwargs=lp.ctor_kwargs,
+                ctor_kwargs=cell_kws,
+                owner_cls_symbol=ocls.symbol if ocls is not None else '',
+                owner_cls_name=ocls.facts.simple_name if ocls is not None else '',
             ))
 
     # Order fields cleanly (non-default before default for appended fields)
@@ -4062,8 +4704,49 @@ def plan_cartesian_family_factor(
     appended_fplans.sort(key=lambda fp: bool(fp.default_rhs))
     ordered_field_plans = tuple((*inplace_fplans, *appended_fplans))
 
+    # Drop `kw_only=True` on newly-added `@dataclass` when no ancestor/surviving-descendant is a `@dataclass`
+    # and all emitted fields satisfy non-default-before-default order (enables shorter positional table constructors).
+    dc_positional_fields: tuple[str, ...] = ()
+    if needs_dc:
+        has_dc_relative = any(
+            rsym in index.classes_by_symbol and _has_dataclass_decorator(OverlapClass.for_symbol(snapshot, rsym).node)
+            for rsym in (*contract.linearized_mro[1:], *(ds for ds in index.descendant_symbols(base.symbol) if ds not in collapsed_syms))
+        )
+        if not has_dc_relative:
+            inplace_by_name = {fp.name: fp for fp in inplace_fplans}
+            body_dc_order: list[tuple[int, str, bool]] = []
+            for st in base.node.body:
+                if isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name):
+                    fname_b = st.target.id
+                    if fname_b in inplace_by_name:
+                        fp_b = inplace_by_name[fname_b]
+                        if 'init=False' not in fp_b.default_rhs:
+                            body_dc_order.append((st.lineno, fname_b, bool(fp_b.default_rhs)))
+                    elif not _annotation_is_classvar_or_initvar(st.annotation):
+                        raw_v = (ast.get_source_segment(base_parsed.source, st.value) or ast.unparse(st.value)) if st.value is not None else ''
+                        if 'init=False' not in raw_v:
+                            body_dc_order.append((st.lineno, fname_b, st.value is not None))
+            body_dc_order.sort(key=lambda it: it[0])
+            full_dc_fields: list[tuple[str, bool]] = [(fn, hd) for _, fn, hd in body_dc_order]
+            for fp_a in appended_fplans:
+                if 'init=False' not in fp_a.default_rhs:
+                    full_dc_fields.append((fp_a.name, bool(fp_a.default_rhs)))
+            for cm_p in const_method_plans:
+                full_dc_fields.append((cm_p.field_name, True))
+            seen_def_f = False
+            pos_valid = True
+            for _fn_c, has_def_c in full_dc_fields:
+                if has_def_c:
+                    seen_def_f = True
+                elif seen_def_f:
+                    pos_valid = False
+                    break
+            if pos_valid and full_dc_fields:
+                dc_positional_fields = tuple(fn for fn, _ in full_dc_fields)
+                dc_dec_line = f'{base_indent}@dataclass\n' if rel_mutable else f'{base_indent}@dataclass(frozen=True)\n'
+
     # Compute exact constructor field order for Mode 2
-    data_ctor_field_order = tuple(fp.name for fp in ordered_field_plans)
+    data_ctor_field_order = dc_positional_fields if dc_positional_fields else tuple(fp.name for fp in ordered_field_plans)
 
     # Detach header edit if detaching DeclaredFamily
     detach_header_edit: tuple[int, int, str] | None = None
@@ -4200,6 +4883,8 @@ def plan_cartesian_family_factor(
             data_a_key=c.data_a_key,
             data_b_key=c.data_b_key,
             residual_values=tuple(new_res),
+            owner_cls_symbol=c.owner_cls_symbol,
+            owner_cls_name=c.owner_cls_name,
         ))
     cells = rewritten_cells
 
@@ -4255,6 +4940,10 @@ def plan_cartesian_family_factor(
                         cap_sym_by_name[mname] = sym_a
                         break
 
+    for c_k in cells:
+        if c_k.owner_cls_symbol and c_k.owner_cls_name:
+            cap_sym_by_name[c_k.owner_cls_name] = c_k.owner_cls_symbol
+
     for p_fp, p_indices in placement_groups:
         p_parsed = parsed_by_path[p_fp]
         p_bindings = _bindings_for_parsed_module(p_parsed, p_parsed.module_name, p_fp)
@@ -4288,10 +4977,14 @@ def plan_cartesian_family_factor(
                 p_extra_imps.append(f'from {ar_mod} import {contract.root_name}')
 
         p_check_exprs: list[str] = []
+        p_owner_names: list[str] = []
         for ci in p_indices:
             c = cells[ci]
             p_check_exprs.extend(v for _, v in c.ctor_kwargs)
             p_check_exprs.extend(v for _, v in c.residual_values)
+            if c.owner_cls_name:
+                p_check_exprs.append(c.owner_cls_name)
+                p_owner_names.append(c.owner_cls_name)
         if not use_per_file_tables:
             if data_axis_a is not None:
                 for _, vals in data_axis_a.entries:
@@ -4343,10 +5036,11 @@ def plan_cartesian_family_factor(
                 NeededInput.PROOF,
             )
         p_cells = [cells[ci] for ci in p_indices]
+        p_dep_exprs = tuple(dict.fromkeys((*(extra_dep_exprs if p_fp == base.file_path else ()), *p_owner_names)))
         p_ins_line = _compute_table_insert_line(
             p_parsed,
             p_cells,
-            extra_dep_exprs if p_fp == base.file_path else (),
+            p_dep_exprs,
             base_end_line if p_fp == base.file_path else 0,
             base.file_path,
         )
@@ -4452,6 +5146,8 @@ def plan_cartesian_family_factor(
         needs_selection_key_dual=needs_selection_key_dual,
         base_field_defaults=base_known_defaults,
         surviving_noop_init_classes=surviving_noop_inits,
+        dc_positional_fields=dc_positional_fields,
+        kept_behavioral_intermediates=kept_behavioral_classes,
     )
 
 
@@ -4463,11 +5159,26 @@ def _render_mode1_cells_lines(
     """Render Mode 1 / Mode 1D compact `<=118c` spec registrations for one wave of cells."""
     bname = plan.base.facts.simple_name
 
-    # Option A: direct per-cell `Base(k=v, ...)` entries
+    # Option A: direct per-cell `Owner(v0, ...)` / `Owner(k=v, ...)` entries
+    pos_fields = plan.dc_positional_fields
+    distinct_owners = tuple(dict.fromkeys((c.owner_cls_name or bname) for c in cells))
+    single_owner = distinct_owners[0] if len(distinct_owners) == 1 else ''
+    has_multi_owners = len(distinct_owners) > 1
     entries: list[tuple[str, str]] = []
     for cell in cells:
-        kw_str = ', '.join(f'{k}={v}' for k, v in cell.ctor_kwargs)
-        entries.append((cell.spec_key, f'{bname}({kw_str})'))
+        kw_map_a = dict(cell.ctor_kwargs)
+        pos_args_a: list[str] = []
+        used_pos_a: set[str] = set()
+        for pf in pos_fields:
+            if pf in kw_map_a:
+                pos_args_a.append(kw_map_a[pf])
+                used_pos_a.add(pf)
+            else:
+                break
+        rem_kw_a = [f'{k}={v}' for k, v in cell.ctor_kwargs if k not in used_pos_a]
+        arg_str = ', '.join((*pos_args_a, *rem_kw_a))
+        owner_n = cell.owner_cls_name or bname
+        entries.append((cell.spec_key, f'{owner_n}({arg_str})'))
     raw_direct = plan.table_mode.render_table_lines(indent, entries)
     direct_lines: list[str] = []
     for ln in raw_direct:
@@ -4485,16 +5196,42 @@ def _render_mode1_cells_lines(
             if k not in col_vals:
                 col_order.append(k)
                 col_vals[k] = []
+    if pos_fields:
+        pos_rank = {fn: i for i, fn in enumerate(pos_fields)}
+        col_order.sort(key=lambda k: (0, pos_rank[k]) if k in pos_rank else (1, col_order.index(k)))
     for cell in cells:
         kw_map = dict(cell.ctor_kwargs)
         for k in col_order:
             col_vals[k].append(kw_map.get(k))
 
-    # Build known default RHS map from base MRO defaults, field_plans, and const_methods
+    # Build known default RHS map from base MRO defaults, field_plans (incl. default_factory), and const_methods
+    _FACTORY_IMMUTABLE_EXPR: dict[str, str] = {
+        'field(default_factory=tuple)': '()',
+        'field(default_factory=frozenset)': 'frozenset()',
+        'field(default_factory=str)': "''",
+        'field(default_factory=int)': '0',
+        'field(default_factory=float)': '0.0',
+        'field(default_factory=bool)': 'False',
+        'field(default_factory=type(None))': 'None',
+    }
+    _FACTORY_MUTABLE_EXPR: dict[str, str] = {
+        'field(default_factory=list)': '[]',
+        'field(default_factory=dict)': '{}',
+        'field(default_factory=set)': 'set()',
+    }
     default_rhs_by_col: dict[str, str] = dict(plan.base_field_defaults)
+    mutable_factory_cols: set[str] = set()
     for fp in plan.field_plans:
-        if fp.default_rhs and 'field(' not in fp.default_rhs:
-            default_rhs_by_col[fp.name] = fp.default_rhs
+        if not fp.default_rhs:
+            continue
+        dr = fp.default_rhs.strip()
+        if 'field(' not in dr:
+            default_rhs_by_col[fp.name] = dr
+        elif dr in _FACTORY_IMMUTABLE_EXPR:
+            default_rhs_by_col[fp.name] = _FACTORY_IMMUTABLE_EXPR[dr]
+        elif dr in _FACTORY_MUTABLE_EXPR:
+            default_rhs_by_col[fp.name] = _FACTORY_MUTABLE_EXPR[dr]
+            mutable_factory_cols.add(fp.name)
     for cm in plan.const_methods:
         if ' = ' in cm.field_line:
             default_rhs_by_col[cm.field_name] = cm.field_line.rsplit(' = ', 1)[1].strip()
@@ -4509,6 +5246,12 @@ def _render_mode1_cells_lines(
                 can_pack = False
                 break
             def_rhs = default_rhs_by_col[k]
+            if k in mutable_factory_cols:
+                if any(v == 'None' for v in vals if v is not None):
+                    can_pack = False
+                    break
+                use_none_sentinel[k] = True
+                continue
             # Use compact `None` sentinel when shorter than default and no cell passes literal `None`
             can_sentinel = (
                 def_rhs != 'None'
@@ -4524,90 +5267,146 @@ def _render_mode1_cells_lines(
         return tuple(direct_lines)
 
     need_sk = isinstance(plan.table_mode, (_DeclaredFamilySpecMode, _DictTableSpecMode))
-    tuple_vars: list[str] = ['_sk'] if need_sk else []
+    tuple_vars: list[str] = ['_k'] if need_sk else []
+    if has_multi_owners:
+        tuple_vars.append('_c')
     ctor_parts: list[str] = []
+    pos_prefix_open = bool(pos_fields)
     for idx, k in enumerate(col_order):
-        vname = f'_v{idx}'
+        vname = f'v{idx}'
         tuple_vars.append(vname)
-        if use_none_sentinel[k]:
-            ctor_parts.append(f'{k}={default_rhs_by_col[k]} if {vname} is None else {vname}')
+        val_e = f'{default_rhs_by_col[k]} if {vname} is None else {vname}' if use_none_sentinel[k] else vname
+        if pos_prefix_open and idx < len(pos_fields) and pos_fields[idx] == k:
+            ctor_parts.append(val_e)
         else:
-            ctor_parts.append(f'{k}={vname}')
-    ctor_expr = f"{bname}({', '.join(ctor_parts)})"
+            pos_prefix_open = False
+            ctor_parts.append(f'{k}={val_e}')
+    ctor_cls_expr = '_c' if has_multi_owners else (single_owner or bname)
+    ctor_expr = f"{ctor_cls_expr}({', '.join(ctor_parts)})"
     var_lhs = ', '.join(tuple_vars)
 
-    row_items: list[str] = []
+    raw_rows: list[list[str]] = []
+    lit_counts: Counter[str] = Counter()
     for ci, cell in enumerate(cells):
         elems: list[str] = [repr(cell.spec_key)] if need_sk else []
+        if has_multi_owners:
+            elems.append(cell.owner_cls_name or bname)
         for k in col_order:
             v = col_vals[k][ci]
-            if v is None:
-                elems.append('None' if use_none_sentinel[k] else default_rhs_by_col[k])
-            else:
-                elems.append(v)
-        row_items.append(elems[0] if len(elems) == 1 else f"({', '.join(elems)})")
+            cell_v = ('None' if use_none_sentinel[k] else default_rhs_by_col[k]) if v is None else v
+            elems.append(cell_v)
+            if len(cell_v) >= 16:
+                lit_counts[cell_v] += 1
+        raw_rows.append(elems)
 
-    reg_owner = plan.table_mode.lookup_expr('_').partition('.')[0]
+    hoisted_consts: list[tuple[str, str]] = []
+    hoist_map: dict[str, str] = {}
+    for expr_s, cnt in lit_counts.most_common(3):
+        if cnt < 3 or (cnt - 1) * (len(expr_s) - 3) <= len(expr_s) + 12:
+            continue
+        try:
+            enode = ast.parse(expr_s, mode='eval').body
+        except SyntaxError:
+            continue
+        if isinstance(enode, ast.Constant) or (isinstance(enode, ast.Tuple) and all(isinstance(e, ast.Constant) for e in enode.elts)):
+            cname = f'_c{len(hoisted_consts)}'
+            hoisted_consts.append((cname, expr_s))
+            hoist_map[expr_s] = cname
+
+    row_items: list[str] = []
+    for elems in raw_rows:
+        mapped = [hoist_map.get(e, e) for e in elems]
+        row_items.append(mapped[0] if len(mapped) == 1 else f"({', '.join(mapped)})")
+
+    reg_owner = (
+        plan.table_mode.lookup_expr('_').partition('.')[0]
+        if isinstance(plan.table_mode, _DeclaredFamilySpecMode)
+        else bname
+    )
     packed_lines: list[str] = []
+    for cname, expr_s in hoisted_consts:
+        packed_lines.extend(_wrap_call_line(indent, f'{indent}{cname} = {expr_s}\n'))
     if isinstance(plan.table_mode, _DeclaredFamilySpecMode):
         packed_lines.append(f'{indent}{reg_owner}.register_specs(*(\n')
-        packed_lines.extend(_wrap_call_line(f'{indent}    ', f'{indent}    (_sk, {ctor_expr})\n'))
+        packed_lines.extend(_wrap_call_line(f'{indent}    ', f'{indent}    (_k, {ctor_expr})\n'))
         packed_lines.append(f'{indent}    for {var_lhs} in (\n')
         for ri in row_items:
-            packed_lines.extend(_wrap_call_line(f'{indent}        ', f'{indent}        {ri},\n'))
-        packed_lines.append(f'{indent}    )\n')
-        packed_lines.append(f'{indent}))\n')
+            packed_lines.extend(_wrap_call_line(f'{indent}    ', f'{indent}    {ri},\n'))
+        packed_lines.append(f'{indent})))\n')
     elif isinstance(plan.table_mode, _DetachedDeclaredFamilySpecMode):
         packed_lines.append(f'{indent}{bname}._specs = tuple(\n')
         packed_lines.extend(_wrap_call_line(f'{indent}    ', f'{indent}    {ctor_expr}\n'))
         packed_lines.append(f'{indent}    for {var_lhs} in (\n')
         for ri in row_items:
-            packed_lines.extend(_wrap_call_line(f'{indent}        ', f'{indent}        {ri},\n'))
-        packed_lines.append(f'{indent}    )\n')
-        packed_lines.append(f'{indent})\n')
+            packed_lines.extend(_wrap_call_line(f'{indent}    ', f'{indent}    {ri},\n'))
+        packed_lines.append(f'{indent}))\n')
     elif isinstance(plan.table_mode, _ValueFamilySpecMode):
         packed_lines.append(f'{indent}{bname}.register_all(tuple(\n')
         packed_lines.extend(_wrap_call_line(f'{indent}    ', f'{indent}    {ctor_expr}\n'))
         packed_lines.append(f'{indent}    for {var_lhs} in (\n')
         for ri in row_items:
-            packed_lines.extend(_wrap_call_line(f'{indent}        ', f'{indent}        {ri},\n'))
-        packed_lines.append(f'{indent}    )\n')
-        packed_lines.append(f'{indent}))\n')
+            packed_lines.extend(_wrap_call_line(f'{indent}    ', f'{indent}    {ri},\n'))
+        packed_lines.append(f'{indent})))\n')
     elif isinstance(plan.table_mode, _AutoRegisterSpecMode):
         root_name = plan.table_mode.root_name
         key_attr = plan.table_mode.registry_key_attr
         if key_attr not in col_order:
             return tuple(direct_lines)
-        key_v = f'_v{col_order.index(key_attr)}'
+        key_v = f'v{col_order.index(key_attr)}'
         packed_lines.append(f'{indent}for {var_lhs} in (\n')
         for ri in row_items:
             packed_lines.extend(_wrap_call_line(f'{indent}    ', f'{indent}    {ri},\n'))
         packed_lines.append(f'{indent}):\n')
         packed_lines.extend(_wrap_call_line(f'{indent}    ', f'{indent}    {root_name}.__registry__[{key_v}] = {ctor_expr}\n'))
+    elif isinstance(plan.table_mode, _IndexedTupleSpecMode):
+        packed_lines.append(f'{indent}{plan.table_mode.table_name} = tuple(\n')
+        packed_lines.extend(_wrap_call_line(f'{indent}    ', f'{indent}    {ctor_expr}\n'))
+        packed_lines.append(f'{indent}    for {var_lhs} in (\n')
+        for ri in row_items:
+            packed_lines.extend(_wrap_call_line(f'{indent}    ', f'{indent}    {ri},\n'))
+        packed_lines.append(f'{indent}))\n')
     else:
         tname = plan.table_mode.table_name if isinstance(plan.table_mode, _DictTableSpecMode) else f'_{_upper_snake(bname)}_SPECS'
         packed_lines.append(f'{indent}{tname} = {{\n')
-        packed_lines.extend(_wrap_call_line(f'{indent}    ', f'{indent}    _sk: {ctor_expr}\n'))
+        packed_lines.extend(_wrap_call_line(f'{indent}    ', f'{indent}    _k: {ctor_expr}\n'))
         packed_lines.append(f'{indent}    for {var_lhs} in (\n')
         for ri in row_items:
-            packed_lines.extend(_wrap_call_line(f'{indent}        ', f'{indent}        {ri},\n'))
-        packed_lines.append(f'{indent}    )\n')
-        packed_lines.append(f'{indent}}}\n')
+            packed_lines.extend(_wrap_call_line(f'{indent}    ', f'{indent}    {ri},\n'))
+        packed_lines.append(f'{indent})}}\n')
 
-    # Also try a flat top-level loop for `_DeclaredFamilySpecMode` (`for ... in (...): Base.register_specs((_sk, Base(...)))`)
+    # Also try a flat top-level loop for `_DeclaredFamilySpecMode` (`for ... in (...): Base.register_specs((_k, Base(...)))`)
     # which saves 4 spaces of indentation per wrapped row line!
     if isinstance(plan.table_mode, _DeclaredFamilySpecMode):
-        loop_lines: list[str] = [f'{indent}for {var_lhs} in (\n']
+        loop_lines: list[str] = []
+        for cname, expr_s in hoisted_consts:
+            loop_lines.extend(_wrap_call_line(indent, f'{indent}{cname} = {expr_s}\n'))
+        loop_lines.append(f'{indent}for {var_lhs} in (\n')
         for ri in row_items:
             loop_lines.extend(_wrap_call_line(f'{indent}    ', f'{indent}    {ri},\n'))
         loop_lines.append(f'{indent}):\n')
-        loop_lines.extend(_wrap_call_line(f'{indent}    ', f'{indent}    {reg_owner}.register_specs((_sk, {ctor_expr}))\n'))
+        loop_lines.extend(_wrap_call_line(f'{indent}    ', f'{indent}    {reg_owner}.register_specs((_k, {ctor_expr}))\n'))
         if sum(len(l) for l in loop_lines) < sum(len(l) for l in packed_lines):
             packed_lines = loop_lines
 
     if sum(len(l) for l in packed_lines) < sum(len(l) for l in direct_lines):
-        return tuple(packed_lines)
-    return tuple(direct_lines)
+        best_lines: list[str] = list(packed_lines)
+    else:
+        best_lines = list(direct_lines)
+
+    # Option C: when cells span multiple concrete `owner_cls` subtypes with sparse disjoint columns
+    # (e.g. `ExternalBenchmark` subclasses), grouping by owner eliminates cross-owner `None` padding
+    # and repeated owner names.
+    if has_multi_owners and isinstance(plan.table_mode, _DeclaredFamilySpecMode):
+        groups_by_owner: dict[str, list[CartesianCellSpec]] = {}
+        for c in cells:
+            groups_by_owner.setdefault(c.owner_cls_name or bname, []).append(c)
+        if 2 <= len(groups_by_owner) < len(cells):
+            grouped_lines: list[str] = []
+            for _oname, gcells in groups_by_owner.items():
+                grouped_lines.extend(_render_mode1_cells_lines(plan, gcells, indent))
+            if sum(len(l) for l in grouped_lines) < sum(len(l) for l in best_lines):
+                best_lines = grouped_lines
+    return tuple(best_lines)
 
 
 def _render_mode1_table_lines(
@@ -4807,11 +5606,24 @@ def _render_mode2_table_lines(plan: CartesianFamilyPlan) -> tuple[str, ...]:
                 val_expr_by_col[pt.attr_name] = f"f'{{{pre_e}}}{{_{pt.attr_name}}}'"
 
         ctor_args: list[str] = []
+        pos_fields_2 = plan.dc_positional_fields
+        pos_open_2 = bool(pos_fields_2)
+        pos_idx_2 = 0
         for fname in plan.data_ctor_field_order:
             if fname == 'declared_name' and isinstance(plan.table_mode, _DetachedDeclaredFamilySpecMode):
-                ctor_args.append(f"declared_name={val_expr_by_col.get('declared_name', sk_expr)}")
+                v_e2 = val_expr_by_col.get('declared_name', sk_expr)
             elif fname in val_expr_by_col:
-                ctor_args.append(f'{fname}={val_expr_by_col[fname]}')
+                v_e2 = val_expr_by_col[fname]
+            else:
+                if pos_open_2 and pos_idx_2 < len(pos_fields_2) and pos_fields_2[pos_idx_2] == fname:
+                    pos_open_2 = False
+                continue
+            if pos_open_2 and pos_idx_2 < len(pos_fields_2) and pos_fields_2[pos_idx_2] == fname:
+                ctor_args.append(v_e2)
+                pos_idx_2 += 1
+            else:
+                pos_open_2 = False
+                ctor_args.append(f'{fname}={v_e2}')
         return f"{bname}({', '.join(ctor_args)})", val_expr_by_col
 
     ctor_expr, val_expr_by_col = _build_ctor_expr(use_unpacked_a=False)
@@ -4859,6 +5671,13 @@ def _render_mode2_table_lines(plan: CartesianFamilyPlan) -> tuple[str, ...]:
         lines.extend(_pack_wrapped_items(f'{indent}    ', cell_items, force_trailing_comma=True))
         lines.append(f'{indent}    )\n')
         lines.append(f'{indent}))\n')
+    elif isinstance(plan.table_mode, _IndexedTupleSpecMode):
+        lines.append(f'{indent}{plan.table_mode.table_name} = tuple(\n')
+        lines.extend(_wrap_call_line(f'{indent}    ', f'{indent}    {ctor_expr}\n'))
+        lines.append(f'{indent}    for {var_lhs} in (\n')
+        lines.extend(_pack_wrapped_items(f'{indent}    ', cell_items, force_trailing_comma=True))
+        lines.append(f'{indent}    )\n')
+        lines.append(f'{indent})\n')
     else:
         tname = plan.table_mode.table_name if isinstance(plan.table_mode, _DictTableSpecMode) else f'_{_upper_snake(bname)}_SPECS'
         lines.append(f'{indent}{tname} = {{\n')
@@ -4867,6 +5686,10 @@ def _render_mode2_table_lines(plan: CartesianFamilyPlan) -> tuple[str, ...]:
         lines.extend(_pack_wrapped_items(f'{indent}    ', cell_items, force_trailing_comma=True))
         lines.append(f'{indent}    )\n')
         lines.append(f'{indent}}}\n')
+    # On small 2D families, flat Mode 1 packed tuple unpacking can beat two axis dicts in total char count
+    mode1_alt = _render_mode1_cells_lines(plan, plan.cells, indent)
+    if sum(len(l) for l in mode1_alt) < sum(len(l) for l in lines):
+        return mode1_alt
     return tuple(lines)
 
 
@@ -4955,12 +5778,19 @@ def render_cartesian_family_edits(
                 rationale=use_rationale,
             ))
 
-    # Strip `ClassVar[...]` on non-framework repo ancestors when `base` promotes that attr to a dataclass field
+    # Strip `ClassVar[...]` on non-framework repo ancestors and kept behavioral intermediates when `base` promotes that attr to a dataclass field
     added_dc_field_names = {fp.name for fp in plan.field_plans if fp.name != '_caps'}
-    for asym in plan.contract.linearized_mro[1:]:
-        if asym not in snapshot.overlap_class_index.classes_by_symbol or asym.rsplit('.', 1)[-1] in _SKIP_AXIS_ANCESTORS:
-            continue
-        acls = OverlapClass.for_symbol(snapshot, asym)
+    cv_strip_classes: list[OverlapClass] = [
+        OverlapClass.for_symbol(snapshot, asym)
+        for asym in plan.contract.linearized_mro[1:]
+        if asym in snapshot.overlap_class_index.classes_by_symbol and asym.rsplit('.', 1)[-1] not in _SKIP_AXIS_ANCESTORS
+    ]
+    seen_cv_syms = {c.symbol for c in cv_strip_classes}
+    for kc in plan.kept_behavioral_intermediates:
+        if kc.symbol not in seen_cv_syms:
+            seen_cv_syms.add(kc.symbol)
+            cv_strip_classes.append(kc)
+    for acls in cv_strip_classes:
         a_parsed = parsed_by_path.get(acls.file_path)
         if a_parsed is None:
             continue
@@ -4984,6 +5814,60 @@ def render_cartesian_family_edits(
                             replacement_lines=(rep_line + '\n',),
                             rationale=use_rationale,
                         ))
+
+    # Annotate unannotated `ast.Assign` overrides of inherited `@dataclass` fields on surviving `@dataclass` descendants
+    # (Python `@dataclass` ignores unannotated `x = val` overrides and leaves required kw-only parent fields unsatisfied).
+    if plan.needs_dataclass_decorator or _has_dataclass_decorator(base.node):
+        dc_ann_by_name: dict[str, str] = {fp.name: fp.annotation for fp in plan.field_plans if fp.name != '_caps'}
+        if not plan.is_full_collapse and dc_ann_by_name:
+            collapsed_and_del_s = {c.leaf.cls_obj.symbol for c in plan.cells}
+            idx_ov = snapshot.overlap_class_index
+            for dsym in idx_ov.descendant_symbols(base.symbol):
+                if dsym in collapsed_and_del_s or dsym not in idx_ov.classes_by_symbol:
+                    continue
+                dcls = OverlapClass.for_symbol(snapshot, dsym)
+                if not _has_dataclass_decorator(dcls.node):
+                    continue
+                d_parsed = parsed_by_path.get(dcls.file_path)
+                if d_parsed is None:
+                    continue
+                d_lines = d_parsed.source.splitlines()
+                d_bind = _bindings_for_parsed_module(d_parsed, d_parsed.module_name, dcls.file_path)
+                d_bind.collect_module(d_parsed.syntax_index.module)
+                for st in dcls.node.body:
+                    if (
+                        isinstance(st, ast.Assign)
+                        and len(st.targets) == 1
+                        and isinstance(st.targets[0], ast.Name)
+                        and st.targets[0].id in dc_ann_by_name
+                        and st.lineno == (st.end_lineno or st.lineno)
+                    ):
+                        nm_d = st.targets[0].id
+                        raw_ann_d = dc_ann_by_name[nm_d]
+                        ann_d = raw_ann_d
+                        try:
+                            ta = ast.parse(raw_ann_d, mode='eval')
+                            if any(
+                                isinstance(n, ast.Name)
+                                and n.id not in _IMPLICIT_BUILTINS
+                                and n.id not in d_bind.all_bound
+                                for n in ast.walk(ta)
+                            ):
+                                ann_d = 'object'
+                        except SyntaxError:
+                            ann_d = 'object'
+                        orig_d = d_lines[st.lineno - 1]
+                        ind_d = ' ' * st.col_offset
+                        val_d = (ast.get_source_segment(d_parsed.source, st.value) or ast.unparse(st.value)).strip()
+                        rep_d = f'{ind_d}{nm_d}: {ann_d} = {val_d}'
+                        if rep_d != orig_d and len(rep_d) <= _MAX_EMITTED_LINE_LEN:
+                            edits.append(SourceSpanEdit.from_replacement_lines(
+                                file_path=dcls.file_path,
+                                start_line=st.lineno,
+                                end_line=st.lineno,
+                                replacement_lines=(rep_d + '\n',),
+                                rationale=use_rationale,
+                            ))
 
     # 2. Base class edits (fields, axis binding __post_init__, properties, delegated methods, promoted classmethods, hooks)
     base_raw_spans: list[tuple[int, int, tuple[str, ...]]] = []
@@ -5281,32 +6165,36 @@ def render_cartesian_family_edits(
         bname = base.facts.simple_name
         added_methods.append(f'{body_indent}_specs: ClassVar[tuple[{bname}, ...]] = ()\n')
         if 'members_with' in plan.detached_df_apis:
-            mw_det = f'{body_indent}    return tuple(m for m in cls._specs if {cap_pred})\n'
-            if len(mw_det) <= _MAX_EMITTED_LINE_LEN + 1:
-                det_body: tuple[str, ...] = (mw_det,)
-            elif len(f'{body_indent}        if {cap_pred}\n') <= _MAX_EMITTED_LINE_LEN + 1:
-                det_body = (
-                    f'{body_indent}    return tuple(\n',
-                    f'{body_indent}        m for m in cls._specs\n',
-                    f'{body_indent}        if {cap_pred}\n',
-                    f'{body_indent}    )\n',
-                )
+            mw_one = f'{body_indent}def members_with(cls, c: type) -> tuple[{bname}, ...]: return tuple(m for m in cls._specs if {cap_pred})\n'
+            if len(mw_one) <= _MAX_EMITTED_LINE_LEN + 1:
+                added_methods.extend((f'{body_indent}@classmethod\n', mw_one))
             else:
-                det_cond: list[str] = [
-                    f'{body_indent}    return tuple(\n',
-                    f'{body_indent}        m for m in cls._specs\n',
-                    f'{body_indent}        if (\n',
-                    f'{body_indent}            isinstance(m, c)\n',
-                ]
-                for pe in axis_check_exprs:
-                    det_cond.append(f'{body_indent}            or {pe}\n')
-                det_cond.extend((f'{body_indent}        )\n', f'{body_indent}    )\n'))
-                det_body = tuple(det_cond)
-            added_methods.extend((
-                f'{body_indent}@classmethod\n',
-                f'{body_indent}def members_with(cls, c: type) -> tuple[{bname}, ...]:\n',
-                *det_body,
-            ))
+                mw_det = f'{body_indent}    return tuple(m for m in cls._specs if {cap_pred})\n'
+                if len(mw_det) <= _MAX_EMITTED_LINE_LEN + 1:
+                    det_body: tuple[str, ...] = (mw_det,)
+                elif len(f'{body_indent}        if {cap_pred}\n') <= _MAX_EMITTED_LINE_LEN + 1:
+                    det_body = (
+                        f'{body_indent}    return tuple(\n',
+                        f'{body_indent}        m for m in cls._specs\n',
+                        f'{body_indent}        if {cap_pred}\n',
+                        f'{body_indent}    )\n',
+                    )
+                else:
+                    det_cond: list[str] = [
+                        f'{body_indent}    return tuple(\n',
+                        f'{body_indent}        m for m in cls._specs\n',
+                        f'{body_indent}        if (\n',
+                        f'{body_indent}            isinstance(m, c)\n',
+                    ]
+                    for pe in axis_check_exprs:
+                        det_cond.append(f'{body_indent}            or {pe}\n')
+                    det_cond.extend((f'{body_indent}        )\n', f'{body_indent}    )\n'))
+                    det_body = tuple(det_cond)
+                added_methods.extend((
+                    f'{body_indent}@classmethod\n',
+                    f'{body_indent}def members_with(cls, c: type) -> tuple[{bname}, ...]:\n',
+                    *det_body,
+                ))
         if 'member_named' in plan.detached_df_apis:
             added_methods.extend((
                 f'{body_indent}@classmethod\n',
@@ -5324,7 +6212,7 @@ def render_cartesian_family_edits(
         ro_name = df_root.facts.simple_name
         ro_indent = (' ' * df_root.node.col_offset + '    ') if df_root.symbol != base.symbol else body_indent
         target_buf = root_added_lines if df_root.symbol != base.symbol else added_methods
-        specs_ref = 'cls._specs' if df_root.symbol == base.symbol else f'{ro_name}._specs'
+        specs_ref = 'cls._specs'
         ro_preds: list[str] = (
             ['any(issubclass(x, c) for x in m.capabilities)']
             if (plan.needs_capabilities_field and df_root.symbol != base.symbol)
@@ -5348,9 +6236,14 @@ def render_cartesian_family_edits(
             f'{ro_indent}_specs: ClassVar[list[tuple[str, {ro_name}]]] = []\n',
             *((f'{ro_indent}capabilities: tuple[type, ...] = ()\n',) if add_ro_caps else ()),
             f'{ro_indent}@classmethod\n',
-            f'{ro_indent}def register_specs(cls, *specs: tuple[str, {ro_name}]) -> None:\n',
+            f'{ro_indent}def register_specs(cls, *specs: tuple[str, object]) -> None:\n'
+            if len(ro_name) > 12
+            else f'{ro_indent}def register_specs(cls, *specs: tuple[str, {ro_name}]) -> None:\n',
             *reg_lines,
         ))
+        if has_register_hook and not any(hp.ancestor.symbol in plan.contract.linearized_mro for hp in plan.init_subclass_hooks if hp.register_method_name):
+            if not _class_body_has_binding(base.node, '_register_spec'):
+                added_methods.append(f'{body_indent}def _register_spec(self) -> None: pass\n')
         if plan.needs_selection_key_dual:
             target_buf.extend((
                 f'{ro_indent}@_DualMethod\n',
@@ -5376,25 +6269,33 @@ def render_cartesian_family_edits(
                     *_render_cap_gen_lines(f'{ro_indent}        ', specs_ref, 'isinstance(m, cls)', ro_preds),
                     f'{ro_indent}    )\n',
                 )
-            target_buf.extend((
-                f'{ro_indent}@classmethod\n',
-                f'{ro_indent}def members_with(cls, c: type):\n',
-                *((mw_line,) if len(mw_line) <= _MAX_EMITTED_LINE_LEN + 1 else mw_multi),
-            ))
+            mw_one_r = f'{ro_indent}def members_with(cls, c: type): {mw_line.strip()}\n'
+            if len(mw_one_r) <= _MAX_EMITTED_LINE_LEN + 1:
+                target_buf.extend((f'{ro_indent}@classmethod\n', mw_one_r))
+            else:
+                target_buf.extend((
+                    f'{ro_indent}@classmethod\n',
+                    f'{ro_indent}def members_with(cls, c: type):\n',
+                    *((mw_line,) if len(mw_line) <= _MAX_EMITTED_LINE_LEN + 1 else mw_multi),
+                ))
         if 'member_named' in plan.df_root_apis:
             mn_line = f'{ro_indent}    return next((m for k, m in {specs_ref} if isinstance(m, cls) and k == n), None) or super().member_named(n)\n'
-            target_buf.extend((
-                f'{ro_indent}@classmethod\n',
-                f'{ro_indent}def member_named(cls, n: object):\n',
-                *(
-                    (mn_line,)
-                    if len(mn_line) <= _MAX_EMITTED_LINE_LEN + 1
-                    else (
-                        f'{ro_indent}    m = next((s for k, s in {specs_ref} if isinstance(s, cls) and k == n), None)\n',
-                        f'{ro_indent}    return m if m is not None else super().member_named(n)\n',
-                    )
-                ),
-            ))
+            mn_one_r = f'{ro_indent}def member_named(cls, n: object): {mn_line.strip()}\n'
+            if len(mn_one_r) <= _MAX_EMITTED_LINE_LEN + 1:
+                target_buf.extend((f'{ro_indent}@classmethod\n', mn_one_r))
+            else:
+                target_buf.extend((
+                    f'{ro_indent}@classmethod\n',
+                    f'{ro_indent}def member_named(cls, n: object):\n',
+                    *(
+                        (mn_line,)
+                        if len(mn_line) <= _MAX_EMITTED_LINE_LEN + 1
+                        else (
+                            f'{ro_indent}    m = next((s for k, s in {specs_ref} if isinstance(s, cls) and k == n), None)\n',
+                            f'{ro_indent}    return m if m is not None else super().member_named(n)\n',
+                        )
+                    ),
+                ))
 
     dual_class_lines: tuple[str, ...] = (
         (
