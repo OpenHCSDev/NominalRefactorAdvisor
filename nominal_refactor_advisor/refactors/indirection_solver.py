@@ -159,6 +159,9 @@ def _needs_parentheses(expr: ast.expr, parent: ast.AST) -> bool:
             | ast.Compare()
             | ast.BoolOp()
             | ast.IfExp()
+            | ast.comprehension()
+            | ast.Await()
+            | ast.Starred()
         ):
             return True
     return False
@@ -546,6 +549,7 @@ class CollapseIndirectionChainOperation(RepositorySourceReprovedOperation):
     preflight_passed_message = 'Indirection chain proved safe and strictly net-negative'
     follow_chain: bool = True
     require_net_negative: bool = True
+    declared_receivers_only: bool = False
 
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         source_path = self.required_source_path(snapshot, self.operation_key())
@@ -652,6 +656,7 @@ class CollapseIndirectionChainOperation(RepositorySourceReprovedOperation):
                     inside_deleted=_inside_deleted_chain,
                     replacements=replacements,
                     caller_files_needing_sink_imports=caller_files_needing_sink_imports,
+                    declared_receivers_only=self.declared_receivers_only,
                 )
             caller_prots: list[BoundaryProtection] = []
             node.edge.append_caller_count_protections(node.fqn, calls_here, caller_prots)
@@ -678,11 +683,22 @@ class CollapseIndirectionChainOperation(RepositorySourceReprovedOperation):
         for file_path, file_reps in sorted(replacements.items()):
             source_text = snapshot.sources_by_file_path[file_path]
             geometry = SourceTextGeometry(source_text)
+            file_parents = snapshot.parsed_module_for_source_path(file_path).fact(ModuleNodeIndex).parents
+            pass_emitted_classes: set[ast.ClassDef] = set()
             span_reps: list[SourceTextSpanReplacement] = []
             for ast_node, rep_expr, needs_parens in file_reps:
                 if (del_fn := deleted_fn_nodes.get(ast_node)) is not None:
                     start_off, end_off = method_deletion_offsets(geometry, del_fn)
-                    rep_text = ''
+                    match file_parents.get(del_fn):
+                        case ast.ClassDef() as enclosing if (
+                            enclosing not in pass_emitted_classes
+                            and all(stmt in deleted_fn_nodes for stmt in enclosing.body)
+                        ):
+                            pass_emitted_classes.add(enclosing)
+                            suffix_nl = '\n' if source_text[start_off:end_off].endswith('\n') else ''
+                            rep_text = f"{' ' * del_fn.col_offset}pass{suffix_nl}"
+                        case _:
+                            rep_text = ''
                 else:
                     assert rep_expr is not None
                     start_off, end_off = geometry.required_node_offsets(ast_node)
@@ -834,6 +850,7 @@ class CollapseIndirectionChainOperation(RepositorySourceReprovedOperation):
         inside_deleted: Callable[[str, int], bool],
         replacements: dict[str, list[tuple[ast.stmt | ast.expr, ast.expr | None, bool]]],
         caller_files_needing_sink_imports: set[str],
+        declared_receivers_only: bool = False,
     ) -> int:
         cls_name = node.local_qualname.rsplit('.', 1)[0]
         src_cls = ResolvedClassTarget.from_rewrite_target(
@@ -874,7 +891,12 @@ class CollapseIndirectionChainOperation(RepositorySourceReprovedOperation):
             outer_parent = parents.get(use.node)
             return (rewritten_ast, outer_parent is not None and _needs_parentheses(rewritten_ast, outer_parent))
 
-        uses = tuple(answered.answering_calls(prevalidate_use=_rewrite_use))
+        uses = tuple(
+            answered.answering_calls(
+                prevalidate_use=_rewrite_use,
+                allow_mypy=not declared_receivers_only,
+            )
+        )
         calls_rewritten = 0
         for use in uses:
             geometry = SourceTextGeometry(snapshot.sources_by_file_path[use.file_path])
@@ -1053,6 +1075,7 @@ class IndirectionFixpointSolver:
         limit: int = 40,
         include_cascade: bool = True,
         delegation_only: bool = False,
+        fast_only: bool = False,
     ) -> IndirectionFixpointResult:
         active = snapshot
         active_index = _snapshot_query_index(active, primary_root, include_tests=False)
@@ -1075,6 +1098,7 @@ class IndirectionFixpointSolver:
                 limit=limit,
                 include_cascade=include_cascade,
                 delegation_only=delegation_only,
+                fast_only=fast_only,
                 proved_stages=proved_stages,
                 skipped=skipped,
                 changed_paths=changed_paths,
@@ -1099,6 +1123,7 @@ class IndirectionFixpointSolver:
         limit: int,
         include_cascade: bool,
         delegation_only: bool,
+        fast_only: bool,
         proved_stages: list[ProvedIndirectionStage],
         skipped: list[IndirectionSkipRecord],
         changed_paths: set[str],
@@ -1134,6 +1159,7 @@ class IndirectionFixpointSolver:
                             chain.root.local_qualname,
                             follow_chain=True,
                             require_net_negative=True,
+                            declared_receivers_only=fast_only,
                         ),
                     )
                 )
@@ -1327,6 +1353,7 @@ def collapse_indirection_chain_operation(
     *,
     follow_chain: bool = True,
     require_net_negative: bool = True,
+    declared_receivers_only: bool = False,
     rationale: str = '',
 ) -> CollapseIndirectionChainOperation:
     resolved = Path(target_file).resolve().as_posix()
@@ -1334,6 +1361,7 @@ def collapse_indirection_chain_operation(
         target=SourceRewriteTarget.for_symbol(resolved, qualname),
         follow_chain=follow_chain,
         require_net_negative=require_net_negative,
+        declared_receivers_only=declared_receivers_only,
         rationale=rationale,
     )
 
