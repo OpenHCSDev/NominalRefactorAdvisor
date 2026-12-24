@@ -681,7 +681,7 @@ class ReceiverRoot(ABC):
     def awaited_method_call_of(self, path: ReceiverPath, name: str) -> ReceiverPath: return path.then(AwaitCallStep(name))
     def awaited_call_of(self, path: ReceiverPath) -> ReceiverPath: return unresolved("the awaited call's callee is not a declared async callable")
     def call_of(self, path: ReceiverPath, builder: ReceiverPathBuilder, arguments: Sequence[ast.expr], pending: Pending) -> ReceiverPath: return self._fn_call_of(self, path, builder, arguments, pending) if self._fn_call_of is not None else self._base_call_of(path, builder, arguments, pending)
-    def cast_roots(self) -> tuple[AnnotatedRoot, ...]:
+    def cast_roots(self) -> tuple[CastRoot, ...]:
         if self._fn_cast_roots is not None: return self._fn_cast_roots(self)
         return ()
     def branch_paths(self, trailing_steps: tuple[ReceiverStep, ...]) -> tuple[ReceiverPath, ...]:
@@ -704,10 +704,13 @@ class AnnotatedRoot(ReceiverRoot):
     module_name: str
     annotation: str
     def declared(self, typing): return self._fn_declared(self, typing) if self._fn_declared is not None else typing.annotation_source_type(self.module_name, self.annotation, OUTSIDE_METHOD)
-    def cast_roots(self): return self._fn_cast_roots(self) if self._fn_cast_roots is not None else super().cast_roots()
-def _castroot_cast_roots(self): return (self,)
+
+@dataclass(frozen=True)
+class CastRoot(AnnotatedRoot):
+    value: ReceiverPath
+    def cast_roots(self) -> tuple[CastRoot, ...]: return (self,)
+
 def _methodannotatedroot_declared(self, typing): return typing.annotation_source_type(self.module_name, self.annotation, AnnotationScope(DeclaredInstance((self._state[0],))))
-def CastRoot(module_name, annotation, value: ReceiverPath) -> AnnotatedRoot: return AnnotatedRoot(module_name=module_name, annotation=annotation, _state=(value,), _fn_cast_roots=_castroot_cast_roots)
 def MethodAnnotatedRoot(module_name, annotation, class_symbol: str) -> AnnotatedRoot: return AnnotatedRoot(module_name=module_name, annotation=annotation, _state=(class_symbol,), _fn_declared=_methodannotatedroot_declared)
 def _inheritedparameterroot_declared(self, typing): return typing.inherited_parameter_type(self._state[0], self._state[1], self._state[2], self._state[3])
 def InheritedParameterRoot(class_symbol: str, method_name: str, param_index: int, param_name: str) -> ReceiverRoot: return ReceiverRoot(_state=(class_symbol, method_name, param_index, param_name), _fn_declared=_inheritedparameterroot_declared)

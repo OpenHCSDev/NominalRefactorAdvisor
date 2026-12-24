@@ -35,8 +35,15 @@ class IndirectionQueryVerb(PlanEmittingQueryMixin, SubtreeScopedQueryVerb):
         )
         parser.add_argument(
             '--emit-plan',
+            '--emit-chain',
+            dest='emit_plan',
             action='store_true',
             help='Emit a JSON codemod chain plan for contractible indirection targets',
+        )
+        parser.add_argument(
+            '--fast-only',
+            action='store_true',
+            help='Emit --fast-only (zero-mypy) collapse-indirection steps in --emit-plan / --emit-chain output',
         )
 
     @classmethod
@@ -65,11 +72,9 @@ class IndirectionQueryVerb(PlanEmittingQueryMixin, SubtreeScopedQueryVerb):
         limit = int(args.limit)
 
         if bool(args.emit_plan):
+            fast_only = bool(args.fast_only)
             chains = report.contractible_chains[:limit] if limit > 0 else report.contractible_chains
-            steps = [
-                ['collapse-indirection', chain.root.file_path, chain.root.local_qualname]
-                for chain in chains
-            ]
+            steps = [list(chain.chain_step(fast_only=fast_only)) for chain in chains]
             payload = {
                 'root': str(index.root),
                 'steps': steps,
