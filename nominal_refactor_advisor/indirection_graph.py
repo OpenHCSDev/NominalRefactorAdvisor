@@ -342,8 +342,10 @@ class ArgRepackForwardEdge(CallableIndirectionEdge):
 
 
 @dataclass(frozen=True, slots=True)
-class GuardRelayEdge(CallableIndirectionEdge):
-    edge_kind: ClassVar[str] = 'guard_relay'
+class SingleCallerRestrictedEdge(CallableIndirectionEdge):
+    """Callable edge restricted to single-caller contraction (Paper 1 Thm 4.7)."""
+
+    single_caller_label: ClassVar[str]
 
     def append_caller_count_protections(
         self,
@@ -354,9 +356,26 @@ class GuardRelayEdge(CallableIndirectionEdge):
         if call_count > 1:
             out.append(
                 ImpureEffectBoundary(
-                    f'guard/IfExp relay {fqn} has {call_count} call sites (restricted to single-caller)'
+                    f'{self.single_caller_label} {fqn} has {call_count} call sites (restricted to single-caller)'
                 )
             )
+
+
+@dataclass(frozen=True, slots=True)
+class ComputedArgRepackEdge(SingleCallerRestrictedEdge):
+    """Arg-repack forwarding edge injecting computed calls; single-caller only to prevent IMPL-12."""
+
+    edge_kind: ClassVar[str] = 'computed_arg_repack'
+    single_caller_label: ClassVar[str] = 'computed-arg factory/repack'
+
+    def describe(self) -> str:
+        return f'computed-arg repack -> {self.target_fqn or self.target_raw}'
+
+
+@dataclass(frozen=True, slots=True)
+class GuardRelayEdge(SingleCallerRestrictedEdge):
+    edge_kind: ClassVar[str] = 'guard_relay'
+    single_caller_label: ClassVar[str] = 'guard/IfExp relay'
 
     def describe(self) -> str:
         return f'guard/IfExp relay -> {self.target_fqn or self.target_raw}'
@@ -2404,9 +2423,16 @@ class IndirectionGraph:
             and set(pos_names + kw_names) == set(pnames)
             and len(pos_names) + len(kw_names) == len(set(pos_names + kw_names))
         )
+        has_computed_arg_call = any(
+            isinstance(sub, ast.Call)
+            for arg_expr in (*val.args, *(kw.value for kw in val.keywords))
+            for sub in fast_ast_nodes(arg_expr)
+        )
         edge: IndirectionEdge = (
             PureCallForwardEdge(fqn, tgt_raw, tgt_fqn)
             if is_pure
+            else ComputedArgRepackEdge(fqn, tgt_raw, tgt_fqn)
+            if has_computed_arg_call
             else ArgRepackForwardEdge(fqn, tgt_raw, tgt_fqn)
         )
         return (edge, val, returns_val)
