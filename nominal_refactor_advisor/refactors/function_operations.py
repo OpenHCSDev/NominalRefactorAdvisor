@@ -721,7 +721,7 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
         best_group = max(callee_groups, key=lambda grp: (len(grp), len(callee_groups[grp])))
         return f"{reason}; override-threaded parameter group ({', '.join(best_group)}) across [{', '.join((cls_name for cls_name, _, _ in family_params))}] forwards back to {', '.join(callee_groups[best_group])} — bind that state on the owner or thread one parameter object instead of passing it through overrides"
 
-def require_none(answered: AnsweredMethod) -> None:
+def require_none(answered: AnsweredMethod, *, allow_mypy: bool = True) -> None:
     name = answered.name
     def _build_exact_strings() -> dict[str, tuple[tuple[str, int], ...]]:
         buckets: dict[str, list[tuple[str, int]]] = {}
@@ -736,7 +736,7 @@ def require_none(answered: AnsweredMethod) -> None:
     hits = answered.snapshot.retained_operation_derivation(('inline_forwarder_exact_string_index',), _build_exact_strings).get(name, ())
     if not hits:
         return
-    if not (lookups := answered.lookups_reaching_family()):
+    if not (lookups := answered.lookups_reaching_family(allow_mypy=allow_mypy)):
         return
     joined = '; '.join(lookups)
     NeedsInput.refuse_all([NeedsInput(f"{fp!r}:{ln} names {name!r} in a string, and {joined} look attributes up on the family by a name", NeededInput.PROOF) for fp, ln in hits])

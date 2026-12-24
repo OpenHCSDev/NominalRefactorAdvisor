@@ -75,6 +75,7 @@ from nominal_refactor_advisor.refactors.collapse_wrapper import CollapseSingleCa
 from nominal_refactor_advisor.refactors.horizontal_collapse import CollapseHollowSubclassesOperation, MergeParallelClassesOperation, ParallelBoundaryReplacement
 from nominal_refactor_advisor.refactors.function_operations import InlineForwarderOperation
 from nominal_refactor_advisor.refactors.indirection_solver import (
+    BudgetedSnapshotOutcome,
     IndirectionFixpointSolver,
     bind_indirection_solver_index,
     collapse_indirection_chain_operation,
@@ -345,17 +346,14 @@ class _InterruptibleChainBudget(_ChainTimeBudget):
                 try: signal.signal(sig_num, signal.SIG_DFL if prev is None else prev)
                 except (ValueError, OSError): pass
 
-@dataclass(frozen=True)
-class _WaveBatchOutcome:
-    active_snapshot: CodemodSourceSnapshot
+@dataclass(frozen=True, kw_only=True)
+class _WaveBatchOutcome(BudgetedSnapshotOutcome):
     proved_documents: tuple[CodemodPlanDocument, ...]
     proved_operations: tuple[RefactorRecipeOperation, ...]
     stage_reports: tuple[CodemodPlanSequenceStageReport, ...]
     waves_executed: int
     changed_file_paths: frozenset[str]
     deleted_file_paths: frozenset[str]
-    budget_exhausted: bool = False
-    remaining_step_count: int = 0
 _WaveStepValueT = TypeVar('_WaveStepValueT')
 
 def _execute_disjoint_waves(items: Sequence[_WaveStepSpec], snapshot: CodemodSourceSnapshot, *, anchor_snapshot: CodemodSourceSnapshot | None=None, round_index: int=1, skipped_steps: list[SkippedCodemodStep], internal_errors: list[SkippedCodemodStep] | None=None, budget: _ChainTimeBudget=_ChainTimeBudget(), preflight_heartbeat_seconds: float=5.0) -> _WaveBatchOutcome:
@@ -1293,6 +1291,12 @@ class CollapseIndirectionCodemodVerb(CodemodCliVerb):
                 'are proved from declared types without invoking FineGrainedTypeChecker'
             ),
         )
+        parser.add_argument(
+            '--max-seconds',
+            type=float,
+            default=None,
+            help='Stop starting new waves/candidates after this wall-clock budget (seconds) and commit all already-proved waves cleanly',
+        )
     @classmethod
     def build_operations(cls, args: argparse.Namespace, snapshot: CodemodSourceSnapshot) -> tuple[RefactorRecipeOperation, ...]:
         if args.target_file and args.target_qualname:
@@ -1320,6 +1324,7 @@ class CollapseIndirectionCodemodVerb(CodemodCliVerb):
             include_cascade=not bool(args.no_cascade),
             delegation_only=bool(args.delegation_only),
             fast_only=bool(args.fast_only),
+            max_seconds=args.max_seconds,
         )
         if not outcome.stages:
             sample = '; '.join((f'{s.target_fqn} ({s.verb}): {s.error}' for s in outcome.skipped[:5]))
@@ -1342,7 +1347,10 @@ class CollapseIndirectionCodemodVerb(CodemodCliVerb):
             combined_sim,
             apply=apply,
             skipped_steps=skipped_steps,
+            waves_executed=len(outcome.stages),
             rounds_executed=outcome.rounds_executed,
+            budget_exhausted=outcome.budget_exhausted,
+            remaining_step_count=outcome.remaining_step_count,
         )
         return _CodemodCliExecution(operations=proved_ops, result=exec_result, skipped_steps=skipped_steps)
 _declare_single_op_verb('MethodToClassVarCodemodVerb', 'method-to-classvar', 'State a method every family member overrides only to return a constant once: `name: ClassVar[T]` on the base, `name = value` in each member, `x.name()` becomes `x.name`', (_cli_arg('target_file', 'Python file declaring the family base'), _cli_arg('target_class', 'Qualname of the family base'), _cli_arg('method_name', 'The constant method')), lambda args: method_to_classvar_operation(args.target_file, args.target_class, args.method_name))
