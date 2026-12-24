@@ -1,7 +1,23 @@
 from __future__ import annotations
 from abc import ABC, ABCMeta
-from typing import ClassVar, Self, cast
-from nominal_refactor_advisor.json_reports import JsonMappingKey
+from collections.abc import Callable
+from typing import ClassVar, Concatenate, Generic, ParamSpec, Self, TypeVar, cast
+from nominal_refactor_advisor.json_reports import JsonMappingKey, JsonReportValueProjection
+
+_OwnerT = TypeVar('_OwnerT')
+_ParamsP = ParamSpec('_ParamsP')
+_ResultR = TypeVar('_ResultR')
+
+
+class _CaseDualMethod(Generic[_OwnerT, _ParamsP, _ResultR]):
+    def __init__(self, fn: Callable[Concatenate[_OwnerT, _ParamsP], _ResultR]) -> None:
+        self._fn = fn
+    def __get__(self, obj: object, owner: type | None = None) -> Callable[_ParamsP, _ResultR]:
+        target = cast(_OwnerT, owner if obj is None else obj)
+        fn = self._fn
+        def _bound(*args: _ParamsP.args, **kwargs: _ParamsP.kwargs) -> _ResultR:
+            return fn(target, *args, **kwargs)
+        return _bound
 
 class CaseMeta(ABCMeta, JsonMappingKey):
     value: str
@@ -20,9 +36,14 @@ class CaseMeta(ABCMeta, JsonMappingKey):
     def project_json_value(self, projection: object) -> str: return self.value
     def project_json_key(self) -> str: return self.value
 
-class Case(ABC, metaclass=CaseMeta):
+class Case(JsonMappingKey, ABC, metaclass=CaseMeta):
     _is_case_root: ClassVar[bool] = True
     _cases_by_value: ClassVar[dict[object, type[Case]]]
+    value: object
+    @_CaseDualMethod
+    def project_json_value(self, projection: JsonReportValueProjection) -> str: return cast(str, self.value)
+    @_CaseDualMethod
+    def project_json_key(self) -> str: return cast(str, self.value)
     @classmethod
     def of(cls, value: object) -> type[Self]:
         try: found = cls._cases_by_value.get(value)
