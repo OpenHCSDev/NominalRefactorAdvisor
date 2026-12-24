@@ -1327,19 +1327,24 @@ class CollapseIndirectionCodemodVerb(CodemodCliVerb):
             max_seconds=args.max_seconds,
         )
         if not outcome.stages:
-            sample = '; '.join((f'{s.target_fqn} ({s.verb}): {s.error}' for s in outcome.skipped[:5]))
+            rc = outcome.refusal_counts()
+            sample = '; '.join((f'{r.target_fqn} ({r.verb}, {r.category}): {r.error}' for r in outcome.refusals[:5]))
             raise ValueError(
-                f'collapse-indirection proved 0 strictly net-negative contractions ({len(outcome.skipped)} skipped: {sample})'
+                'collapse-indirection proved 0 strictly compressing contractions '
+                f'(refused_non_compressing={rc["refused_non_compressing"]}, '
+                f'refused_unsupported={rc["refused_unsupported"]}, '
+                f'stale_target={rc["stale_target"]}, '
+                f'refused_unsound={rc["refused_unsound"]}: {sample})'
             )
         proved_ops, combined_sequence, combined_sim = outcome.materialize_simulation(check_cycles=True)
         skipped_steps = tuple(
             SkippedCodemodStep(
                 step_index=idx,
-                verb_name=s.verb,
-                error_type=s.error_type,
-                error=f'{s.target_fqn}: {s.error}',
+                verb_name=r.verb,
+                error_type=f'{r.category}:{r.error_type}',
+                error=f'{r.target_fqn}: {r.error}',
             )
-            for idx, s in enumerate(outcome.skipped, start=1)
+            for idx, r in enumerate(outcome.refusals, start=1)
         )
         exec_result = _execution_result(
             snapshot,

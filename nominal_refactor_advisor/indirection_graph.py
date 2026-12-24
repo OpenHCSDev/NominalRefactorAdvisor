@@ -49,12 +49,22 @@ _BENIGN_EXTERNAL_BASES: frozenset[str] = frozenset({
 })
 _ENUMERATION_BASE_TAILS: frozenset[str] = frozenset({
     DeclaredFamily.__name__,
+    'FamilyMember',
+    'DeclaredChoice',
+    'TitledChoice',
+    'WireRecord',
+    'CoercedWireRecord',
     'Enum',
     'IntEnum',
     'StrEnum',
     'Flag',
     'IntFlag',
+    'ReprEnum',
+    'NamedTuple',
+    'TypedDict',
     'AutoRegisterMeta',
+    'KeyedAutoRegistry',
+    'AutoRegistry',
     'Sealed',
 })
 _IDENTITY_TYPE_TEST_CALLS: frozenset[str] = frozenset({
@@ -1923,18 +1933,36 @@ class IndirectionGraph:
         sources_by_file_path: Mapping[str, str] = {},
         parsed_modules_by_path: Mapping[str, ParsedModule] = {},
         include_call_cost: bool = True,
+        module_context_cache: dict[str, tuple[str, _ParsedModuleContext]] | None = None,
+        identifier_modules: Mapping[str, Sequence[QueryModuleRecord]] | None = None,
+        entry_points: ProjectEntryPoints | None = None,
+        mod_by_path: Mapping[str, QueryModuleRecord] | None = None,
+        mod_by_name: Mapping[str, QueryModuleRecord] | None = None,
     ) -> IndirectionGraphReport:
-        """Exact single-target / chain analysis reusing pre-parsed ASTs and word-boundary prefiltering."""
+        """Exact single-target / chain analysis reusing pre-parsed ASTs and cached token indexes."""
         resolved_target = Path(file_path).resolve().as_posix()
-        mod_by_path: dict[str, QueryModuleRecord] = {
-            Path(m.source_path).resolve().as_posix(): m for m in index.modules
-        }
-        mod_by_name: dict[str, QueryModuleRecord] = {m.import_name: m for m in index.modules}
-        start_mod = mod_by_path.get(resolved_target)
+        resolved_mod_by_path: Mapping[str, QueryModuleRecord] = (
+            mod_by_path
+            if mod_by_path is not None
+            else {Path(m.source_path).resolve().as_posix(): m for m in index.modules}
+        )
+        resolved_mod_by_name: Mapping[str, QueryModuleRecord] = (
+            mod_by_name
+            if mod_by_name is not None
+            else {m.import_name: m for m in index.modules}
+        )
+        start_mod = resolved_mod_by_path.get(resolved_target)
         if start_mod is None:
             return IndirectionGraphReport(root=index.root)
 
-        entry_points = ProjectEntryPoints.declared_for(Path(m.source_path) for m in index.modules)
+        resolved_entry_points = (
+            entry_points
+            if entry_points is not None
+            else ProjectEntryPoints.declared_for(Path(m.source_path) for m in index.modules)
+        )
+        active_cache: dict[str, tuple[str, _ParsedModuleContext]] = (
+            {} if module_context_cache is None else module_context_cache
+        )
         parsed_mods: dict[str, _ParsedModuleContext] = {}
         non_doc_strings: dict[str, list[str]] = defaultdict(list)
         dynamic_attr_strings: set[str] = set()
@@ -1945,12 +1973,12 @@ class IndirectionGraph:
             existing = parsed_mods.get(mod_rec.import_name)
             if existing is not None:
                 return existing
-            sp = str(mod_rec.source_path)
-            pmod = cls._parse_module_context(
+            pmod = cls._resolve_module_context(
                 mod_rec,
                 index,
-                source=sources_by_file_path.get(sp),
-                parsed_module=parsed_modules_by_path.get(sp),
+                sources_by_file_path=sources_by_file_path,
+                parsed_modules_by_path=parsed_modules_by_path,
+                module_context_cache=active_cache,
             )
             if pmod is not None:
                 parsed_mods[mod_rec.import_name] = pmod
@@ -1966,7 +1994,7 @@ class IndirectionGraph:
         def _ensure_class_mro_parsed(cfqn: str) -> None:
             for mro_fqn in index.c3_mro(cfqn):
                 mro_rec = index.classes_by_fqn.get(mro_fqn)
-                if mro_rec is not None and (mmod := mod_by_name.get(mro_rec.owner_module)) is not None:
+                if mro_rec is not None and (mmod := resolved_mod_by_name.get(mro_rec.owner_module)) is not None:
                     _ensure_parsed(mmod)
 
         raw_candidates: dict[str, _RawCandidate] = {}
@@ -1984,8 +2012,8 @@ class IndirectionGraph:
             parts = cur_fqn.split('.')
             for split_idx in range(len(parts) - 1, 0, -1):
                 prefix = '.'.join(parts[:split_idx])
-                if prefix in mod_by_name:
-                    owner_mod_rec = mod_by_name[prefix]
+                if prefix in resolved_mod_by_name:
+                    owner_mod_rec = resolved_mod_by_name[prefix]
                     local_q = '.'.join(parts[split_idx:])
                     break
             if owner_mod_rec is None or not local_q:
@@ -2051,36 +2079,43 @@ class IndirectionGraph:
             return IndirectionGraphReport(root=index.root, module_count=len(parsed_mods))
 
         search_tokens = sorted({cand.fn.name for cand in raw_candidates.values()})
-        token_re = re.compile(r'\b(?:' + '|'.join(re.escape(t) for t in search_tokens) + r')\b')
-        for mod_rec in index.modules:
-            if mod_rec.import_name in parsed_mods:
-                continue
-            src_path = str(mod_rec.source_path)
-            pm_hit = parsed_modules_by_path.get(src_path)
-            if pm_hit is not None:
-                text = pm_hit.source
-            else:
-                src_override = sources_by_file_path.get(src_path)
-                try:
-                    text = Path(src_path).read_text(encoding='utf-8') if src_override is None else src_override
-                except (OSError, UnicodeDecodeError):
+        if identifier_modules is not None:
+            cand_mods: dict[str, QueryModuleRecord] = {}
+            for tok in search_tokens:
+                for mod_rec in identifier_modules.get(tok, ()):
+                    if mod_rec.import_name in parsed_mods:
+                        continue
+                    if not include_call_cost:
+                        # Caller proof, non-docstring string guards, and reflective lookup proofs
+                        # are run directly on cached snapshot indexes by CollapseIndirectionChainOperation;
+                        # only re-export surfaces (__init__.py / codemod.py) need parsing here.
+                        sp_name = Path(mod_rec.source_path).name
+                        if sp_name != '__init__.py' and sp_name != 'codemod.py':
+                            continue
+                    cand_mods[mod_rec.import_name] = mod_rec
+            for mod_rec in cand_mods.values():
+                _ensure_parsed(mod_rec)
+        else:
+            token_re = re.compile(r'\b(?:' + '|'.join(re.escape(t) for t in search_tokens) + r')\b')
+            for mod_rec in index.modules:
+                if mod_rec.import_name in parsed_mods:
                     continue
-            if token_re.search(text):
-                pmod_hit = cls._parse_module_context(
-                    mod_rec,
-                    index,
-                    source=text,
-                    parsed_module=pm_hit,
-                )
-                if pmod_hit is not None:
-                    parsed_mods[mod_rec.import_name] = pmod_hit
-                    cls._merge_parsed_mod_facts(
-                        pmod_hit,
-                        non_doc_strings=non_doc_strings,
-                        dynamic_attr_strings=dynamic_attr_strings,
-                        reexported_fqns=reexported_fqns,
-                        identity_referenced_classes=identity_referenced_classes,
-                    )
+                if not include_call_cost:
+                    sp_name = Path(mod_rec.source_path).name
+                    if sp_name != '__init__.py' and sp_name != 'codemod.py':
+                        continue
+                src_path = str(mod_rec.source_path)
+                pm_hit = parsed_modules_by_path.get(src_path)
+                if pm_hit is not None:
+                    text = pm_hit.source
+                else:
+                    src_override = sources_by_file_path.get(src_path)
+                    try:
+                        text = Path(src_path).read_text(encoding='utf-8') if src_override is None else src_override
+                    except (OSError, UnicodeDecodeError):
+                        continue
+                if token_re.search(text):
+                    _ensure_parsed(mod_rec)
 
         if include_call_cost:
             func_call_sites, func_escapes, method_call_sites, method_escapes = cls._collect_all_references(
@@ -2104,7 +2139,7 @@ class IndirectionGraph:
         nodes = cls._assemble_nodes(
             raw_candidates=raw_candidates,
             index=index,
-            entry_points=entry_points,
+            entry_points=resolved_entry_points,
             non_doc_strings=non_doc_strings,
             dynamic_attr_strings=dynamic_attr_strings,
             reexported_fqns=reexported_fqns,
@@ -3039,6 +3074,18 @@ class IndirectionGraph:
         return tuple(facades)
 
     @classmethod
+    def _has_registered_or_enum_ancestor(cls, class_fqn: str, index: RepositoryQueryIndex) -> bool:
+        for mro_fqn in index.c3_mro(class_fqn):
+            if mro_fqn.rsplit('.', 1)[-1] in _ENUMERATION_BASE_TAILS:
+                return True
+            mrec = index.classes_by_fqn.get(mro_fqn)
+            if mrec is not None and any(
+                rb.split('.')[-1].split('[')[0] in _ENUMERATION_BASE_TAILS for rb in mrec.raw_bases
+            ):
+                return True
+        return False
+
+    @classmethod
     def _collect_hierarchy_hops(
         cls,
         *,
@@ -3049,41 +3096,79 @@ class IndirectionGraph:
         sib_fqns: frozenset[str] | set[str],
     ) -> tuple[HierarchyHopEdge, ...]:
         hops: list[HierarchyHopEdge] = []
+        seen_hops: set[tuple[str, str]] = set()
         for cr in index.classes_by_fqn.values():
             if cr.is_dynamic_factory or '.' in cr.local_qualname:
                 continue
-            if cr.fqn in identity_referenced_classes or cr.fqn in sib_fqns:
-                continue
             pmod = parsed_mods.get(cr.owner_module)
-            if pmod is None or not cls._in_subtrees(pmod.rel_path, norm_subtrees):
+            cnode = pmod.class_nodes.get(cr.fqn) if pmod is not None else None
+            if pmod is None or cnode is None:
                 continue
-            cnode = pmod.class_nodes.get(cr.fqn)
-            if cnode is None or cnode.keywords:
-                continue
-            if any(rb.split('.')[-1].split('[')[0] in _ENUMERATION_BASE_TAILS for rb in cr.raw_bases):
-                continue
-            if any(isinstance(s, ast.FunctionDef) and s.name == '__init_subclass__' for s in cnode.body):
+            if cls._has_registered_or_enum_ancestor(cr.fqn, index):
                 continue
             direct_children = [
                 sub for sub in index.all_subclasses(cr.fqn)
                 if cr.fqn in sub.resolved_bases
             ]
-            if len(direct_children) == 1:
-                sole_child = direct_children[0]
+            if len(direct_children) != 1:
+                continue
+            sole_child = direct_children[0]
+            if (
+                cr.fqn not in identity_referenced_classes
+                and cr.fqn not in sib_fqns
+                and cls._in_subtrees(pmod.rel_path, norm_subtrees)
+                and not cnode.keywords
+                and not any(isinstance(s, ast.FunctionDef) and s.name == '__init_subclass__' for s in cnode.body)
+            ):
                 is_abc_like = any(rb.split('.')[-1] in {'ABC', 'Protocol'} for rb in cr.raw_bases)
                 has_concrete = _class_has_concrete_method(cnode)
                 verb = 'collapse-phantom-abc' if (is_abc_like and not has_concrete) else 'collapse-mixin'
-                hops.append(
-                    HierarchyHopEdge(
-                        source_fqn=cr.fqn,
-                        target_raw=sole_child.fqn,
-                        target_fqn=sole_child.fqn,
-                        codemod_verb=verb,
-                        file_path=pmod.file_path,
-                        local_qualname=cr.local_qualname,
+                hop_key = (verb, cr.fqn)
+                if hop_key not in seen_hops:
+                    seen_hops.add(hop_key)
+                    hops.append(
+                        HierarchyHopEdge(
+                            source_fqn=cr.fqn,
+                            target_raw=sole_child.fqn,
+                            target_fqn=sole_child.fqn,
+                            codemod_verb=verb,
+                            file_path=pmod.file_path,
+                            local_qualname=cr.local_qualname,
+                        )
                     )
-                )
-        hops.sort(key=lambda h: (h.codemod_verb, h.source_fqn))
+            if (
+                not sole_child.is_dynamic_factory
+                and '.' not in sole_child.local_qualname
+                and sole_child.fqn not in identity_referenced_classes
+                and sole_child.fqn not in sib_fqns
+                and not cls._has_registered_or_enum_ancestor(sole_child.fqn, index)
+            ):
+                child_pmod = parsed_mods.get(sole_child.owner_module)
+                child_cnode = child_pmod.class_nodes.get(sole_child.fqn) if child_pmod is not None else None
+                if (
+                    child_pmod is not None
+                    and child_cnode is not None
+                    and cls._in_subtrees(child_pmod.rel_path, norm_subtrees)
+                    and not child_cnode.keywords
+                    and not any(
+                        isinstance(s, ast.FunctionDef) and s.name == '__init_subclass__' for s in child_cnode.body
+                    )
+                ):
+                    sole_key = ('collapse-sole-subclass', sole_child.fqn)
+                    if sole_key not in seen_hops:
+                        seen_hops.add(sole_key)
+                        hops.append(
+                            HierarchyHopEdge(
+                                source_fqn=sole_child.fqn,
+                                target_raw=cr.fqn,
+                                target_fqn=cr.fqn,
+                                codemod_verb='collapse-sole-subclass',
+                                file_path=child_pmod.file_path,
+                                local_qualname=sole_child.local_qualname,
+                            )
+                        )
+        verb_rank = {'collapse-phantom-abc': 0, 'collapse-mixin': 1, 'collapse-sole-subclass': 2}
+        hops.sort(key=lambda h: (verb_rank.get(h.codemod_verb, 9), h.source_fqn))
         return tuple(hops)
 
     @classmethod

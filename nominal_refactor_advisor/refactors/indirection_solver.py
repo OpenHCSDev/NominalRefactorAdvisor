@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
 
-from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
+from nominal_refactor_advisor.ast_tools import ParsedModule, PythonSourcePathPolicy, fast_ast_nodes
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
@@ -67,6 +67,7 @@ from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTH
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
+from nominal_refactor_advisor.query_records import QueryModuleRecord
 from nominal_refactor_advisor.refactors.answered_method import (
     AnsweredMethod,
     AnsweredProperty,
@@ -78,6 +79,12 @@ from nominal_refactor_advisor.refactors.collapse_mixin import (
 )
 from nominal_refactor_advisor.refactors.collapse_protocol import (
     CollapseProtocolOperation,
+)
+from nominal_refactor_advisor.refactors.collapse_sole_subclass import (
+    CollapseSoleSubclassOperation,
+)
+from nominal_refactor_advisor.refactors.collapse_wrapper import (
+    CollapseSingleCallerWrapperOperation,
 )
 from nominal_refactor_advisor.refactors.function_operations import (
     docstring as _is_docstring_node,
@@ -94,6 +101,7 @@ from nominal_refactor_advisor.refactors.parameter_object import (
     _collect_symbol_references,
     _has_imported_target_name,
 )
+from nominal_refactor_advisor.restated_fact_observations import ProjectEntryPoints
 from nominal_refactor_advisor.scan_cache import ScanCache
 
 _MAX_INLINED_LINE_CHARS: int = 200
@@ -101,49 +109,174 @@ _TARGET_WRAP_CHARS: int = 118
 _WRAPPABLE_EXPR_TYPES = (ast.Call, ast.IfExp, ast.BoolOp, ast.Tuple, ast.List, ast.Set)
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 _IDENT_TOKEN_RE = re.compile(r'\b[A-Za-z_][A-Za-z0-9_]*\b')
-_PREFLIGHT_SKIP_ERRORS = (
+_PREFLIGHT_REFUSAL_ERRORS = (
     CodemodOperationPreflightError,
     CodemodPlanPreflightError,
     CodemodLexicalScopeError,
     ValueError,
 )
+_MAX_WAVE_BATCH_SIZE: int = 32
+_MODULE_TOKEN_CACHE: dict[tuple[str, str], frozenset[str]] = {}
+_MODULE_TOKEN_CACHE_LIMIT: int = 4096
+_MODULE_NON_DOC_STRINGS_CACHE: dict[tuple[str, str], dict[str, tuple[int, ...]]] = {}
+_MODULE_NON_DOC_STRINGS_CACHE_LIMIT: int = 4096
 
 
 def _is_private_entrypoint_token(token: str) -> bool:
     return len(token) >= 4 and token.startswith('_')
 
 
-def _non_docstring_string_locations_for_names(
-    snapshot: CodemodSourceSnapshot,
-    target_names: frozenset[str],
-) -> dict[str, list[tuple[str, int]]]:
-    """Sound word-boundary-prefiltered scan for dynamic string-entrypoint references."""
-    if not target_names:
-        return {}
-    token_re = re.compile(r'\b(?:' + '|'.join(re.escape(n) for n in sorted(target_names)) + r')\b')
-    buckets: dict[str, list[tuple[str, int]]] = {}
-    for parsed in snapshot.parsed_modules:
-        if not token_re.search(parsed.source):
-            continue
-        fp = parsed.file_path
-        parents: dict[ast.AST, ast.AST] = {}
-        stack: list[ast.AST] = [parsed.module]
-        while stack:
-            node = stack.pop()
-            for child in ast.iter_child_nodes(node):
-                parents[child] = node
-                stack.append(child)
-            match node:
-                case ast.Constant(value=str() as val) if val:
-                    if _is_docstring_node(node, parents):
-                        continue
-                    if val in target_names:
-                        buckets.setdefault(val, []).append((fp, node.lineno))
-                    if len(val) <= 400 and ('import ' in val or '(' in val):
-                        for tok in _IDENT_TOKEN_RE.findall(val):
-                            if tok in target_names and _is_private_entrypoint_token(tok):
-                                buckets.setdefault(tok, []).append((fp, node.lineno))
-    return buckets
+def _cached_module_tokens(parsed: ParsedModule) -> frozenset[str]:
+    key = (parsed.file_path, parsed.source_signature)
+    if (cached := _MODULE_TOKEN_CACHE.get(key)) is not None:
+        return cached
+    toks = frozenset(_IDENT_TOKEN_RE.findall(parsed.source))
+    if len(_MODULE_TOKEN_CACHE) >= _MODULE_TOKEN_CACHE_LIMIT:
+        _MODULE_TOKEN_CACHE.clear()
+    _MODULE_TOKEN_CACHE[key] = toks
+    return toks
+
+
+def _cached_module_non_doc_strings(parsed: ParsedModule) -> dict[str, tuple[int, ...]]:
+    key = (parsed.file_path, parsed.source_signature)
+    if (cached := _MODULE_NON_DOC_STRINGS_CACHE.get(key)) is not None:
+        return cached
+    hits: dict[str, list[int]] = {}
+    parents: dict[ast.AST, ast.AST] = {}
+    stack: list[ast.AST] = [parsed.module]
+    while stack:
+        node = stack.pop()
+        for child in ast.iter_child_nodes(node):
+            parents[child] = node
+            stack.append(child)
+        match node:
+            case ast.Constant(value=str() as val) if val:
+                if _is_docstring_node(node, parents):
+                    continue
+                if len(val) <= 120 and (val.isidentifier() or '.' in val):
+                    hits.setdefault(val, []).append(node.lineno)
+                if len(val) <= 400 and ('import ' in val or '(' in val):
+                    for tok in _IDENT_TOKEN_RE.findall(val):
+                        if _is_private_entrypoint_token(tok):
+                            hits.setdefault(tok, []).append(node.lineno)
+    frozen = {k: tuple(v) for k, v in hits.items()}
+    if len(_MODULE_NON_DOC_STRINGS_CACHE) >= _MODULE_NON_DOC_STRINGS_CACHE_LIMIT:
+        _MODULE_NON_DOC_STRINGS_CACHE.clear()
+    _MODULE_NON_DOC_STRINGS_CACHE[key] = frozen
+    return frozen
+
+
+@dataclass(slots=True)
+class _SnapshotIndirectionCache:
+    """Snapshot-scoped O(1) lookup and AST context cache retained across wave steps."""
+
+    index: RepositoryQueryIndex
+    parsed_by_path: dict[str, ParsedModule]
+    mod_by_path: dict[str, QueryModuleRecord]
+    mod_by_name: dict[str, QueryModuleRecord]
+    entry_points: ProjectEntryPoints
+    module_context_cache: dict[str, tuple[str, _ParsedModuleContext]]
+    identifier_modules: dict[str, tuple[QueryModuleRecord, ...]]
+    parsed_by_token: dict[str, tuple[ParsedModule, ...]]
+    binding_authorities: dict[str, ModuleNominalBindingAuthority]
+
+    @classmethod
+    def for_snapshot(
+        cls,
+        snapshot: CodemodSourceSnapshot,
+        primary_root: Path,
+        *,
+        include_tests: bool = False,
+    ) -> _SnapshotIndirectionCache:
+        active_idx = _ACTIVE_SOLVER_QUERY_INDEX.get()
+        cache_key = (
+            'indirection_solver_snapshot_cache',
+            primary_root.as_posix(),
+            include_tests,
+            id(active_idx) if active_idx is not None else 0,
+        )
+
+        def _build() -> _SnapshotIndirectionCache:
+            idx = active_idx or _snapshot_query_index(snapshot, primary_root, include_tests=include_tests)
+            parsed_by_path = {pm.file_path: pm for pm in snapshot.parsed_modules}
+            mod_by_path = {Path(m.source_path).resolve().as_posix(): m for m in idx.modules}
+            mod_by_name = {m.import_name: m for m in idx.modules}
+            entry_points = ProjectEntryPoints.declared_for(Path(m.source_path) for m in idx.modules)
+            by_tok_parsed: dict[str, list[ParsedModule]] = {}
+            by_tok_mods: dict[str, list[QueryModuleRecord]] = {}
+            for parsed in snapshot.parsed_modules:
+                mod_rec = mod_by_path.get(parsed.file_path)
+                for tok in _cached_module_tokens(parsed):
+                    if (p_bucket := by_tok_parsed.get(tok)) is not None:
+                        p_bucket.append(parsed)
+                    else:
+                        by_tok_parsed[tok] = [parsed]
+                    if mod_rec is not None:
+                        if (m_bucket := by_tok_mods.get(tok)) is not None:
+                            m_bucket.append(mod_rec)
+                        else:
+                            by_tok_mods[tok] = [mod_rec]
+            return cls(
+                index=idx,
+                parsed_by_path=parsed_by_path,
+                mod_by_path=mod_by_path,
+                mod_by_name=mod_by_name,
+                entry_points=entry_points,
+                module_context_cache={},
+                identifier_modules={k: tuple(v) for k, v in by_tok_mods.items()},
+                parsed_by_token={k: tuple(v) for k, v in by_tok_parsed.items()},
+                binding_authorities={},
+            )
+
+        return snapshot.retained_operation_derivation(cache_key, _build)
+
+    def binding_authority(self, parsed: ParsedModule) -> ModuleNominalBindingAuthority:
+        if (cached := self.binding_authorities.get(parsed.file_path)) is not None:
+            return cached
+        auth = ModuleNominalBindingAuthority(parsed)
+        self.binding_authorities[parsed.file_path] = auth
+        return auth
+
+    def non_docstring_string_locations(
+        self,
+        target_names: frozenset[str],
+    ) -> dict[str, list[tuple[str, int]]]:
+        if not target_names:
+            return {}
+        cand_parsed: dict[str, ParsedModule] = {}
+        for name in target_names:
+            for parsed in self.parsed_by_token.get(name, ()):
+                cand_parsed[parsed.file_path] = parsed
+        buckets: dict[str, list[tuple[str, int]]] = {}
+        for parsed in cand_parsed.values():
+            str_map = _cached_module_non_doc_strings(parsed)
+            for name in target_names:
+                if (lines := str_map.get(name)) is not None:
+                    buckets.setdefault(name, []).extend((parsed.file_path, ln) for ln in lines)
+        return buckets
+
+    def analyze_target(
+        self,
+        source_path: str,
+        qualname: str,
+        *,
+        follow_chain: bool,
+        sources_by_file_path: Mapping[str, str],
+    ) -> IndirectionGraphReport:
+        return IndirectionGraph.analyze_target(
+            self.index,
+            source_path,
+            qualname,
+            follow_chain=follow_chain,
+            sources_by_file_path=sources_by_file_path,
+            parsed_modules_by_path=self.parsed_by_path,
+            include_call_cost=False,
+            module_context_cache=self.module_context_cache,
+            identifier_modules=self.identifier_modules,
+            entry_points=self.entry_points,
+            mod_by_path=self.mod_by_path,
+            mod_by_name=self.mod_by_name,
+        )
 
 
 def _needs_parentheses(expr: ast.expr, parent: ast.AST) -> bool:
@@ -571,25 +704,19 @@ class CollapseIndirectionChainOperation(RepositorySourceReprovedOperation):
 
         decl_mod = snapshot.parsed_module_for_source_path(source_path)
         root_fqn = f'{decl_mod.module_name}.{qualname}'
+        primary_root = snapshot.writable_roots[0] if snapshot.writable_roots else Path(source_path).resolve().parent
+        snap_cache = _SnapshotIndirectionCache.for_snapshot(snapshot, primary_root, include_tests=False)
         solver_report = _ACTIVE_SOLVER_REPORT.get()
         reused_full_report = solver_report is not None and root_fqn in solver_report.nodes
         if reused_full_report:
             assert solver_report is not None
             report = solver_report
         else:
-            primary_root = snapshot.writable_roots[0] if snapshot.writable_roots else Path(source_path).resolve().parent
-            index = _ACTIVE_SOLVER_QUERY_INDEX.get() or _snapshot_query_index(
-                snapshot, primary_root, include_tests=False
-            )
-            parsed_by_path = {pm.file_path: pm for pm in snapshot.parsed_modules}
-            report = IndirectionGraph.analyze_target(
-                index,
+            report = snap_cache.analyze_target(
                 source_path,
                 qualname,
                 follow_chain=self.follow_chain,
                 sources_by_file_path=snapshot.sources_by_file_path,
-                parsed_modules_by_path=parsed_by_path,
-                include_call_cost=False,
             )
 
         root_node = report.nodes.get(root_fqn)
@@ -611,7 +738,7 @@ class CollapseIndirectionChainOperation(RepositorySourceReprovedOperation):
 
         if not reused_full_report:
             guard_names = frozenset(name for node in chain_nodes for name in node.dynamic_string_guard_names())
-            string_index = _non_docstring_string_locations_for_names(snapshot, guard_names)
+            string_index = snap_cache.non_docstring_string_locations(guard_names)
             for node in chain_nodes:
                 for guard_name in node.dynamic_string_guard_names():
                     if hits := string_index.get(guard_name):
@@ -648,6 +775,7 @@ class CollapseIndirectionChainOperation(RepositorySourceReprovedOperation):
                 if '.' not in node.local_qualname:
                     calls_here = self._collect_and_rewrite_function_calls(
                         snapshot=snapshot,
+                        snap_cache=snap_cache,
                         node=node,
                         live_fn=live_fn,
                         sub_chain=sub_chain,
@@ -801,6 +929,7 @@ class CollapseIndirectionChainOperation(RepositorySourceReprovedOperation):
     def _collect_and_rewrite_function_calls(
         *,
         snapshot: CodemodSourceSnapshot,
+        snap_cache: _SnapshotIndirectionCache,
         node: CallableIndirectionNode,
         live_fn: ast.FunctionDef | ast.AsyncFunctionDef,
         sub_chain: tuple[CallableIndirectionNode, ...],
@@ -811,15 +940,13 @@ class CollapseIndirectionChainOperation(RepositorySourceReprovedOperation):
     ) -> int:
         target_symbol = node.fqn
         calls_rewritten = 0
-        for parsed in snapshot.parsed_modules:
-            if node.member_name not in parsed.source:
-                continue
+        for parsed in snap_cache.parsed_by_token.get(node.member_name, ()):
             if parsed.file_path != node.file_path and _has_imported_target_name(
                 parsed.module, node.module_name, node.member_name
             ):
                 imported_func_removals.add((parsed.file_path, node.module_name, node.member_name))
             name_refs, attr_refs = _collect_symbol_references(
-                parsed.module, ModuleNominalBindingAuthority(parsed), target_symbol
+                parsed.module, snap_cache.binding_authority(parsed), target_symbol
             )
             geometry = SourceTextGeometry(snapshot.sources_by_file_path[parsed.file_path])
             parents = parsed.fact(ModuleNodeIndex).parents
@@ -929,12 +1056,90 @@ class CollapseIndirectionChainOperation(RepositorySourceReprovedOperation):
 # ---------------------------------------------------------------------------
 
 
+REFUSAL_CATEGORY_ORDER: tuple[str, ...] = (
+    'refused_non_compressing',
+    'refused_unsupported',
+    'stale_target',
+    'refused_unsound',
+)
+_NON_COMPRESSING_MARKERS: tuple[str, ...] = (
+    'strictly net-negative',
+    'exceeds 200 chars',
+    'exceeds existing',
+    'line length',
+    'CostInflation',
+    'NonNegativeDelta',
+)
+_STALE_TARGET_MARKERS: tuple[str, ...] = (
+    'not found in',
+    'not present in the class index',
+    'has 0 direct subclass',
+    'has no local direct base',
+    'does not directly list',
+    'not a recognized indirection node',
+    'already collapsed',
+)
+_UNSOUND_ERROR_TYPES: frozenset[str] = frozenset({
+    'MypyProofRequired',
+    'CodemodLexicalScopeError',
+    'CodemodPlanPreflightError',
+})
+_UNSOUND_MARKERS: tuple[str, ...] = (
+    'is protected:',
+    'dynamic string-entrypoint',
+    'escapes',
+    'import cycle',
+    'circular import',
+    'architecture guard',
+    'reflective lookup',
+    '__init_subclass__',
+    'metaclass',
+    'StoredRecords',
+    'dynamically subclasses',
+    'shadows',
+    'MRO',
+    'binds ',
+    'declares ',
+    'without await',
+    'None-returning',
+    'outside a direct call',
+    'identity',
+    'cannot fold',
+    'cannot be collapsed',
+    'could break',
+    'collision',
+    'conflict',
+)
+
+
+def classify_indirection_refusal(error_type: str, error: str) -> str:
+    """Map a solver refusal onto the exact 4-category refusal taxonomy."""
+    if error_type == 'NonNegativeDelta' or any(m in error for m in _NON_COMPRESSING_MARKERS):
+        return 'refused_non_compressing'
+    if any(m in error for m in _STALE_TARGET_MARKERS):
+        return 'stale_target'
+    if error_type in _UNSOUND_ERROR_TYPES or any(m in error for m in _UNSOUND_MARKERS):
+        return 'refused_unsound'
+    return 'refused_unsupported'
+
+
 @dataclass(frozen=True, slots=True)
-class IndirectionSkipRecord:
+class IndirectionRefusalRecord:
     target_fqn: str
     verb: str
+    category: str
     error_type: str
     error: str
+
+    @classmethod
+    def from_error(cls, target_fqn: str, verb: str, error_type: str, error: str) -> IndirectionRefusalRecord:
+        return cls(
+            target_fqn=target_fqn,
+            verb=verb,
+            category=classify_indirection_refusal(error_type, error),
+            error_type=error_type,
+            error=error,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -985,7 +1190,7 @@ class IndirectionFixpointResult(BudgetedSnapshotOutcome):
 
     initial_snapshot: CodemodSourceSnapshot
     stages: tuple[ProvedIndirectionStage, ...]
-    skipped: tuple[IndirectionSkipRecord, ...]
+    refusals: tuple[IndirectionRefusalRecord, ...]
     rounds_executed: int
 
     def proved_operations_tuple(self) -> tuple[RefactorRecipeOperation, ...]:
@@ -1021,37 +1226,58 @@ class IndirectionFixpointResult(BudgetedSnapshotOutcome):
 
     @property
     def net_loc_delta(self) -> int:
-        loc, _ = _snapshot_diff_deltas(
+        loc, _, _ = _snapshot_diff_deltas(
             self.initial_snapshot, self.active_snapshot, self.changed_file_paths, self.deleted_file_paths
         )
         return loc
 
     @property
     def net_chars_delta(self) -> int:
-        _, chars = _snapshot_diff_deltas(
+        _, chars, _ = _snapshot_diff_deltas(
             self.initial_snapshot, self.active_snapshot, self.changed_file_paths, self.deleted_file_paths
         )
         return chars
 
+    @property
+    def net_classes_delta(self) -> int:
+        _, _, classes = _snapshot_diff_deltas(
+            self.initial_snapshot, self.active_snapshot, self.changed_file_paths, self.deleted_file_paths
+        )
+        return classes
+
+    def refusal_counts(self) -> dict[str, int]:
+        counts = {cat: 0 for cat in REFUSAL_CATEGORY_ORDER}
+        for rec in self.refusals:
+            counts[rec.category] = counts.get(rec.category, 0) + 1
+        return counts
+
     def format_summary(self) -> str:
+        rc = self.refusal_counts()
         return (
             f'rounds={self.rounds_executed} waves={len(self.stages)} '
             f'proved={len(self.proved_operations_tuple())} '
-            f'skipped={len(self.skipped)} net_loc={self.net_loc_delta:+d} '
-            f'net_chars={self.net_chars_delta:+d}'
+            f'classes_delta={self.net_classes_delta:+d} '
+            f'net_loc={self.net_loc_delta:+d} net_chars={self.net_chars_delta:+d} '
+            f'refused_non_compressing={rc["refused_non_compressing"]} '
+            f'refused_unsupported={rc["refused_unsupported"]} '
+            f'stale_target={rc["stale_target"]} '
+            f'refused_unsound={rc["refused_unsound"]}'
         )
 
 
 def _try_preflight_candidate(
     active: CodemodSourceSnapshot,
     candidate: _SolverCandidate,
-) -> tuple[CodemodPlanDocumentPreflight | None, IndirectionSkipRecord | None]:
+) -> tuple[CodemodPlanDocumentPreflight | None, IndirectionRefusalRecord | None]:
     doc = CodemodPlanSequence.from_operations((candidate.operation,)).documents[0]
     try:
         preflight = doc.preflight(active)
         preflight.report.require_clean()
-    except _PREFLIGHT_SKIP_ERRORS as exc:
-        return (None, IndirectionSkipRecord(candidate.fqn, candidate.verb, type(exc).__name__, str(exc)))
+    except _PREFLIGHT_REFUSAL_ERRORS as exc:
+        return (
+            None,
+            IndirectionRefusalRecord.from_error(candidate.fqn, candidate.verb, type(exc).__name__, str(exc)),
+        )
     return (preflight, None)
 
 
@@ -1082,7 +1308,7 @@ def _try_commit_wave(
         stage_changed = set(stage.simulation.rewritten_sources.keys())
         stage_deleted = set(stage.simulation.deleted_file_paths)
         return ((after, report, stage_changed, stage_deleted), None)
-    except _PREFLIGHT_SKIP_ERRORS as exc:
+    except _PREFLIGHT_REFUSAL_ERRORS as exc:
         return (None, exc)
 
 
@@ -1125,7 +1351,7 @@ class IndirectionFixpointSolver:
         active = snapshot
         active_index = _snapshot_query_index(active, primary_root, include_tests=False)
         proved_stages: list[ProvedIndirectionStage] = []
-        skipped: list[IndirectionSkipRecord] = []
+        refusals: list[IndirectionRefusalRecord] = []
         changed_paths: set[str] = set()
         deleted_paths: set[str] = set()
         attempted: set[tuple[str, str]] = set()
@@ -1147,7 +1373,7 @@ class IndirectionFixpointSolver:
                 fast_only=fast_only,
                 deadline=deadline,
                 proved_stages=proved_stages,
-                skipped=skipped,
+                refusals=refusals,
                 changed_paths=changed_paths,
                 deleted_paths=deleted_paths,
                 attempted=attempted,
@@ -1173,7 +1399,7 @@ class IndirectionFixpointSolver:
         fast_only: bool,
         deadline: float | None,
         proved_stages: list[ProvedIndirectionStage],
-        skipped: list[IndirectionSkipRecord],
+        refusals: list[IndirectionRefusalRecord],
         changed_paths: set[str],
         deleted_paths: set[str],
         attempted: set[tuple[str, str]],
@@ -1213,7 +1439,9 @@ class IndirectionFixpointSolver:
                 if _budget_hit():
                     budget_exhausted = True
                     return 0
-                if _ACTIVE_SOLVER_REPORT.get() is None:
+                if _ACTIVE_SOLVER_REPORT.get() is None and any(
+                    c.verb == 'collapse-indirection' for c, _ in group
+                ):
                     _analyze_active()
                 live_group = []
                 rebuilt_structural: set[str] = set()
@@ -1221,13 +1449,16 @@ class IndirectionFixpointSolver:
                 rebuilt_touched_classes: set[str] = set()
                 rebuilt_mro: set[str] = set()
                 for cand, _old_pf in group:
+                    if _budget_hit():
+                        budget_exhausted = True
+                        break
                     if cand.decl_file in rebuilt_structural or not cand.decl_classes.isdisjoint(rebuilt_mro):
                         attempted.discard((cand.verb, cand.fqn))
                         continue
-                    re_pf, re_skip = _try_preflight_candidate(active, cand)
-                    if re_skip is not None or re_pf is None:
-                        if re_skip is not None:
-                            skipped.append(re_skip)
+                    re_pf, re_refusal = _try_preflight_candidate(active, cand)
+                    if re_refusal is not None or re_pf is None:
+                        if re_refusal is not None:
+                            refusals.append(re_refusal)
                         continue
                     if live_group and not re_pf.can_compose_with(
                         rebuilt_structural, rebuilt_edits_by_file, rebuilt_touched_classes, rebuilt_mro
@@ -1245,8 +1476,13 @@ class IndirectionFixpointSolver:
             committed, err = _try_commit_wave([pf for _cand, pf in live_group], active)
             if committed is not None:
                 after, stage_report, stage_changed, stage_deleted = committed
-                step_loc, step_chars = _snapshot_diff_deltas(active, after, stage_changed, stage_deleted)
-                if step_loc < 0 and step_chars < 0:
+                step_loc, step_chars, step_classes = _snapshot_diff_deltas(
+                    active, after, stage_changed, stage_deleted
+                )
+                is_compressing = (step_loc < 0 and step_chars < 0) or (
+                    step_classes < 0 and step_loc <= 0 and step_chars < 0
+                )
+                if is_compressing:
                     active = after
                     _ACTIVE_SOLVER_REPORT.set(None)
                     active_index = _snapshot_query_index(
@@ -1272,18 +1508,20 @@ class IndirectionFixpointSolver:
                     return len(live_group)
                 if len(live_group) == 1:
                     cand0 = live_group[0][0]
-                    skipped.append(
-                        IndirectionSkipRecord(
+                    refusals.append(
+                        IndirectionRefusalRecord.from_error(
                             cand0.fqn,
                             cand0.verb,
                             'NonNegativeDelta',
-                            f'simulated delta net_loc={step_loc:+d}, net_chars={step_chars:+d}',
+                            f'simulated delta classes={step_classes:+d}, net_loc={step_loc:+d}, net_chars={step_chars:+d}',
                         )
                     )
                     return 0
             elif len(live_group) == 1:
                 cand0 = live_group[0][0]
-                skipped.append(IndirectionSkipRecord(cand0.fqn, cand0.verb, type(err).__name__, str(err)))
+                refusals.append(
+                    IndirectionRefusalRecord.from_error(cand0.fqn, cand0.verb, type(err).__name__, str(err))
+                )
                 return 0
             mid = len(live_group) // 2
             return (
@@ -1313,15 +1551,18 @@ class IndirectionFixpointSolver:
                         budget_exhausted = True
                         remaining_step_count = len(phase_candidates) - idx
                         break
+                    if len(wave_entries) >= _MAX_WAVE_BATCH_SIZE:
+                        remaining_step_count = len(phase_candidates) - idx
+                        break
                     if cand.decl_file in wave_structural or not cand.decl_classes.isdisjoint(wave_mro):
                         continue
                     attempted.add((cand.verb, cand.fqn))
-                    preflight, skip_rec = _try_preflight_candidate(active, cand)
-                    if skip_rec is not None or preflight is None:
+                    preflight, refusal_rec = _try_preflight_candidate(active, cand)
+                    if refusal_rec is not None or preflight is None:
                         if cand.fqn in deferred_mypy_roots:
                             attempted.discard((cand.verb, cand.fqn))
-                        elif skip_rec is not None:
-                            skipped.append(skip_rec)
+                        elif refusal_rec is not None:
+                            refusals.append(refusal_rec)
                         continue
                     if wave_entries and not preflight.can_compose_with(
                         wave_structural, wave_edits_by_file, wave_touched_classes, wave_mro
@@ -1354,37 +1595,28 @@ class IndirectionFixpointSolver:
             report = _analyze_active()
 
             candidates: list[_SolverCandidate] = []
-            for chain in report.contractible_chains:
-                if delegation_only and not any(n.edge.matches_delegation_filter() for n in chain.nodes):
-                    continue
-                key = ('collapse-indirection', chain.root.fqn)
-                if key in attempted:
-                    continue
-                candidates.append(_SolverCandidate.from_chain(chain, declared_receivers_only=True))
-                if limit > 0 and len(candidates) >= limit:
-                    break
-
             if include_cascade and not delegation_only:
-                cascade_budget = max(min(limit, 10), 5) if limit > 0 else 20
-                cascade_added = 0
-                prioritized_hops = [h for h in report.hierarchy_hops if h.file_path in changed_paths]
-                if not candidates and not prioritized_hops:
-                    prioritized_hops = list(report.hierarchy_hops[:cascade_budget])
-                for hop in prioritized_hops:
-                    if cascade_added >= cascade_budget:
+                hop_limit = limit if limit > 0 else 0
+                hops_added = 0
+                for hop in report.hierarchy_hops:
+                    if hop_limit > 0 and hops_added >= hop_limit:
                         break
                     key = (hop.codemod_verb, hop.source_fqn)
                     if key in attempted:
                         continue
-                    op: RefactorRecipeOperation = (
-                        CollapseProtocolOperation(
+                    op: RefactorRecipeOperation
+                    if hop.codemod_verb == 'collapse-phantom-abc':
+                        op = CollapseProtocolOperation(
                             target=SourceRewriteTarget.for_symbol(hop.file_path, hop.local_qualname)
                         )
-                        if hop.codemod_verb == 'collapse-phantom-abc'
-                        else CollapseSingleConsumerMixinOperation(
+                    elif hop.codemod_verb == 'collapse-sole-subclass':
+                        op = CollapseSoleSubclassOperation(
                             target=SourceRewriteTarget.for_symbol(hop.file_path, hop.local_qualname)
                         )
-                    )
+                    else:
+                        op = CollapseSingleConsumerMixinOperation(
+                            target=SourceRewriteTarget.for_symbol(hop.file_path, hop.local_qualname)
+                        )
                     candidates.append(
                         _SolverCandidate(
                             verb=hop.codemod_verb,
@@ -1394,9 +1626,40 @@ class IndirectionFixpointSolver:
                             operation=op,
                         )
                     )
-                    cascade_added += 1
+                    hops_added += 1
+                for facade in report.delegate_facades:
+                    key = ('collapse-single-caller-wrapper', facade.class_fqn)
+                    if key in attempted:
+                        continue
+                    candidates.append(
+                        _SolverCandidate(
+                            verb='collapse-single-caller-wrapper',
+                            fqn=facade.class_fqn,
+                            decl_file=facade.file_path,
+                            decl_classes=frozenset((facade.class_fqn,)),
+                            operation=CollapseSingleCallerWrapperOperation(
+                                target=SourceRewriteTarget.for_symbol(facade.file_path, facade.local_qualname)
+                            ),
+                        )
+                    )
+
+            chains_added = 0
+            for chain in report.contractible_chains:
+                if delegation_only and not any(n.edge.matches_delegation_filter() for n in chain.nodes):
+                    continue
+                key = ('collapse-indirection', chain.root.fqn)
+                if key in attempted:
+                    continue
+                candidates.append(_SolverCandidate.from_chain(chain, declared_receivers_only=True))
+                chains_added += 1
+                if limit > 0 and chains_added >= limit:
+                    break
+
+            if include_cascade and not delegation_only:
+                relays_added = 0
+                relay_limit = limit if limit > 0 else 0
                 for relay in report.module_relays:
-                    if cascade_added >= cascade_budget:
+                    if relay_limit > 0 and relays_added >= relay_limit:
                         break
                     if _should_defer_module_relay(relay.file_path, changed_paths, bool(candidates)):
                         continue
@@ -1415,7 +1678,7 @@ class IndirectionFixpointSolver:
                             ),
                         )
                     )
-                    cascade_added += 1
+                    relays_added += 1
 
             if not candidates:
                 break
@@ -1457,11 +1720,18 @@ class IndirectionFixpointSolver:
             initial_snapshot=initial_snapshot,
             active_snapshot=active,
             stages=tuple(proved_stages),
-            skipped=tuple(skipped),
+            refusals=tuple(refusals),
             rounds_executed=rounds_executed,
             budget_exhausted=budget_exhausted,
             remaining_step_count=remaining_step_count,
         )
+
+
+def _count_snapshot_classes(snapshot: CodemodSourceSnapshot, file_path: str) -> int:
+    if file_path not in snapshot.sources_by_file_path:
+        return 0
+    parsed = snapshot.parsed_module_for_source_path(file_path)
+    return sum(1 for node in fast_ast_nodes(parsed.module) if isinstance(node, ast.ClassDef))
 
 
 def _snapshot_diff_deltas(
@@ -1469,19 +1739,22 @@ def _snapshot_diff_deltas(
     after: CodemodSourceSnapshot,
     changed_paths: set[str] | frozenset[str],
     deleted_paths: set[str] | frozenset[str],
-) -> tuple[int, int]:
+) -> tuple[int, int, int]:
     net_loc = 0
     net_chars = 0
+    net_classes = 0
     for fp in sorted(changed_paths):
         old_src = before.sources_by_file_path.get(fp, '')
         new_src = after.sources_by_file_path.get(fp, '')
         net_loc += new_src.count('\n') - old_src.count('\n')
         net_chars += len(new_src) - len(old_src)
+        net_classes += _count_snapshot_classes(after, fp) - _count_snapshot_classes(before, fp)
     for fp in sorted(deleted_paths):
         old_src = before.sources_by_file_path.get(fp, '')
         net_loc -= old_src.count('\n')
         net_chars -= len(old_src)
-    return (net_loc, net_chars)
+        net_classes -= _count_snapshot_classes(before, fp)
+    return (net_loc, net_chars, net_classes)
 
 
 def collapse_indirection_chain_operation(
