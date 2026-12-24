@@ -55,6 +55,7 @@ from nominal_refactor_advisor.indirection_graph import (
     BoundaryProtection,
     CallableIndirectionNode,
     IndirectionGraph,
+    IndirectionGraphReport,
     _follow_unprotected_chain,
     compose_chain_call_expr,
 )
@@ -91,6 +92,8 @@ from nominal_refactor_advisor.refactors.parameter_object import (
 from nominal_refactor_advisor.scan_cache import ScanCache
 
 _MAX_INLINED_LINE_CHARS: int = 200
+_TARGET_WRAP_CHARS: int = 118
+_WRAPPABLE_EXPR_TYPES = (ast.Call, ast.IfExp, ast.BoolOp, ast.Tuple, ast.List, ast.Set)
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 _IDENT_TOKEN_RE = re.compile(r'\b[A-Za-z_][A-Za-z0-9_]*\b')
 _PREFLIGHT_SKIP_ERRORS = (
@@ -117,12 +120,17 @@ def _non_docstring_string_locations_for_names(
     for parsed in snapshot.parsed_modules:
         if not token_re.search(parsed.source):
             continue
-        mindex = parsed.fact(ModuleNodeIndex)
         fp = parsed.file_path
-        for node in mindex.string_constants:
+        parents: dict[ast.AST, ast.AST] = {}
+        stack: list[ast.AST] = [parsed.module]
+        while stack:
+            node = stack.pop()
+            for child in ast.iter_child_nodes(node):
+                parents[child] = node
+                stack.append(child)
             match node:
                 case ast.Constant(value=str() as val) if val:
-                    if _is_docstring_node(node, mindex.parents):
+                    if _is_docstring_node(node, parents):
                         continue
                     if val in target_names:
                         buckets.setdefault(val, []).append((fp, node.lineno))
@@ -155,16 +163,160 @@ def _needs_parentheses(expr: ast.expr, parent: ast.AST) -> bool:
     return False
 
 
-def _render_with_parentheses(
+def _leading_indent(line: str) -> str:
+    stripped = line.lstrip(' \t')
+    return line[: len(line) - len(stripped)]
+
+
+def _pack_indented_items(items: Sequence[str], *, arg_indent: str, target_width: int) -> list[str]:
+    """Greedily pack comma-separated items onto indented lines <= ``target_width``."""
+    lines: list[str] = []
+    cur = ''
+    for item in items:
+        if '\n' in item:
+            if cur:
+                lines.append(f'{arg_indent}{cur},')
+                cur = ''
+            sub_lines = item.splitlines()
+            lines.append(f'{arg_indent}{sub_lines[0]}')
+            lines.extend(sub_lines[1:-1])
+            lines.append(f'{sub_lines[-1]},')
+            continue
+        candidate = f'{cur}, {item}' if cur else item
+        if cur and len(arg_indent) + len(candidate) + 1 > target_width:
+            lines.append(f'{arg_indent}{cur},')
+            cur = item
+        else:
+            cur = candidate
+    if cur:
+        lines.append(f'{arg_indent}{cur},')
+    return lines
+
+
+def _format_wrapped_ast_expr(expr: ast.expr, *, base_indent: str, target_width: int = _TARGET_WRAP_CHARS) -> str:
+    """Format a call, conditional, boolop, or collection across lines under ``target_width``."""
+    single = ast.unparse(expr)
+    if len(base_indent) + len(single) <= target_width:
+        return single
+    arg_indent = base_indent + '    '
+    match expr:
+        case ast.Call(func=fn, args=pos_args, keywords=kw_args) if pos_args or kw_args:
+            callee_src = ast.unparse(fn)
+            match fn:
+                case ast.Attribute(value=ast.Call() as inner_call, attr=attr_name) if (
+                    len(base_indent) + len(callee_src) + 1 > target_width
+                ):
+                    callee_src = f'{_format_wrapped_ast_expr(inner_call, base_indent=base_indent, target_width=target_width)}.{attr_name}'
+            items: list[str] = []
+            for a in pos_args:
+                if isinstance(a, ast.Starred):
+                    items.append(f'*{ast.unparse(a.value)}')
+                else:
+                    a_src = ast.unparse(a)
+                    if len(arg_indent) + len(a_src) + 1 > target_width and isinstance(a, _WRAPPABLE_EXPR_TYPES):
+                        a_src = _format_wrapped_ast_expr(a, base_indent=arg_indent, target_width=target_width)
+                    items.append(a_src)
+            for kw in kw_args:
+                v_src = ast.unparse(kw.value)
+                prefix_k = f'{kw.arg}=' if kw.arg else '**'
+                if len(arg_indent) + len(prefix_k) + len(v_src) + 1 > target_width and isinstance(
+                    kw.value, _WRAPPABLE_EXPR_TYPES
+                ):
+                    v_src = _format_wrapped_ast_expr(kw.value, base_indent=arg_indent, target_width=target_width)
+                items.append(f'{prefix_k}{v_src}')
+            packed = _pack_indented_items(items, arg_indent=arg_indent, target_width=target_width)
+            if len(packed) == 1 and len(packed[0]) <= target_width:
+                return f'{callee_src}(\n{packed[0].rstrip(",")})'
+            return f'{callee_src}(\n' + '\n'.join(packed) + f'\n{base_indent})'
+        case ast.IfExp(body=body, test=test, orelse=orelse):
+            body_s = _format_wrapped_ast_expr(body, base_indent=arg_indent, target_width=target_width)
+            test_s = _format_wrapped_ast_expr(test, base_indent=arg_indent, target_width=target_width)
+            orelse_s = _format_wrapped_ast_expr(orelse, base_indent=arg_indent, target_width=target_width)
+            return (
+                f'(\n{arg_indent}{body_s}\n'
+                f'{arg_indent}if {test_s}\n'
+                f'{arg_indent}else {orelse_s}\n'
+                f'{base_indent})'
+            )
+        case ast.BoolOp(op=op, values=values) if len(values) >= 2:
+            op_tok = 'and' if isinstance(op, ast.And) else 'or'
+            parts = [_format_wrapped_ast_expr(v, base_indent=arg_indent, target_width=target_width) for v in values]
+            joined = f'\n{arg_indent}{op_tok} '.join(parts)
+            return f'(\n{arg_indent}{joined}\n{base_indent})'
+        case ast.Tuple(elts=elts) if elts:
+            items = [ast.unparse(e) for e in elts]
+            packed = _pack_indented_items(items, arg_indent=arg_indent, target_width=target_width)
+            return '(\n' + '\n'.join(packed) + f'\n{base_indent})'
+        case ast.List(elts=elts) if elts:
+            items = [ast.unparse(e) for e in elts]
+            packed = _pack_indented_items(items, arg_indent=arg_indent, target_width=target_width)
+            return '[\n' + '\n'.join(packed) + f'\n{base_indent}]'
+        case ast.Set(elts=elts) if elts:
+            items = [ast.unparse(e) for e in elts]
+            packed = _pack_indented_items(items, arg_indent=arg_indent, target_width=target_width)
+            return '{\n' + '\n'.join(packed) + f'\n{base_indent}}}'
+    return single
+
+
+def _render_replacement_for_span(
     expr: ast.expr,
-    node: ast.expr,
-    parents: Mapping[ast.AST, ast.AST],
+    *,
+    needs_parens: bool,
+    source_text: str,
+    start_off: int,
+    end_off: int,
+    file_path: str,
+    lineno: int,
 ) -> str:
-    rendered = ast.unparse(expr)
-    parent = parents.get(node)
-    if parent is not None and _needs_parentheses(expr, parent):
-        return f'({rendered})'
-    return rendered
+    """Render ``expr`` for ``[start_off, end_off]``, wrapping cleanly when >200c."""
+    line_start = source_text.rfind('\n', 0, start_off) + 1
+    line_end_idx = source_text.find('\n', end_off)
+    line_end = len(source_text) if line_end_idx < 0 else line_end_idx
+    before_line = source_text[line_start:line_end]
+    prefix = source_text[line_start:start_off]
+    suffix = source_text[end_off:line_end]
+    base_indent = _leading_indent(before_line)
+
+    single = ast.unparse(expr)
+    if needs_parens:
+        single = f'({single})'
+    single_after = prefix + single + suffix
+    single_max = max((len(ln) for ln in single_after.splitlines()), default=0)
+    if single_max <= _MAX_INLINED_LINE_CHARS:
+        return single
+
+    wrapped = _format_wrapped_ast_expr(expr, base_indent=base_indent, target_width=180)
+    if needs_parens and not (wrapped.startswith('(') and wrapped.endswith(')')):
+        wrapped = f'({wrapped})'
+    after_lines = (prefix + wrapped + suffix).splitlines()
+    wrapped_max = max((len(ln) for ln in after_lines), default=0)
+    if wrapped_max > _MAX_INLINED_LINE_CHARS:
+        wrapped = _format_wrapped_ast_expr(expr, base_indent=base_indent, target_width=_TARGET_WRAP_CHARS)
+        if needs_parens and not (wrapped.startswith('(') and wrapped.endswith(')')):
+            wrapped = f'({wrapped})'
+        after_lines = (prefix + wrapped + suffix).splitlines()
+        wrapped_max = max((len(ln) for ln in after_lines), default=0)
+
+    if len(before_line) <= _MAX_INLINED_LINE_CHARS:
+        NeedsInput.fail_if(
+            wrapped_max > _MAX_INLINED_LINE_CHARS,
+            f'{file_path}:{lineno} inlined call line length {wrapped_max} exceeds {_MAX_INLINED_LINE_CHARS} chars',
+            NeededInput.SOURCE_CHANGE,
+        )
+        return wrapped
+
+    # Pre-existing caller line already exceeded 200c: allow only if we do NOT grow it
+    # and every newly created interior line stays <= 200c.
+    interior_max = max((len(ln) for ln in after_lines[1:-1]), default=0)
+    chosen = wrapped if wrapped_max <= single_max else single
+    chosen_lines = (prefix + chosen + suffix).splitlines()
+    chosen_max = max((len(ln) for ln in chosen_lines), default=0)
+    NeedsInput.fail_if(
+        interior_max > _MAX_INLINED_LINE_CHARS or chosen_max > len(before_line),
+        f'{file_path}:{lineno} inlined call line length {chosen_max} exceeds existing {len(before_line)} chars',
+        NeededInput.SOURCE_CHANGE,
+    )
+    return chosen
 
 
 def _require_awaited_if_async(
@@ -189,6 +341,10 @@ def _value_is_consumed(call_node: ast.expr, parents: Mapping[ast.AST, ast.AST]) 
 
 _ACTIVE_SOLVER_QUERY_INDEX: ContextVar[RepositoryQueryIndex | None] = ContextVar(
     'nra_indirection_solver_query_index',
+    default=None,
+)
+_ACTIVE_SOLVER_REPORT: ContextVar[IndirectionGraphReport | None] = ContextVar(
+    'nra_indirection_solver_report',
     default=None,
 )
 
@@ -263,24 +419,28 @@ def _transfer_sink_imports(
     sink_source_path: str,
     free_names: frozenset[str],
     consumer_file_path: str,
-) -> tuple[ModuleImportMutation, ...]:
-    """Emit absolute import mutations needed by ``consumer_file_path`` to reach ``free_names``.
-
-    Fail-closed if a binding collides or if the sink symbol is unbound.
-    """
+) -> tuple[tuple[ModuleImportMutation, ...], int, int]:
+    """Emit absolute import mutations plus accurate ``(loc_delta, chars_delta)``."""
     if not free_names or consumer_file_path == sink_source_path:
-        return ()
+        return ((), 0, 0)
     graph: SourceModuleImportGraph = snapshot.module_import_graph
     source_mod = snapshot.module_nodes_by_file_path[sink_source_path]
     consumer_mod = snapshot.module_nodes_by_file_path[consumer_file_path]
     unshadowed = _BUILTIN_NAMES - LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(source_mod.body)
     needed = sorted(free_names - unshadowed)
     if not needed:
-        return ()
+        return ((), 0, 0)
 
     src_imports, src_declared = _module_top_level_bindings(source_mod)
     dst_imports, dst_declared = _module_top_level_bindings(consumer_mod)
+    existing_from_modules: set[str] = {
+        stmt.module
+        for stmt in consumer_mod.body
+        if isinstance(stmt, ast.ImportFrom) and stmt.level == 0 and stmt.module
+    }
     mutations: list[ModuleImportMutation] = []
+    loc_delta = 0
+    chars_delta = 0
 
     for name in needed:
         if name in src_imports:
@@ -304,6 +464,14 @@ def _transfer_sink_imports(
                     rationale=f'Inlined indirection sink reads {name!r}.',
                 )
             )
+            imp_mod = origin_key.removeprefix('from:').rsplit('.', 1)[0] if origin_key.startswith('from:') else ''
+            if imp_mod and imp_mod in existing_from_modules:
+                chars_delta += len(name) + 2
+            else:
+                if imp_mod:
+                    existing_from_modules.add(imp_mod)
+                loc_delta += 1
+                chars_delta += len(imp_src) + 1
             continue
 
         NeedsInput.fail_if(
@@ -337,8 +505,14 @@ def _transfer_sink_imports(
                 rationale=f'Inlined indirection sink reads {name!r}.',
             )
         )
+        if src_mod_name in existing_from_modules:
+            chars_delta += len(name) + 2
+        else:
+            existing_from_modules.add(src_mod_name)
+            loc_delta += 1
+            chars_delta += len(import_src) + 1
 
-    return tuple(mutations)
+    return (tuple(mutations), loc_delta, chars_delta)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -369,20 +543,26 @@ class CollapseIndirectionChainOperation(RepositorySourceReprovedOperation):
 
         decl_mod = snapshot.parsed_module_for_source_path(source_path)
         root_fqn = f'{decl_mod.module_name}.{qualname}'
-        primary_root = snapshot.writable_roots[0] if snapshot.writable_roots else Path(source_path).resolve().parent
-        index = _ACTIVE_SOLVER_QUERY_INDEX.get() or _snapshot_query_index(
-            snapshot, primary_root, include_tests=False
-        )
-        parsed_by_path = {pm.file_path: pm for pm in snapshot.parsed_modules}
-        report = IndirectionGraph.analyze_target(
-            index,
-            source_path,
-            qualname,
-            follow_chain=self.follow_chain,
-            sources_by_file_path=snapshot.sources_by_file_path,
-            parsed_modules_by_path=parsed_by_path,
-            include_call_cost=False,
-        )
+        solver_report = _ACTIVE_SOLVER_REPORT.get()
+        reused_full_report = solver_report is not None and root_fqn in solver_report.nodes
+        if reused_full_report:
+            assert solver_report is not None
+            report = solver_report
+        else:
+            primary_root = snapshot.writable_roots[0] if snapshot.writable_roots else Path(source_path).resolve().parent
+            index = _ACTIVE_SOLVER_QUERY_INDEX.get() or _snapshot_query_index(
+                snapshot, primary_root, include_tests=False
+            )
+            parsed_by_path = {pm.file_path: pm for pm in snapshot.parsed_modules}
+            report = IndirectionGraph.analyze_target(
+                index,
+                source_path,
+                qualname,
+                follow_chain=self.follow_chain,
+                sources_by_file_path=snapshot.sources_by_file_path,
+                parsed_modules_by_path=parsed_by_path,
+                include_call_cost=False,
+            )
 
         root_node = report.nodes.get(root_fqn)
         NeedsInput.fail_if(
@@ -401,16 +581,17 @@ class CollapseIndirectionChainOperation(RepositorySourceReprovedOperation):
                 reasons = '; '.join(p.format_reason() for p in node.protections)
                 raise NeedsInput(f'{node.fqn} is protected: {reasons}', NeededInput.PROOF)
 
-        guard_names = frozenset(name for node in chain_nodes for name in node.dynamic_string_guard_names())
-        string_index = _non_docstring_string_locations_for_names(snapshot, guard_names)
-        for node in chain_nodes:
-            for guard_name in node.dynamic_string_guard_names():
-                if hits := string_index.get(guard_name):
-                    sample = ', '.join(f'{Path(fp).name}:{ln}' for fp, ln in hits[:3])
-                    raise NeedsInput(
-                        f'dynamic string-entrypoint protection: {guard_name!r} appears as string literal at {sample}',
-                        NeededInput.PROOF,
-                    )
+        if not reused_full_report:
+            guard_names = frozenset(name for node in chain_nodes for name in node.dynamic_string_guard_names())
+            string_index = _non_docstring_string_locations_for_names(snapshot, guard_names)
+            for node in chain_nodes:
+                for guard_name in node.dynamic_string_guard_names():
+                    if hits := string_index.get(guard_name):
+                        sample = ', '.join(f'{Path(fp).name}:{ln}' for fp, ln in hits[:3])
+                        raise NeedsInput(
+                            f'dynamic string-entrypoint protection: {guard_name!r} appears as string literal at {sample}',
+                            NeededInput.PROOF,
+                        )
 
         chain_decl_spans: dict[str, list[tuple[int, int]]] = {}
         live_fns: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
@@ -423,9 +604,9 @@ class CollapseIndirectionChainOperation(RepositorySourceReprovedOperation):
         def _inside_deleted_chain(file_path: str, offset: int) -> bool:
             return any(s <= offset < e for s, e in chain_decl_spans.get(file_path, ()))
 
-        replacements: dict[str, list[tuple[ast.stmt | ast.expr, str]]] = {}
+        replacements: dict[str, list[tuple[ast.stmt | ast.expr, ast.expr | None, bool]]] = {}
         for node in chain_nodes:
-            replacements.setdefault(node.file_path, []).append((live_fns[node.fqn], ''))
+            replacements.setdefault(node.file_path, []).append((live_fns[node.fqn], None, False))
 
         imported_func_removals: set[tuple[str, str, str]] = set()
         caller_files_needing_sink_imports: set[str] = set()
@@ -482,20 +663,21 @@ class CollapseIndirectionChainOperation(RepositorySourceReprovedOperation):
             source_text = snapshot.sources_by_file_path[file_path]
             geometry = SourceTextGeometry(source_text)
             span_reps: list[SourceTextSpanReplacement] = []
-            for ast_node, rep_text in file_reps:
+            for ast_node, rep_expr, needs_parens in file_reps:
                 if (del_fn := deleted_fn_nodes.get(ast_node)) is not None:
                     start_off, end_off = method_deletion_offsets(geometry, del_fn)
+                    rep_text = ''
                 else:
+                    assert rep_expr is not None
                     start_off, end_off = geometry.required_node_offsets(ast_node)
-                    line_start = source_text.rfind('\n', 0, start_off) + 1
-                    line_end_idx = source_text.find('\n', end_off)
-                    line_end = len(source_text) if line_end_idx < 0 else line_end_idx
-                    after_line = source_text[line_start:start_off] + rep_text + source_text[end_off:line_end]
-                    max_ln = max((len(ln) for ln in after_line.splitlines()), default=0)
-                    NeedsInput.fail_if(
-                        max_ln > _MAX_INLINED_LINE_CHARS,
-                        f'{file_path}:{ast_node.lineno} inlined call line length {max_ln} exceeds {_MAX_INLINED_LINE_CHARS} chars',
-                        NeededInput.SOURCE_CHANGE,
+                    rep_text = _render_replacement_for_span(
+                        rep_expr,
+                        needs_parens=needs_parens,
+                        source_text=source_text,
+                        start_off=start_off,
+                        end_off=end_off,
+                        file_path=file_path,
+                        lineno=ast_node.lineno,
                     )
                 old_seg = source_text[start_off:end_off]
                 net_loc_delta += rep_text.count('\n') - old_seg.count('\n')
@@ -516,11 +698,12 @@ class CollapseIndirectionChainOperation(RepositorySourceReprovedOperation):
             )
 
         for consumer_fp in sorted(caller_files_needing_sink_imports):
-            imp_edits = _transfer_sink_imports(snapshot, sink_node.file_path, sink_node.free_names, consumer_fp)
-            for ie in imp_edits:
-                edits.append(ie)
-                net_loc_delta += 1
-                net_chars_delta += 48
+            imp_edits, imp_loc, imp_chars = _transfer_sink_imports(
+                snapshot, sink_node.file_path, sink_node.free_names, consumer_fp
+            )
+            edits.extend(imp_edits)
+            net_loc_delta += imp_loc
+            net_chars_delta += imp_chars
 
         for ext_path, mod_name, fn_name in sorted(imported_func_removals):
             edits.append(
@@ -577,7 +760,7 @@ class CollapseIndirectionChainOperation(RepositorySourceReprovedOperation):
         live_fn: ast.FunctionDef | ast.AsyncFunctionDef,
         sub_chain: tuple[CallableIndirectionNode, ...],
         inside_deleted: Callable[[str, int], bool],
-        replacements: dict[str, list[tuple[ast.stmt | ast.expr, str]]],
+        replacements: dict[str, list[tuple[ast.stmt | ast.expr, ast.expr | None, bool]]],
         imported_func_removals: set[tuple[str, str, str]],
         caller_files_needing_sink_imports: set[str],
     ) -> int:
@@ -618,8 +801,9 @@ class CollapseIndirectionChainOperation(RepositorySourceReprovedOperation):
                     NeededInput.PROOF,
                 )
                 assert rewritten_ast is not None
-                rendered = _render_with_parentheses(rewritten_ast, parent, parents)
-                replacements.setdefault(parsed.file_path, []).append((parent, rendered))
+                outer_parent = parents.get(parent)
+                needs_parens = outer_parent is not None and _needs_parentheses(rewritten_ast, outer_parent)
+                replacements.setdefault(parsed.file_path, []).append((parent, rewritten_ast, needs_parens))
                 caller_files_needing_sink_imports.add(parsed.file_path)
                 calls_rewritten += 1
         return calls_rewritten
@@ -632,7 +816,7 @@ class CollapseIndirectionChainOperation(RepositorySourceReprovedOperation):
         live_fn: ast.FunctionDef | ast.AsyncFunctionDef,
         sub_chain: tuple[CallableIndirectionNode, ...],
         inside_deleted: Callable[[str, int], bool],
-        replacements: dict[str, list[tuple[ast.stmt | ast.expr, str]]],
+        replacements: dict[str, list[tuple[ast.stmt | ast.expr, ast.expr | None, bool]]],
         caller_files_needing_sink_imports: set[str],
     ) -> int:
         cls_name = node.local_qualname.rsplit('.', 1)[0]
@@ -650,7 +834,7 @@ class CollapseIndirectionChainOperation(RepositorySourceReprovedOperation):
 
         is_classmethod = 'classmethod' in node.decorators
 
-        def _render_use(use: AnsweredUse) -> str:
+        def _rewrite_use(use: AnsweredUse) -> tuple[ast.expr, bool]:
             parents = snapshot.parsed_module_for_source_path(use.file_path).fact(ModuleNodeIndex).parents
             if not is_prop:
                 _require_awaited_if_async(live_fn, use.node, parents, use.file_path)
@@ -671,17 +855,18 @@ class CollapseIndirectionChainOperation(RepositorySourceReprovedOperation):
                 NeededInput.PROOF,
             )
             assert rewritten_ast is not None
-            return _render_with_parentheses(rewritten_ast, use.node, parents)
+            outer_parent = parents.get(use.node)
+            return (rewritten_ast, outer_parent is not None and _needs_parentheses(rewritten_ast, outer_parent))
 
-        uses = tuple(answered.answering_calls(prevalidate_use=_render_use))
+        uses = tuple(answered.answering_calls(prevalidate_use=_rewrite_use))
         calls_rewritten = 0
         for use in uses:
             geometry = SourceTextGeometry(snapshot.sources_by_file_path[use.file_path])
             u_start, _ = geometry.required_node_offsets(use.node)
             if inside_deleted(use.file_path, u_start):
                 continue
-            rendered = _render_use(use)
-            replacements.setdefault(use.file_path, []).append((use.node, rendered))
+            rewritten_ast, needs_parens = _rewrite_use(use)
+            replacements.setdefault(use.file_path, []).append((use.node, rewritten_ast, needs_parens))
             caller_files_needing_sink_imports.add(use.file_path)
             calls_rewritten += 1
         return calls_rewritten
@@ -862,6 +1047,7 @@ class IndirectionFixpointSolver:
         attempted: set[tuple[str, str]] = set()
         rounds_executed = 0
         index_token = _ACTIVE_SOLVER_QUERY_INDEX.set(active_index)
+        report_token = _ACTIVE_SOLVER_REPORT.set(None)
         try:
             return cls._run_fixpoint_rounds(
                 initial_snapshot=snapshot,
@@ -881,6 +1067,7 @@ class IndirectionFixpointSolver:
                 rounds_executed=rounds_executed,
             )
         finally:
+            _ACTIVE_SOLVER_REPORT.reset(report_token)
             _ACTIVE_SOLVER_QUERY_INDEX.reset(index_token)
 
     @classmethod
@@ -912,6 +1099,7 @@ class IndirectionFixpointSolver:
                 sources_by_file_path=active.sources_by_file_path,
                 parsed_modules_by_path=parsed_by_path,
             )
+            _ACTIVE_SOLVER_REPORT.set(report)
 
             candidates: list[tuple[str, str, str, RefactorRecipeOperation]] = []
             for chain in report.contractible_chains:
@@ -1033,6 +1221,7 @@ class IndirectionFixpointSolver:
                     step_loc, step_chars = _snapshot_diff_deltas(active, after, stage_changed, stage_deleted)
                     if step_loc < 0 and step_chars < 0:
                         active = after
+                        _ACTIVE_SOLVER_REPORT.set(None)
                         proved_stages.append(
                             ProvedIndirectionStage(
                                 operations=tuple(entry_op for _verb, _fqn, entry_op, _pf in group),
