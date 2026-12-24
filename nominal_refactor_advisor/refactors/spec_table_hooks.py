@@ -132,6 +132,39 @@ def _is_cls_attr_assign(stmt: ast.stmt, cls_param: str) -> tuple[str, ast.expr] 
     return None
 
 
+def is_default_falsy_kwarg_noop_init_subclass(
+    fn: ast.FunctionDef,
+    leaf_nodes: Sequence[ast.ClassDef] = (),
+) -> bool:
+    """Return True iff `__init_subclass__` only branches on default-False/None kwonly args never passed by `leaf_nodes`."""
+    if fn.name != '__init_subclass__':
+        return False
+    parsed = _post_super_init_subclass_body(fn)
+    if parsed is None:
+        return False
+    _cls_param, stmts = parsed
+    falsy_kws: set[str] = set()
+    for ka, kd in zip(fn.args.kwonlyargs, fn.args.kw_defaults, strict=True):
+        if isinstance(kd, ast.Constant) and (kd.value is False or kd.value is None):
+            falsy_kws.add(ka.arg)
+    if not falsy_kws:
+        return False
+    used_kws: set[str] = set()
+    for st in stmts:
+        match st:
+            case ast.If(test=ast.Name(id=kn), orelse=[]) if kn in falsy_kws:
+                used_kws.add(kn)
+            case _:
+                return False
+    if not used_kws:
+        return False
+    for ln in leaf_nodes:
+        for kw in ln.keywords:
+            if kw.arg in used_kws:
+                return False
+    return True
+
+
 def is_replayable_init_subclass_ast(fn: ast.FunctionDef) -> bool:
     """Return True iff `fn` (`__init_subclass__`) can be safely replayed on frozen spec instances via `_register_spec(self)`."""
     if fn.name != '__init_subclass__':
@@ -381,6 +414,7 @@ def _collect_ancestor_dual_method_edits(
             and st.name not in _DF_API_SKIP
             and not st.name.startswith('__')
             and any(_decorator_leaf_name(d) == 'classmethod' for d in st.decorator_list)
+            and not any(_decorator_leaf_name(d) == 'abstractmethod' for d in st.decorator_list)
             and st.args.args
         ]
         cms_by_anc.append((anc, fns))
@@ -404,7 +438,12 @@ def _collect_ancestor_dual_method_edits(
                 if fn_i.name == method_name:
                     return (idx, anc_i, fn_i)
             # If a more-derived ancestor defines a non-classmethod method with this name, it shadows higher @classmethods.
-            if any(isinstance(st, ast.FunctionDef) and st.name == method_name for st in anc_i.node.body):
+            if any(
+                isinstance(st, ast.FunctionDef)
+                and st.name == method_name
+                and not any(_decorator_leaf_name(d) == 'abstractmethod' for d in st.decorator_list)
+                for st in anc_i.node.body
+            ):
                 return None
         return None
 
@@ -506,6 +545,7 @@ def plan_init_subclass_spec_hooks(
     spec_attr_names: frozenset[str],
     *,
     has_declared_name: bool,
+    leaf_nodes: Sequence[ast.ClassDef] = (),
 ) -> tuple[InitSubclassSpecHookPlan, ...]:
     """Plan `_register_spec` hooks and ancestor `@_DualMethod` promotions for every replayable registering `__init_subclass__`."""
     index = snapshot.overlap_class_index
@@ -523,6 +563,8 @@ def plan_init_subclass_spec_hooks(
         if init_fn is None:
             continue
         if _ancestor_init_subclass_is_non_enumerating(snapshot, anc.symbol, allow_cls_key_table=True):
+            continue
+        if is_default_falsy_kwarg_noop_init_subclass(init_fn, leaf_nodes):
             continue
         if not is_replayable_init_subclass_ast(init_fn):
             raise NeedsInput(f'`{anc.qualname}` defines enumerating `__init_subclass__`.', NeededInput.PROOF)
@@ -622,19 +664,9 @@ def render_init_subclass_hook_edits(
     emitted_dual_files: set[str] = set()
 
     # Collect per-file earliest target class start line where @_DualMethod is introduced
+    base_start_ln, _ = _class_line_bounds(base.node)
     dual_anchor_by_file: dict[str, int] = {}
     for hp in hook_plans:
-        if hp.dict_guard_edits:
-            anc_lines = parsed_by_path[hp.ancestor.file_path].source.splitlines()
-            for gl_s, gl_e, old_seg, new_seg in hp.dict_guard_edits:
-                if gl_s == gl_e and old_seg in anc_lines[gl_s - 1]:
-                    edits.append(SourceSpanEdit.from_replacement_lines(
-                        file_path=hp.ancestor.file_path,
-                        start_line=gl_s,
-                        end_line=gl_e,
-                        replacement_lines=(anc_lines[gl_s - 1].replace(old_seg, new_seg, 1) + '\n',),
-                        rationale=rationale,
-                    ))
         for ed in hp.ancestor_dual_edits:
             if ed.file_path in emitted_dual_files:
                 continue
@@ -644,12 +676,15 @@ def render_init_subclass_hook_edits(
             if '_DualMethod' in bindings.all_bound:
                 emitted_dual_files.add(ed.file_path)
                 continue
-            prev = dual_anchor_by_file.get(ed.file_path)
             cls_start = ed.decorator_start_line
             for st in pm.syntax_index.module.body:
                 if isinstance(st, ast.ClassDef) and st.lineno <= ed.decorator_start_line <= (st.end_lineno or st.lineno):
                     cls_start = st.decorator_list[0].lineno if st.decorator_list else st.lineno
                     break
+            # In `base.file_path`, subclasses below `base` share the `_DualMethod` emitted right above `base` (avoiding overlap with `@dataclass`).
+            if ed.file_path == base.file_path and cls_start >= base_start_ln:
+                continue
+            prev = dual_anchor_by_file.get(ed.file_path)
             if prev is None or cls_start < prev:
                 dual_anchor_by_file[ed.file_path] = cls_start
 
@@ -777,6 +812,7 @@ def safe_super_methods_for_mro(
 __all__ = (
     'AncestorDualMethodEdit',
     'InitSubclassSpecHookPlan',
+    'is_default_falsy_kwarg_noop_init_subclass',
     'is_replayable_init_subclass_ast',
     'plan_init_subclass_spec_hooks',
     'plan_super_ancestor_dual_edits',

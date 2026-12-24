@@ -4,7 +4,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from nominal_refactor_advisor.class_body import ClassBodyDeclarationIdentity
 from nominal_refactor_advisor.class_index import CompactIndexedClass
-from nominal_refactor_advisor.compound_classitis import find_cartesian_seed_clusters
+from nominal_refactor_advisor.compound_classitis import find_cartesian_family_grids, find_cartesian_seed_clusters
 from nominal_refactor_advisor.class_overlap import ClassOverlapCandidate, ClassOverlapVerdicts, top_subpackage
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.models import DeclaredBasePickMetrics
@@ -13,8 +13,9 @@ from nominal_refactor_advisor.relation_factorization import ExactSearchLimitExce
 from nominal_refactor_advisor.source_location import SourceLocation
 _EXACT_GAP_MAX_BUNDLES = 8
 _EXACT_GAP_MAX_CLASSES = 10
+_SEED_CLUSTER_MAX_CLASSES = 64
 _EXACT_GAP_LIMITS = ExactSearchLimits()
-_MAX_METHOD_HOLDERS = 32
+_MAX_METHOD_HOLDERS = 128
 _FRAMEWORK_ROOT_SUBPACKAGE_SPAN = 4
 @dataclass(frozen=True, kw_only=True)
 class CrossingGapCertificate:
@@ -210,14 +211,34 @@ def focused_product_factorization_seed_symbols(verdicts: ClassOverlapVerdicts, t
     classes_by_symbol = verdicts.bodies.classes_by_symbol
     framework_roots = _framework_root_ancestors(verdicts)
     target_domain_ancestors: set[str] = {anc for sym in target_symbols if sym in classes_by_symbol for anc in verdicts.class_index.ancestor_symbols(sym) if anc not in framework_roots}
+    target_fw_subpkgs: set[tuple[str, str]] = {
+        (anc, top_subpackage(classes_by_symbol[sym].module_name))
+        for sym in target_symbols
+        if sym in classes_by_symbol
+        for anc in verdicts.class_index.ancestor_symbols(sym)
+        if anc in framework_roots
+    }
+    target_modules: set[str] = {classes_by_symbol[sym].module_name for sym in target_symbols if sym in classes_by_symbol}
     pass1_descendants: dict[str, set[str]] = defaultdict(set)
-    if target_domain_ancestors:
-        for symbol in classes_by_symbol:
+    fw_subpkg_descendants: dict[tuple[str, str], set[str]] = defaultdict(set)
+    mod_descendants: dict[str, set[str]] = defaultdict(set)
+    for symbol, indexed in classes_by_symbol.items():
+        if indexed.module_name in target_modules:
+            mod_descendants[indexed.module_name].add(symbol)
+        if target_domain_ancestors or target_fw_subpkgs:
+            subpkg = top_subpackage(indexed.module_name)
             for anc in verdicts.class_index.ancestor_symbols(symbol):
                 if anc in target_domain_ancestors: pass1_descendants[anc].add(symbol)
+                elif (anc, subpkg) in target_fw_subpkgs: fw_subpkg_descendants[(anc, subpkg)].add(symbol)
     pass1_seed: set[str] = {_item for raw_descendants in pass1_descendants.values() if len(raw_descendants) >= 3 for _item in raw_descendants}
-    for cluster in find_cartesian_seed_clusters(verdicts.class_index, max_cluster_size=_EXACT_GAP_MAX_CLASSES):
+    for raw_descendants in fw_subpkg_descendants.values():
+        if len(raw_descendants) >= 3: pass1_seed.update(raw_descendants)
+    for raw_mod_syms in mod_descendants.values():
+        if len(raw_mod_syms) >= 3: pass1_seed.update(raw_mod_syms)
+    for cluster in find_cartesian_seed_clusters(verdicts.class_index, max_cluster_size=_SEED_CLUSTER_MAX_CLASSES):
         if cluster & target_symbols: pass1_seed.update(cluster)
+    for grid in find_cartesian_family_grids(verdicts.class_index):
+        if (grid_syms := frozenset(grid.leaf_symbols)) & target_symbols: pass1_seed.update(grid_syms)
     method_adj: dict[str, set[str]] = defaultdict(set)
     method_identities = _non_dunder_method_identities(verdicts)
     for identity, raw_holders in verdicts.bodies.holders.items():
@@ -260,9 +281,14 @@ def product_factorization_candidates(verdicts: ClassOverlapVerdicts, *, reportab
     framework_roots = _framework_root_ancestors(verdicts)
     results: list[ProductFactorizationCandidate] = []
     descendants_by_ancestor: dict[str, set[str]] = defaultdict(set)
-    for symbol in classes_by_symbol:
+    framework_by_subpkg: dict[tuple[str, str], set[str]] = defaultdict(set)
+    classes_by_module: dict[str, set[str]] = defaultdict(set)
+    for symbol, indexed in classes_by_symbol.items():
+        classes_by_module[indexed.module_name].add(symbol)
+        subpkg = top_subpackage(indexed.module_name)
         for ancestor in verdicts.class_index.ancestor_symbols(symbol):
             if ancestor not in framework_roots: descendants_by_ancestor[ancestor].add(symbol)
+            else: framework_by_subpkg[(ancestor, subpkg)].add(symbol)
     seen_family_sets: set[frozenset[str]] = set()
     for ancestor, raw_descendants in sorted(descendants_by_ancestor.items(), key=lambda item: (len(item[1]), item[0])):
         del ancestor
@@ -271,6 +297,25 @@ def product_factorization_candidates(verdicts: ClassOverlapVerdicts, *, reportab
         if seed_symbols is not None and (not family_set & seed_symbols) or family_set in seen_family_sets: continue
         seen_family_sets.add(family_set)
         _append_candidate_for_component(verdicts, tuple(sorted(family_set)), allow_single_method=True, framework_roots=framework_roots, out=results)
+    for fw_key, raw_descendants in sorted(framework_by_subpkg.items(), key=lambda item: (len(item[1]), item[0])):
+        del fw_key
+        if len(raw_descendants) < 3: continue
+        family_set = frozenset(raw_descendants)
+        if seed_symbols is not None and (not family_set & seed_symbols) or family_set in seen_family_sets: continue
+        seen_family_sets.add(family_set)
+        _append_candidate_for_component(verdicts, tuple(sorted(family_set)), allow_single_method=True, framework_roots=framework_roots, out=results)
+    for grid in find_cartesian_family_grids(verdicts.class_index):
+        grid_set = frozenset(sym for sym in grid.leaf_symbols if sym in classes_by_symbol)
+        if len(grid_set) < 3 or grid_set in seen_family_sets or (seed_symbols is not None and (not grid_set & seed_symbols)): continue
+        seen_family_sets.add(grid_set)
+        _append_candidate_for_component(verdicts, tuple(sorted(grid_set)), allow_single_method=True, framework_roots=framework_roots, out=results)
+    for mod_name, raw_mod_syms in sorted(classes_by_module.items()):
+        del mod_name
+        if len(raw_mod_syms) < 3: continue
+        mod_set = frozenset(raw_mod_syms)
+        if seed_symbols is not None and (not mod_set & seed_symbols) or mod_set in seen_family_sets: continue
+        seen_family_sets.add(mod_set)
+        _append_candidate_for_component(verdicts, tuple(sorted(mod_set)), allow_single_method=True, framework_roots=framework_roots, out=results)
     if pass2_symbols is not None and (not pass2_symbols): return _deduplicate_subsumed(results)
     covered_by_family: frozenset[str] = frozenset((sym for cand in results for sym in cand.class_symbols))
     adjacency: dict[str, set[str]] = defaultdict(set)

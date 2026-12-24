@@ -60,10 +60,15 @@ class CompoundNameIndex:
         stems_by_modifier: dict[str, set[str]] = defaultdict(set)
         symbols_by_modifier: dict[str, list[str]] = defaultdict(list)
         for symbol, tokens in self._tokens_by_symbol.items():
-            if len(tokens) < 2 or len((modifier := tokens[0])) < _MIN_MODIFIER_CHARS: continue
-            stem = ''.join(tokens[1:]).lower()
-            stems_by_modifier[modifier.lower()].add(stem)
-            symbols_by_modifier[modifier.lower()].append(symbol)
+            if len(tokens) < 2: continue
+            if len((pre := tokens[0])) >= _MIN_MODIFIER_CHARS:
+                pre_key = pre.lower()
+                stems_by_modifier[pre_key].add(''.join(tokens[1:]).lower())
+                symbols_by_modifier[pre_key].append(symbol)
+            if len((suf := tokens[-1])) >= _MIN_MODIFIER_CHARS:
+                suf_key = f'*{suf.lower()}'
+                stems_by_modifier[suf_key].add(''.join(tokens[:-1]).lower())
+                symbols_by_modifier[suf_key].append(symbol)
         return {mod: tuple(sorted(symbols_by_modifier[mod])) for mod, stems in stems_by_modifier.items() if len(stems) >= 2}
 
 def _monotonic_added_span(parent_tokens: tuple[str, ...], child_tokens: tuple[str, ...]) -> tuple[str, ...] | None:
