@@ -611,6 +611,8 @@ class DeleteUnusedBaseOperation(RepositorySourceReprovedOperation):
         target_module_name = snapshot.module_import_graph.module_name_for_file_path(target_class.file_path)
         import_cleanup_edits: list[NominalSourceEdit] = []
         for file_path in sorted(snapshot.sources_by_file_path):
+            if file_path != target_class.file_path and target_class.name not in snapshot.sources_by_file_path[file_path]:
+                continue
             module = snapshot.module_nodes_by_file_path[file_path]
             table = ModuleSymbolTable(file_path=file_path, source=snapshot.sources_by_file_path[file_path], module=module)
             excluded_ids = frozenset(excluded_ids_by_file.get(file_path, ()))

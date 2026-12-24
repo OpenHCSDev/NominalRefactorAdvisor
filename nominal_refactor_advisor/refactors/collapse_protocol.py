@@ -70,9 +70,10 @@ def _import_from_remaining_line(imp: ast.ImportFrom, dropped_names: frozenset[st
     if not (remaining := [a for a in imp.names if a.name not in dropped_names]): return ''
     indent, mod_str = ' ' * imp.col_offset, f"{'.' * imp.level}{imp.module or ''}"
     rendered = [f'{a.name} as {a.asname}' if a.asname else a.name for a in remaining]
-    if (imp.end_lineno or imp.lineno) > imp.lineno and len(rendered) > 3:
+    single = f"{indent}from {mod_str} import {', '.join(rendered)}\n"
+    if len(single) - 1 > 118 or ((imp.end_lineno or imp.lineno) > imp.lineno and len(rendered) > 3):
         return f"{indent}from {mod_str} import (\n{''.join(f'{indent}    {n},\n' for n in rendered)}{indent})\n"
-    return f"{indent}from {mod_str} import {', '.join(rendered)}\n"
+    return single
 
 
 def _is_thin_module_boilerplate(stmt: ast.stmt) -> bool:

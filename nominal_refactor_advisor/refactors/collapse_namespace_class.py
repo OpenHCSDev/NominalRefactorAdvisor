@@ -13,7 +13,14 @@ from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
-from nominal_refactor_advisor.refactors.collapse_mixin import _bindings_for_parsed_module, _class_line_bounds, _non_direct_import_refusal_reason, _string_import_refusal_reason
+from nominal_refactor_advisor.refactors.collapse_mixin import (
+    _bindings_for_parsed_module,
+    _class_line_bounds,
+    _non_direct_import_refusal_reason,
+    _string_import_refusal_reason,
+    _wrap_overlong_single_line,
+    _wrap_overlong_span_edits,
+)
 from nominal_refactor_advisor.refactors.collapse_protocol import _AllExportFinder, _import_from_remaining_line
 from nominal_refactor_advisor.refactors.horizontal_collapse import _TextSpanEdit, _coalesce_line_span_edits, _import_from_matches_module
 from nominal_refactor_advisor.refactors.sibling_override_block import MethodBindingKind, _DECORATOR_BINDINGS
@@ -444,13 +451,26 @@ class CollapseNamespaceClassOperation(RepositorySourceReprovedOperation):
             if new_name != member.name:
                 dedented = re.sub(f'^((?:async\\s+)?def\\s+){re.escape(member.name)}(\\s*\\()', f'\\g<1>{new_name}\\g<2>', dedented, count=1, flags=re.MULTILINE) if fn_node is not None else re.sub(f'^({re.escape(member.name)})(\\s*[:=])', f'{new_name}\\g<2>', dedented, count=1, flags=re.MULTILINE)
             if dedented and not dedented.endswith('\n'): dedented += '\n'
-            try: ast.parse(dedented)
-            except SyntaxError as exc: raise NeedsInput(f'un-nested `{member.name}` failed syntax check: {exc}', NeededInput.PROOF) from exc
+            wrapped_dedented = ''.join(_wrap_overlong_single_line(ln) for ln in dedented.splitlines(keepends=True))
+            try:
+                ast.parse(wrapped_dedented)
+                dedented = wrapped_dedented
+            except SyntaxError:
+                try: ast.parse(dedented)
+                except SyntaxError as exc: raise NeedsInput(f'un-nested `{member.name}` failed syntax check: {exc}', NeededInput.PROOF) from exc
             rendered_blocks.append(dedented.rstrip('\n') + '\n')
         unnested_text = '\n\n'.join(b.rstrip('\n') for b in rendered_blocks) + '\n'
         rationale = self.rationale or f'Collapse stateless namespace class `{qualname}` into module-level functions.'
         class_skip_lines = frozenset(range(cls_start_line, cls_end_line + 1))
-        edits: list[NominalSourceEdit] = [SourceSpanEdit.from_replacement_lines(file_path=source_path, start_line=cls_start_line, end_line=cls_end_line, replacement_lines=tuple(unnested_text.splitlines(keepends=True)), rationale=rationale)]
+        edits: list[SourceSpanEdit] = [
+            SourceSpanEdit.from_replacement_lines(
+                file_path=source_path,
+                start_line=cls_start_line,
+                end_line=cls_end_line,
+                replacement_lines=tuple(unnested_text.splitlines(keepends=True)),
+                rationale=rationale,
+            )
+        ]
         _, src_spans, _ = _scan_external_refs(parsed_source.module, local_names=frozenset({qualname}), mod_aliases=frozenset(), class_name=qualname, own=own_names, name_map=name_map, excluded_node_ids=frozenset({id(cls_node)}))
         edits.extend(_coalesce_line_span_edits(source_path, src_text, src_spans, class_skip_lines, rationale))
         public_new_names = tuple(name_map[m.name] for m in inspection.members if not name_map[m.name].startswith('_'))
@@ -477,8 +497,8 @@ class CollapseNamespaceClassOperation(RepositorySourceReprovedOperation):
                 import_skip_lines.update(range(s_ln, e_ln + 1))
                 repl = _rewrite_import_from_replacing_class(imp_from, class_name=qualname, replacement_names=needed_targets if idx == 0 else ())
                 edits.append(SourceSpanEdit.from_replacement_lines(file_path=mod.file_path, start_line=s_ln, end_line=e_ln, replacement_lines=tuple(repl.splitlines(keepends=True)) if repl else (), rationale=rationale))
-            edits.extend(_coalesce_line_span_edits(mod.file_path, mod.source, mod_spans, frozenset(import_skip_lines), rationale))
-        return tuple(edits)
+            edits.extend(_wrap_overlong_span_edits(_coalesce_line_span_edits(mod.file_path, mod.source, mod_spans, frozenset(import_skip_lines), rationale)))
+        return _wrap_overlong_span_edits(edits)
 
 def namespace_class_refs_are_safe(tree: ast.Module, source: str, *, class_name: str, local_names: frozenset[str], module_aliases: frozenset[str], own_member_names: frozenset[str], excluded_node_ids: frozenset[int]=frozenset()) -> bool:
     return not _scan_external_refs(tree, local_names=local_names, mod_aliases=module_aliases, class_name=class_name, own=own_member_names, name_map={n: n for n in own_member_names}, excluded_node_ids=excluded_node_ids)[0]

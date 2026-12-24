@@ -668,6 +668,86 @@ def _collect_cross_file_imports(mixin_node: ast.ClassDef, mixin_module_name: str
     return tuple(out)
 
 
+def _wrap_overlong_single_line(line: str, *, limit: int = 190) -> str:
+    stripped = line.rstrip('\r\n')
+    if len(stripped) <= limit or '#' in stripped:
+        return line
+    try:
+        tokens = list(tokenize.generate_tokens(io.StringIO(stripped).readline))
+    except (tokenize.TokenError, IndentationError):
+        return line
+    paren_stack: list[tuple[int, list[int]]] = []
+    best_span: tuple[int, int, list[int]] | None = None
+    for tok in tokens:
+        col = tok.start[1]
+        if tok.exact_type == tokenize.LPAR:
+            paren_stack.append((col, []))
+        elif tok.exact_type == tokenize.COMMA and paren_stack:
+            paren_stack[-1][1].append(col)
+        elif tok.exact_type == tokenize.RPAR and paren_stack:
+            open_col, commas = paren_stack.pop()
+            if commas and (best_span is None or (col - open_col) > (best_span[1] - best_span[0])):
+                best_span = (open_col, col, commas)
+    if best_span is None:
+        return line
+    open_col, close_col, commas = best_span
+    bounds = [open_col, *commas, close_col]
+    items = [seg for a, b in zip(bounds, bounds[1:]) if (seg := stripped[a + 1:b].strip())]
+    if len(items) < 2:
+        return line
+    nl = line[len(stripped):] or '\n'
+    indent = stripped[:len(stripped) - len(stripped.lstrip())]
+    inner_indent = f'{indent}    '
+    head = stripped[:open_col + 1]
+    tail = stripped[close_col:]
+    return f'{head}{nl}' + ''.join(f'{inner_indent}{item},{nl}' for item in items) + f'{indent}{tail}{nl}'
+
+
+def _wrap_overlong_span_edits(
+    edits: Sequence[SourceSpanEdit],
+    *,
+    limit: int = 190,
+) -> tuple[SourceSpanEdit, ...]:
+    out: list[SourceSpanEdit] = []
+    for edit in edits:
+        if any(len(ln.rstrip('\r\n')) > limit for ln in edit.replacement_lines):
+            wrapped_lines: list[str] = []
+            for ln in edit.replacement_lines:
+                wrapped_lines.extend(_wrap_overlong_single_line(ln, limit=limit).splitlines(keepends=True))
+            out.append(
+                SourceSpanEdit.from_replacement_lines(
+                    file_path=edit.file_path,
+                    start_line=edit.start_line,
+                    end_line=edit.end_line,
+                    replacement_lines=tuple(wrapped_lines),
+                    rationale=edit.rationale,
+                )
+            )
+        else:
+            out.append(edit)
+    return tuple(out)
+
+
+def _format_from_import_lines(
+    indent: str,
+    mod_spec: str,
+    aliases: Sequence[ast.alias],
+    *,
+    max_len: int = 118,
+) -> list[str]:
+    if not aliases:
+        return []
+    items = [f'{a.name} as {a.asname}' if a.asname else a.name for a in aliases]
+    single = f"{indent}from {mod_spec} import {', '.join(items)}\n"
+    if len(single) - 1 <= max_len:
+        return [single]
+    return [
+        f'{indent}from {mod_spec} import (\n',
+        *(f'{indent}    {item},\n' for item in items),
+        f'{indent})\n',
+    ]
+
+
 def _apply_cross_file_import_edits(edits: list[NominalSourceEdit], mixin_module_name: str, owner_file_path: str, owner_source: str, owner_mod: ast.Module, owner_bindings: _TopLevelBindingsCollector, mixin_name: str, imports_to_add: tuple[str, ...], rationale: str) -> None:
     matching = [im for im in owner_bindings.import_nodes if isinstance(im, ast.ImportFrom) and ((res := owner_bindings._resolve_import_from_module(im)) == mixin_module_name or res.endswith(f'.{mixin_module_name}')) and any(a.name == mixin_name for a in im.names)]
     dropped_lines = frozenset(ln for im in matching for ln in range(im.lineno, (im.end_lineno or im.lineno) + 1))
@@ -676,7 +756,7 @@ def _apply_cross_file_import_edits(edits: list[NominalSourceEdit], mixin_module_
     for im in matching:
         NeedsInput.fail_if(any(a.name == mixin_name and a.asname for a in im.names), f'`{mixin_name}` is imported with an alias in `{owner_file_path}`.', NeededInput.PROOF)
         rem = [a for a in im.names if a.name != mixin_name]
-        rl = [f"{' ' * im.col_offset}from {'.' * im.level}{im.module or ''} import {', '.join(f'{a.name} as {a.asname}' if a.asname else a.name for a in rem)}\n"] if rem else []
+        rl = _format_from_import_lines(' ' * im.col_offset, f"{'.' * im.level}{im.module or ''}", rem)
         if replace_in_place and not inserted:
             rl.extend(f'{l}\n' for l in imports_to_add); inserted = True
         edits.append(SourceSpanEdit.from_replacement_lines(file_path=owner_file_path, start_line=im.lineno, end_line=im.end_lineno or im.lineno, replacement_lines=tuple(rl), rationale=rationale))
@@ -1669,7 +1749,7 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
                 s_ln, e_ln = im.lineno, im.end_lineno or im.lineno
                 skip_lns.update(range(s_ln, e_ln + 1))
                 rem = [a for a in im.names if a.name != mixin_simple]
-                rl = [f"from {'.' * im.level}{im.module or ''} import {', '.join(f'{a.name} as {a.asname}' if a.asname else a.name for a in rem)}\n"] if rem else []
+                rl = _format_from_import_lines(' ' * im.col_offset, f"{'.' * im.level}{im.module or ''}", rem)
                 if owner_imp and not ins: rl.append(f'{owner_imp}\n'); ins = True
                 ext_edits.append(SourceSpanEdit.from_replacement_lines(file_path=fp, start_line=s_ln, end_line=e_ln, replacement_lines=tuple(rl), rationale=rationale))
             if owner_imp and not ins: ext_edits.append(_append_import_lines_edit(fp, parsed.source, tree, bindings.import_nodes, (owner_imp,), frozenset(skip_lns), rationale))
