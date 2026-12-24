@@ -283,6 +283,16 @@ def _is_abstractmethod_dropped(before: _CallableHeaderEntry, after: _CallableHea
     if ast.dump(before.node.args) != ast.dump(after.node.args): return False
     return ('' if before.node.returns is None else ast.dump(before.node.returns)) == ('' if after.node.returns is None else ast.dump(after.node.returns))
 
+
+def _is_singledispatch_dropped(before: _CallableHeaderEntry, after: _CallableHeaderEntry) -> bool:
+    if before.owner_class_qualname is not None or after.owner_class_qualname is not None: return False
+    b_decs = [ast.dump(d) for d in before.node.decorator_list]
+    a_decs = [ast.dump(d) for d in after.node.decorator_list]
+    sd_decs = {ast.dump(ast.Name(id='singledispatch', ctx=ast.Load())), ast.dump(ast.Attribute(value=ast.Name(id='functools', ctx=ast.Load()), attr='singledispatch', ctx=ast.Load()))}
+    if not any(d in sd_decs for d in b_decs) or [d for d in b_decs if d not in sd_decs] != a_decs: return False
+    if ast.dump(before.node.args) != ast.dump(after.node.args): return False
+    return ('' if before.node.returns is None else ast.dump(before.node.returns)) == ('' if after.node.returns is None else ast.dump(after.node.returns))
+
 def _is_enum_classmethod_to_instance(before: _CallableHeaderEntry, after: _CallableHeaderEntry, enum_owners: frozenset[str]) -> bool:
     if before.owner_class_qualname is None or before.owner_class_qualname != after.owner_class_qualname: return False
     b_decs = [ast.dump(d) for d in before.node.decorator_list]
@@ -310,15 +320,23 @@ def _enum_class_qualnames(modules: tuple[ParsedModule, ...]) -> frozenset[str]:
     names: set[str] = set()
     dc_bases: dict[str, tuple[str, ...]] = {}
     for m in modules:
+        mod_spec_targets: set[str] = set()
+        for st in m.module.body:
+            if isinstance(st, ast.AnnAssign) and (name_id(st.target) or '').endswith('_SPECS') and st.annotation is not None:
+                for sub in ast.walk(st.annotation):
+                    if isinstance(sub, ast.Name):
+                        mod_spec_targets.add(sub.id)
         for st in m.module.body:
             if not isinstance(st, ast.ClassDef):
                 continue
             if any((name_id(b) or '').rsplit('.', 1)[-1] in ('Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag') for b in st.bases):
                 names.add(st.name)
+            elif st.name in mod_spec_targets:
+                names.add(st.name)
             elif any(
-                (isinstance(b, ast.FunctionDef) and b.name in ('register_instance', 'register_kind', 'register', '__call__'))
-                or (isinstance(b, ast.Assign) and len(b.targets) == 1 and name_id(b.targets[0]) in ('register_instance', '_registered_instances'))
-                or (isinstance(b, ast.AnnAssign) and (name_id(b.target) or '').startswith('_fn_'))
+                (isinstance(b, ast.FunctionDef) and b.name in ('register_instance', 'register_kind', 'register', 'register_specs', '__call__'))
+                or (isinstance(b, ast.Assign) and len(b.targets) == 1 and name_id(b.targets[0]) in ('register_instance', '_registered_instances', '_specs', '_registered_specs', '__registry_key__'))
+                or (isinstance(b, ast.AnnAssign) and ((name_id(b.target) or '').startswith('_fn_') or (name_id(b.target) or '') in ('_specs', '_registered_specs', '__registry_key__')))
                 for b in st.body
             ):
                 names.add(st.name)
@@ -381,7 +399,7 @@ class ChangedCallBindingProof:
         for symbol in before_headers.keys() | after_headers.keys():
             before_entries = before_headers.get(symbol)
             after_entries = after_headers.get(symbol)
-            if False if before_entries is None or after_entries is None or len(before_entries) != len(after_entries) else all((before.matches(after) or _is_abstractmethod_dropped(before, after) or _is_enum_classmethod_to_instance(before, after, after_enum_owners) for before, after in zip(before_entries, after_entries, strict=True))):
+            if False if before_entries is None or after_entries is None or len(before_entries) != len(after_entries) else all((before.matches(after) or _is_abstractmethod_dropped(before, after) or _is_singledispatch_dropped(before, after) or _is_enum_classmethod_to_instance(before, after, after_enum_owners) for before, after in zip(before_entries, after_entries, strict=True))):
                 continue
             if before_entries is not None and after_entries is not None or _exists_in_unchanged(symbol): changed.add(symbol)
         return frozenset(changed)

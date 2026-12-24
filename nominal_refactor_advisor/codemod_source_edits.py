@@ -189,6 +189,7 @@ class PhysicalSourceEdit(SourceEditWindowABC, SingleFileNominalSourceEditABC):
     @property
     @abstractmethod
     def end_line(self) -> int: pass
+    replacement_lines = ConstantProperty[tuple[str, ...]](())
     def resolved_peer_windows(self, peers: tuple[NominalSourceEdit, ...], context: CodemodSelectorContext) -> tuple[SourceEditWindowABC, ...]: return self.coalesced_window_peers(cast(tuple[PhysicalSourceEdit, ...], peers), context)
     @classmethod
     def coalesced_window_peers(cls, windows: tuple[SourceEditWindowABC, ...], context: CodemodSelectorContext) -> tuple[SourceEditWindowABC, ...]: return tuple((CoalescedSourceWindow(group) for group in cls.projected_peer_groups(windows, lambda window: window.physical_edit)))
@@ -318,7 +319,6 @@ class SourceSpanDeletion(SourceSpanEdit):
                 groups.append([item])
                 last_path, end_line = (peer.file_path, peer.end_line)
         return tuple((tuple(group) for group in groups))
-    replacement_lines = ConstantProperty(())
     def conflicts_with(self, other: PhysicalSourceEdit) -> bool: return other.conflicts_with_deletion(self.start_line, self.end_line)
     def conflicts_with_insertion(self, insertion_line: int, enclosing_header_lines: tuple[int, ...]=()) -> bool: return True if super().conflicts_with_insertion(insertion_line, enclosing_header_lines) else any((self.start_line <= header_line <= self.end_line for header_line in enclosing_header_lines))
     @classmethod
