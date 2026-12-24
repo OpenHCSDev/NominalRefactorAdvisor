@@ -48,7 +48,14 @@ from nominal_refactor_advisor.refactors.enum_switch_push import _collect_enum_me
 from nominal_refactor_advisor.refactors.dataclass_factory_collapse import is_dataclass_factory_leaf_ast_compatible
 from nominal_refactor_advisor.refactors.family_instance_collapse import is_family_instance_leaf_ast_compatible
 from nominal_refactor_advisor.refactors.spec_table_collapse import SpecTableCandidate, _extract_spec_leaf_parts, _method_skeleton_key, anti_unify_leaf_method_group, is_pure_data_mixin_ast
-from nominal_refactor_advisor.refactors.cartesian_family_factor import CartesianFactorCandidate, _extract_cartesian_leaf_parts, _is_cooperative_noop_init, is_cartesian_axis_mixin_ast, screen_data_axis_product_attrs
+from nominal_refactor_advisor.refactors.cartesian_family_factor import (
+    CartesianFactorCandidate,
+    _extract_cartesian_leaf_parts,
+    _is_cooperative_noop_init,
+    _is_foldable_hollow_intermediate_ast,
+    is_cartesian_axis_mixin_ast,
+    screen_data_axis_product_attrs,
+)
 from nominal_refactor_advisor.refactors.spec_table_hooks import is_replayable_init_subclass_ast
 from nominal_refactor_advisor.refactors.visitor_to_match import VisitorToMatchCandidate, is_visitor_to_match_compatible
 from nominal_refactor_advisor.refactors.singledispatch_to_match import SingleDispatchToMatchCandidate, is_singledispatch_to_match_compatible
@@ -1410,7 +1417,7 @@ def _find_cartesian_family_factors(ctx: _LeverageContext, subtrees: Sequence[str
         if has_blocking_init:
             continue
         dsubs = sorted(index.direct_subclasses.get(base.fqn, ()), key=lambda r: (r.owner_module, r.start_line))
-        if len(dsubs) < min_leaves:
+        if not dsubs:
             continue
         # Skip standalone marker/capability mixins whose direct subclasses actually belong to another registering family base
         if not uses_df and not has_vf and not has_ar:
@@ -1443,19 +1450,58 @@ def _find_cartesian_family_factors(ctx: _LeverageContext, subtrees: Sequence[str
         if has_unsafe_anc:
             continue
 
+        # Walk direct subclasses + foldable hollow intermediates (multi-level marker/capability lattices)
+        is_registering_family = uses_df or has_vf or has_ar
+        walk_leaves: list[tuple[QueryClassRecord, tuple[QueryClassRecord, ...], tuple[str, ...]]] = []
+        foldable_interm_fqns: set[str] = set()
+        walk_q: list[tuple[QueryClassRecord, tuple[QueryClassRecord, ...], tuple[str, ...]]] = [(base, (), ())]
+        seen_walk_fqns: set[str] = {base.fqn}
+        while walk_q:
+            cur_rec, ichain, acc_extra_fqns = walk_q.pop(0)
+            for s in sorted(index.direct_subclasses.get(cur_rec.fqn, ()), key=lambda r: (r.owner_module, r.start_line)):
+                if s.fqn in seen_walk_fqns or s.is_dynamic_factory or s.fqn in ctx.sib_fqns or s.short_name in ctx.sib_names:
+                    continue
+                s_kids = index.direct_subclasses.get(s.fqn, ())
+                if not s_kids:
+                    if s.is_abstract or s.fqn in type_tested_fqns:
+                        continue
+                    seen_walk_fqns.add(s.fqn)
+                    walk_leaves.append((s, ichain, acc_extra_fqns))
+                    continue
+                if not is_registering_family:
+                    continue
+                sp_i = str(index.module_source_path(s.owner_module))
+                ssrc_i, snodes_i = _load_class_nodes_by_line(sp_i, ast_cache)
+                sn_i = snodes_i.get(s.start_line)
+                if sn_i is None or _is_foldable_hollow_intermediate_ast(sn_i, ssrc_i, require_declared_name_none=uses_df or has_vf) is None:
+                    continue
+                chain_fqn_set = {base.fqn, *(ic.fqn for ic in ichain)}
+                i_extras = tuple(rb for rb in s.resolved_bases if rb not in chain_fqn_set and rb.rsplit('.', 1)[-1] not in ('ABC', 'object'))
+                if any(rb not in index.classes_by_fqn or rb in type_tested_fqns for rb in i_extras):
+                    continue
+                if any(not _screen_axis_mixin_fqn(rb, bmro_set)[0] for rb in i_extras):
+                    continue
+                seen_walk_fqns.add(s.fqn)
+                foldable_interm_fqns.add(s.fqn)
+                walk_q.append((s, (*ichain, s), (*acc_extra_fqns, *i_extras)))
+
+        if len(walk_leaves) < min_leaves:
+            continue
+
         base_dc_fields = frozenset(fn for af in bmro if (a := index.classes_by_fqn.get(af)) is not None for fn, _, _ in a.dataclass_fields)
         mi_leaves: list[tuple[str, QueryClassRecord, tuple[str, ...]]] = []
         data_leaves: list[tuple[str, QueryClassRecord, dict[str, str]]] = []
+        lattice_leaves: list[tuple[str, QueryClassRecord, tuple[str, ...], tuple[str, ...]]] = []
         all_axis_fqns: set[str] = set()
-        for s in dsubs:
-            if s.is_dynamic_factory or s.is_abstract or index.direct_subclasses.get(s.fqn) or s.fqn in type_tested_fqns or s.fqn in ctx.sib_fqns or s.short_name in ctx.sib_names:
-                continue
+        all_lattice_cap_fqns: set[str] = set()
+        for s, ichain, acc_extra_fqns in walk_leaves:
             sp_abs = str(index.module_source_path(s.owner_module))
             ssrc, snodes = _load_class_nodes_by_line(sp_abs, ast_cache)
             if (sn := snodes.get(s.start_line)) is None:
                 continue
+            parent_short = ichain[-1].short_name if ichain else base.short_name
             parts = _extract_cartesian_leaf_parts(
-                sn, ssrc, base.short_name,
+                sn, ssrc, parent_short,
                 allow_declared_name=uses_df or has_vf,
                 base_dc_field_names=base_dc_fields,
             )
@@ -1464,38 +1510,45 @@ def _find_cartesian_family_factors(ctx: _LeverageContext, subtrees: Sequence[str
             attrs, _atypes, _anodes, cmeths, _dcov, raw_meths, extra_bases, _body = parts
             if raw_meths:
                 continue
-            if extra_bases:
-                extra_rb = tuple(rb for rb in s.resolved_bases if rb != base.fqn and rb.rsplit('.', 1)[-1] not in ('ABC', 'object'))
-                if len(extra_rb) != len(extra_bases):
-                    continue
-                ok_all = True
-                all_pure_data_extra = True
-                member_mixins: list[str] = []
-                folded_extra_attrs: dict[str, str] = {}
-                for rb in extra_rb:
-                    if rb not in index.classes_by_fqn or rb in type_tested_fqns:
-                        ok_all = False
-                        break
-                    ok_m, has_m = _screen_axis_mixin_fqn(rb, bmro_set)
-                    if not ok_m:
-                        ok_all = False
-                        break
-                    if has_m:
-                        member_mixins.append(rb)
-                        rb_rec = index.classes_by_fqn[rb]
-                        rb_abs = str(index.module_source_path(rb_rec.owner_module))
-                        rb_src, rb_nodes = _load_class_nodes_by_line(rb_abs, ast_cache)
-                        rb_node = rb_nodes.get(rb_rec.start_line)
-                        if rb_node is not None and is_pure_data_mixin_ast(rb_node, rb_src):
-                            for st in rb_node.body:
-                                if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name) and not st.targets[0].id.startswith('__'):
-                                    folded_extra_attrs.setdefault(st.targets[0].id, f'{rb_rec.short_name}.{st.targets[0].id}')
-                                elif isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name) and st.value is not None and not st.target.id.startswith('__'):
-                                    folded_extra_attrs.setdefault(st.target.id, f'{rb_rec.short_name}.{st.target.id}')
-                        else:
-                            all_pure_data_extra = False
-                if not ok_all:
-                    continue
+            chain_fqn_set = {base.fqn, *(ic.fqn for ic in ichain)}
+            chain_short_set = {base.short_name, *(ic.short_name for ic in ichain)}
+            extra_bases = tuple(eb for eb in extra_bases if eb not in chain_short_set)
+            extra_rb = tuple(rb for rb in s.resolved_bases if rb not in chain_fqn_set and rb.rsplit('.', 1)[-1] not in ('ABC', 'object'))
+            if extra_bases and len(extra_rb) != len(extra_bases):
+                continue
+            all_extra_rb = tuple(dict.fromkeys((*acc_extra_fqns, *extra_rb)))
+            ok_all = True
+            all_pure_data_extra = True
+            member_mixins: list[str] = []
+            folded_extra_attrs: dict[str, str] = {}
+            for rb in all_extra_rb:
+                if rb not in index.classes_by_fqn or rb in type_tested_fqns:
+                    ok_all = False
+                    break
+                ok_m, has_m = _screen_axis_mixin_fqn(rb, bmro_set)
+                if not ok_m:
+                    ok_all = False
+                    break
+                if has_m:
+                    member_mixins.append(rb)
+                    rb_rec = index.classes_by_fqn[rb]
+                    rb_abs = str(index.module_source_path(rb_rec.owner_module))
+                    rb_src, rb_nodes = _load_class_nodes_by_line(rb_abs, ast_cache)
+                    rb_node = rb_nodes.get(rb_rec.start_line)
+                    if rb_node is not None and is_pure_data_mixin_ast(rb_node, rb_src):
+                        for st in rb_node.body:
+                            if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name) and not st.targets[0].id.startswith('__'):
+                                folded_extra_attrs.setdefault(st.targets[0].id, f'{rb_rec.short_name}.{st.targets[0].id}')
+                            elif isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name) and st.value is not None and not st.target.id.startswith('__'):
+                                folded_extra_attrs.setdefault(st.target.id, f'{rb_rec.short_name}.{st.target.id}')
+                    else:
+                        all_pure_data_extra = False
+            if not ok_all:
+                continue
+            if all_pure_data_extra and (is_registering_family or not ichain):
+                lattice_leaves.append((sp_abs, s, all_extra_rb, tuple(ic.fqn for ic in ichain)))
+                all_lattice_cap_fqns.update(all_extra_rb)
+            if not ichain:
                 mi_leaves.append((sp_abs, s, tuple(member_mixins)))
                 all_axis_fqns.update(member_mixins)
                 if not cmeths and all_pure_data_extra:
@@ -1503,25 +1556,26 @@ def _find_cartesian_family_factors(ctx: _LeverageContext, subtrees: Sequence[str
                     for k_f, v_f in folded_extra_attrs.items():
                         merged_d.setdefault(k_f, v_f)
                     data_leaves.append((sp_abs, s, merged_d))
-            else:
-                if not cmeths:
-                    data_leaves.append((sp_abs, s, attrs))
-                mi_leaves.append((sp_abs, s, ()))
 
-        chosen_mode: Literal['mi_axis_composition', 'data_axis_product'] | None = None
+        chosen_mode: Literal['mi_axis_composition', 'data_axis_product', 'marker_capability_lattice'] | None = None
         chosen_leaves: list[tuple[str, QueryClassRecord]] = []
         axis_dims: tuple[int, ...] = ()
         facts_saved = 0
 
-        # Mode 1: orthogonal MI-axis composition (requires >= 40% of leaves carrying a member-bearing axis mixin
-        # so flat spec-table families with only 1-2 mixin outliers stay with `collapse-family-to-spec-table`)
+        # Mode 1: orthogonal MI-axis composition (prefer Mode 1D lattice when it covers strictly more leaves)
         mi_with_axis = [item for item in mi_leaves if item[2]]
-        if len(mi_leaves) >= min_leaves and len(mi_with_axis) >= 2 and len(mi_with_axis) * 5 >= len(mi_leaves) * 2 and all_axis_fqns:
+        lattice_with_caps = [item for item in lattice_leaves if item[2] or item[3]]
+        prefer_lattice = (
+            len(lattice_leaves) >= min_leaves
+            and (len(lattice_with_caps) >= 2 or len(foldable_interm_fqns) >= 2)
+            and len(lattice_leaves) > len(mi_leaves)
+        )
+        if not prefer_lattice and len(mi_leaves) >= min_leaves and len(mi_with_axis) >= 2 and len(mi_with_axis) * 5 >= len(mi_leaves) * 2 and all_axis_fqns:
             chosen_mode = 'mi_axis_composition'
             chosen_leaves = [(fp, r) for fp, r, _ in mi_leaves]
             axis_dims = (len(all_axis_fqns),)
             facts_saved = len(mi_with_axis)
-        elif len(data_leaves) >= 4:
+        elif len(data_leaves) >= 4 and not prefer_lattice:
             # Mode 2: 2D functional-dependency data-axis product
             ar_key_attr = ''
             base_defaults_screen: dict[str, str] = {}
@@ -1553,6 +1607,11 @@ def _find_cartesian_family_factors(ctx: _LeverageContext, subtrees: Sequence[str
                 chosen_leaves = [(fp, r) for fp, r, _ in data_leaves]
                 axis_dims = d_screen[0]
                 facts_saved = d_screen[1]
+        if chosen_mode is None and len(lattice_leaves) >= min_leaves and (len(lattice_with_caps) >= 2 or len(foldable_interm_fqns) >= 2):
+            chosen_mode = 'marker_capability_lattice'
+            chosen_leaves = [(fp, r) for fp, r, _, _ in lattice_leaves]
+            axis_dims = (len(all_lattice_cap_fqns) or len(foldable_interm_fqns),)
+            facts_saved = sum(len(caps) for _, _, caps, _ in lattice_leaves) + len(foldable_interm_fqns)
 
         if chosen_mode is None or len(chosen_leaves) < min_leaves:
             continue
@@ -1562,7 +1621,7 @@ def _find_cartesian_family_factors(ctx: _LeverageContext, subtrees: Sequence[str
         est_net_loc = min(-3, len(chosen_leaves) + 10 - del_lines)
         tspecs = tuple(f'{fp}:{r.local_qualname}' for fp, r in chosen_leaves)
         rel_t = tuple(f'{index.relpath(fp)}:{r.local_qualname}' for fp, r in chosen_leaves[:4])
-        is_full = len(chosen_leaves) == len(dsubs)
+        is_full = chosen_mode == 'marker_capability_lattice' or len(chosen_leaves) == len(dsubs)
         step = ('factor-cartesian-family', base_abs, base.local_qualname) if is_full else ('factor-cartesian-family', base_abs, base.local_qualname, '--targets', *tspecs)
         cmd = f"nra codemod factor-cartesian-family --root {index.root} {base_rel} {base.local_qualname}{('' if is_full else ' --targets ' + ' '.join(rel_t))}"
         candidates.append(CartesianFactorCandidate(

@@ -202,18 +202,38 @@ def find_cartesian_family_grids(
         base = class_index.class_for(base_sym)
         if base is None or '.' in base.qualname:
             continue
-        direct_leaves = [
-            ch
-            for cs in children_map.get(base_sym, ())
-            if (ch := class_index.class_for(cs)) is not None and not children_map.get(cs)
-        ]
+        # Walk direct leaves + leaves reachable through hollow (method-free) intermediate subclasses
+        direct_leaves: list[CompactIndexedClass] = []
+        leaf_extras_by_sym: dict[str, tuple[str, ...]] = {}
+        queue: list[tuple[str, tuple[str, ...]]] = [(base_sym, ())]
+        seen_walk: set[str] = {base_sym}
+        while queue:
+            cur_sym, acc_extras = queue.pop(0)
+            for cs in children_map.get(cur_sym, ()):
+                if cs in seen_walk:
+                    continue
+                ch = class_index.class_for(cs)
+                if ch is None or '.' in ch.qualname:
+                    continue
+                own_extras = tuple(
+                    b for b in ch.resolved_base_symbols
+                    if b != cur_sym and b != base_sym and class_index.class_for(b) is not None
+                )
+                merged_extras = tuple(dict.fromkeys((*acc_extras, *own_extras)))
+                if not children_map.get(cs):
+                    seen_walk.add(cs)
+                    direct_leaves.append(ch)
+                    leaf_extras_by_sym[cs] = merged_extras
+                elif not ch.method_names:
+                    seen_walk.add(cs)
+                    queue.append((cs, merged_extras))
         if len(direct_leaves) < min_leaves:
             continue
-        # 1. MI orthogonal-axis grid: leaves inheriting base plus >=1 resolved extra base
+        # 1. MI orthogonal-axis / capability-lattice grid: leaves inheriting base plus >=1 resolved extra base
         mi_leaves: list[CompactIndexedClass] = []
         extra_sets: dict[str, set[str]] = defaultdict(set)
         for lf in direct_leaves:
-            extras = [b for b in lf.resolved_base_symbols if b != base_sym and class_index.class_for(b) is not None]
+            extras = leaf_extras_by_sym.get(lf.symbol, ())
             if extras:
                 mi_leaves.append(lf)
                 for eb in extras:
