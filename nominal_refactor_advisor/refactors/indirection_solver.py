@@ -21,6 +21,7 @@ import builtins
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -307,12 +308,17 @@ def _render_replacement_for_span(
 
     # Pre-existing caller line already exceeded 200c: allow only if we do NOT grow it
     # and every newly created interior line stays <= 200c.
-    interior_max = max((len(ln) for ln in after_lines[1:-1]), default=0)
     chosen = wrapped if wrapped_max <= single_max else single
     chosen_lines = (prefix + chosen + suffix).splitlines()
     chosen_max = max((len(ln) for ln in chosen_lines), default=0)
+    chosen_interior_max = max((len(ln) for ln in chosen_lines[1:-1]), default=0)
     NeedsInput.fail_if(
-        interior_max > _MAX_INLINED_LINE_CHARS or chosen_max > len(before_line),
+        chosen_interior_max > _MAX_INLINED_LINE_CHARS,
+        f'{file_path}:{lineno} wrapped interior line length {chosen_interior_max} exceeds {_MAX_INLINED_LINE_CHARS} chars',
+        NeededInput.SOURCE_CHANGE,
+    )
+    NeedsInput.fail_if(
+        chosen_max > len(before_line),
         f'{file_path}:{lineno} inlined call line length {chosen_max} exceeds existing {len(before_line)} chars',
         NeededInput.SOURCE_CHANGE,
     )
@@ -347,6 +353,16 @@ _ACTIVE_SOLVER_REPORT: ContextVar[IndirectionGraphReport | None] = ContextVar(
     'nra_indirection_solver_report',
     default=None,
 )
+
+
+@contextmanager
+def bind_indirection_solver_index(index: RepositoryQueryIndex | None) -> Iterator[None]:
+    """Bind a live in-memory query index for ``CollapseIndirectionChainOperation`` calls."""
+    token = _ACTIVE_SOLVER_QUERY_INDEX.set(index)
+    try:
+        yield
+    finally:
+        _ACTIVE_SOLVER_QUERY_INDEX.reset(token)
 
 
 @ScanCache.cached

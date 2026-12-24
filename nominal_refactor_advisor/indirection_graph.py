@@ -712,12 +712,33 @@ class ContractibleChain:
     def is_contractible(self) -> bool:
         return not self.protections and self.cost.is_strictly_net_negative
 
+    @property
+    def is_delegation_facade(self) -> bool:
+        return any(n.edge.matches_delegation_filter() for n in self.nodes)
+
+    def chain_step(self) -> tuple[str, ...]:
+        return ('collapse-indirection', self.root.file_path, self.root.local_qualname)
+
     def cli_command(self, root_path: Path) -> str:
         node = self.root
         return (
             f'nra codemod collapse-indirection --root {root_path} '
             f'{node.rel_path} {node.local_qualname}'
         )
+
+    def to_payload(self, root_path: Path) -> dict[str, object]:
+        return {
+            'root_fqn': self.root.fqn,
+            'location': f'{self.root.rel_path}:{self.root.start_line}',
+            'hops': [n.fqn for n in self.nodes],
+            'hop_count': self.hop_count,
+            'edge_kinds': [n.edge.edge_kind for n in self.nodes],
+            'sink': self.sink_fqn or self.sink_display,
+            'callers': self.cost.rewritten_call_count,
+            'net_loc': self.cost.net_loc,
+            'net_chars': self.cost.net_chars,
+            'command': self.cli_command(root_path),
+        }
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -777,21 +798,7 @@ class IndirectionGraphReport:
             'delegate_facade_count': len(self.delegate_facades),
             'hierarchy_hop_count': len(self.hierarchy_hops),
             'module_relay_count': len(self.module_relays),
-            'contractible_chains': [
-                {
-                    'root_fqn': c.root.fqn,
-                    'location': f'{c.root.rel_path}:{c.root.start_line}',
-                    'hops': [n.fqn for n in c.nodes],
-                    'hop_count': c.hop_count,
-                    'edge_kinds': [n.edge.edge_kind for n in c.nodes],
-                    'sink': c.sink_fqn or c.sink_display,
-                    'callers': c.cost.rewritten_call_count,
-                    'net_loc': c.cost.net_loc,
-                    'net_chars': c.cost.net_chars,
-                    'command': c.cli_command(self.root),
-                }
-                for c in contractible
-            ],
+            'contractible_chains': [c.to_payload(self.root) for c in contractible],
             'delegate_facades': [
                 {
                     'class_fqn': f.class_fqn,
