@@ -1745,7 +1745,10 @@ class IndirectionGraph:
                         continue
                     tail = base_head.split('.')[-1]
                     if (
-                        not any(rb.endswith(f'.{tail}') or rb == base_head for rb in mrec.resolved_bases)
+                        not any(
+                            (rb.endswith(f'.{tail}') or rb == base_head) and rb in index.classes_by_fqn
+                            for rb in mrec.resolved_bases
+                        )
                         and base_head not in index.classes_by_fqn
                     ):
                         opaque_found = base_head
@@ -2814,9 +2817,17 @@ class IndirectionGraph:
                 rewritten_calls += 1
                 old_lines = site.old_text.count('\n') + 1
                 new_lines = new_text.count('\n') + 1
+                site_max_line = max((len(ln) for ln in new_text.splitlines()), default=0)
+                if site_max_line > _MAX_RENDERED_LINE_CHARS and isinstance(
+                    rewritten_ast, (ast.Call, ast.IfExp, ast.BoolOp)
+                ):
+                    # CollapseIndirectionChainOperation wraps calls/IfExps onto <=118c lines.
+                    est_wrapped_lines = max(new_lines, (len(new_text) + 99) // 100)
+                    new_lines = est_wrapped_lines
+                    site_max_line = min(site_max_line, 118)
                 call_loc_delta += new_lines - old_lines
                 call_chars_delta += len(new_text) - len(site.old_text)
-                max_line_chars = max(max_line_chars, max((len(ln) for ln in new_text.splitlines()), default=0))
+                max_line_chars = max(max_line_chars, site_max_line)
 
                 if site.module_name != last_node.module_name and last_node.free_names:
                     caller_mod = parsed_mods.get(site.module_name)
