@@ -248,6 +248,14 @@ def find_cartesian_family_grids(
                 left_to_rights[left].add(right)
                 right_to_lefts[right].add(left)
                 pair_syms[(left, right)].append(lf.symbol)
+        # Also recognize shared separator tokens (e.g. `SemanticCompletenessPart1` -> `Part`)
+        if all(len(t) >= 3 for _, t in toks) and len({t[-2].lower() for _, t in toks}) == 1:
+            for lf, t in toks:
+                left = ''.join(t[:-2])
+                right = t[-1]
+                left_to_rights[left].add(right)
+                right_to_lefts[right].add(left)
+                pair_syms[(left, right)].append(lf.symbol)
         lefts = {l for l, rs in left_to_rights.items() if len(rs) >= 2}
         rights = {r for r, ls in right_to_lefts.items() if len(ls & lefts) >= 2}
         lefts = {l for l in lefts if len(left_to_rights[l] & rights) >= 2}

@@ -47,7 +47,7 @@ from nominal_refactor_advisor.refactors.enum_switch_push import _collect_enum_me
 from nominal_refactor_advisor.refactors.dataclass_factory_collapse import is_dataclass_factory_leaf_ast_compatible
 from nominal_refactor_advisor.refactors.family_instance_collapse import is_family_instance_leaf_ast_compatible
 from nominal_refactor_advisor.refactors.spec_table_collapse import SpecTableCandidate, _extract_spec_leaf_parts, _method_skeleton_key, anti_unify_leaf_method_group, is_pure_data_mixin_ast
-from nominal_refactor_advisor.refactors.cartesian_family_factor import CartesianFactorCandidate, is_cartesian_axis_mixin_ast, screen_data_axis_product_attrs
+from nominal_refactor_advisor.refactors.cartesian_family_factor import CartesianFactorCandidate, _extract_cartesian_leaf_parts, _is_cooperative_noop_init, is_cartesian_axis_mixin_ast, screen_data_axis_product_attrs
 from nominal_refactor_advisor.refactors.spec_table_hooks import is_replayable_init_subclass_ast
 from nominal_refactor_advisor.refactors.visitor_to_match import VisitorToMatchCandidate, is_visitor_to_match_compatible
 from nominal_refactor_advisor.refactors.singledispatch_to_match import SingleDispatchToMatchCandidate, is_singledispatch_to_match_compatible
@@ -1374,11 +1374,37 @@ def _find_cartesian_family_factors(ctx: _LeverageContext, subtrees: Sequence[str
             continue
         if not has_vf and not has_ar and (base.fqn in ctx.subclasses_dunder_receivers or base.short_name in ctx.subclasses_dunder_receivers):
             continue
-        if any((a := index.classes_by_fqn.get(af)) is not None and not a.is_dataclass_class and any(m[0] in ('__init__', '__new__') and m[5] for m in a.members) for af in bmro):
+        has_blocking_init = False
+        for af in bmro:
+            if (a := index.classes_by_fqn.get(af)) is None or a.is_dataclass_class:
+                continue
+            if any(m[0] == '__new__' and m[5] for m in a.members):
+                has_blocking_init = True
+                break
+            if any(m[0] == '__init__' and m[5] for m in a.members):
+                ap_i = str(index.module_source_path(a.owner_module))
+                _, an_i = _load_class_nodes_by_line(ap_i, ast_cache)
+                anode_i = an_i.get(a.start_line)
+                init_fn = next((st for st in anode_i.body if isinstance(st, ast.FunctionDef) and st.name == '__init__'), None) if anode_i is not None else None
+                if init_fn is None or not _is_cooperative_noop_init(init_fn):
+                    has_blocking_init = True
+                    break
+        if has_blocking_init:
             continue
         dsubs = sorted(index.direct_subclasses.get(base.fqn, ()), key=lambda r: (r.owner_module, r.start_line))
         if len(dsubs) < min_leaves:
             continue
+        # Skip standalone marker/capability mixins whose direct subclasses actually belong to another registering family base
+        if not uses_df and not has_vf and not has_ar:
+            if any(
+                rb != base.fqn and rb in index.classes_by_fqn and any(
+                    af.rsplit('.', 1)[-1] in (DeclaredFamily.__name__, 'FamilyMember', 'ValueFamily', 'AutoRegisterMeta', 'KeyedAutoRegistry', 'AutoRegistry')
+                    for af in index.c3_mro(rb)
+                )
+                for s in dsubs
+                for rb in s.resolved_bases
+            ):
+                continue
         base_abs = str(index.module_source_path(base.owner_module))
         base_rel = index.relpath(base_abs)
         if subtrees and not matches_subtrees(base_rel, subtrees):
@@ -1410,12 +1436,10 @@ def _find_cartesian_family_factors(ctx: _LeverageContext, subtrees: Sequence[str
             ssrc, snodes = _load_class_nodes_by_line(sp_abs, ast_cache)
             if (sn := snodes.get(s.start_line)) is None:
                 continue
-            parts = _extract_spec_leaf_parts(
+            parts = _extract_cartesian_leaf_parts(
                 sn, ssrc, base.short_name,
                 allow_declared_name=uses_df or has_vf,
                 base_dc_field_names=base_dc_fields,
-                allow_extra_bases=True,
-                allow_template_methods=False,
             )
             if parts is None:
                 continue
@@ -1427,7 +1451,9 @@ def _find_cartesian_family_factors(ctx: _LeverageContext, subtrees: Sequence[str
                 if len(extra_rb) != len(extra_bases):
                     continue
                 ok_all = True
+                all_pure_data_extra = True
                 member_mixins: list[str] = []
+                folded_extra_attrs: dict[str, str] = {}
                 for rb in extra_rb:
                     if rb not in index.classes_by_fqn or rb in type_tested_fqns:
                         ok_all = False
@@ -1438,10 +1464,27 @@ def _find_cartesian_family_factors(ctx: _LeverageContext, subtrees: Sequence[str
                         break
                     if has_m:
                         member_mixins.append(rb)
+                        rb_rec = index.classes_by_fqn[rb]
+                        rb_abs = str(index.module_source_path(rb_rec.owner_module))
+                        rb_src, rb_nodes = _load_class_nodes_by_line(rb_abs, ast_cache)
+                        rb_node = rb_nodes.get(rb_rec.start_line)
+                        if rb_node is not None and is_pure_data_mixin_ast(rb_node, rb_src):
+                            for st in rb_node.body:
+                                if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name) and not st.targets[0].id.startswith('__'):
+                                    folded_extra_attrs.setdefault(st.targets[0].id, f'{rb_rec.short_name}.{st.targets[0].id}')
+                                elif isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name) and st.value is not None and not st.target.id.startswith('__'):
+                                    folded_extra_attrs.setdefault(st.target.id, f'{rb_rec.short_name}.{st.target.id}')
+                        else:
+                            all_pure_data_extra = False
                 if not ok_all:
                     continue
                 mi_leaves.append((sp_abs, s, tuple(member_mixins)))
                 all_axis_fqns.update(member_mixins)
+                if not cmeths and all_pure_data_extra:
+                    merged_d = dict(attrs)
+                    for k_f, v_f in folded_extra_attrs.items():
+                        merged_d.setdefault(k_f, v_f)
+                    data_leaves.append((sp_abs, s, merged_d))
             else:
                 if not cmeths:
                     data_leaves.append((sp_abs, s, attrs))
@@ -1463,25 +1506,29 @@ def _find_cartesian_family_factors(ctx: _LeverageContext, subtrees: Sequence[str
         elif len(data_leaves) >= 4:
             # Mode 2: 2D functional-dependency data-axis product
             ar_key_attr = ''
-            if has_ar:
-                bsrc_d, bnodes_d = _load_class_nodes_by_line(base_abs, ast_cache)
-                for af in bmro:
-                    if (arec := index.classes_by_fqn.get(af)) is not None:
-                        ap_d = str(index.module_source_path(arec.owner_module))
-                        _, an_d = _load_class_nodes_by_line(ap_d, ast_cache)
-                        if (anode_d := an_d.get(arec.start_line)) is not None:
-                            for st in anode_d.body:
-                                match st:
-                                    case ast.Assign(targets=[ast.Name(id='__registry_key__')], value=ast.Constant(value=str() as rk)) | ast.AnnAssign(target=ast.Name(id='__registry_key__'), value=ast.Constant(value=str() as rk)) if rk:
-                                        ar_key_attr = rk
-                                        break
-                        if ar_key_attr:
-                            break
+            base_defaults_screen: dict[str, str] = {}
+            for af in bmro:
+                if (arec := index.classes_by_fqn.get(af)) is None:
+                    continue
+                ap_d = str(index.module_source_path(arec.owner_module))
+                asrc_d, an_d = _load_class_nodes_by_line(ap_d, ast_cache)
+                if (anode_d := an_d.get(arec.start_line)) is None:
+                    continue
+                for st in anode_d.body:
+                    if has_ar and not ar_key_attr:
+                        match st:
+                            case ast.Assign(targets=[ast.Name(id='__registry_key__')], value=ast.Constant(value=str() as rk)) | ast.AnnAssign(target=ast.Name(id='__registry_key__'), value=ast.Constant(value=str() as rk)) if rk:
+                                ar_key_attr = rk
+                    if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name) and not st.targets[0].id.startswith('__'):
+                        base_defaults_screen.setdefault(st.targets[0].id, (ast.get_source_segment(asrc_d, st.value) or ast.unparse(st.value)).strip())
+                    elif isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name) and st.value is not None and not st.target.id.startswith('__'):
+                        base_defaults_screen.setdefault(st.target.id, (ast.get_source_segment(asrc_d, st.value) or ast.unparse(st.value)).strip())
             d_screen = screen_data_axis_product_attrs(
                 base.short_name,
                 [r.short_name for _, r, _ in data_leaves],
                 [a for _, _, a in data_leaves],
                 ar_key_attr,
+                base_defaults_screen,
             )
             if d_screen is not None and d_screen[1] >= 2:
                 chosen_mode = 'data_axis_product'
