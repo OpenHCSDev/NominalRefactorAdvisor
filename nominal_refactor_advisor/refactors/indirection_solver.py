@@ -1,0 +1,1151 @@
+"""Global Indirection Solver — multi-hop callable/delegation contraction
+and cross-granularity fixpoint cascade.
+
+Owns:
+- ``CollapseIndirectionChainOperation(RepositorySourceReprovedOperation)``:
+  atomically contracts a proved 1-hop or multi-hop callable / ``@property`` /
+  ``*args/**kwargs`` / single-caller ``IfExp`` / public ``@cached_property``
+  delegation chain directly to its sink, preserving all Paper 1 C_B
+  boundaries and enforcing strict ``net_loc < 0 and net_chars < 0``.
+- ``IndirectionFixpointSolver``: iterates contraction rounds in-memory using
+  disjoint wave composition (``CodemodPlanDocumentPreflight.compose_disjoint``)
+  and composes existing proved hierarchy/module collapse operations
+  (``CollapseSingleConsumerMixinOperation``, ``CollapseProtocolOperation``,
+  ``InlineThinModuleOperation``) without duplicating C3/super/module proofs.
+"""
+
+from __future__ import annotations
+
+import ast
+import builtins
+import re
+from collections import defaultdict
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextvars import ContextVar
+from dataclasses import dataclass
+from pathlib import Path
+
+from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
+from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
+from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
+from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
+from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
+from nominal_refactor_advisor.codemod_preflight import (
+    CodemodOperationPreflightError,
+    CodemodPlanPreflightError,
+)
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
+from nominal_refactor_advisor.codemod_runtime import (
+    CodemodPlanDocumentPreflight,
+    CodemodPlanSequence,
+    CodemodPlanSequenceSimulation,
+    CodemodPlanSequenceStageReport,
+    CodemodSourceSnapshot,
+)
+from nominal_refactor_advisor.codemod_scope_validation import CodemodLexicalScopeError
+from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.codemod_source_edits import (
+    NominalSourceEdit,
+    PhysicalSourceEdit,
+    SourceTextGeometry,
+    SourceTextSpanReplacement,
+)
+from nominal_refactor_advisor.indirection_graph import (
+    BoundaryProtection,
+    CallableIndirectionNode,
+    IndirectionGraph,
+    _follow_unprotected_chain,
+    compose_chain_call_expr,
+)
+from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
+from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.query_index import RepositoryQueryIndex
+from nominal_refactor_advisor.refactors.answered_method import (
+    AnsweredMethod,
+    AnsweredProperty,
+    AnsweredUse,
+)
+from nominal_refactor_advisor.refactors.collapse_mixin import (
+    CollapseSingleConsumerMixinOperation,
+)
+from nominal_refactor_advisor.refactors.collapse_protocol import (
+    CollapseProtocolOperation,
+)
+from nominal_refactor_advisor.refactors.function_operations import (
+    docstring as _is_docstring_node,
+)
+from nominal_refactor_advisor.refactors.function_operations import (
+    imports_only_read_by,
+    method_deletion_offsets,
+)
+from nominal_refactor_advisor.refactors.function_operations import (
+    require_none as _require_no_reflective_lookup,
+)
+from nominal_refactor_advisor.refactors.module_collapse import InlineThinModuleOperation
+from nominal_refactor_advisor.refactors.parameter_object import (
+    _collect_symbol_references,
+    _has_imported_target_name,
+)
+from nominal_refactor_advisor.scan_cache import ScanCache
+
+_MAX_INLINED_LINE_CHARS: int = 200
+_BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
+_IDENT_TOKEN_RE = re.compile(r'\b[A-Za-z_][A-Za-z0-9_]*\b')
+_PREFLIGHT_SKIP_ERRORS = (
+    CodemodOperationPreflightError,
+    CodemodPlanPreflightError,
+    CodemodLexicalScopeError,
+    ValueError,
+)
+
+
+def _is_private_entrypoint_token(token: str) -> bool:
+    return len(token) >= 4 and token.startswith('_')
+
+
+def _non_docstring_string_locations_for_names(
+    snapshot: CodemodSourceSnapshot,
+    target_names: frozenset[str],
+) -> dict[str, list[tuple[str, int]]]:
+    """Sound word-boundary-prefiltered scan for dynamic string-entrypoint references."""
+    if not target_names:
+        return {}
+    token_re = re.compile(r'\b(?:' + '|'.join(re.escape(n) for n in sorted(target_names)) + r')\b')
+    buckets: dict[str, list[tuple[str, int]]] = {}
+    for parsed in snapshot.parsed_modules:
+        if not token_re.search(parsed.source):
+            continue
+        mindex = parsed.fact(ModuleNodeIndex)
+        fp = parsed.file_path
+        for node in mindex.string_constants:
+            match node:
+                case ast.Constant(value=str() as val) if val:
+                    if _is_docstring_node(node, mindex.parents):
+                        continue
+                    if val in target_names:
+                        buckets.setdefault(val, []).append((fp, node.lineno))
+                    if len(val) <= 400 and ('import ' in val or '(' in val):
+                        for tok in _IDENT_TOKEN_RE.findall(val):
+                            if tok in target_names and _is_private_entrypoint_token(tok):
+                                buckets.setdefault(tok, []).append((fp, node.lineno))
+    return buckets
+
+
+def _needs_parentheses(expr: ast.expr, parent: ast.AST) -> bool:
+    """Wrap IfExp / BoolOp / BinOp in parens when substituted into tighter precedence context."""
+    match expr:
+        case ast.IfExp() | ast.BoolOp() | ast.BinOp() | ast.UnaryOp() | ast.Compare():
+            pass
+        case _:
+            return False
+    match parent:
+        case (
+            ast.Attribute()
+            | ast.Call()
+            | ast.Subscript()
+            | ast.UnaryOp()
+            | ast.BinOp()
+            | ast.Compare()
+            | ast.BoolOp()
+            | ast.IfExp()
+        ):
+            return True
+    return False
+
+
+def _render_with_parentheses(
+    expr: ast.expr,
+    node: ast.expr,
+    parents: Mapping[ast.AST, ast.AST],
+) -> str:
+    rendered = ast.unparse(expr)
+    parent = parents.get(node)
+    if parent is not None and _needs_parentheses(expr, parent):
+        return f'({rendered})'
+    return rendered
+
+
+def _require_awaited_if_async(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    call_node: ast.expr,
+    parents: Mapping[ast.AST, ast.AST],
+    file_path: str,
+) -> None:
+    if isinstance(fn, ast.AsyncFunctionDef):
+        parent = parents.get(call_node)
+        if not isinstance(parent, ast.Await):
+            raise NeedsInput(
+                f'{file_path}:{call_node.lineno} calls async `{fn.name}` without await',
+                NeededInput.PROOF,
+            )
+
+
+def _value_is_consumed(call_node: ast.expr, parents: Mapping[ast.AST, ast.AST]) -> bool:
+    parent = parents.get(call_node)
+    return not (isinstance(parent, ast.Expr) and parent.value is call_node)
+
+
+_ACTIVE_SOLVER_QUERY_INDEX: ContextVar[RepositoryQueryIndex | None] = ContextVar(
+    'nra_indirection_solver_query_index',
+    default=None,
+)
+
+
+@ScanCache.cached
+def _load_base_query_index(primary_root: Path, *, include_tests: bool = False) -> RepositoryQueryIndex:
+    return RepositoryQueryIndex.load(primary_root, include_tests=include_tests)
+
+
+def _snapshot_query_index(
+    snapshot: CodemodSourceSnapshot,
+    primary_root: Path,
+    *,
+    base_index: RepositoryQueryIndex | None = None,
+    changed_paths: frozenset[str] | set[str] = frozenset(),
+    deleted_paths: frozenset[str] | set[str] = frozenset(),
+    include_tests: bool = False,
+) -> RepositoryQueryIndex:
+    base = _load_base_query_index(primary_root, include_tests=include_tests) if base_index is None else base_index
+    if not changed_paths and not deleted_paths:
+        return base
+    policy = PythonSourcePathPolicy(include_tests=include_tests)
+    mods = tuple(
+        mod
+        for mod in snapshot.parsed_modules
+        if mod.file_path in changed_paths
+        and Path(mod.file_path).is_relative_to(primary_root)
+        and policy.allows_file_path(Path(mod.file_path))
+    )
+    scoped_deleted = frozenset(
+        fp for fp in deleted_paths if Path(fp).is_relative_to(primary_root)
+    )
+    if not mods and not scoped_deleted:
+        return base
+    return base.with_parsed_modules(mods, deleted_paths=scoped_deleted)
+
+
+def _module_top_level_bindings(module: ast.Module) -> tuple[dict[str, tuple[str, str]], set[str]]:
+    """Return (imported_name -> (import_stmt_source, origin_key), locally_declared_names)."""
+    imported: dict[str, tuple[str, str]] = {}
+    declared: set[str] = set()
+    for stmt in module.body:
+        match stmt:
+            case ast.ImportFrom(module=str() as imp_mod, level=0, names=aliases) if imp_mod:
+                for alias in aliases:
+                    if alias.name == '*':
+                        continue
+                    local = alias.asname or alias.name
+                    as_part = f' as {alias.asname}' if alias.asname else ''
+                    imported[local] = (
+                        f'from {imp_mod} import {alias.name}{as_part}',
+                        f'from:{imp_mod}.{alias.name}',
+                    )
+            case ast.Import(names=aliases):
+                for alias in aliases:
+                    local = alias.asname or alias.name.split('.', 1)[0]
+                    as_part = f' as {alias.asname}' if alias.asname else ''
+                    imported[local] = (f'import {alias.name}{as_part}', f'mod:{alias.name}')
+            case ast.FunctionDef(name=dname) | ast.AsyncFunctionDef(name=dname) | ast.ClassDef(name=dname):
+                declared.add(dname)
+            case ast.Assign(targets=targets):
+                for target in targets:
+                    if isinstance(target, ast.Name):
+                        declared.add(target.id)
+            case ast.AnnAssign(target=ast.Name(id=dname)):
+                declared.add(dname)
+    return (imported, declared)
+
+
+def _transfer_sink_imports(
+    snapshot: CodemodSourceSnapshot,
+    sink_source_path: str,
+    free_names: frozenset[str],
+    consumer_file_path: str,
+) -> tuple[ModuleImportMutation, ...]:
+    """Emit absolute import mutations needed by ``consumer_file_path`` to reach ``free_names``.
+
+    Fail-closed if a binding collides or if the sink symbol is unbound.
+    """
+    if not free_names or consumer_file_path == sink_source_path:
+        return ()
+    graph: SourceModuleImportGraph = snapshot.module_import_graph
+    source_mod = snapshot.module_nodes_by_file_path[sink_source_path]
+    consumer_mod = snapshot.module_nodes_by_file_path[consumer_file_path]
+    unshadowed = _BUILTIN_NAMES - LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(source_mod.body)
+    needed = sorted(free_names - unshadowed)
+    if not needed:
+        return ()
+
+    src_imports, src_declared = _module_top_level_bindings(source_mod)
+    dst_imports, dst_declared = _module_top_level_bindings(consumer_mod)
+    mutations: list[ModuleImportMutation] = []
+
+    for name in needed:
+        if name in src_imports:
+            imp_src, origin_key = src_imports[name]
+            if name in dst_imports:
+                if dst_imports[name][1] == origin_key:
+                    continue
+                raise NeedsInput(
+                    f'{consumer_file_path!r} binds {name!r} to another object',
+                    NeededInput.SOURCE_CHANGE,
+                )
+            NeedsInput.fail_if(
+                name in dst_declared,
+                f'{consumer_file_path!r} declares {name!r} locally, conflicting with inlined sink',
+                NeededInput.SOURCE_CHANGE,
+            )
+            mutations.append(
+                ModuleImportMutation.from_source(
+                    file_path=consumer_file_path,
+                    import_source=imp_src,
+                    rationale=f'Inlined indirection sink reads {name!r}.',
+                )
+            )
+            continue
+
+        NeedsInput.fail_if(
+            name not in src_declared,
+            f'Inlined indirection sink reads {name!r}, which {sink_source_path!r} does not bind',
+            NeededInput.PROOF,
+        )
+        src_mod_name = snapshot.parsed_module_for_source_path(sink_source_path).module_name
+        expected_origin = f'from:{src_mod_name}.{name}'
+        if name in dst_imports:
+            if dst_imports[name][1] == expected_origin:
+                continue
+            raise NeedsInput(
+                f'{consumer_file_path!r} binds {name!r} to another object',
+                NeededInput.SOURCE_CHANGE,
+            )
+        NeedsInput.fail_if(
+            name in dst_declared,
+            f'{consumer_file_path!r} declares {name!r} locally, conflicting with inlined sink',
+            NeededInput.SOURCE_CHANGE,
+        )
+        import_src = graph.required_import_source(
+            importing_file_path=consumer_file_path,
+            imported_file_path=sink_source_path,
+            imported_name=name,
+        )
+        mutations.append(
+            ModuleImportMutation.from_source(
+                file_path=consumer_file_path,
+                import_source=import_src,
+                rationale=f'Inlined indirection sink reads {name!r}.',
+            )
+        )
+
+    return tuple(mutations)
+
+
+@dataclass(frozen=True, kw_only=True)
+class CollapseIndirectionChainOperation(RepositorySourceReprovedOperation):
+    """Contract a proved 1-hop or multi-hop indirection chain directly to its sink.
+
+    Enforces:
+    - Full Paper 1 C_B dispatch / identity / enumeration boundary preservation,
+    - Unconditional string-entrypoint protection (e.g. ``_serve_forked_resident_fd``),
+    - Exact multi-hop composed binding (``*args/**kwargs``, pure defaults,
+      single-caller ``IfExp``/None-guard, public ``@cached_property`` delegation),
+    - Strictly ``net_loc < 0 and net_chars < 0`` and ``<= 200``-char line limit.
+    """
+
+    preflight_passed_message = 'Indirection chain proved safe and strictly net-negative'
+    follow_chain: bool = True
+    require_net_negative: bool = True
+
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
+        source_path = self.required_source_path(snapshot, self.operation_key())
+        qualname = self.target.qualname
+        NeedsInput.fail_if(
+            not qualname,
+            'collapse-indirection requires a top-level function or Class.method target qualname',
+            NeededInput.OPERATION,
+        )
+        assert qualname is not None
+
+        decl_mod = snapshot.parsed_module_for_source_path(source_path)
+        root_fqn = f'{decl_mod.module_name}.{qualname}'
+        primary_root = snapshot.writable_roots[0] if snapshot.writable_roots else Path(source_path).resolve().parent
+        index = _ACTIVE_SOLVER_QUERY_INDEX.get() or _snapshot_query_index(
+            snapshot, primary_root, include_tests=False
+        )
+        parsed_by_path = {pm.file_path: pm for pm in snapshot.parsed_modules}
+        report = IndirectionGraph.analyze_target(
+            index,
+            source_path,
+            qualname,
+            follow_chain=self.follow_chain,
+            sources_by_file_path=snapshot.sources_by_file_path,
+            parsed_modules_by_path=parsed_by_path,
+            include_call_cost=False,
+        )
+
+        root_node = report.nodes.get(root_fqn)
+        NeedsInput.fail_if(
+            root_node is None,
+            f'{root_fqn!r} is not a recognized indirection node',
+            NeededInput.PROOF,
+        )
+        assert root_node is not None
+
+        chain_nodes: tuple[CallableIndirectionNode, ...] = (
+            _follow_unprotected_chain(root_node, report.nodes) if self.follow_chain else (root_node,)
+        )
+
+        for node in chain_nodes:
+            if node.protections:
+                reasons = '; '.join(p.format_reason() for p in node.protections)
+                raise NeedsInput(f'{node.fqn} is protected: {reasons}', NeededInput.PROOF)
+
+        guard_names = frozenset(name for node in chain_nodes for name in node.dynamic_string_guard_names())
+        string_index = _non_docstring_string_locations_for_names(snapshot, guard_names)
+        for node in chain_nodes:
+            for guard_name in node.dynamic_string_guard_names():
+                if hits := string_index.get(guard_name):
+                    sample = ', '.join(f'{Path(fp).name}:{ln}' for fp, ln in hits[:3])
+                    raise NeedsInput(
+                        f'dynamic string-entrypoint protection: {guard_name!r} appears as string literal at {sample}',
+                        NeededInput.PROOF,
+                    )
+
+        chain_decl_spans: dict[str, list[tuple[int, int]]] = {}
+        live_fns: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+        for node in chain_nodes:
+            live_fn = self._resolve_live_fn(snapshot, node)
+            live_fns[node.fqn] = live_fn
+            geom = SourceTextGeometry(snapshot.sources_by_file_path[node.file_path])
+            chain_decl_spans.setdefault(node.file_path, []).append(geom.required_node_offsets(live_fn))
+
+        def _inside_deleted_chain(file_path: str, offset: int) -> bool:
+            return any(s <= offset < e for s, e in chain_decl_spans.get(file_path, ()))
+
+        replacements: dict[str, list[tuple[ast.stmt | ast.expr, str]]] = {}
+        for node in chain_nodes:
+            replacements.setdefault(node.file_path, []).append((live_fns[node.fqn], ''))
+
+        imported_func_removals: set[tuple[str, str, str]] = set()
+        caller_files_needing_sink_imports: set[str] = set()
+        sink_node = chain_nodes[-1]
+        total_rewritten_calls = 0
+
+        for hop_idx, node in enumerate(chain_nodes):
+            sub_chain = chain_nodes[hop_idx:]
+            live_fn = live_fns[node.fqn]
+            if '.' not in node.local_qualname:
+                calls_here = self._collect_and_rewrite_function_calls(
+                    snapshot=snapshot,
+                    node=node,
+                    live_fn=live_fn,
+                    sub_chain=sub_chain,
+                    inside_deleted=_inside_deleted_chain,
+                    replacements=replacements,
+                    imported_func_removals=imported_func_removals,
+                    caller_files_needing_sink_imports=caller_files_needing_sink_imports,
+                )
+            else:
+                calls_here = self._collect_and_rewrite_method_calls(
+                    snapshot=snapshot,
+                    node=node,
+                    live_fn=live_fn,
+                    sub_chain=sub_chain,
+                    inside_deleted=_inside_deleted_chain,
+                    replacements=replacements,
+                    caller_files_needing_sink_imports=caller_files_needing_sink_imports,
+                )
+            caller_prots: list[BoundaryProtection] = []
+            node.edge.append_caller_count_protections(node.fqn, calls_here, caller_prots)
+            if caller_prots:
+                raise NeedsInput(caller_prots[0].format_reason(), NeededInput.PROOF)
+            total_rewritten_calls += calls_here
+
+        NeedsInput.fail_if(
+            total_rewritten_calls == 0,
+            f'{root_fqn} has 0 proved call sites to contract (use delete-unused-declaration instead)',
+            NeededInput.PROOF,
+        )
+
+        rationale = self.rationale or (
+            f'Contract {len(chain_nodes)}-hop indirection chain {root_node.local_qualname} -> {sink_node.edge.target_fqn or sink_node.edge.target_raw}.'
+        )
+        edits: list[NominalSourceEdit] = []
+        net_loc_delta = 0
+        net_chars_delta = 0
+
+        deleted_fn_nodes: dict[ast.AST, ast.FunctionDef | ast.AsyncFunctionDef] = {
+            fn: fn for fn in live_fns.values()
+        }
+        for file_path, file_reps in sorted(replacements.items()):
+            source_text = snapshot.sources_by_file_path[file_path]
+            geometry = SourceTextGeometry(source_text)
+            span_reps: list[SourceTextSpanReplacement] = []
+            for ast_node, rep_text in file_reps:
+                if (del_fn := deleted_fn_nodes.get(ast_node)) is not None:
+                    start_off, end_off = method_deletion_offsets(geometry, del_fn)
+                else:
+                    start_off, end_off = geometry.required_node_offsets(ast_node)
+                    line_start = source_text.rfind('\n', 0, start_off) + 1
+                    line_end_idx = source_text.find('\n', end_off)
+                    line_end = len(source_text) if line_end_idx < 0 else line_end_idx
+                    after_line = source_text[line_start:start_off] + rep_text + source_text[end_off:line_end]
+                    max_ln = max((len(ln) for ln in after_line.splitlines()), default=0)
+                    NeedsInput.fail_if(
+                        max_ln > _MAX_INLINED_LINE_CHARS,
+                        f'{file_path}:{ast_node.lineno} inlined call line length {max_ln} exceeds {_MAX_INLINED_LINE_CHARS} chars',
+                        NeededInput.SOURCE_CHANGE,
+                    )
+                old_seg = source_text[start_off:end_off]
+                net_loc_delta += rep_text.count('\n') - old_seg.count('\n')
+                net_chars_delta += len(rep_text) - len(old_seg)
+                span_reps.append(
+                    SourceTextSpanReplacement.from_offsets(
+                        start_offset=start_off,
+                        end_offset=end_off,
+                        replacement_source=rep_text,
+                    )
+                )
+            edits.append(
+                geometry.nominal_edit(
+                    file_path=file_path,
+                    replacements=tuple(span_reps),
+                    rationale=rationale,
+                )
+            )
+
+        for consumer_fp in sorted(caller_files_needing_sink_imports):
+            imp_edits = _transfer_sink_imports(snapshot, sink_node.file_path, sink_node.free_names, consumer_fp)
+            for ie in imp_edits:
+                edits.append(ie)
+                net_loc_delta += 1
+                net_chars_delta += 48
+
+        for ext_path, mod_name, fn_name in sorted(imported_func_removals):
+            edits.append(
+                ModuleImportMutation.remove_names(
+                    file_path=ext_path,
+                    module_name=mod_name,
+                    names=(fn_name,),
+                    rationale=rationale,
+                )
+            )
+
+        for node in chain_nodes:
+            live_fn = live_fns[node.fqn]
+            already_removed = frozenset(
+                fn_name for fp, _mod, fn_name in imported_func_removals if fp == node.file_path
+            )
+            keep = (
+                sink_node.free_names if node.file_path in caller_files_needing_sink_imports else frozenset()
+            ) | already_removed
+            edits.extend(
+                imports_only_read_by(
+                    snapshot.module_nodes_by_file_path[node.file_path],
+                    node.file_path,
+                    live_fn,
+                    keep_names=keep,
+                )
+            )
+
+        if self.require_net_negative and (net_loc_delta >= 0 or net_chars_delta >= 0):
+            raise NeedsInput(
+                f'contraction of {root_fqn} is not strictly net-negative (net_loc={net_loc_delta:+d}, net_chars={net_chars_delta:+d})',
+                NeededInput.OPERATION,
+            )
+
+        return tuple(edits)
+
+    @staticmethod
+    def _resolve_live_fn(
+        snapshot: CodemodSourceSnapshot,
+        node: CallableIndirectionNode,
+    ) -> ast.FunctionDef | ast.AsyncFunctionDef:
+        parsed = snapshot.parsed_module_for_source_path(node.file_path)
+        return NeedsInput.require_some(
+            node.find_ast_in_module(parsed.module),
+            f'{node.local_qualname!r} not found in {node.file_path!r}',
+            NeededInput.PROOF,
+        )
+
+    @staticmethod
+    def _collect_and_rewrite_function_calls(
+        *,
+        snapshot: CodemodSourceSnapshot,
+        node: CallableIndirectionNode,
+        live_fn: ast.FunctionDef | ast.AsyncFunctionDef,
+        sub_chain: tuple[CallableIndirectionNode, ...],
+        inside_deleted: Callable[[str, int], bool],
+        replacements: dict[str, list[tuple[ast.stmt | ast.expr, str]]],
+        imported_func_removals: set[tuple[str, str, str]],
+        caller_files_needing_sink_imports: set[str],
+    ) -> int:
+        target_symbol = node.fqn
+        calls_rewritten = 0
+        for parsed in snapshot.parsed_modules:
+            if node.member_name not in parsed.source:
+                continue
+            if parsed.file_path != node.file_path and _has_imported_target_name(
+                parsed.module, node.module_name, node.member_name
+            ):
+                imported_func_removals.add((parsed.file_path, node.module_name, node.member_name))
+            name_refs, attr_refs = _collect_symbol_references(
+                parsed.module, ModuleNominalBindingAuthority(parsed), target_symbol
+            )
+            geometry = SourceTextGeometry(snapshot.sources_by_file_path[parsed.file_path])
+            parents = parsed.fact(ModuleNodeIndex).parents
+            for ref_node in (*name_refs, *attr_refs):
+                ref_start, _ = geometry.required_node_offsets(ref_node)
+                if inside_deleted(parsed.file_path, ref_start):
+                    continue
+                parent = parents.get(ref_node)
+                if not isinstance(parent, ast.Call) or parent.func is not ref_node:
+                    raise NeedsInput(
+                        f'{parsed.file_path}:{ref_node.lineno} references `{node.member_name}` outside a direct call',
+                        NeededInput.PROOF,
+                    )
+                _require_awaited_if_async(live_fn, parent, parents, parsed.file_path)
+                if not node.returns_value and _value_is_consumed(parent, parents):
+                    raise NeedsInput(
+                        f'{parsed.file_path}:{parent.lineno} consumes return value of None-returning `{node.member_name}`',
+                        NeededInput.PROOF,
+                    )
+                rewritten_ast = compose_chain_call_expr(sub_chain, parent)
+                NeedsInput.fail_if(
+                    rewritten_ast is None,
+                    f'{parsed.file_path}:{parent.lineno} call to `{node.fqn}` failed exact multi-hop binding proof',
+                    NeededInput.PROOF,
+                )
+                assert rewritten_ast is not None
+                rendered = _render_with_parentheses(rewritten_ast, parent, parents)
+                replacements.setdefault(parsed.file_path, []).append((parent, rendered))
+                caller_files_needing_sink_imports.add(parsed.file_path)
+                calls_rewritten += 1
+        return calls_rewritten
+
+    @staticmethod
+    def _collect_and_rewrite_method_calls(
+        *,
+        snapshot: CodemodSourceSnapshot,
+        node: CallableIndirectionNode,
+        live_fn: ast.FunctionDef | ast.AsyncFunctionDef,
+        sub_chain: tuple[CallableIndirectionNode, ...],
+        inside_deleted: Callable[[str, int], bool],
+        replacements: dict[str, list[tuple[ast.stmt | ast.expr, str]]],
+        caller_files_needing_sink_imports: set[str],
+    ) -> int:
+        cls_name = node.local_qualname.rsplit('.', 1)[0]
+        src_cls = ResolvedClassTarget.from_rewrite_target(
+            snapshot, SourceRewriteTarget.for_symbol(node.file_path, cls_name)
+        )
+        is_prop = 'property' in node.decorators
+        answered: AnsweredMethod = (
+            AnsweredProperty(snapshot, src_cls, live_fn)
+            if is_prop
+            else AnsweredMethod(snapshot, src_cls, live_fn)
+        )
+        answered.require_sole_dispatch('collapsing indirection')
+        _require_no_reflective_lookup(answered)
+
+        is_classmethod = 'classmethod' in node.decorators
+
+        def _render_use(use: AnsweredUse) -> str:
+            parents = snapshot.parsed_module_for_source_path(use.file_path).fact(ModuleNodeIndex).parents
+            if not is_prop:
+                _require_awaited_if_async(live_fn, use.node, parents, use.file_path)
+                if not node.returns_value and _value_is_consumed(use.node, parents):
+                    raise NeedsInput(
+                        f'{use.where} consumes return value of None-returning `{node.local_qualname}`',
+                        NeededInput.PROOF,
+                    )
+            rewritten_ast = compose_chain_call_expr(
+                sub_chain,
+                use.node,
+                receiver_expr=use.attribute.value,
+                class_expr=use.attribute.value if is_classmethod else None,
+            )
+            NeedsInput.fail_if(
+                rewritten_ast is None,
+                f'{use.where} call to `{node.local_qualname}` failed exact multi-hop binding proof',
+                NeededInput.PROOF,
+            )
+            assert rewritten_ast is not None
+            return _render_with_parentheses(rewritten_ast, use.node, parents)
+
+        uses = tuple(answered.answering_calls(prevalidate_use=_render_use))
+        calls_rewritten = 0
+        for use in uses:
+            geometry = SourceTextGeometry(snapshot.sources_by_file_path[use.file_path])
+            u_start, _ = geometry.required_node_offsets(use.node)
+            if inside_deleted(use.file_path, u_start):
+                continue
+            rendered = _render_use(use)
+            replacements.setdefault(use.file_path, []).append((use.node, rendered))
+            caller_files_needing_sink_imports.add(use.file_path)
+            calls_rewritten += 1
+        return calls_rewritten
+
+
+# ---------------------------------------------------------------------------
+# Multi-Round Global Indirection Fixpoint Solver (Disjoint Wave Composition)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class IndirectionSkipRecord:
+    target_fqn: str
+    verb: str
+    error_type: str
+    error: str
+
+
+@dataclass(frozen=True, slots=True)
+class ProvedIndirectionStage:
+    """Pairs one committed wave's proved operations with its single simulation stage report."""
+
+    operations: tuple[RefactorRecipeOperation, ...]
+    stage_report: CodemodPlanSequenceStageReport
+
+
+@dataclass(frozen=True, slots=True)
+class IndirectionFixpointResult:
+    """Self-contained outcome of multi-round in-memory indirection contraction."""
+
+    initial_snapshot: CodemodSourceSnapshot
+    active_snapshot: CodemodSourceSnapshot
+    stages: tuple[ProvedIndirectionStage, ...]
+    skipped: tuple[IndirectionSkipRecord, ...]
+    rounds_executed: int
+
+    def proved_operations_tuple(self) -> tuple[RefactorRecipeOperation, ...]:
+        return tuple(op for s in self.stages for op in s.operations)
+
+    def materialize_simulation(
+        self,
+        *,
+        check_cycles: bool = True,
+    ) -> tuple[tuple[RefactorRecipeOperation, ...], CodemodPlanSequence, CodemodPlanSequenceSimulation]:
+        ops = self.proved_operations_tuple()
+        reports = tuple(s.stage_report for s in self.stages)
+        seq = CodemodPlanSequence.from_operations(ops)
+        sim = seq.materialize_proved_stages(
+            stage_reports=reports,
+            base_snapshot=self.initial_snapshot,
+            final_snapshot=self.active_snapshot,
+            check_cycles=check_cycles,
+        )
+        return (ops, sim.sequence, sim)
+
+    @property
+    def deleted_file_paths(self) -> frozenset[str]:
+        before = set(self.initial_snapshot.sources_by_file_path.keys())
+        after = set(self.active_snapshot.sources_by_file_path.keys())
+        return frozenset(before - after)
+
+    @property
+    def changed_file_paths(self) -> frozenset[str]:
+        before = self.initial_snapshot.sources_by_file_path
+        after = self.active_snapshot.sources_by_file_path
+        return frozenset(fp for fp, src in after.items() if before.get(fp) != src)
+
+    @property
+    def net_loc_delta(self) -> int:
+        loc, _ = _snapshot_diff_deltas(
+            self.initial_snapshot, self.active_snapshot, self.changed_file_paths, self.deleted_file_paths
+        )
+        return loc
+
+    @property
+    def net_chars_delta(self) -> int:
+        _, chars = _snapshot_diff_deltas(
+            self.initial_snapshot, self.active_snapshot, self.changed_file_paths, self.deleted_file_paths
+        )
+        return chars
+
+    def format_summary(self) -> str:
+        return (
+            f'rounds={self.rounds_executed} waves={len(self.stages)} '
+            f'proved={len(self.proved_operations_tuple())} '
+            f'skipped={len(self.skipped)} net_loc={self.net_loc_delta:+d} '
+            f'net_chars={self.net_chars_delta:+d}'
+        )
+
+
+def _try_preflight_candidate(
+    active: CodemodSourceSnapshot,
+    verb: str,
+    fqn: str,
+    op: RefactorRecipeOperation,
+) -> tuple[CodemodPlanDocumentPreflight | None, IndirectionSkipRecord | None]:
+    doc = CodemodPlanSequence.from_operations((op,)).documents[0]
+    try:
+        preflight = doc.preflight(active)
+        preflight.report.require_clean()
+        preflight.validate_rewrites()
+    except _PREFLIGHT_SKIP_ERRORS as exc:
+        return (None, IndirectionSkipRecord(fqn, verb, type(exc).__name__, str(exc)))
+    return (preflight, None)
+
+
+def _try_commit_wave(
+    preflights: Sequence[CodemodPlanDocumentPreflight],
+    before: CodemodSourceSnapshot,
+) -> tuple[
+    tuple[CodemodSourceSnapshot, CodemodPlanSequenceStageReport, set[str], set[str]] | None,
+    Exception | None,
+]:
+    try:
+        composed = (
+            preflights[0]
+            if len(preflights) == 1
+            else CodemodPlanDocumentPreflight.compose_disjoint(list(preflights))
+        )
+        stage = composed.simulate()
+        stage.preflight_report.require_clean()
+        if not stage.is_clean:
+            violations = stage.architecture_guard_report.violations
+            raise ValueError(str(violations[0]) if violations else 'architecture guard failed')
+        after = stage.required_after_snapshot
+        after.module_import_graph.require_no_newly_introduced_cycles(
+            before.module_import_graph,
+            changed_file_paths=stage.simulation.rewritten_sources,
+        )
+        report = CodemodPlanSequence._stage_report(stage, before, after)
+        stage_changed = set(stage.simulation.rewritten_sources.keys())
+        stage_deleted = set(stage.simulation.deleted_file_paths)
+        return ((after, report, stage_changed, stage_deleted), None)
+    except _PREFLIGHT_SKIP_ERRORS as exc:
+        return (None, exc)
+
+
+def _should_defer_module_relay(
+    relay_file: str,
+    changed_paths: set[str],
+    has_callable_candidates: bool,
+) -> bool:
+    if not changed_paths or not has_callable_candidates:
+        return False
+    return relay_file not in changed_paths
+
+
+class IndirectionFixpointSolver:
+    """Iterates global indirection contraction to fixpoint in memory.
+
+    Composes ``CollapseIndirectionChainOperation`` (callable/attr/delegation
+    contraction) with existing proved hierarchy/module operations
+    (``CollapseSingleConsumerMixinOperation``, ``CollapseProtocolOperation``,
+    ``InlineThinModuleOperation``) in disjoint waves via
+    ``CodemodPlanDocumentPreflight.compose_disjoint`` so zero C3/super/module
+    proofs are duplicated and snapshot rebuilds happen once per wave.
+    """
+
+    @classmethod
+    @ScanCache.scope()
+    def solve(
+        cls,
+        snapshot: CodemodSourceSnapshot,
+        *,
+        primary_root: Path,
+        subtrees: Sequence[str] = (),
+        max_rounds: int = 4,
+        limit: int = 40,
+        include_cascade: bool = True,
+        delegation_only: bool = False,
+    ) -> IndirectionFixpointResult:
+        active = snapshot
+        active_index = _snapshot_query_index(active, primary_root, include_tests=False)
+        proved_stages: list[ProvedIndirectionStage] = []
+        skipped: list[IndirectionSkipRecord] = []
+        changed_paths: set[str] = set()
+        deleted_paths: set[str] = set()
+        attempted: set[tuple[str, str]] = set()
+        rounds_executed = 0
+        index_token = _ACTIVE_SOLVER_QUERY_INDEX.set(active_index)
+        try:
+            return cls._run_fixpoint_rounds(
+                initial_snapshot=snapshot,
+                active=active,
+                active_index=active_index,
+                primary_root=primary_root,
+                subtrees=subtrees,
+                max_rounds=max_rounds,
+                limit=limit,
+                include_cascade=include_cascade,
+                delegation_only=delegation_only,
+                proved_stages=proved_stages,
+                skipped=skipped,
+                changed_paths=changed_paths,
+                deleted_paths=deleted_paths,
+                attempted=attempted,
+                rounds_executed=rounds_executed,
+            )
+        finally:
+            _ACTIVE_SOLVER_QUERY_INDEX.reset(index_token)
+
+    @classmethod
+    def _run_fixpoint_rounds(
+        cls,
+        *,
+        initial_snapshot: CodemodSourceSnapshot,
+        active: CodemodSourceSnapshot,
+        active_index: RepositoryQueryIndex,
+        primary_root: Path,
+        subtrees: Sequence[str],
+        max_rounds: int,
+        limit: int,
+        include_cascade: bool,
+        delegation_only: bool,
+        proved_stages: list[ProvedIndirectionStage],
+        skipped: list[IndirectionSkipRecord],
+        changed_paths: set[str],
+        deleted_paths: set[str],
+        attempted: set[tuple[str, str]],
+        rounds_executed: int,
+    ) -> IndirectionFixpointResult:
+
+        for _round_idx in range(1, max(max_rounds, 1) + 1):
+            parsed_by_path = {pm.file_path: pm for pm in active.parsed_modules}
+            report = IndirectionGraph.analyze(
+                active_index,
+                subtrees=subtrees,
+                sources_by_file_path=active.sources_by_file_path,
+                parsed_modules_by_path=parsed_by_path,
+            )
+
+            candidates: list[tuple[str, str, str, RefactorRecipeOperation]] = []
+            for chain in report.contractible_chains:
+                if delegation_only and not any(n.edge.matches_delegation_filter() for n in chain.nodes):
+                    continue
+                key = ('collapse-indirection', chain.root.fqn)
+                if key in attempted:
+                    continue
+                candidates.append(
+                    (
+                        'collapse-indirection',
+                        chain.root.fqn,
+                        chain.root.file_path,
+                        collapse_indirection_chain_operation(
+                            chain.root.file_path,
+                            chain.root.local_qualname,
+                            follow_chain=True,
+                            require_net_negative=True,
+                        ),
+                    )
+                )
+                if limit > 0 and len(candidates) >= limit:
+                    break
+
+            if include_cascade and not delegation_only:
+                cascade_budget = max(min(limit, 10), 5) if limit > 0 else 20
+                cascade_added = 0
+                prioritized_hops = [h for h in report.hierarchy_hops if h.file_path in changed_paths]
+                if not candidates and not prioritized_hops:
+                    prioritized_hops = list(report.hierarchy_hops[:cascade_budget])
+                for hop in prioritized_hops:
+                    if cascade_added >= cascade_budget:
+                        break
+                    key = (hop.codemod_verb, hop.source_fqn)
+                    if key in attempted:
+                        continue
+                    op: RefactorRecipeOperation = (
+                        CollapseProtocolOperation(
+                            target=SourceRewriteTarget.for_symbol(hop.file_path, hop.local_qualname)
+                        )
+                        if hop.codemod_verb == 'collapse-phantom-abc'
+                        else CollapseSingleConsumerMixinOperation(
+                            target=SourceRewriteTarget.for_symbol(hop.file_path, hop.local_qualname)
+                        )
+                    )
+                    candidates.append((hop.codemod_verb, hop.source_fqn, hop.file_path, op))
+                    cascade_added += 1
+                for relay in report.module_relays:
+                    if cascade_added >= cascade_budget:
+                        break
+                    if _should_defer_module_relay(relay.file_path, changed_paths, bool(candidates)):
+                        continue
+                    key = ('inline-thin-module', relay.source_fqn)
+                    if key in attempted:
+                        continue
+                    candidates.append(
+                        (
+                            'inline-thin-module',
+                            relay.source_fqn,
+                            relay.file_path,
+                            InlineThinModuleOperation(
+                                target=SourceRewriteTarget(file_path=relay.file_path),
+                                destination_path=relay.dest_file_path,
+                            ),
+                        )
+                    )
+                    cascade_added += 1
+
+            if not candidates:
+                break
+
+            # Preflight all disjoint candidates on the SAME warm snapshot, then commit in ONE wave!
+            wave_entries: list[tuple[str, str, RefactorRecipeOperation, CodemodPlanDocumentPreflight]] = []
+            wave_structural: set[str] = set()
+            wave_edits_by_file: dict[str, list[PhysicalSourceEdit]] = defaultdict(list)
+            wave_touched_classes: set[str] = set()
+            wave_mro: set[str] = set()
+
+            for verb, fqn, decl_file, op in candidates:
+                if decl_file in wave_structural:
+                    continue
+                attempted.add((verb, fqn))
+                preflight, skip_rec = _try_preflight_candidate(active, verb, fqn, op)
+                if skip_rec is not None or preflight is None:
+                    if skip_rec is not None:
+                        skipped.append(skip_rec)
+                    continue
+                if wave_entries and not preflight.can_compose_with(
+                    wave_structural, wave_edits_by_file, wave_touched_classes, wave_mro
+                ):
+                    # Leave for next round with fresh index
+                    attempted.discard((verb, fqn))
+                    continue
+                wave_entries.append((verb, fqn, op, preflight))
+                wave_structural.update(preflight.structural_file_paths)
+                for pe in preflight.required_edit_batch.physical_edits:
+                    wave_edits_by_file[pe.file_path].append(pe)
+                wave_touched_classes.update(preflight.touched_class_symbols)
+                wave_mro.update(preflight.affected_mro_symbols)
+
+            if not wave_entries:
+                break
+
+            round_proved = 0
+            round_changed: set[str] = set()
+            round_deleted: set[str] = set()
+
+            def _commit_group(
+                group: Sequence[tuple[str, str, RefactorRecipeOperation, CodemodPlanDocumentPreflight]],
+                mutated_changed: set[str],
+                mutated_deleted: set[str],
+            ) -> None:
+                nonlocal active, round_proved
+                if not group:
+                    return
+                committed, err = _try_commit_wave([entry[3] for entry in group], active)
+                if committed is not None:
+                    after, stage_report, stage_changed, stage_deleted = committed
+                    step_loc, step_chars = _snapshot_diff_deltas(active, after, stage_changed, stage_deleted)
+                    if step_loc < 0 and step_chars < 0:
+                        active = after
+                        proved_stages.append(
+                            ProvedIndirectionStage(
+                                operations=tuple(entry_op for _verb, _fqn, entry_op, _pf in group),
+                                stage_report=stage_report,
+                            )
+                        )
+                        changed_paths.update(stage_changed)
+                        deleted_paths.update(stage_deleted)
+                        changed_paths.difference_update(stage_deleted)
+                        mutated_changed.update(stage_changed)
+                        mutated_deleted.update(stage_deleted)
+                        round_proved += len(group)
+                        return
+                    if len(group) == 1:
+                        verb0, fqn0, _op0, _pf0 = group[0]
+                        skipped.append(
+                            IndirectionSkipRecord(
+                                fqn0,
+                                verb0,
+                                'NonNegativeDelta',
+                                f'simulated delta net_loc={step_loc:+d}, net_chars={step_chars:+d}',
+                            )
+                        )
+                        return
+                elif len(group) == 1:
+                    verb0, fqn0, _op0, _pf0 = group[0]
+                    skipped.append(IndirectionSkipRecord(fqn0, verb0, type(err).__name__, str(err)))
+                    return
+                mid = len(group) // 2
+                for half in (group[:mid], group[mid:]):
+                    rebuilt: list[tuple[str, str, RefactorRecipeOperation, CodemodPlanDocumentPreflight]] = []
+                    for h_verb, h_fqn, h_op, _h_pf in half:
+                        re_pf, re_skip = _try_preflight_candidate(active, h_verb, h_fqn, h_op)
+                        if re_skip is not None or re_pf is None:
+                            if re_skip is not None:
+                                skipped.append(re_skip)
+                            continue
+                        rebuilt.append((h_verb, h_fqn, h_op, re_pf))
+                    _commit_group(rebuilt, mutated_changed, mutated_deleted)
+
+            _commit_group(wave_entries, round_changed, round_deleted)
+            if round_proved == 0:
+                break
+            rounds_executed += 1
+            active_index = _snapshot_query_index(
+                active,
+                primary_root,
+                base_index=active_index,
+                changed_paths=round_changed,
+                deleted_paths=round_deleted,
+                include_tests=False,
+            )
+            _ACTIVE_SOLVER_QUERY_INDEX.set(active_index)
+
+        return IndirectionFixpointResult(
+            initial_snapshot=initial_snapshot,
+            active_snapshot=active,
+            stages=tuple(proved_stages),
+            skipped=tuple(skipped),
+            rounds_executed=rounds_executed,
+        )
+
+
+def _snapshot_diff_deltas(
+    before: CodemodSourceSnapshot,
+    after: CodemodSourceSnapshot,
+    changed_paths: set[str] | frozenset[str],
+    deleted_paths: set[str] | frozenset[str],
+) -> tuple[int, int]:
+    net_loc = 0
+    net_chars = 0
+    for fp in sorted(changed_paths):
+        old_src = before.sources_by_file_path.get(fp, '')
+        new_src = after.sources_by_file_path.get(fp, '')
+        net_loc += new_src.count('\n') - old_src.count('\n')
+        net_chars += len(new_src) - len(old_src)
+    for fp in sorted(deleted_paths):
+        old_src = before.sources_by_file_path.get(fp, '')
+        net_loc -= old_src.count('\n')
+        net_chars -= len(old_src)
+    return (net_loc, net_chars)
+
+
+def collapse_indirection_chain_operation(
+    target_file: str | Path,
+    qualname: str,
+    *,
+    follow_chain: bool = True,
+    require_net_negative: bool = True,
+    rationale: str = '',
+) -> CollapseIndirectionChainOperation:
+    resolved = Path(target_file).resolve().as_posix()
+    return CollapseIndirectionChainOperation(
+        target=SourceRewriteTarget.for_symbol(resolved, qualname),
+        follow_chain=follow_chain,
+        require_net_negative=require_net_negative,
+        rationale=rationale,
+    )
+
+
+def iter_contractible_chain_operations(
+    index: RepositoryQueryIndex,
+    *,
+    subtrees: Sequence[str] = (),
+    limit: int = 0,
+) -> Iterator[CollapseIndirectionChainOperation]:
+    report = IndirectionGraph.analyze(index, subtrees=subtrees)
+    for count, chain in enumerate(report.contractible_chains, start=1):
+        yield collapse_indirection_chain_operation(
+            chain.root.file_path,
+            chain.root.local_qualname,
+            follow_chain=True,
+            require_net_negative=True,
+        )
+        if limit > 0 and count >= limit:
+            break

@@ -74,6 +74,10 @@ from nominal_refactor_advisor.refactors.singledispatch_to_match import CollapseS
 from nominal_refactor_advisor.refactors.collapse_wrapper import CollapseSingleCallerWrapperOperation, CollapseWrapperTowerOperation
 from nominal_refactor_advisor.refactors.horizontal_collapse import CollapseHollowSubclassesOperation, MergeParallelClassesOperation, ParallelBoundaryReplacement
 from nominal_refactor_advisor.refactors.function_operations import InlineForwarderOperation
+from nominal_refactor_advisor.refactors.indirection_solver import (
+    IndirectionFixpointSolver,
+    collapse_indirection_chain_operation,
+)
 from nominal_refactor_advisor.refactors.merge_fact_pair import MergeFactPairOperation
 from nominal_refactor_advisor.refactors.twin_classes import MergeTwinClassesOperation
 from nominal_refactor_advisor.refactors.closure_owner import ClosureToOwnerOperation
@@ -1262,6 +1266,74 @@ class MergeTwinsCodemodVerb(CodemodCliVerb):
         return (merge,) if not args.rename else (merge, rename_top_level_operation(resolved, merge.kept, args.rename, snapshot=snapshot))
 
 _declare_single_op_verb('InlineForwarderCodemodVerb', 'inline-forwarder', 'Inline a method or top-level function whose body only forwards one call at every call site, then delete it', (_cli_arg('target_file', 'Python file declaring the class or top-level function'), _cli_arg('target_class', 'Qualname of the declaring class, or top-level function name (or Class.method)'), _cli_arg('method_name', 'The forwarding method to inline (omit for a top-level function)', nargs='?', default=None)), lambda args: inline_forwarder_operation(args.target_file, args.target_class, args.method_name))
+
+class CollapseIndirectionCodemodVerb(CodemodCliVerb):
+    verb_name = 'collapse-indirection'
+    help_text = (
+        'Globally contract proved multi-hop callable indirection chains, *args/**kwargs and '
+        'single-caller guard relays, and public @cached_property/field delegation facades '
+        'with strict net_loc < 0 and net_chars < 0'
+    )
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument('target_file', nargs='?', default=None, help='Optional Python file declaring a specific indirection target (omit for repo/subtree fixpoint solve)')
+        parser.add_argument('target_qualname', nargs='?', default=None, help='Optional top-level function or Class.method qualname to contract')
+        parser.add_argument('--in', dest='in_subtrees', action='append', default=[], help='Restrict fixpoint solve to relative subtree prefix (repeatable)')
+        parser.add_argument('--rounds', type=int, default=4, help='Maximum fixpoint rounds in repo/subtree mode (default: 4)')
+        parser.add_argument('--limit', type=int, default=40, help='Maximum chain targets per fixpoint round (default: 40; 0 = all)')
+        parser.add_argument('--no-cascade', action='store_true', help='Disable cascading hierarchy/module collapses after callable contraction')
+        parser.add_argument('--delegation-only', action='store_true', help='Only contract public @cached_property/field delegation facade methods')
+        parser.add_argument('--no-follow-chain', action='store_true', help='Contract only the named target without transitive multi-hop chain closure')
+    @classmethod
+    def build_operations(cls, args: argparse.Namespace, snapshot: CodemodSourceSnapshot) -> tuple[RefactorRecipeOperation, ...]:
+        if args.target_file and args.target_qualname:
+            return (
+                collapse_indirection_chain_operation(
+                    args.target_file,
+                    args.target_qualname,
+                    follow_chain=not bool(args.no_follow_chain),
+                    require_net_negative=True,
+                ),
+            )
+        raise ValueError('collapse-indirection requires either FILE QUALNAME or repo/subtree fixpoint execution')
+    @classmethod
+    def execute_on_snapshot(cls, args: argparse.Namespace, snapshot: CodemodSourceSnapshot, *, apply: bool) -> _CodemodCliExecution:
+        if args.target_file and args.target_qualname:
+            return super().execute_on_snapshot(args, snapshot, apply=apply)
+        primary_root = Path(args.root[0]).resolve() if args.root else Path.cwd().resolve()
+        outcome = IndirectionFixpointSolver.solve(
+            snapshot,
+            primary_root=primary_root,
+            subtrees=tuple(args.in_subtrees),
+            max_rounds=max(int(args.rounds), 1),
+            limit=max(int(args.limit), 0),
+            include_cascade=not bool(args.no_cascade),
+            delegation_only=bool(args.delegation_only),
+        )
+        if not outcome.stages:
+            sample = '; '.join((f'{s.target_fqn} ({s.verb}): {s.error}' for s in outcome.skipped[:5]))
+            raise ValueError(
+                f'collapse-indirection proved 0 strictly net-negative contractions ({len(outcome.skipped)} skipped: {sample})'
+            )
+        proved_ops, combined_sequence, combined_sim = outcome.materialize_simulation(check_cycles=True)
+        skipped_steps = tuple(
+            SkippedCodemodStep(
+                step_index=idx,
+                verb_name=s.verb,
+                error_type=s.error_type,
+                error=f'{s.target_fqn}: {s.error}',
+            )
+            for idx, s in enumerate(outcome.skipped, start=1)
+        )
+        exec_result = _execution_result(
+            snapshot,
+            combined_sequence,
+            combined_sim,
+            apply=apply,
+            skipped_steps=skipped_steps,
+            rounds_executed=outcome.rounds_executed,
+        )
+        return _CodemodCliExecution(operations=proved_ops, result=exec_result, skipped_steps=skipped_steps)
 _declare_single_op_verb('MethodToClassVarCodemodVerb', 'method-to-classvar', 'State a method every family member overrides only to return a constant once: `name: ClassVar[T]` on the base, `name = value` in each member, `x.name()` becomes `x.name`', (_cli_arg('target_file', 'Python file declaring the family base'), _cli_arg('target_class', 'Qualname of the family base'), _cli_arg('method_name', 'The constant method')), lambda args: method_to_classvar_operation(args.target_file, args.target_class, args.method_name))
 class RenameMemberCodemodVerb(RenameMemberArguments, SingleOperationCodemodVerb):
     @classmethod
