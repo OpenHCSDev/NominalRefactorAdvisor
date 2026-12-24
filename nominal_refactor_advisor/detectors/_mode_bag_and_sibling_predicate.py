@@ -110,3 +110,295 @@ class RepeatedSiblingPredicateDetector(PerModuleIssueDetector):
             rsym = f'{module.module_name}.{root}'
             findings.append(self.build_finding(f"`{rsym}` family repeats non-trivial predicate `{ordered[0][1][2]}` across {len(ordered)} family classes ({', '.join((f'{c}.{m}' for c, (_, m, _) in ordered[:5]))}); hoist one shared predicate helper onto `{rsym}`.", tuple((SourceLocation(file_path=module.file_path, line=ln, symbol=f'{module.module_name}.{c}.{m}') for c, (ln, m, _) in ordered[:6]))))
         return findings
+
+def _const_int_slice(node: ast.AST) -> int | None:
+    if isinstance(node, ast.Constant) and type(node.value) is int:
+        return node.value
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub) and isinstance(node.operand, ast.Constant) and type(node.operand.value) is int:
+        return -node.operand.value
+    return None
+
+def _has_side_effect_expr(expr: ast.AST) -> bool:
+    return any(isinstance(sub, (ast.Call, ast.NamedExpr)) for sub in ast.walk(expr))
+
+class TupleSubscriptSideEffectDetector(PerModuleIssueDetector):
+    detector_id = 'tuple_subscript_side_effect'
+    finding_spec = finding_spec_template(
+        PatternId.TUPLE_SUBSCRIPT_SIDE_EFFECT,
+        'Subscripted tuple literal sequences side effects inside an expression',
+        (
+            'Packing side-effecting calls or walrus assignments into a constant-indexed tuple literal '
+            '(`(side_effect(), expr)[1]`) hides statement sequencing inside an expression (often to freeze '
+            'line numbers); write separate statements cleanly.'
+        ),
+        'ordinary sequential statements instead of a subscripted tuple literal',
+        'a constant-indexed tuple literal whose discarded element(s) contain a call or walrus assignment',
+        (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.PROVENANCE),
+        (ObservationTag.NORMALIZED_AST,),
+    )
+    def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
+        if is_test_module_path(module.file_path) or '[' not in module.source:
+            return []
+        findings: list[RefactorFinding] = []
+        seen_lines: set[tuple[int, str]] = set()
+        def _scan_scope(nodes: list[ast.AST], symbol: str) -> None:
+            for node in nodes:
+                if not isinstance(node, ast.Subscript) or not isinstance(node.value, ast.Tuple) or len(node.value.elts) < 2:
+                    continue
+                if (raw_idx := _const_int_slice(node.slice)) is None:
+                    continue
+                n_elts = len(node.value.elts)
+                selected = raw_idx if raw_idx >= 0 else n_elts + raw_idx
+                if not (0 <= selected < n_elts):
+                    continue
+                discarded = [elt for i, elt in enumerate(node.value.elts) if i != selected and _has_side_effect_expr(elt)]
+                if not discarded or (key := (node.lineno, symbol)) in seen_lines:
+                    continue
+                seen_lines.add(key)
+                sample = ast.unparse(discarded[0])
+                if len(sample) > 64: sample = sample[:61] + '...'
+                findings.append(self.build_finding(
+                    f'`{symbol}` sequences side-effecting expression `{sample}` inside a subscripted tuple literal '
+                    f'`(...)[{raw_idx}]`; write separate statements instead of packing side effects into a tuple subscript.',
+                    (SourceLocation(file_path=module.file_path, line=node.lineno, symbol=symbol),),
+                ))
+        for defn in scoped_definitions(module):
+            _scan_scope(list(function_nodes(defn.node)), f'{module.module_name}.{defn.qualname}')
+        return findings
+
+_MAPPING_TYPE_NAMES = frozenset({'dict', 'Dict', 'Mapping', 'MutableMapping', 'defaultdict', 'OrderedDict'})
+_ERASED_VALUE_TYPES = frozenset({'Any', 'object'})
+
+def _non_optional_mapping_value_type(ann: ast.expr | None) -> str | None:
+    if ann is None:
+        return None
+    if isinstance(ann, ast.Constant) and isinstance(ann.value, str):
+        try: ann = ast.parse(ann.value, mode='eval').body
+        except SyntaxError: return None
+    if not (isinstance(ann, ast.Subscript) and _terminal_name(ann.value) in _MAPPING_TYPE_NAMES):
+        return None
+    if not (isinstance(ann.slice, ast.Tuple) and len(ann.slice.elts) == 2):
+        return None
+    val_ann = ann.slice.elts[1]
+    if optional_annotation(val_ann) or (_terminal_name(val_ann) or '') in _ERASED_VALUE_TYPES:
+        return None
+    return ast.unparse(val_ann)
+
+def _is_none_cmp_for_name(node: ast.Compare, target_name: str) -> str | None:
+    if len(node.ops) != 1 or len(node.comparators) != 1 or not isinstance(node.ops[0], (ast.Is, ast.IsNot)):
+        return None
+    lhs, rhs = node.left, node.comparators[0]
+    if isinstance(lhs, ast.Name) and lhs.id == target_name and _is_none_literal(rhs):
+        return 'is None' if isinstance(node.ops[0], ast.Is) else 'is not None'
+    if isinstance(rhs, ast.Name) and rhs.id == target_name and _is_none_literal(lhs):
+        return 'is None' if isinstance(node.ops[0], ast.Is) else 'is not None'
+    return None
+
+def _is_none_cmp_for_self_attr(node: ast.Compare, attr_name: str) -> bool:
+    if len(node.ops) != 1 or len(node.comparators) != 1 or not isinstance(node.ops[0], (ast.Is, ast.IsNot)):
+        return False
+    lhs, rhs = node.left, node.comparators[0]
+    if isinstance(lhs, ast.Attribute) and isinstance(lhs.value, ast.Name) and lhs.value.id == 'self' and lhs.attr == attr_name and _is_none_literal(rhs):
+        return True
+    if isinstance(rhs, ast.Attribute) and isinstance(rhs.value, ast.Name) and rhs.value.id == 'self' and rhs.attr == attr_name and _is_none_literal(lhs):
+        return True
+    return False
+
+def _dict_get_receiver_key(call: ast.Call) -> tuple[str, str] | None:
+    if not (isinstance(call.func, ast.Attribute) and call.func.attr == 'get'):
+        return None
+    if len(call.args) == 1 and not call.keywords:
+        pass
+    elif len(call.args) == 2 and not call.keywords and _is_none_literal(call.args[1]):
+        pass
+    elif len(call.args) == 1 and len(call.keywords) == 1 and call.keywords[0].arg == 'default' and _is_none_literal(call.keywords[0].value):
+        pass
+    else:
+        return None
+    recv = call.func.value
+    if isinstance(recv, ast.Name):
+        return ('local', recv.id)
+    if isinstance(recv, ast.Attribute) and isinstance(recv.value, ast.Name) and recv.value.id == 'self':
+        return ('self', recv.attr)
+    return None
+
+def _is_frozen_or_protocol_class(cls_node: ast.ClassDef) -> bool:
+    for base in cls_node.bases:
+        if (_terminal_name(base) or '') == 'Protocol':
+            return True
+    for dec in cls_node.decorator_list:
+        if isinstance(dec, ast.Call) and _terminal_name(dec.func) == 'dataclass':
+            for kw in dec.keywords:
+                if kw.arg == 'frozen' and isinstance(kw.value, ast.Constant) and kw.value.value is True:
+                    return True
+    return False
+
+class ManufacturedAbsenceDetector(PerModuleIssueDetector):
+    detector_id = 'manufactured_absence'
+    finding_spec = finding_spec_template(
+        PatternId.MANUFACTURED_ABSENCE,
+        'Manufactured `None` via non-optional mapping `.get()` or lazy nullable `self._x = None` field',
+        (
+            'Calling `.get(k)` on a non-optional `dict[K, V]` and probing `is None` manufactures a `V | None` '
+            'sentinel instead of checking key membership, and initializing lazy nullable `self._x: T | None = None` '
+            'fields probed across methods bypasses `threaded_absence` instead of using `@cached_property` or '
+            'nominal state subtypes (IDEN-3 / IMPL-9).'
+        ),
+        'membership check (`if k in d:` / `try: ... except KeyError:`) for non-optional mappings, and `@cached_property` or nominal state subtypes for lazy nullable fields',
+        (
+            '`.get(k)` followed by `is [not] None` on a non-optional `dict[K, V]`/`Mapping[K, V]`, '
+            'or a nullable `self._x: T | None = None` attribute probed and lazily populated or checked across methods'
+        ),
+        (CapabilityTag.CLOSED_FAMILY_DISPATCH, CapabilityTag.NOMINAL_IDENTITY),
+        (ObservationTag.ATTRIBUTE_PROBE, ObservationTag.BRANCH_DISPATCH),
+    )
+    def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
+        if is_test_module_path(module.file_path) or 'None' not in module.source:
+            return []
+        findings: list[RefactorFinding] = []
+        class_map_attrs: dict[int, dict[str, str]] = {}
+        for defn in scoped_definitions(module):
+            owner = defn.owner
+            if isinstance(owner, ast.ClassDef) and id(owner) not in class_map_attrs:
+                attrs: dict[str, str] = {}
+                for stmt in owner.body:
+                    if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and (vtype := _non_optional_mapping_value_type(stmt.annotation)):
+                        attrs[stmt.target.id] = vtype
+                for stmt in owner.body:
+                    if isinstance(stmt, ast.FunctionDef) and stmt.name == '__init__':
+                        for node in function_nodes(stmt):
+                            if (
+                                isinstance(node, ast.AnnAssign)
+                                and isinstance(node.target, ast.Attribute)
+                                and isinstance(node.target.value, ast.Name)
+                                and node.target.value.id == 'self'
+                                and (vtype := _non_optional_mapping_value_type(node.annotation))
+                            ):
+                                attrs[node.target.attr] = vtype
+                class_map_attrs[id(owner)] = attrs
+            fn = defn.node
+            local_maps: dict[str, str] = {}
+            for arg in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs):
+                if (vtype := _non_optional_mapping_value_type(arg.annotation)):
+                    local_maps[arg.arg] = vtype
+            nodes = list(function_nodes(fn))
+            for node in nodes:
+                if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and (vtype := _non_optional_mapping_value_type(node.annotation)):
+                    local_maps[node.target.id] = vtype
+            self_maps = class_map_attrs.get(id(owner), {}) if isinstance(owner, ast.ClassDef) else {}
+            if not local_maps and not self_maps:
+                continue
+            get_bindings: dict[str, tuple[str, str, int]] = {}
+            for node in nodes:
+                if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and isinstance(node.value, ast.Call):
+                    if (rk := _dict_get_receiver_key(node.value)) is not None:
+                        vtype = local_maps.get(rk[1]) if rk[0] == 'local' else self_maps.get(rk[1])
+                        if vtype is not None:
+                            recv_label = rk[1] if rk[0] == 'local' else f'self.{rk[1]}'
+                            get_bindings[node.targets[0].id] = (recv_label, vtype, node.lineno)
+                elif isinstance(node, ast.NamedExpr) and isinstance(node.target, ast.Name) and isinstance(node.value, ast.Call):
+                    if (rk := _dict_get_receiver_key(node.value)) is not None:
+                        vtype = local_maps.get(rk[1]) if rk[0] == 'local' else self_maps.get(rk[1])
+                        if vtype is not None:
+                            recv_label = rk[1] if rk[0] == 'local' else f'self.{rk[1]}'
+                            get_bindings[node.target.id] = (recv_label, vtype, node.lineno)
+            if not get_bindings:
+                continue
+            sym = f'{module.module_name}.{defn.qualname}'
+            reported_vars: set[str] = set()
+            for node in nodes:
+                if not isinstance(node, ast.Compare):
+                    continue
+                for var_name, (recv_label, vtype, bind_line) in get_bindings.items():
+                    if var_name in reported_vars:
+                        continue
+                    if (op_text := _is_none_cmp_for_name(node, var_name)) is not None:
+                        reported_vars.add(var_name)
+                        findings.append(self.build_finding(
+                            f'`{sym}` manufactures `None` via `{recv_label}.get(...)` on non-optional mapping '
+                            f'(value type `{vtype}`) and probes `{var_name} {op_text}` (IDEN-3 / IMPL-9); '
+                            f'use `if key in {recv_label}:` or `try: ... except KeyError:` instead.',
+                            (
+                                SourceLocation(file_path=module.file_path, line=bind_line, symbol=sym),
+                                SourceLocation(file_path=module.file_path, line=node.lineno, symbol=sym),
+                            ),
+                        ))
+        for cls_node in (n for n in ast.walk(module.module) if isinstance(n, ast.ClassDef)):
+            if _is_frozen_or_protocol_class(cls_node):
+                continue
+            nullable_fields: dict[str, int] = {}
+            for stmt in cls_node.body:
+                if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None and _is_none_literal(stmt.value) and optional_annotation(stmt.annotation):
+                    nullable_fields[stmt.target.id] = stmt.lineno
+            methods = [s for s in cls_node.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))]
+            for m in methods:
+                if m.name != '__init__':
+                    continue
+                for node in function_nodes(m):
+                    if (
+                        isinstance(node, ast.AnnAssign)
+                        and isinstance(node.target, ast.Attribute)
+                        and isinstance(node.target.value, ast.Name)
+                        and node.target.value.id == 'self'
+                        and node.value is not None
+                        and _is_none_literal(node.value)
+                        and optional_annotation(node.annotation)
+                    ):
+                        nullable_fields.setdefault(node.target.attr, node.lineno)
+            if not nullable_fields:
+                continue
+            non_init = [m for m in methods if not _is_dunder(m.name)]
+            if not non_init:
+                continue
+            for attr_name, decl_line in sorted(nullable_fields.items()):
+                probing_methods: list[tuple[str, int]] = []
+                lazy_populating_methods: list[tuple[str, int]] = []
+                for m in non_init:
+                    m_nodes = list(function_nodes(m))
+                    probe_line = next((n.lineno for n in m_nodes if isinstance(n, ast.Compare) and _is_none_cmp_for_self_attr(n, attr_name)), None)
+                    if probe_line is None:
+                        continue
+                    probing_methods.append((m.name, probe_line))
+                    writes_attr = any(
+                        (
+                            isinstance(n, ast.Assign)
+                            and any(
+                                isinstance(t, ast.Attribute)
+                                and isinstance(t.value, ast.Name)
+                                and t.value.id == 'self'
+                                and t.attr == attr_name
+                                for t in n.targets
+                            )
+                        )
+                        or (
+                            isinstance(n, ast.AnnAssign)
+                            and isinstance(n.target, ast.Attribute)
+                            and isinstance(n.target.value, ast.Name)
+                            and n.target.value.id == 'self'
+                            and n.target.attr == attr_name
+                            and n.value is not None
+                        )
+                        for n in m_nodes
+                    )
+                    if writes_attr:
+                        lazy_populating_methods.append((m.name, probe_line))
+                if not lazy_populating_methods and len(probing_methods) < 2:
+                    continue
+                cls_sym = f'{module.module_name}.{cls_node.name}'
+                ev = [SourceLocation(file_path=module.file_path, line=decl_line, symbol=f'{cls_sym}.{attr_name}')]
+                ev.extend(SourceLocation(file_path=module.file_path, line=ln, symbol=f'{cls_sym}.{mn}') for mn, ln in probing_methods[:4])
+                if lazy_populating_methods:
+                    findings.append(self.build_finding(
+                        f'`{cls_sym}.{attr_name}` is initialized to `None` and lazily populated behind `self.{attr_name} is None` '
+                        f'in `{lazy_populating_methods[0][0]}` (IDEN-3 / IMPL-9); replace manual lazy nullable caching with `@cached_property` '
+                        f'or initialize eagerly on construction.',
+                        tuple(ev),
+                    ))
+                else:
+                    findings.append(self.build_finding(
+                        f'`{cls_sym}.{attr_name}` is declared `T | None = None` and probed with `is [not] None` across '
+                        f'{len(probing_methods)} methods ({", ".join(mn for mn, _ in probing_methods[:4])}) (IDEN-3 / IMPL-9); '
+                        f'split into nominal state subtypes or initialize the required collaborator up front.',
+                        tuple(ev),
+                    ))
+        return findings

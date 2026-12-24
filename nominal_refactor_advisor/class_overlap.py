@@ -420,7 +420,15 @@ class ClassOverlapMetrics(FindingMetrics, ScoredByReceipts):
         return (owner, because, [{'candidate_id': cand.candidate_id, 'confidence': cand.confidence, 'permitted': cand.permitted, 'receipt_kinds': [r.kind for r in cand.receipts]} for cand in ranked_candidates])
     def finding_identity(self, summary: str, evidence: tuple[SourceLocation, ...]) -> tuple[str, ...]: return (self.move.value, ','.join(self.move.obligation_classes(self.owner_symbol, self.restating_symbols)), ','.join(sorted(self.shared_declaration_names)))
     def diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...]: return (finding.detector_id, ','.join(tuple(sorted(self.restating_symbols)) if self.shape is ClassOverlapShape.MISSING_MIXIN and len(self.restating_symbols) >= 2 else tuple(sorted((self.owner_symbol, *self.restating_symbols)))))
-    def regressed_against(self, base: FindingMetrics) -> bool: return False if not isinstance(base, ClassOverlapMetrics) else not frozenset(self.shared_declaration_names) <= frozenset(base.shared_declaration_names)
+    def regressed_against(self, base: FindingMetrics) -> bool:
+        if not isinstance(base, ClassOverlapMetrics): return False
+        if (
+            self.shape is ClassOverlapShape.DUPLICATE_CLASS
+            and base.shape is ClassOverlapShape.DUPLICATE_CLASS
+            and frozenset(self.restating_symbols) <= frozenset(base.restating_symbols)
+        ):
+            return False
+        return not frozenset(self.shared_declaration_names) <= frozenset(base.shared_declaration_names)
     plan_field_names = AliasProperty[tuple[str, ...]]('shared_declaration_names')
 
 @ScanCache.cached

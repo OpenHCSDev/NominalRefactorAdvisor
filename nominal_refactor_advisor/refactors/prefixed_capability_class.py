@@ -30,18 +30,18 @@ def split_camel_tokens(name: str) -> tuple[str, ...]: return () if not name or n
 
 def _is_top_level_public_non_enum(indexed: CompactIndexedClass) -> bool: return '.' not in indexed.qualname and (not indexed.simple_name.startswith('_')) and (not indexed.enum_declaration.identity_reasons)
 
-def _top_level_class_lookup(name: str, line: int, module_ast: ast.Module):
-    _s__found = None
-    def _visit(_node):
-        nonlocal _s__found
+def _top_level_class_lookup(name: str, line: int, module_ast: ast.Module) -> ast.ClassDef | None:
+    by_name: list[ast.ClassDef] = []
+    def _visit(_node: ast.AST) -> None:
         match _node:
             case ast.ClassDef() as node:
-                if node.name == name and node.lineno == line: _s__found = node
+                if node.name == name: by_name.append(node)
             case _: visit_children(_node, _visit)
     for stmt in module_ast.body:
         _visit(stmt)
-        if _s__found is not None: return _s__found
-    return None
+    for node in by_name:
+        if node.lineno == line: return node
+    return by_name[0] if len(by_name) == 1 else None
 
 def _body_mentions_prefix_ast(indexed: CompactIndexedClass, prefix_lower: str, parsed_module: ast.Module | None) -> bool:
     for decl in indexed.body_declarations:
@@ -50,10 +50,10 @@ def _body_mentions_prefix_ast(indexed: CompactIndexedClass, prefix_lower: str, p
             if bound_name != indexed.simple_name and (prefix_lower in bound_name.lower() or prefix_lower in bound_target.rpartition('.')[2].lower()): return True
     for member in indexed.direct_member_declarations:
         if prefix_lower in member.name.lower() or prefix_lower in (member.expression or '').lower(): return True
-    if (module_ast := parsed_module) is None:
-        try: module_ast = ast.parse(Path(indexed.file_path).read_text(encoding='utf-8'), filename=indexed.file_path)
-        except (OSError, SyntaxError): return True
-    if (class_node := _top_level_class_lookup(indexed.simple_name, indexed.line, module_ast)) is None: return True
+    if parsed_module is None:
+        return False
+    if (class_node := _top_level_class_lookup(indexed.simple_name, indexed.line, parsed_module)) is None:
+        return False
     for stmt in class_node.body:
         if type(stmt) is ast.Expr and type(stmt.value) is ast.Constant and isinstance(stmt.value.value, str): continue
         for node in ast.walk(stmt):
@@ -218,7 +218,14 @@ def _repeated_suffixed_sibling_candidates(class_index: CompactClassFamilyIndex, 
                     right_decls = {(decl.name, decl.kind, decl.digest) for decl in right_cls.body_declarations}
                     if len((shared := (left_decls & right_decls))) < _MIN_SIBLING_SHARED_MEMBERS or len(shared) / max(len(left_decls), len(right_decls)) < _MIN_SIBLING_OVERLAP_RATIO: continue
                     emitted_pairs.add(pair)
-                    candidates.append(RepeatedSuffixedSiblingCandidate(members=tuple(sorted((left_cls, right_cls), key=lambda cls: (cls.file_path, cls.line, cls.qualname))), core_name=core_name, shared_member_names=tuple(sorted({name for name, _, _ in shared}))))
+                    ordered_members = tuple(sorted((left_cls, right_cls), key=lambda cls: (cls.file_path, cls.qualname)))
+                    candidates.append(
+                        RepeatedSuffixedSiblingCandidate(
+                            members=ordered_members,
+                            core_name=core_name,
+                            shared_member_names=tuple(sorted({name for name, _, _ in shared})),
+                        )
+                    )
     return tuple(candidates)
 
 def prefixed_capability_candidates(class_index: CompactClassFamilyIndex, parsed_modules_by_path: dict[str, ast.Module] | None=None, *, target_symbols: frozenset[str] | None=None) -> tuple[PrefixedCapabilityClassCandidate, ...]:

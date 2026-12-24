@@ -672,9 +672,13 @@ def type_test_shapes(parsed_module: ParsedModule) -> Iterator[TypeTestShape]:
             group, reading = _matched_subject_and_reading(ancestors, resolver)
             yield TypeTestShape(file_path=parsed_module.file_path, lineno=pattern.lineno, symbol=index.lexical_symbol(node_index), group=group, detail=(name,), reading=reading)
     for node_index, comparison in index.indexed_nodes_of_type(ast.Compare):
+        members_with_dispatch = False
         match comparison:
             case ast.Compare(left=ast.Call(func=func, args=[subject], keywords=[]), comparators=[kind]) if BuiltinCallName.TYPE.is_callee(func):
                 shape_type: type[TypeTestShape] = TypeTestShape
+            case ast.Compare(left=subject, ops=[ast.In() | ast.NotIn()], comparators=[ast.Call(func=ast.Attribute(attr='members_with'), args=[kind, *_])]):
+                shape_type = TypeTestShape
+                members_with_dispatch = True
             case ast.Compare(left=subject, ops=[ast.Is() | ast.IsNot()], comparators=[ast.Name() | ast.Attribute() as kind]): shape_type = DeclaredNameTestShape
             case ast.Compare(left=subject, ops=[ast.Eq() | ast.NotEq()], comparators=[ast.Attribute(attr=spelling, value=kind)]) if spelling == DECLARED_NAME: shape_type = DeclaredNameTestShape
             case ast.Compare(left=ast.Attribute(attr=spelling, value=kind), ops=[ast.Eq() | ast.NotEq()], comparators=[subject]) if spelling == DECLARED_NAME: shape_type = DeclaredNameTestShape
@@ -684,8 +688,13 @@ def type_test_shapes(parsed_module: ParsedModule) -> Iterator[TypeTestShape]:
             case ast.Compare(left=subject, ops=[ast.In() | ast.NotIn()], comparators=[ast.Tuple(elts=[_, *_] as members) as kind]) if all((isinstance(member, ast.Name | ast.Attribute) for member in members)):
                 shape_type = DeclaredNameTestShape
             case _: continue
-        if (names := resolver.qualified_names(kind, resolver.scope_at(index.ancestor_nodes(node_index)))) is not None:
-            yield shape_type(file_path=parsed_module.file_path, lineno=comparison.lineno, symbol=index.lexical_symbol(node_index), group=ast.dump(subject), detail=names, reading=_subject_reading(subject, (*index.ancestor_nodes(node_index), comparison), resolver))
+        ancestors = index.ancestor_nodes(node_index)
+        if (names := resolver.qualified_names(kind, resolver.scope_at(ancestors))) is not None:
+            full_ancestors = (*ancestors, comparison)
+            reading = (
+                NoBranchSubject() if NoBranchSubject.holds(full_ancestors) else SubjectReading()
+            ) if members_with_dispatch else _subject_reading(subject, full_ancestors, resolver)
+            yield shape_type(file_path=parsed_module.file_path, lineno=comparison.lineno, symbol=index.lexical_symbol(node_index), group=ast.dump(subject), detail=names, reading=reading)
     for node_index, node in index.indexed_nodes_of_type(ast.Call):
         if (arguments := BuiltinCallName.type_test_arguments(node)) is not None and (names := resolver.qualified_names(arguments[1], resolver.scope_at(index.ancestor_nodes(node_index)))) is not None:
             yield TypeTestShape(file_path=parsed_module.file_path, lineno=node.lineno, symbol=index.lexical_symbol(node_index), group=ast.dump(arguments[0]), detail=names, reading=_subject_reading(arguments[0], (*index.ancestor_nodes(node_index), node), resolver))
