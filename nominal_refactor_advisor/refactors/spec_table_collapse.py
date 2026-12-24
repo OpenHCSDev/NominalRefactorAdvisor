@@ -2762,10 +2762,11 @@ def plan_spec_table_collapse(
         else frozenset()
     )
 
-    # Order appended field_plans so non-defaulted fields precede defaulted fields (enabling positional dataclasses)
+    # Order appended field_plans so non-defaulted fields precede defaulted fields, and most-supplied fields first (maximizing positional spec args)
     appended_fplans = [fp for fp in field_plans if fp.replace_line_span is None]
     inplace_fplans = [fp for fp in field_plans if fp.replace_line_span is not None]
-    appended_fplans.sort(key=lambda fp: (bool(fp.default_rhs), 0))
+    appended_supply_count = {fp.name: sum(1 for lp in leaf_plans if any(k == fp.name for k, _ in lp.ctor_kwargs)) for fp in appended_fplans}
+    appended_fplans.sort(key=lambda fp: (bool(fp.default_rhs), -appended_supply_count[fp.name]))
     field_plans = [*inplace_fplans, *appended_fplans]
 
     # Compute exact Python dataclass field order and check if positional construction is 100% valid
