@@ -564,6 +564,9 @@ class CallableIndirectionNode(IndirectionLocation, ClassifiedIndirectionBody, AB
     @abstractmethod
     def find_ast_in_module(self, module: ast.Module) -> ast.FunctionDef | ast.AsyncFunctionDef | None: ...
 
+    def declaring_class_symbols(self) -> frozenset[str]:
+        return frozenset()
+
 
 @dataclass(frozen=True, kw_only=True)
 class FunctionIndirectionNode(CallableIndirectionNode):
@@ -624,6 +627,9 @@ class MethodIndirectionNode(CallableIndirectionNode, ClassScopedIndirection):
 
     def delegate_facade_group(self) -> tuple[str, str, bool] | None:
         return self.edge.delegate_facade_group(self.class_fqn)
+
+    def declaring_class_symbols(self) -> frozenset[str]:
+        return frozenset((self.class_fqn,))
 
     def resolve_hop_receivers(
         self,

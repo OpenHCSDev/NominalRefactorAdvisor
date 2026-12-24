@@ -56,6 +56,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
 from nominal_refactor_advisor.indirection_graph import (
     BoundaryProtection,
     CallableIndirectionNode,
+    ContractibleChain,
     IndirectionGraph,
     IndirectionGraphReport,
     _follow_unprotected_chain,
@@ -937,6 +938,31 @@ class IndirectionSkipRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class _SolverCandidate:
+    verb: str
+    fqn: str
+    decl_file: str
+    decl_classes: frozenset[str]
+    operation: RefactorRecipeOperation
+
+    @classmethod
+    def from_chain(cls, chain: ContractibleChain, *, declared_receivers_only: bool) -> _SolverCandidate:
+        return cls(
+            verb='collapse-indirection',
+            fqn=chain.root.fqn,
+            decl_file=chain.root.file_path,
+            decl_classes=chain.root.declaring_class_symbols(),
+            operation=collapse_indirection_chain_operation(
+                chain.root.file_path,
+                chain.root.local_qualname,
+                follow_chain=True,
+                require_net_negative=True,
+                declared_receivers_only=declared_receivers_only,
+            ),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class ProvedIndirectionStage:
     """Pairs one committed wave's proved operations with its single simulation stage report."""
 
@@ -1018,17 +1044,14 @@ class IndirectionFixpointResult(BudgetedSnapshotOutcome):
 
 def _try_preflight_candidate(
     active: CodemodSourceSnapshot,
-    verb: str,
-    fqn: str,
-    op: RefactorRecipeOperation,
+    candidate: _SolverCandidate,
 ) -> tuple[CodemodPlanDocumentPreflight | None, IndirectionSkipRecord | None]:
-    doc = CodemodPlanSequence.from_operations((op,)).documents[0]
+    doc = CodemodPlanSequence.from_operations((candidate.operation,)).documents[0]
     try:
         preflight = doc.preflight(active)
         preflight.report.require_clean()
-        preflight.validate_rewrites()
     except _PREFLIGHT_SKIP_ERRORS as exc:
-        return (None, IndirectionSkipRecord(fqn, verb, type(exc).__name__, str(exc)))
+        return (None, IndirectionSkipRecord(candidate.fqn, candidate.verb, type(exc).__name__, str(exc)))
     return (preflight, None)
 
 
@@ -1176,23 +1199,68 @@ class IndirectionFixpointSolver:
             return report
 
         def _commit_group(
-            group: Sequence[tuple[str, str, RefactorRecipeOperation, CodemodPlanDocumentPreflight]],
+            group: Sequence[tuple[_SolverCandidate, CodemodPlanDocumentPreflight]],
             mutated_changed: set[str],
             mutated_deleted: set[str],
         ) -> int:
-            nonlocal active
+            nonlocal active, active_index, budget_exhausted
             if not group:
                 return 0
-            committed, err = _try_commit_wave([entry[3] for entry in group], active)
+            group_base = group[0][1].base_snapshot
+            if active is group_base:
+                live_group = list(group)
+            else:
+                if _budget_hit():
+                    budget_exhausted = True
+                    return 0
+                if _ACTIVE_SOLVER_REPORT.get() is None:
+                    _analyze_active()
+                live_group = []
+                rebuilt_structural: set[str] = set()
+                rebuilt_edits_by_file: dict[str, list[PhysicalSourceEdit]] = defaultdict(list)
+                rebuilt_touched_classes: set[str] = set()
+                rebuilt_mro: set[str] = set()
+                for cand, _old_pf in group:
+                    if cand.decl_file in rebuilt_structural or not cand.decl_classes.isdisjoint(rebuilt_mro):
+                        attempted.discard((cand.verb, cand.fqn))
+                        continue
+                    re_pf, re_skip = _try_preflight_candidate(active, cand)
+                    if re_skip is not None or re_pf is None:
+                        if re_skip is not None:
+                            skipped.append(re_skip)
+                        continue
+                    if live_group and not re_pf.can_compose_with(
+                        rebuilt_structural, rebuilt_edits_by_file, rebuilt_touched_classes, rebuilt_mro
+                    ):
+                        attempted.discard((cand.verb, cand.fqn))
+                        continue
+                    live_group.append((cand, re_pf))
+                    rebuilt_structural.update(re_pf.structural_file_paths)
+                    for pe in re_pf.required_edit_batch.physical_edits:
+                        rebuilt_edits_by_file[pe.file_path].append(pe)
+                    rebuilt_touched_classes.update(re_pf.touched_class_symbols)
+                    rebuilt_mro.update(re_pf.affected_mro_symbols)
+                if not live_group:
+                    return 0
+            committed, err = _try_commit_wave([pf for _cand, pf in live_group], active)
             if committed is not None:
                 after, stage_report, stage_changed, stage_deleted = committed
                 step_loc, step_chars = _snapshot_diff_deltas(active, after, stage_changed, stage_deleted)
                 if step_loc < 0 and step_chars < 0:
                     active = after
                     _ACTIVE_SOLVER_REPORT.set(None)
+                    active_index = _snapshot_query_index(
+                        active,
+                        primary_root,
+                        base_index=active_index,
+                        changed_paths=stage_changed,
+                        deleted_paths=stage_deleted,
+                        include_tests=False,
+                    )
+                    _ACTIVE_SOLVER_QUERY_INDEX.set(active_index)
                     proved_stages.append(
                         ProvedIndirectionStage(
-                            operations=tuple(entry_op for _verb, _fqn, entry_op, _pf in group),
+                            operations=tuple(cand.operation for cand, _pf in live_group),
                             stage_report=stage_report,
                         )
                     )
@@ -1201,46 +1269,38 @@ class IndirectionFixpointSolver:
                     changed_paths.difference_update(stage_deleted)
                     mutated_changed.update(stage_changed)
                     mutated_deleted.update(stage_deleted)
-                    return len(group)
-                if len(group) == 1:
-                    verb0, fqn0, _op0, _pf0 = group[0]
+                    return len(live_group)
+                if len(live_group) == 1:
+                    cand0 = live_group[0][0]
                     skipped.append(
                         IndirectionSkipRecord(
-                            fqn0,
-                            verb0,
+                            cand0.fqn,
+                            cand0.verb,
                             'NonNegativeDelta',
                             f'simulated delta net_loc={step_loc:+d}, net_chars={step_chars:+d}',
                         )
                     )
                     return 0
-            elif len(group) == 1:
-                verb0, fqn0, _op0, _pf0 = group[0]
-                skipped.append(IndirectionSkipRecord(fqn0, verb0, type(err).__name__, str(err)))
+            elif len(live_group) == 1:
+                cand0 = live_group[0][0]
+                skipped.append(IndirectionSkipRecord(cand0.fqn, cand0.verb, type(err).__name__, str(err)))
                 return 0
-            mid = len(group) // 2
-            committed_count = 0
-            for half in (group[:mid], group[mid:]):
-                rebuilt: list[tuple[str, str, RefactorRecipeOperation, CodemodPlanDocumentPreflight]] = []
-                for h_verb, h_fqn, h_op, _h_pf in half:
-                    re_pf, re_skip = _try_preflight_candidate(active, h_verb, h_fqn, h_op)
-                    if re_skip is not None or re_pf is None:
-                        if re_skip is not None:
-                            skipped.append(re_skip)
-                        continue
-                    rebuilt.append((h_verb, h_fqn, h_op, re_pf))
-                committed_count += _commit_group(rebuilt, mutated_changed, mutated_deleted)
-            return committed_count
+            mid = len(live_group) // 2
+            return (
+                _commit_group(live_group[:mid], mutated_changed, mutated_deleted)
+                + _commit_group(live_group[mid:], mutated_changed, mutated_deleted)
+            )
 
         def _execute_phase_candidates(
-            phase_candidates: Sequence[tuple[str, str, str, RefactorRecipeOperation]],
+            phase_candidates: Sequence[_SolverCandidate],
             *,
             deferred_mypy_roots: set[str],
             collect_mypy_deferrals: bool,
             mutated_changed: set[str],
             mutated_deleted: set[str],
         ) -> int:
-            nonlocal active_index, budget_exhausted, remaining_step_count
-            wave_entries: list[tuple[str, str, RefactorRecipeOperation, CodemodPlanDocumentPreflight]] = []
+            nonlocal budget_exhausted, remaining_step_count
+            wave_entries: list[tuple[_SolverCandidate, CodemodPlanDocumentPreflight]] = []
             wave_structural: set[str] = set()
             wave_edits_by_file: dict[str, list[PhysicalSourceEdit]] = defaultdict(list)
             wave_touched_classes: set[str] = set()
@@ -1248,27 +1308,27 @@ class IndirectionFixpointSolver:
 
             _ACTIVE_DEFERRED_MYPY_TARGETS.set(deferred_mypy_roots if collect_mypy_deferrals else None)
             try:
-                for idx, (verb, fqn, decl_file, op) in enumerate(phase_candidates):
+                for idx, cand in enumerate(phase_candidates):
                     if _budget_hit():
                         budget_exhausted = True
                         remaining_step_count = len(phase_candidates) - idx
                         break
-                    if decl_file in wave_structural:
+                    if cand.decl_file in wave_structural or not cand.decl_classes.isdisjoint(wave_mro):
                         continue
-                    attempted.add((verb, fqn))
-                    preflight, skip_rec = _try_preflight_candidate(active, verb, fqn, op)
+                    attempted.add((cand.verb, cand.fqn))
+                    preflight, skip_rec = _try_preflight_candidate(active, cand)
                     if skip_rec is not None or preflight is None:
-                        if fqn in deferred_mypy_roots:
-                            attempted.discard((verb, fqn))
+                        if cand.fqn in deferred_mypy_roots:
+                            attempted.discard((cand.verb, cand.fqn))
                         elif skip_rec is not None:
                             skipped.append(skip_rec)
                         continue
                     if wave_entries and not preflight.can_compose_with(
                         wave_structural, wave_edits_by_file, wave_touched_classes, wave_mro
                     ):
-                        attempted.discard((verb, fqn))
+                        attempted.discard((cand.verb, cand.fqn))
                         continue
-                    wave_entries.append((verb, fqn, op, preflight))
+                    wave_entries.append((cand, preflight))
                     wave_structural.update(preflight.structural_file_paths)
                     for pe in preflight.required_edit_batch.physical_edits:
                         wave_edits_by_file[pe.file_path].append(pe)
@@ -1285,15 +1345,6 @@ class IndirectionFixpointSolver:
             if proved_here > 0:
                 mutated_changed.update(phase_changed)
                 mutated_deleted.update(phase_deleted)
-                active_index = _snapshot_query_index(
-                    active,
-                    primary_root,
-                    base_index=active_index,
-                    changed_paths=phase_changed,
-                    deleted_paths=phase_deleted,
-                    include_tests=False,
-                )
-                _ACTIVE_SOLVER_QUERY_INDEX.set(active_index)
             return proved_here
 
         for _round_idx in range(1, max(max_rounds, 1) + 1):
@@ -1302,27 +1353,14 @@ class IndirectionFixpointSolver:
                 break
             report = _analyze_active()
 
-            candidates: list[tuple[str, str, str, RefactorRecipeOperation]] = []
+            candidates: list[_SolverCandidate] = []
             for chain in report.contractible_chains:
                 if delegation_only and not any(n.edge.matches_delegation_filter() for n in chain.nodes):
                     continue
                 key = ('collapse-indirection', chain.root.fqn)
                 if key in attempted:
                     continue
-                candidates.append(
-                    (
-                        'collapse-indirection',
-                        chain.root.fqn,
-                        chain.root.file_path,
-                        collapse_indirection_chain_operation(
-                            chain.root.file_path,
-                            chain.root.local_qualname,
-                            follow_chain=True,
-                            require_net_negative=True,
-                            declared_receivers_only=True,
-                        ),
-                    )
-                )
+                candidates.append(_SolverCandidate.from_chain(chain, declared_receivers_only=True))
                 if limit > 0 and len(candidates) >= limit:
                     break
 
@@ -1347,7 +1385,15 @@ class IndirectionFixpointSolver:
                             target=SourceRewriteTarget.for_symbol(hop.file_path, hop.local_qualname)
                         )
                     )
-                    candidates.append((hop.codemod_verb, hop.source_fqn, hop.file_path, op))
+                    candidates.append(
+                        _SolverCandidate(
+                            verb=hop.codemod_verb,
+                            fqn=hop.source_fqn,
+                            decl_file=hop.file_path,
+                            decl_classes=frozenset((hop.source_fqn, hop.target_fqn)),
+                            operation=op,
+                        )
+                    )
                     cascade_added += 1
                 for relay in report.module_relays:
                     if cascade_added >= cascade_budget:
@@ -1358,11 +1404,12 @@ class IndirectionFixpointSolver:
                     if key in attempted:
                         continue
                     candidates.append(
-                        (
-                            'inline-thin-module',
-                            relay.source_fqn,
-                            relay.file_path,
-                            InlineThinModuleOperation(
+                        _SolverCandidate(
+                            verb='inline-thin-module',
+                            fqn=relay.source_fqn,
+                            decl_file=relay.file_path,
+                            decl_classes=frozenset(),
+                            operation=InlineThinModuleOperation(
                                 target=SourceRewriteTarget(file_path=relay.file_path),
                                 destination_path=relay.dest_file_path,
                             ),
@@ -1387,18 +1434,7 @@ class IndirectionFixpointSolver:
             if deferred_mypy_roots and not budget_exhausted:
                 phase2_report = _analyze_active() if round_proved > 0 else report
                 mypy_candidates = [
-                    (
-                        'collapse-indirection',
-                        chain.root.fqn,
-                        chain.root.file_path,
-                        collapse_indirection_chain_operation(
-                            chain.root.file_path,
-                            chain.root.local_qualname,
-                            follow_chain=True,
-                            require_net_negative=True,
-                            declared_receivers_only=False,
-                        ),
-                    )
+                    _SolverCandidate.from_chain(chain, declared_receivers_only=False)
                     for chain in phase2_report.contractible_chains
                     if chain.root.fqn in deferred_mypy_roots
                     and ('collapse-indirection', chain.root.fqn) not in attempted
