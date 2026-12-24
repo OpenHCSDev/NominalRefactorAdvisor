@@ -208,8 +208,15 @@ class AnsweredMethod:
     def admits(self, binding: ReceiverBinding, where: str) -> None:
         """Raise for a call whose receiver would change what the method means: it needs input."""
     def answer(self, site: MethodReference, binding: ReceiverBinding) -> AnsweredUse: return self._fn_answer(self, site, binding) if self._fn_answer is not None else site.answer(self, binding)
-    def answering_calls(self, *, prevalidate_use: Callable[[AnsweredUse], object] | None=None) -> tuple[AnsweredUse, ...]:
-        return self.answered_uses(self.reaching(self.references(), prevalidate_use=prevalidate_use))
+    def answering_calls(
+        self,
+        *,
+        prevalidate_use: Callable[[AnsweredUse], object] | None = None,
+        allow_mypy: bool = True,
+    ) -> tuple[AnsweredUse, ...]:
+        return self.answered_uses(
+            self.reaching(self.references(), prevalidate_use=prevalidate_use, allow_mypy=allow_mypy)
+        )
     def answered_uses(self, reached: Sequence[tuple[TypedReceiver, ReceiverBinding]], *, additional: Sequence[AnsweredUse]=()) -> tuple[AnsweredUse, ...]:
         answering = (*(self.answer(receiver.site, binding) for receiver, binding in reached if receiver.site), *additional)
         identities_by_node: dict[ast.AST, set[int]] = {}
@@ -511,7 +518,13 @@ class AnsweredMethod:
                     case _:
                         return None
         return tuple(dict.fromkeys(spans)) if spans else None
-    def reaching(self, receivers: Sequence[TypedReceiver], *, prevalidate_use: Callable[[AnsweredUse], object] | None=None) -> list[tuple[TypedReceiver, ReceiverBinding]]:
+    def reaching(
+        self,
+        receivers: Sequence[TypedReceiver],
+        *,
+        prevalidate_use: Callable[[AnsweredUse], object] | None = None,
+        allow_mypy: bool = True,
+    ) -> list[tuple[TypedReceiver, ReceiverBinding]]:
         reached_t, undeclared, multi_undeclared, blocking_t = self.declared_reach(receivers)
         reached = list(reached_t)
         blocking_needs = list(blocking_t)
@@ -519,6 +532,12 @@ class AnsweredMethod:
         if undeclared or multi_undeclared:
             if blocking_needs:
                 NeedsInput.refuse_all([NeedsInput(need, NeededInput.SOURCE_CHANGE) for need in blocking_needs])
+            if not allow_mypy:
+                n_unannotated = len(undeclared) + len(multi_undeclared)
+                raise NeedsInput(
+                    f'`{self.symbol}.{self.name}` has {n_unannotated} unannotated receiver(s) requiring mypy (skipped under --fast-only)',
+                    NeededInput.PROOF,
+                )
             if reached and prevalidate_use is not None:
                 for use in self.answered_uses(reached):
                     prevalidate_use(use)

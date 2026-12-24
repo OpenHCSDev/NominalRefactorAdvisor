@@ -1285,6 +1285,14 @@ class CollapseIndirectionCodemodVerb(CodemodCliVerb):
         parser.add_argument('--no-cascade', action='store_true', help='Disable cascading hierarchy/module collapses after callable contraction')
         parser.add_argument('--delegation-only', action='store_true', help='Only contract public @cached_property/field delegation facade methods')
         parser.add_argument('--no-follow-chain', action='store_true', help='Contract only the named target without transitive multi-hop chain closure')
+        parser.add_argument(
+            '--fast-only',
+            action='store_true',
+            help=(
+                'Zero-mypy mode: contract top-level functions and methods whose receivers '
+                'are proved from declared types without invoking FineGrainedTypeChecker'
+            ),
+        )
     @classmethod
     def build_operations(cls, args: argparse.Namespace, snapshot: CodemodSourceSnapshot) -> tuple[RefactorRecipeOperation, ...]:
         if args.target_file and args.target_qualname:
@@ -1294,6 +1302,7 @@ class CollapseIndirectionCodemodVerb(CodemodCliVerb):
                     args.target_qualname,
                     follow_chain=not bool(args.no_follow_chain),
                     require_net_negative=True,
+                    declared_receivers_only=bool(args.fast_only),
                 ),
             )
         raise ValueError('collapse-indirection requires either FILE QUALNAME or repo/subtree fixpoint execution')
@@ -1310,6 +1319,7 @@ class CollapseIndirectionCodemodVerb(CodemodCliVerb):
             limit=max(int(args.limit), 0),
             include_cascade=not bool(args.no_cascade),
             delegation_only=bool(args.delegation_only),
+            fast_only=bool(args.fast_only),
         )
         if not outcome.stages:
             sample = '; '.join((f'{s.target_fqn} ({s.verb}): {s.error}' for s in outcome.skipped[:5]))
