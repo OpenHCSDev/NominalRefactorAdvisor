@@ -1321,6 +1321,7 @@ def _find_spec_table_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *
     ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
     mixin_pure_cache: dict[str, bool] = {}
     type_tested_fqns = frozenset(sf for refs in index.references_by_path.values() for sf, _, _, role, _ in refs if role == 'type_test')
+    non_base_ref_fqns = frozenset(sf for refs in index.references_by_path.values() for sf, _, _, role, _ in refs if role != 'base')
 
     def _is_pure_mixin_fqn(mfqn: str, base_mro_set: frozenset[str]) -> bool:
         if mfqn in mixin_pure_cache:
@@ -1366,7 +1367,7 @@ def _find_spec_table_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *
             if not ch:
                 sub_candidates.append((s, base.short_name))
                 continue
-            if not s.is_dataclass_class and not s.is_dynamic_factory and s.fqn not in type_tested_fqns and _is_pure_mixin_fqn(s.fqn, bmro_set):
+            if not s.is_dataclass_class and not s.is_dynamic_factory and s.fqn not in type_tested_fqns and s.fqn not in non_base_ref_fqns and _is_pure_mixin_fqn(s.fqn, bmro_set):
                 grand = sorted(ch, key=lambda r: (r.owner_module, r.start_line))
                 if grand and all(not index.direct_subclasses.get(g.fqn) for g in grand):
                     pure_interm_fqns.add(s.fqn)
@@ -1431,18 +1432,16 @@ def _find_spec_table_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *
             if len(ok) >= min_leaves:
                 groups_to_emit.append(ok)
                 covered_single += len(ok)
-        if not groups_to_emit and len(all_compat) >= min_leaves:
-            # Cross-file pure-data / constant-method family (no raw methods across files)
-            cross_pure = [(fp, s) for fp, s, rm in all_compat if not rm]
-            if len(cross_pure) >= min_leaves:
-                groups_to_emit.append(cross_pure)
-        # Also skip families whose base or ancestor defines an enumerating __init_subclass__ or reads .__subclasses__()
+        cross_pure = [(fp, s) for fp, s, rm in all_compat if not rm]
+        if len(by_module) > 1 and len(cross_pure) >= min_leaves and (not groups_to_emit or len(cross_pure) > covered_single):
+            groups_to_emit = [cross_pure]
+        # Skip families whose base or deleted intermediates read .__subclasses__(), or whose ancestors define enumerating __init_subclass__
         if groups_to_emit:
             has_unsafe_anc = False
             for af in (base.fqn, *bmro):
                 if af.rsplit('.', 1)[-1] in (DeclaredFamily.__name__, 'FamilyMember', 'ValueFamily', 'AutoRegisterMeta', 'KeyedAutoRegistry', 'AutoRegistry', 'ABC', 'object'):
                     continue
-                if af in ctx.subclasses_dunder_receivers or af.rsplit('.', 1)[-1] in ctx.subclasses_dunder_receivers:
+                if af in (base.fqn, *pure_interm_fqns) and (af in ctx.subclasses_dunder_receivers or af.rsplit('.', 1)[-1] in ctx.subclasses_dunder_receivers):
                     has_unsafe_anc = True
                     break
                 if (arec := index.classes_by_fqn.get(af)) is not None and any(m[0] == '__init_subclass__' and m[5] for m in arec.members):
@@ -1450,7 +1449,7 @@ def _find_spec_table_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *
                     asrc, anodes = _load_class_nodes_by_line(ap, ast_cache)
                     if (anode := anodes.get(arec.start_line)) is not None:
                         init_sub_fn = next((st for st in anode.body if isinstance(st, ast.FunctionDef) and st.name == '__init_subclass__'), None)
-                        if init_sub_fn is not None and not init_subclass_is_non_enumerating(init_sub_fn):
+                        if init_sub_fn is not None and not init_subclass_is_non_enumerating(init_sub_fn, allow_cls_key_table=True):
                             has_unsafe_anc = True
                             break
             if has_unsafe_anc:
@@ -1461,15 +1460,16 @@ def _find_spec_table_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *
             base_m_names = {m[0] for m in base.members} | base_dc_fields
             cand_attrs = {m[0] for _, s in group for m in s.members if not m[5] and m[0] not in ('__slots__', 'declared_name') and m[0] not in base_dc_fields}
             cand_meths = {m[0] for _, s in group for m in s.members if m[5] and m[0] not in _DATACLASS_GENERATED_DUNDERS}
-            base_oh = (1 if not base.is_dataclass_class else 0) + len(cand_attrs - base_m_names) + 2 * len(cand_meths) + (14 if uses_df and not has_vf else 0)
+            base_oh = (1 if not base.is_dataclass_class else 0) + len(cand_attrs - base_m_names) + 2 * len(cand_meths) + (4 if uses_df and not has_vf else 0)
             table_oh = len(group) + (4 if has_ar and not uses_df else 2)
             est_net_loc = base_oh + table_oh - del_lines
             if est_net_loc >= 0: continue
             tspecs = tuple(f'{fp}:{s.local_qualname}' for fp, s in group)
             rel_t = tuple(f'{index.relpath(fp)}:{s.local_qualname}' for fp, s in group[:4])
             is_full = len(group) == len(sub_candidates) and all(not index.direct_subclasses.get(s.fqn) or s.fqn in pure_interm_fqns for s in dsubs)
-            step = ('collapse-family-to-spec-table', base_abs, base.local_qualname) if is_full else ('collapse-family-to-spec-table', base_abs, base.local_qualname, '--targets', *tspecs)
-            cmd = f"nra codemod collapse-family-to-spec-table --root {index.root} {base_rel} {base.local_qualname}{('' if is_full else ' --targets ' + ' '.join(rel_t))}"
+            emit_auto = is_full or (len(groups_to_emit) == 1 and len(group) == len(all_compat) and not any(rm for _, _, rm in all_compat))
+            step = ('collapse-family-to-spec-table', base_abs, base.local_qualname) if emit_auto else ('collapse-family-to-spec-table', base_abs, base.local_qualname, '--targets', *tspecs)
+            cmd = f"nra codemod collapse-family-to-spec-table --root {index.root} {base_rel} {base.local_qualname}{('' if emit_auto else ' --targets ' + ' '.join(rel_t))}"
             candidates.append(SpecTableCandidate(
                 location=f'{base_rel}:{base.start_line}',
                 estimated_net_loc=est_net_loc,
@@ -1583,6 +1583,7 @@ def _find_dataclass_factory_collapses(ctx: _LeverageContext, subtrees: Sequence[
     index = ctx.index
     ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
     type_tested_fqns = frozenset(sf for refs in index.references_by_path.values() for sf, _, _, role, _ in refs if role == 'type_test')
+    non_base_ref_fqns = frozenset(sf for refs in index.references_by_path.values() for sf, _, _, role, _ in refs if role != 'base')
     rows: list[_CollapseRow] = []
     for base in index.classes_by_fqn.values():
         if base.is_dynamic_factory or '.' in base.local_qualname or base.fqn in excluded_base_fqns: continue
