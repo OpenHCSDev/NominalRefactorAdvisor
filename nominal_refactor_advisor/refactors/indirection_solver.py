@@ -77,6 +77,9 @@ from nominal_refactor_advisor.refactors.answered_method import (
 from nominal_refactor_advisor.refactors.collapse_mixin import (
     CollapseSingleConsumerMixinOperation,
 )
+from nominal_refactor_advisor.refactors.collapse_namespace_class import (
+    CollapseNamespaceClassOperation,
+)
 from nominal_refactor_advisor.refactors.collapse_protocol import (
     CollapseProtocolOperation,
 )
@@ -115,7 +118,7 @@ _PREFLIGHT_REFUSAL_ERRORS = (
     CodemodLexicalScopeError,
     ValueError,
 )
-_MAX_WAVE_BATCH_SIZE: int = 32
+_MAX_WAVE_BATCH_SIZE: int = 256
 _MODULE_TOKEN_CACHE: dict[tuple[str, str], frozenset[str]] = {}
 _MODULE_TOKEN_CACHE_LIMIT: int = 4096
 _MODULE_NON_DOC_STRINGS_CACHE: dict[tuple[str, str], dict[str, tuple[int, ...]]] = {}
@@ -1265,6 +1268,50 @@ class IndirectionFixpointResult(BudgetedSnapshotOutcome):
         )
 
 
+def _preflight_import_cycle_error(
+    active: CodemodSourceSnapshot,
+    preflight: CodemodPlanDocumentPreflight,
+) -> str | None:
+    """Fast O(1) top-level import-cycle pre-screen before adding a preflight to a disjoint wave."""
+    graph = active.module_import_graph
+    known = graph.known_module_names
+    for pe in preflight.required_edit_batch.physical_edits:
+        top_lines = [
+            ln.rstrip('\r\n')
+            for ln in pe.replacement_lines
+            if ln and not ln[0].isspace() and (ln.startswith('from ') or ln.startswith('import '))
+        ]
+        if not top_lines:
+            continue
+        src_file = graph.source_file_for_path(pe.file_path)
+        if src_file is None:
+            continue
+        try:
+            imp_mod = ast.parse('\n'.join(top_lines))
+        except SyntaxError:
+            continue
+        importer = src_file.module_name
+        identity = src_file.module_path_identity
+        for stmt in imp_mod.body:
+            targets: list[str] = []
+            match stmt:
+                case ast.Import(names=aliases):
+                    targets.extend(a.name for a in aliases)
+                case ast.ImportFrom(module=mod_name, level=lvl, names=aliases):
+                    resolved = identity.resolve_import_from_module(imported_module=mod_name, level=lvl)
+                    if resolved is not None:
+                        for a in aliases:
+                            sub = f'{resolved}.{a.name}' if a.name != '*' else ''
+                            targets.append(sub if sub and sub in known else resolved)
+            for tgt in targets:
+                if tgt in known and (back := graph.reaching_back(importer, tgt)) is not None:
+                    return (
+                        f'adding top-level import `{tgt}` in `{importer}` '
+                        f'would create an import cycle via `{back}`'
+                    )
+    return None
+
+
 def _try_preflight_candidate(
     active: CodemodSourceSnapshot,
     candidate: _SolverCandidate,
@@ -1277,6 +1324,11 @@ def _try_preflight_candidate(
         return (
             None,
             IndirectionRefusalRecord.from_error(candidate.fqn, candidate.verb, type(exc).__name__, str(exc)),
+        )
+    if (cycle_err := _preflight_import_cycle_error(active, preflight)) is not None:
+        return (
+            None,
+            IndirectionRefusalRecord.from_error(candidate.fqn, candidate.verb, 'ImportCycle', cycle_err),
         )
     return (preflight, None)
 
@@ -1347,6 +1399,7 @@ class IndirectionFixpointSolver:
         delegation_only: bool = False,
         fast_only: bool = False,
         max_seconds: float | None = None,
+        wave_callback: Callable[[str], None] | None = None,
     ) -> IndirectionFixpointResult:
         active = snapshot
         active_index = _snapshot_query_index(active, primary_root, include_tests=False)
@@ -1372,6 +1425,7 @@ class IndirectionFixpointSolver:
                 delegation_only=delegation_only,
                 fast_only=fast_only,
                 deadline=deadline,
+                wave_callback=wave_callback,
                 proved_stages=proved_stages,
                 refusals=refusals,
                 changed_paths=changed_paths,
@@ -1398,6 +1452,7 @@ class IndirectionFixpointSolver:
         delegation_only: bool,
         fast_only: bool,
         deadline: float | None,
+        wave_callback: Callable[[str], None] | None,
         proved_stages: list[ProvedIndirectionStage],
         refusals: list[IndirectionRefusalRecord],
         changed_paths: set[str],
@@ -1408,11 +1463,31 @@ class IndirectionFixpointSolver:
         rounds_executed = 0
         budget_exhausted = False
         remaining_step_count = 0
+        pending_index_changed: set[str] = set()
+        pending_index_deleted: set[str] = set()
+        wave_counter = 0
 
         def _budget_hit() -> bool:
             return deadline is not None and monotonic() >= deadline
 
+        def _sync_active_index() -> None:
+            nonlocal active_index
+            if not pending_index_changed and not pending_index_deleted:
+                return
+            active_index = _snapshot_query_index(
+                active,
+                primary_root,
+                base_index=active_index,
+                changed_paths=set(pending_index_changed),
+                deleted_paths=set(pending_index_deleted),
+                include_tests=False,
+            )
+            pending_index_changed.clear()
+            pending_index_deleted.clear()
+            _ACTIVE_SOLVER_QUERY_INDEX.set(active_index)
+
         def _analyze_active() -> IndirectionGraphReport:
+            _sync_active_index()
             parsed_by_path = {pm.file_path: pm for pm in active.parsed_modules}
             report = IndirectionGraph.analyze(
                 active_index,
@@ -1424,169 +1499,250 @@ class IndirectionFixpointSolver:
             _ACTIVE_SOLVER_REPORT.set(report)
             return report
 
-        def _commit_group(
-            group: Sequence[tuple[_SolverCandidate, CodemodPlanDocumentPreflight]],
+        def _apply_committed_wave(
+            entries: Sequence[tuple[_SolverCandidate, CodemodPlanDocumentPreflight]],
+            committed: tuple[CodemodSourceSnapshot, CodemodPlanSequenceStageReport, set[str], set[str]],
             mutated_changed: set[str],
             mutated_deleted: set[str],
-        ) -> int:
-            nonlocal active, active_index, budget_exhausted
-            if not group:
-                return 0
-            group_base = group[0][1].base_snapshot
-            if active is group_base:
-                live_group = list(group)
-            else:
+            deleted_class_fqns: set[str],
+        ) -> tuple[int, int]:
+            nonlocal active
+            after, stage_report, stage_changed, stage_deleted = committed
+            _, _, step_classes = _snapshot_diff_deltas(active, after, stage_changed, stage_deleted)
+            active = after
+            _ACTIVE_SOLVER_REPORT.set(None)
+            pending_index_changed.update(stage_changed)
+            pending_index_deleted.update(stage_deleted)
+            pending_index_changed.difference_update(pending_index_deleted)
+            for cand, _pf in entries:
+                if cand.verb != 'collapse-indirection' and cand.verb != 'inline-thin-module':
+                    deleted_class_fqns.add(cand.fqn)
+            proved_stages.append(
+                ProvedIndirectionStage(
+                    operations=tuple(cand.operation for cand, _pf in entries),
+                    stage_report=stage_report,
+                )
+            )
+            changed_paths.update(stage_changed)
+            deleted_paths.update(stage_deleted)
+            changed_paths.difference_update(stage_deleted)
+            mutated_changed.update(stage_changed)
+            mutated_deleted.update(stage_deleted)
+            return (len(entries), step_classes)
+
+        def _commit_wave_entries(
+            entries: Sequence[tuple[_SolverCandidate, CodemodPlanDocumentPreflight]],
+            mutated_changed: set[str],
+            mutated_deleted: set[str],
+            deleted_class_fqns: set[str],
+        ) -> tuple[int, int, int]:
+            """Bisect failing disjoint preflights purely against the warm ``active`` snapshot.
+
+            Zero snapshot mutations or re-preflights occur during bisection, eliminating
+            repeated cold ``overlap_class_index`` rebuilds per bisect step.
+            """
+            nonlocal budget_exhausted
+            if not entries:
+                return (0, 0, 0)
+            bisect_splits = 0
+
+            def _filter_valid(
+                group: Sequence[tuple[_SolverCandidate, CodemodPlanDocumentPreflight]],
+            ) -> tuple[
+                list[tuple[_SolverCandidate, CodemodPlanDocumentPreflight]],
+                tuple[CodemodSourceSnapshot, CodemodPlanSequenceStageReport, set[str], set[str]] | None,
+            ]:
+                nonlocal budget_exhausted, bisect_splits
+                if not group:
+                    return ([], None)
                 if _budget_hit():
                     budget_exhausted = True
-                    return 0
-                if _ACTIVE_SOLVER_REPORT.get() is None and any(
-                    c.verb == 'collapse-indirection' for c, _ in group
-                ):
-                    _analyze_active()
-                live_group = []
-                rebuilt_structural: set[str] = set()
-                rebuilt_edits_by_file: dict[str, list[PhysicalSourceEdit]] = defaultdict(list)
-                rebuilt_touched_classes: set[str] = set()
-                rebuilt_mro: set[str] = set()
-                for cand, _old_pf in group:
-                    if _budget_hit():
-                        budget_exhausted = True
-                        break
-                    if cand.decl_file in rebuilt_structural or not cand.decl_classes.isdisjoint(rebuilt_mro):
-                        attempted.discard((cand.verb, cand.fqn))
-                        continue
-                    re_pf, re_refusal = _try_preflight_candidate(active, cand)
-                    if re_refusal is not None or re_pf is None:
-                        if re_refusal is not None:
-                            refusals.append(re_refusal)
-                        continue
-                    if live_group and not re_pf.can_compose_with(
-                        rebuilt_structural, rebuilt_edits_by_file, rebuilt_touched_classes, rebuilt_mro
-                    ):
-                        attempted.discard((cand.verb, cand.fqn))
-                        continue
-                    live_group.append((cand, re_pf))
-                    rebuilt_structural.update(re_pf.structural_file_paths)
-                    for pe in re_pf.required_edit_batch.physical_edits:
-                        rebuilt_edits_by_file[pe.file_path].append(pe)
-                    rebuilt_touched_classes.update(re_pf.touched_class_symbols)
-                    rebuilt_mro.update(re_pf.affected_mro_symbols)
-                if not live_group:
-                    return 0
-            committed, err = _try_commit_wave([pf for _cand, pf in live_group], active)
-            if committed is not None:
-                after, stage_report, stage_changed, stage_deleted = committed
-                step_loc, step_chars, step_classes = _snapshot_diff_deltas(
-                    active, after, stage_changed, stage_deleted
-                )
-                is_compressing = (step_loc < 0 and step_chars < 0) or (
-                    step_classes < 0 and step_loc <= 0 and step_chars < 0
-                )
-                if is_compressing:
-                    active = after
-                    _ACTIVE_SOLVER_REPORT.set(None)
-                    active_index = _snapshot_query_index(
-                        active,
-                        primary_root,
-                        base_index=active_index,
-                        changed_paths=stage_changed,
-                        deleted_paths=stage_deleted,
-                        include_tests=False,
+                    return ([], None)
+                committed, err = _try_commit_wave([pf for _cand, pf in group], active)
+                if committed is not None:
+                    after, _stage_report, stage_changed, stage_deleted = committed
+                    step_loc, step_chars, step_classes = _snapshot_diff_deltas(
+                        active, after, stage_changed, stage_deleted
                     )
-                    _ACTIVE_SOLVER_QUERY_INDEX.set(active_index)
-                    proved_stages.append(
-                        ProvedIndirectionStage(
-                            operations=tuple(cand.operation for cand, _pf in live_group),
-                            stage_report=stage_report,
+                    is_compressing = (step_loc < 0 and step_chars < 0) or (
+                        step_classes < 0 and step_loc <= 0 and step_chars < 0
+                    )
+                    if is_compressing:
+                        return (list(group), committed)
+                    if len(group) == 1:
+                        cand0 = group[0][0]
+                        refusals.append(
+                            IndirectionRefusalRecord.from_error(
+                                cand0.fqn,
+                                cand0.verb,
+                                'NonNegativeDelta',
+                                f'simulated delta classes={step_classes:+d}, net_loc={step_loc:+d}, net_chars={step_chars:+d}',
+                            )
                         )
-                    )
-                    changed_paths.update(stage_changed)
-                    deleted_paths.update(stage_deleted)
-                    changed_paths.difference_update(stage_deleted)
-                    mutated_changed.update(stage_changed)
-                    mutated_deleted.update(stage_deleted)
-                    return len(live_group)
-                if len(live_group) == 1:
-                    cand0 = live_group[0][0]
+                        return ([], None)
+                elif len(group) == 1:
+                    cand0 = group[0][0]
                     refusals.append(
-                        IndirectionRefusalRecord.from_error(
-                            cand0.fqn,
-                            cand0.verb,
-                            'NonNegativeDelta',
-                            f'simulated delta classes={step_classes:+d}, net_loc={step_loc:+d}, net_chars={step_chars:+d}',
-                        )
+                        IndirectionRefusalRecord.from_error(cand0.fqn, cand0.verb, type(err).__name__, str(err))
                     )
-                    return 0
-            elif len(live_group) == 1:
-                cand0 = live_group[0][0]
-                refusals.append(
-                    IndirectionRefusalRecord.from_error(cand0.fqn, cand0.verb, type(err).__name__, str(err))
+                    return ([], None)
+                bisect_splits += 1
+                mid = len(group) // 2
+                left_ok, left_commit = _filter_valid(group[:mid])
+                if _budget_hit():
+                    budget_exhausted = True
+                    for cand, _pf in group[mid:]:
+                        attempted.discard((cand.verb, cand.fqn))
+                    return (left_ok, left_commit)
+                right_ok, right_commit = _filter_valid(group[mid:])
+                if not left_ok:
+                    return (right_ok, right_commit)
+                if not right_ok:
+                    return (left_ok, left_commit)
+                return ([*left_ok, *right_ok], None)
+
+            kept, cached_commit = _filter_valid(entries)
+            if not kept:
+                return (0, 0, bisect_splits)
+            if cached_commit is not None:
+                proved_n, cls_delta = _apply_committed_wave(
+                    kept, cached_commit, mutated_changed, mutated_deleted, deleted_class_fqns
                 )
-                return 0
-            mid = len(live_group) // 2
-            return (
-                _commit_group(live_group[:mid], mutated_changed, mutated_deleted)
-                + _commit_group(live_group[mid:], mutated_changed, mutated_deleted)
-            )
+                return (proved_n, cls_delta, bisect_splits)
+            if _budget_hit():
+                budget_exhausted = True
+                for cand, _pf in kept:
+                    attempted.discard((cand.verb, cand.fqn))
+                return (0, 0, bisect_splits)
+            final_commit, _final_err = _try_commit_wave([pf for _cand, pf in kept], active)
+            if final_commit is not None:
+                proved_n, cls_delta = _apply_committed_wave(
+                    kept, final_commit, mutated_changed, mutated_deleted, deleted_class_fqns
+                )
+                return (proved_n, cls_delta, bisect_splits)
+            # Rare cross-half mutual import cycle: commit first half cleanly and retry second half in next wave.
+            mid = max(len(kept) // 2, 1)
+            left_kept = kept[:mid]
+            for cand, _pf in kept[mid:]:
+                attempted.discard((cand.verb, cand.fqn))
+            left_commit, _left_err = _try_commit_wave([pf for _cand, pf in left_kept], active)
+            if left_commit is not None:
+                proved_n, cls_delta = _apply_committed_wave(
+                    left_kept, left_commit, mutated_changed, mutated_deleted, deleted_class_fqns
+                )
+                return (proved_n, cls_delta, bisect_splits + 1)
+            for cand, _pf in left_kept:
+                attempted.discard((cand.verb, cand.fqn))
+            return (0, 0, bisect_splits + 1)
 
         def _execute_phase_candidates(
             phase_candidates: Sequence[_SolverCandidate],
             *,
+            round_idx: int,
             deferred_mypy_roots: set[str],
             collect_mypy_deferrals: bool,
             mutated_changed: set[str],
             mutated_deleted: set[str],
         ) -> int:
-            nonlocal budget_exhausted, remaining_step_count
-            wave_entries: list[tuple[_SolverCandidate, CodemodPlanDocumentPreflight]] = []
-            wave_structural: set[str] = set()
-            wave_edits_by_file: dict[str, list[PhysicalSourceEdit]] = defaultdict(list)
-            wave_touched_classes: set[str] = set()
-            wave_mro: set[str] = set()
+            nonlocal budget_exhausted, remaining_step_count, wave_counter
+            total_proved = 0
+            deleted_class_fqns: set[str] = set()
+            while True:
+                pending = [
+                    c for c in phase_candidates
+                    if (c.verb, c.fqn) not in attempted and c.decl_classes.isdisjoint(deleted_class_fqns)
+                ]
+                if not pending:
+                    remaining_step_count = 0
+                    break
+                if _budget_hit():
+                    budget_exhausted = True
+                    remaining_step_count = len(pending)
+                    break
 
-            _ACTIVE_DEFERRED_MYPY_TARGETS.set(deferred_mypy_roots if collect_mypy_deferrals else None)
-            try:
-                for idx, cand in enumerate(phase_candidates):
-                    if _budget_hit():
-                        budget_exhausted = True
-                        remaining_step_count = len(phase_candidates) - idx
-                        break
-                    if len(wave_entries) >= _MAX_WAVE_BATCH_SIZE:
-                        remaining_step_count = len(phase_candidates) - idx
-                        break
-                    if cand.decl_file in wave_structural or not cand.decl_classes.isdisjoint(wave_mro):
-                        continue
-                    attempted.add((cand.verb, cand.fqn))
-                    preflight, refusal_rec = _try_preflight_candidate(active, cand)
-                    if refusal_rec is not None or preflight is None:
-                        if cand.fqn in deferred_mypy_roots:
+                wave_entries: list[tuple[_SolverCandidate, CodemodPlanDocumentPreflight]] = []
+                wave_verb: str | None = None
+                wave_structural: set[str] = set()
+                wave_edits_by_file: dict[str, list[PhysicalSourceEdit]] = defaultdict(list)
+                wave_touched_classes: set[str] = set()
+                wave_mro: set[str] = set()
+                t_pre = monotonic()
+                refused_before = len(refusals)
+
+                _ACTIVE_DEFERRED_MYPY_TARGETS.set(deferred_mypy_roots if collect_mypy_deferrals else None)
+                try:
+                    for idx, cand in enumerate(pending):
+                        if _budget_hit():
+                            budget_exhausted = True
+                            remaining_step_count = len(pending) - idx
+                            break
+                        if wave_verb is not None and cand.verb != wave_verb:
+                            remaining_step_count = len(pending) - idx
+                            break
+                        if len(wave_entries) >= _MAX_WAVE_BATCH_SIZE:
+                            remaining_step_count = len(pending) - idx
+                            break
+                        if cand.decl_file in wave_structural or not cand.decl_classes.isdisjoint(wave_mro):
+                            continue
+                        if cand.verb == 'collapse-indirection':
+                            if pending_index_changed or pending_index_deleted:
+                                _sync_active_index()
+                            if _ACTIVE_SOLVER_REPORT.get() is None:
+                                _analyze_active()
+                        attempted.add((cand.verb, cand.fqn))
+                        preflight, refusal_rec = _try_preflight_candidate(active, cand)
+                        if refusal_rec is not None or preflight is None:
+                            if cand.fqn in deferred_mypy_roots:
+                                attempted.discard((cand.verb, cand.fqn))
+                            elif refusal_rec is not None:
+                                refusals.append(refusal_rec)
+                            continue
+                        if wave_entries and not preflight.can_compose_with(
+                            wave_structural, wave_edits_by_file, wave_touched_classes, wave_mro
+                        ):
                             attempted.discard((cand.verb, cand.fqn))
-                        elif refusal_rec is not None:
-                            refusals.append(refusal_rec)
-                        continue
-                    if wave_entries and not preflight.can_compose_with(
-                        wave_structural, wave_edits_by_file, wave_touched_classes, wave_mro
-                    ):
-                        attempted.discard((cand.verb, cand.fqn))
-                        continue
-                    wave_entries.append((cand, preflight))
-                    wave_structural.update(preflight.structural_file_paths)
-                    for pe in preflight.required_edit_batch.physical_edits:
-                        wave_edits_by_file[pe.file_path].append(pe)
-                    wave_touched_classes.update(preflight.touched_class_symbols)
-                    wave_mro.update(preflight.affected_mro_symbols)
-            finally:
-                _ACTIVE_DEFERRED_MYPY_TARGETS.set(None)
+                            continue
+                        if wave_verb is None:
+                            wave_verb = cand.verb
+                        wave_entries.append((cand, preflight))
+                        wave_structural.update(preflight.structural_file_paths)
+                        for pe in preflight.required_edit_batch.physical_edits:
+                            wave_edits_by_file[pe.file_path].append(pe)
+                        wave_touched_classes.update(preflight.touched_class_symbols)
+                        wave_mro.update(preflight.affected_mro_symbols)
+                finally:
+                    _ACTIVE_DEFERRED_MYPY_TARGETS.set(None)
 
-            if not wave_entries:
-                return 0
-            phase_changed: set[str] = set()
-            phase_deleted: set[str] = set()
-            proved_here = _commit_group(wave_entries, phase_changed, phase_deleted)
-            if proved_here > 0:
-                mutated_changed.update(phase_changed)
-                mutated_deleted.update(phase_deleted)
-            return proved_here
+                pre_s = monotonic() - t_pre
+                if not wave_entries:
+                    if wave_callback is not None:
+                        wave_callback(
+                            f'R{round_idx} preflight-only: ready=0 refused=+{len(refusals) - refused_before} '
+                            f'preflight={pre_s:.2f}s'
+                        )
+                    break
+                wave_counter += 1
+                phase_changed: set[str] = set()
+                phase_deleted: set[str] = set()
+                t_com = monotonic()
+                proved_here, cls_delta, bisects = _commit_wave_entries(
+                    wave_entries, phase_changed, phase_deleted, deleted_class_fqns
+                )
+                com_s = monotonic() - t_com
+                if wave_callback is not None:
+                    wave_callback(
+                        f'R{round_idx} W{wave_counter} [{wave_verb}]: batch={len(wave_entries)} '
+                        f'proved={proved_here} classes={cls_delta:+d} bisects={bisects} '
+                        f'refused=+{len(refusals) - refused_before} '
+                        f'preflight={pre_s:.2f}s commit={com_s:.2f}s'
+                    )
+                if proved_here > 0:
+                    total_proved += proved_here
+                    mutated_changed.update(phase_changed)
+                    mutated_deleted.update(phase_deleted)
+                if budget_exhausted:
+                    break
+            return total_proved
 
         for _round_idx in range(1, max(max_rounds, 1) + 1):
             if _budget_hit():
@@ -1598,12 +1754,14 @@ class IndirectionFixpointSolver:
             if include_cascade and not delegation_only:
                 hop_limit = limit if limit > 0 else 0
                 hops_added = 0
+                seen_cand_keys: set[tuple[str, str]] = set()
                 for hop in report.hierarchy_hops:
                     if hop_limit > 0 and hops_added >= hop_limit:
                         break
                     key = (hop.codemod_verb, hop.source_fqn)
-                    if key in attempted:
+                    if key in attempted or key in seen_cand_keys:
                         continue
+                    seen_cand_keys.add(key)
                     op: RefactorRecipeOperation
                     if hop.codemod_verb == 'collapse-phantom-abc':
                         op = CollapseProtocolOperation(
@@ -1613,24 +1771,38 @@ class IndirectionFixpointSolver:
                         op = CollapseSoleSubclassOperation(
                             target=SourceRewriteTarget.for_symbol(hop.file_path, hop.local_qualname)
                         )
+                    elif hop.codemod_verb == 'collapse-namespace-class':
+                        op = CollapseNamespaceClassOperation(
+                            target=SourceRewriteTarget.for_symbol(hop.file_path, hop.local_qualname)
+                        )
+                    elif hop.codemod_verb == 'collapse-single-caller-wrapper':
+                        op = CollapseSingleCallerWrapperOperation(
+                            target=SourceRewriteTarget.for_symbol(hop.file_path, hop.local_qualname)
+                        )
                     else:
                         op = CollapseSingleConsumerMixinOperation(
                             target=SourceRewriteTarget.for_symbol(hop.file_path, hop.local_qualname)
                         )
+                    decl_set = (
+                        frozenset((hop.source_fqn, hop.target_fqn))
+                        if hop.target_fqn
+                        else frozenset((hop.source_fqn,))
+                    )
                     candidates.append(
                         _SolverCandidate(
                             verb=hop.codemod_verb,
                             fqn=hop.source_fqn,
                             decl_file=hop.file_path,
-                            decl_classes=frozenset((hop.source_fqn, hop.target_fqn)),
+                            decl_classes=decl_set,
                             operation=op,
                         )
                     )
                     hops_added += 1
                 for facade in report.delegate_facades:
                     key = ('collapse-single-caller-wrapper', facade.class_fqn)
-                    if key in attempted:
+                    if key in attempted or key in seen_cand_keys:
                         continue
+                    seen_cand_keys.add(key)
                     candidates.append(
                         _SolverCandidate(
                             verb='collapse-single-caller-wrapper',
@@ -1688,6 +1860,7 @@ class IndirectionFixpointSolver:
             deferred_mypy_roots: set[str] = set()
             round_proved = _execute_phase_candidates(
                 candidates,
+                round_idx=_round_idx,
                 deferred_mypy_roots=deferred_mypy_roots,
                 collect_mypy_deferrals=not fast_only,
                 mutated_changed=round_changed,
@@ -1704,6 +1877,7 @@ class IndirectionFixpointSolver:
                 ]
                 round_proved += _execute_phase_candidates(
                     mypy_candidates,
+                    round_idx=_round_idx,
                     deferred_mypy_roots=set(),
                     collect_mypy_deferrals=False,
                     mutated_changed=round_changed,

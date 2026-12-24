@@ -47,13 +47,9 @@ _BENIGN_EXTERNAL_BASES: frozenset[str] = frozenset({
     'NamedTuple',
     'typing.NamedTuple',
 })
-_ENUMERATION_BASE_TAILS: frozenset[str] = frozenset({
-    DeclaredFamily.__name__,
-    'FamilyMember',
+_HARD_ENUMERATION_BASE_TAILS: frozenset[str] = frozenset({
     'DeclaredChoice',
     'TitledChoice',
-    'WireRecord',
-    'CoercedWireRecord',
     'Enum',
     'IntEnum',
     'StrEnum',
@@ -67,6 +63,17 @@ _ENUMERATION_BASE_TAILS: frozenset[str] = frozenset({
     'AutoRegistry',
     'Sealed',
 })
+_DECLARED_FAMILY_BASE_TAILS: frozenset[str] = frozenset({
+    DeclaredFamily.__name__,
+    'FamilyMember',
+})
+_WIRE_BASE_TAILS: frozenset[str] = frozenset({
+    'WireRecord',
+    'CoercedWireRecord',
+})
+_ENUMERATION_BASE_TAILS: frozenset[str] = (
+    _HARD_ENUMERATION_BASE_TAILS | _DECLARED_FAMILY_BASE_TAILS | _WIRE_BASE_TAILS
+)
 _IDENTITY_TYPE_TEST_CALLS: frozenset[str] = frozenset({
     'isinstance',
     'issubclass',
@@ -3074,16 +3081,67 @@ class IndirectionGraph:
         return tuple(facades)
 
     @classmethod
-    def _has_registered_or_enum_ancestor(cls, class_fqn: str, index: RepositoryQueryIndex) -> bool:
+    def _has_base_in_tails(
+        cls,
+        class_fqn: str,
+        index: RepositoryQueryIndex,
+        tails: frozenset[str],
+    ) -> bool:
         for mro_fqn in index.c3_mro(class_fqn):
-            if mro_fqn.rsplit('.', 1)[-1] in _ENUMERATION_BASE_TAILS:
+            if mro_fqn.rsplit('.', 1)[-1] in tails:
                 return True
             mrec = index.classes_by_fqn.get(mro_fqn)
             if mrec is not None and any(
-                rb.split('.')[-1].split('[')[0] in _ENUMERATION_BASE_TAILS for rb in mrec.raw_bases
+                rb.split('.')[-1].split('[')[0] in tails for rb in mrec.raw_bases
             ):
                 return True
         return False
+
+    @classmethod
+    def _has_registered_or_enum_ancestor(cls, class_fqn: str, index: RepositoryQueryIndex) -> bool:
+        return cls._has_base_in_tails(class_fqn, index, _ENUMERATION_BASE_TAILS)
+
+    @staticmethod
+    def _is_unregistered_family_intermediate(cnode: ast.ClassDef, raw_bases: Sequence[str]) -> bool:
+        if any(
+            kw.arg == 'declared_name' and isinstance(kw.value, ast.Constant) and kw.value.value is None
+            for kw in cnode.keywords
+        ):
+            return True
+        if any(rb.split('.')[-1].split('[')[0] == 'ABC' for rb in raw_bases):
+            return True
+        for st in cnode.body:
+            match st:
+                case ast.Assign(targets=[ast.Name(id='declared_name')], value=ast.Constant(value=None)):
+                    return True
+                case ast.AnnAssign(target=ast.Name(id='declared_name'), value=ast.Constant(value=None)):
+                    return True
+                case ast.FunctionDef(decorator_list=decs) | ast.AsyncFunctionDef(decorator_list=decs):
+                    if any(_decorator_name(d) == 'abstractmethod' for d in decs):
+                        return True
+        return False
+
+    @staticmethod
+    def _is_namespace_class_candidate(cnode: ast.ClassDef) -> bool:
+        has_method = False
+        for st in cnode.body:
+            match st:
+                case ast.Pass():
+                    continue
+                case ast.Expr(value=ast.Constant(value=str())):
+                    continue
+                case ast.FunctionDef(name=fname, decorator_list=decs) | ast.AsyncFunctionDef(name=fname, decorator_list=decs):
+                    if fname.startswith('__') and fname.endswith('__'):
+                        return False
+                    dec_names = {_decorator_name(d) for d in decs}
+                    if not (dec_names & {'staticmethod', 'classmethod'}):
+                        return False
+                    has_method = True
+                case ast.Assign() | ast.AnnAssign():
+                    continue
+                case _:
+                    return False
+        return has_method
 
     @classmethod
     def _collect_hierarchy_hops(
@@ -3097,6 +3155,10 @@ class IndirectionGraph:
     ) -> tuple[HierarchyHopEdge, ...]:
         hops: list[HierarchyHopEdge] = []
         seen_hops: set[tuple[str, str]] = set()
+        ctors_by_fqn: dict[str, set[tuple[str, str]]] = defaultdict(set)
+        for mod_rec in index.modules:
+            for rec in mod_rec.constructions:
+                ctors_by_fqn[rec[0]].add((mod_rec.import_name, rec[1]))
         for cr in index.classes_by_fqn.values():
             if cr.is_dynamic_factory or '.' in cr.local_qualname:
                 continue
@@ -3104,23 +3166,104 @@ class IndirectionGraph:
             cnode = pmod.class_nodes.get(cr.fqn) if pmod is not None else None
             if pmod is None or cnode is None:
                 continue
-            if cls._has_registered_or_enum_ancestor(cr.fqn, index):
+            if cls._has_base_in_tails(cr.fqn, index, _HARD_ENUMERATION_BASE_TAILS):
                 continue
+            is_df = cls._has_base_in_tails(cr.fqn, index, _DECLARED_FAMILY_BASE_TAILS)
+            is_wire = cls._has_base_in_tails(cr.fqn, index, _WIRE_BASE_TAILS)
             direct_children = [
                 sub for sub in index.all_subclasses(cr.fqn)
                 if cr.fqn in sub.resolved_bases
             ]
+            is_protocol = any(rb.split('.')[-1].split('[')[0] == 'Protocol' for rb in cr.raw_bases)
+            has_init_sub = any(
+                isinstance(s, ast.FunctionDef) and s.name == '__init_subclass__' for s in cnode.body
+            )
+            has_unsafe_kw = any(kw.arg is None or kw.arg == 'affix' for kw in cnode.keywords)
+            if len(direct_children) == 0:
+                if (
+                    is_protocol
+                    and not is_df
+                    and not is_wire
+                    and cr.fqn not in sib_fqns
+                    and cls._in_subtrees(pmod.rel_path, norm_subtrees)
+                    and not has_unsafe_kw
+                    and not has_init_sub
+                ):
+                    hop_key = ('collapse-phantom-abc', cr.fqn)
+                    if hop_key not in seen_hops:
+                        seen_hops.add(hop_key)
+                        hops.append(
+                            HierarchyHopEdge(
+                                source_fqn=cr.fqn,
+                                target_raw='',
+                                target_fqn='',
+                                codemod_verb='collapse-phantom-abc',
+                                file_path=pmod.file_path,
+                                local_qualname=cr.local_qualname,
+                            )
+                        )
+                elif (
+                    not is_df
+                    and not is_wire
+                    and not cr.resolved_bases
+                    and all(rb.split('.')[-1].split('[')[0] in {'object', 'Generic'} for rb in cr.raw_bases)
+                    and cr.fqn not in sib_fqns
+                    and cls._in_subtrees(pmod.rel_path, norm_subtrees)
+                    and not cnode.keywords
+                    and not has_init_sub
+                ):
+                    if not cr.raw_bases and cls._is_namespace_class_candidate(cnode):
+                        ns_key = ('collapse-namespace-class', cr.fqn)
+                        if ns_key not in seen_hops:
+                            seen_hops.add(ns_key)
+                            hops.append(
+                                HierarchyHopEdge(
+                                    source_fqn=cr.fqn,
+                                    target_raw=cr.owner_module,
+                                    target_fqn=cr.owner_module,
+                                    codemod_verb='collapse-namespace-class',
+                                    file_path=pmod.file_path,
+                                    local_qualname=cr.local_qualname,
+                                )
+                            )
+                    elif (
+                        not cr.is_abstract
+                        and cr.fqn not in identity_referenced_classes
+                        and len((cscopes := ctors_by_fqn.get(cr.fqn, set()))) == 1
+                        and any(
+                            isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef))
+                            and st.name not in {'__init__', '__post_init__', '__repr__', '__eq__', '__hash__'}
+                            for st in cnode.body
+                        )
+                    ):
+                        cmod, cscope = next(iter(cscopes))
+                        if cscope != cr.fqn and not cscope.startswith(f'{cr.fqn}.'):
+                            wr_key = ('collapse-single-caller-wrapper', cr.fqn)
+                            if wr_key not in seen_hops:
+                                seen_hops.add(wr_key)
+                                hops.append(
+                                    HierarchyHopEdge(
+                                        source_fqn=cr.fqn,
+                                        target_raw=f'{cmod}.{cscope}',
+                                        target_fqn=f'{cmod}.{cscope}',
+                                        codemod_verb='collapse-single-caller-wrapper',
+                                        file_path=pmod.file_path,
+                                        local_qualname=cr.local_qualname,
+                                    )
+                                )
+                continue
             if len(direct_children) != 1:
                 continue
             sole_child = direct_children[0]
-            if (
-                cr.fqn not in identity_referenced_classes
-                and cr.fqn not in sib_fqns
+            can_collapse_parent = (
+                cr.fqn not in sib_fqns
                 and cls._in_subtrees(pmod.rel_path, norm_subtrees)
-                and not cnode.keywords
-                and not any(isinstance(s, ast.FunctionDef) and s.name == '__init_subclass__' for s in cnode.body)
-            ):
-                is_abc_like = any(rb.split('.')[-1] in {'ABC', 'Protocol'} for rb in cr.raw_bases)
+                and not has_unsafe_kw
+                and not has_init_sub
+                and (not is_df or cls._is_unregistered_family_intermediate(cnode, cr.raw_bases))
+            )
+            if can_collapse_parent:
+                is_abc_like = any(rb.split('.')[-1].split('[')[0] in {'ABC', 'Protocol'} for rb in cr.raw_bases)
                 has_concrete = _class_has_concrete_method(cnode)
                 verb = 'collapse-phantom-abc' if (is_abc_like and not has_concrete) else 'collapse-mixin'
                 hop_key = (verb, cr.fqn)
@@ -3137,7 +3280,9 @@ class IndirectionGraph:
                         )
                     )
             if (
-                not sole_child.is_dynamic_factory
+                not is_df
+                and not is_wire
+                and not sole_child.is_dynamic_factory
                 and '.' not in sole_child.local_qualname
                 and sole_child.fqn not in identity_referenced_classes
                 and sole_child.fqn not in sib_fqns
@@ -3167,7 +3312,13 @@ class IndirectionGraph:
                                 local_qualname=sole_child.local_qualname,
                             )
                         )
-        verb_rank = {'collapse-phantom-abc': 0, 'collapse-mixin': 1, 'collapse-sole-subclass': 2}
+        verb_rank = {
+            'collapse-phantom-abc': 0,
+            'collapse-mixin': 1,
+            'collapse-sole-subclass': 2,
+            'collapse-namespace-class': 3,
+            'collapse-single-caller-wrapper': 4,
+        }
         hops.sort(key=lambda h: (verb_rank.get(h.codemod_verb, 9), h.source_fqn))
         return tuple(hops)
 
