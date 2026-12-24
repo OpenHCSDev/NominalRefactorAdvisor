@@ -1097,6 +1097,21 @@ class RelatedUneditedBatchCallout(DataclassJsonReport):
     symbols: tuple[str, ...] = ()
     caller_files: tuple[str, ...] = ()
     preview_command: str = ''
+    def render_batch_lines(self) -> tuple[str, ...]:
+        loc_note = f' (~{self.estimated_loc} LOC)' if self.estimated_loc > 0 else ''
+        lines = [
+            (
+                f'NEXT RELATED BATCH OUTSIDE DIFF: `{self.detector_id}` in `{self.scope_label}` — '
+                f'{self.finding_count} finding(s) across {len(self.file_paths)} unedited file(s)'
+                f'{loc_note} [{self.relation}]'
+            ),
+            f'  files: {_format_callout_preview(self.file_paths, limit=6)}',
+        ]
+        if self.caller_files:
+            lines.append(f'  callers ({len(self.caller_files)}): {_format_callout_preview(self.caller_files, limit=6)}')
+        if self.preview_command:
+            lines.append(f'  preview: `{self.preview_command}`')
+        return tuple(lines)
 def _rel_posix(file_path: str, repo_root: Path) -> str:
     if (path := Path(file_path)).is_absolute():
         try: return path.resolve().relative_to(repo_root.resolve()).as_posix()
