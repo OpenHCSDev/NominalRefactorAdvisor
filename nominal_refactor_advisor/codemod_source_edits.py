@@ -219,6 +219,17 @@ class PhysicalSourceEdit(SourceEditWindowABC, SingleFileNominalSourceEditABC):
                     raise PhysicalSourceEditConflictError(f'Physical source edits conflict in {first.file_path}:{first.start_line}-{first.end_line} and {second.start_line}-{second.end_line}')
         return edits
     def inserts_at_same_line(self, left): return False
+    declared_member_names = ConstantProperty[tuple[str, ...]](())
+    insertion_anchor_line = ConstantProperty[int](-1)
+    def collect_overlapping_class_symbols(self, class_spans: Sequence[tuple[int, int, str]], touched_classes: set[str]) -> None:
+        pe_s = self.start_line
+        pe_e = max(self.start_line, self.end_line)
+        for cs, ce, csym in class_spans:
+            if cs - 2 <= pe_e and pe_s <= ce + 1: touched_classes.add(csym)
+    def conflicts_on_declared_members(self, other: PhysicalSourceEdit) -> bool:
+        if self.insertion_anchor_line < 0 or self.insertion_anchor_line != other.insertion_anchor_line:
+            return False
+        return bool(self.declared_member_names and other.declared_member_names and not frozenset(self.declared_member_names).isdisjoint(other.declared_member_names))
 
 @dataclass(frozen=True)
 class CoalescedSourceWindow(SourceEditWindowABC):
@@ -346,6 +357,9 @@ class SourceInsertion(KeyedSourceEditCoalescence, PhysicalSourceEdit):
     @property
     def coalescence_key(self) -> Hashable: return (self.file_path, self.insertion_line)
     start_line = AliasProperty[int]('insertion_line')
+    insertion_anchor_line = AliasProperty[int]('insertion_line')
+    def collect_overlapping_class_symbols(self, class_spans: Sequence[tuple[int, int, str]], touched_classes: set[str]) -> None:
+        self.layer.collect_overlapping_class_symbols(self.start_line, max(self.start_line, self.end_line), class_spans, touched_classes)
     @property
     def end_line(self) -> int: return self.insertion_line - 1
     replacement_lines = AliasProperty[tuple[str, ...]]('inserted_lines')

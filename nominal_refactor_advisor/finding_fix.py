@@ -22,6 +22,9 @@ class FixAnchor:
     def of(cls, location: SourceLocation) -> FixAnchor: return cls(Path(location.file_path).resolve(), location.line)
     @classmethod
     def of_finding(cls, finding: RefactorFinding) -> FixAnchor | None: return None if (location := finding.primary_evidence) is None else cls.of(location)
+    def findings_at(self, findings: Iterable[RefactorFinding]) -> tuple[RefactorFinding, ...]:
+        candidates = tuple(findings)
+        return tuple((finding for finding in candidates if FixAnchor.of_finding(finding) == self)) or tuple((finding for finding in candidates if any((FixAnchor.of(location) == self for location in finding.evidence))))
     def __str__(self) -> str: return f'{display_path(self.file_path)}:{self.line}'
     def command(self, *, detector_id: str | None=None, picks: Iterable[tuple[str, str]]=(), apply: bool=False) -> str:
         parts = ['nra', 'fix', str(self)]

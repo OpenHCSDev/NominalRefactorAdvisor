@@ -1212,13 +1212,7 @@ class CodemodPlanDocumentPreflight:
         spans_by_file = self.base_snapshot.retained_operation_derivation(('_overlap_class_spans_by_file',), _build_spans)
         touched_classes: set[str] = set()
         for pe in self.required_edit_batch.physical_edits:
-            if isinstance(pe, SourceInsertion) and pe.layer == SourceInsertionLayer.IMPORTS:
-                continue
-            pe_s = pe.start_line
-            pe_e = max(pe.start_line, pe.end_line)
-            for cs, ce, csym in spans_by_file.get(pe.file_path, ()):
-                if cs - 2 <= pe_e and pe_s <= ce + 1:
-                    touched_classes.add(csym)
+            pe.collect_overlapping_class_symbols(spans_by_file.get(pe.file_path, ()), touched_classes)
         return frozenset(touched_classes)
     @cached_property
     def affected_mro_symbols(self) -> frozenset[str]:
@@ -1245,11 +1239,8 @@ class CodemodPlanDocumentPreflight:
             if not prev_edits:
                 continue
             for prev in prev_edits:
-                if pe.conflicts_with(prev):
+                if pe.conflicts_with(prev) or pe.conflicts_on_declared_members(prev):
                     return False
-                if isinstance(pe, SourceInsertion) and isinstance(prev, SourceInsertion) and pe.insertion_line == prev.insertion_line:
-                    if pe.declared_member_names and prev.declared_member_names and not frozenset(pe.declared_member_names).isdisjoint(prev.declared_member_names):
-                        return False
         return True
     def validate_rewrites(self, *, backend: CodemodBackend | None=None) -> None:
         edit_batch = self.required_edit_batch
@@ -1824,7 +1815,7 @@ class FindingRecipeSynthesisBoundary(DataclassJsonReport):
     report: FindingRecipeSynthesisReport = json_report_field(field_name=FindingRecipeSynthesisReport.payload_key, default_factory=FindingRecipeSynthesisReport)
 @dataclass(frozen=True, kw_only=True)
 class FindingRecipeEvaluation(ABC):
-    status: FindingRecipeSynthesisStatus | None = None
+    status: ClassVar[FindingRecipeSynthesisStatus] = FindingRecipeSynthesisStatus.NO_EVALUATOR
     @property
     def rejection_reason(self) -> str: return self._fn_rejection_reason(self) if self._fn_rejection_reason is not None else ''
     recipe_id = ConstantProperty[str]('')
@@ -1852,7 +1843,7 @@ class FindingRecipeEvaluation(ABC):
     def required_evaluation_declaration_type(self) -> type[object]: raise TypeError('Finding recipe evaluation has no declaration owner')
     @property
     def required_executable_declaration_type(self) -> type[object]: raise TypeError('Finding recipe evaluation has no executable declaration')
-MissingRecipeEvaluatorEvaluation = partial(FindingRecipeEvaluation, status=FindingRecipeSynthesisStatus.NO_EVALUATOR, _fn_rejection_reason=lambda self: self.status.default_reason)
+MissingRecipeEvaluatorEvaluation = partial(FindingRecipeEvaluation, _fn_rejection_reason=lambda self: self.status.default_reason)
 @dataclass(frozen=True, kw_only=True)
 class DeclaredRecipeEvaluation(FindingRecipeEvaluation):
     evaluation_declaration_type: type[object]
@@ -1943,9 +1934,6 @@ class ExecutableRecipeEvaluation(DeclaredRecipeEvaluation):
 CurrentSnapshotBatchCandidateEvaluation = partial(ExecutableRecipeEvaluation, planning_horizon=FindingRecipePlanningHorizon.CURRENT_SNAPSHOT)
 @dataclass(frozen=True, kw_only=True)
 class NonPlanningExecutableRecipeEvaluation(ExecutableRecipeEvaluation):
-    @property
-    @abstractmethod
-    def status(self) -> FindingRecipeSynthesisStatus: raise NotImplementedError
     candidate_recipes = ConstantProperty(())
     def gated_by_action_keys(self, action_keys: tuple[FindingRecipeActionKey, ...]) -> FindingRecipeEvaluation: return self
     def gated_by_authority_claim(self, context: CodemodSelectorContext | None, finding: RefactorFinding) -> FindingRecipeEvaluation: return self
