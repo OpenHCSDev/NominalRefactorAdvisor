@@ -20,7 +20,7 @@ from nominal_refactor_advisor.receipts import Receipt
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
-from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 _FRAMEWORK_METACLASS_BASES: frozenset[str] = frozenset({'type', 'ABCMeta'})
 _FRAMEWORK_CLASS_BASES: frozenset[str] = frozenset({'object', 'ABC', 'Generic', 'Protocol'})
 
@@ -92,21 +92,20 @@ class RegistrationRole(AttributedStrEnum):
 @dataclass(frozen=True)
 class OwnerPackagesDeclaration:
     packages: tuple[str, ...] = ()
-    premise = ConstantProperty[str]('owner-packages: not declared')
-    _state: tuple[object, ...] = ()
-    _fn_premise: object = None
-    @staticmethod
-    def declared_for(source: Path) -> OwnerPackagesDeclaration: return OwnerPackagesDeclaration() if (pyproject := DeclaredRoot.nearest_pyproject(source)) is None else OwnerPackagesDeclaration.read(pyproject, (status := pyproject.stat()).st_mtime_ns, status.st_size)
+    premise: str = 'owner-packages: not declared'
+    @classmethod
+    def declared(cls, packages: Iterable[str] = (), pyproject: str = '', digest: str = '') -> OwnerPackagesDeclaration:
+        resolved = tuple(packages)
+        return cls(resolved, f'owner-packages {list(resolved)} declared in {pyproject} (sha256 {digest[:12]})')
+    @classmethod
+    def declared_for(cls, source: Path) -> OwnerPackagesDeclaration:
+        return cls() if (pyproject := DeclaredRoot.nearest_pyproject(source)) is None else cls.read(pyproject, (status := pyproject.stat()).st_mtime_ns, status.st_size)
     @staticmethod
     @cache
     def read(pyproject: Path, modified_ns: int, size: int) -> OwnerPackagesDeclaration:
         match tomllib.loads((content := pyproject.read_bytes()).decode()):
-            case {'tool': {'nominal-refactor-advisor': {'owner-packages': list(names)}}}: return DeclaredOwnerPackages(tuple(sorted({str(name) for name in names})), str(pyproject), hashlib.sha256(content).hexdigest())
+            case {'tool': {'nominal-refactor-advisor': {'owner-packages': list(names)}}}: return OwnerPackagesDeclaration.declared(tuple(sorted({str(name) for name in names})), str(pyproject), hashlib.sha256(content).hexdigest())
         return OwnerPackagesDeclaration()
-    @property
-    def premise(self): return self._fn_premise(self)
-def _declaredownerpackages_premise(self): return f'owner-packages {list(self.packages)} declared in {self._state[0]} (sha256 {self._state[1][:12]})'
-def DeclaredOwnerPackages(packages=(), pyproject: str = '', digest: str = '') -> OwnerPackagesDeclaration: return OwnerPackagesDeclaration(packages=packages, _state=(pyproject, digest), _fn_premise=_declaredownerpackages_premise)
 @dataclass(frozen=True)
 class InstalledRegistrationOwner:
     distribution: str
@@ -177,8 +176,7 @@ class InstalledDistributionOwners:
                     if role.admits_installed_owner(node): yield InstalledRegistrationOwner(name, version, record_digest, f'{module_name}.{node.name}', str(path), node.lineno, role)
 
 @ScanCache.cached
-def _registration_owners_for_key(imported_top_levels: frozenset[str], pyproject: Path | None) -> RegistrationOwners:
-    declaration = OwnerPackagesDeclaration() if pyproject is None else OwnerPackagesDeclaration.declared_for(pyproject)
+def _registration_owners_for_key(imported_top_levels: frozenset[str], declaration: OwnerPackagesDeclaration) -> RegistrationOwners:
     by_top_level = _distributions_by_top_level()
     wanted = {distribution for top_level in imported_top_levels for distribution in by_top_level.get(top_level, ())}
     declared = declaration.packages
@@ -202,7 +200,7 @@ class RegistrationOwners:
     gaps: tuple[str, ...]
     declaration: OwnerPackagesDeclaration
     @classmethod
-    def for_scan(cls, imported_top_levels: Iterable[str], source: Path) -> RegistrationOwners: return _registration_owners_for_key(frozenset(imported_top_levels), DeclaredRoot.nearest_pyproject(source))
+    def for_scan(cls, imported_top_levels: Iterable[str], source: Path) -> RegistrationOwners: return _registration_owners_for_key(frozenset(imported_top_levels), OwnerPackagesDeclaration.declared_for(source))
     @classmethod
     def for_package(cls, projections: Iterable[CompactModuleClassProjection], module_name: str, source: Path) -> RegistrationOwners:
         projections = tuple(projections)
@@ -217,4 +215,4 @@ class RegistrationOwners:
 
 @cache
 def _distributions_by_top_level() -> dict[str, tuple[str, ...]]: return {top_level: tuple(sorted(set(names))) for top_level, names in metadata.packages_distributions().items()}
-__all__ = ('DeclaredOwnerPackages', 'InstalledDistributionOwners', 'InstalledOwner', 'InstalledRegistrationOwner', 'OwnerPackagesDeclaration', 'RegistrationOwners', 'RegistrationRole')
+__all__ = ('InstalledDistributionOwners', 'InstalledOwner', 'InstalledRegistrationOwner', 'OwnerPackagesDeclaration', 'RegistrationOwners', 'RegistrationRole')

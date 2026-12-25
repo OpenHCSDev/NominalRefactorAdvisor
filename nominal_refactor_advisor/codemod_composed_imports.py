@@ -1,24 +1,26 @@
 from __future__ import annotations
 import ast
-from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import KW_ONLY, dataclass
 from functools import cached_property
 from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, ParsedModule, ParsedModuleFact
 from nominal_refactor_advisor.codemod_module_declarations import SourceTopLevelDeclarationIndex
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
 from nominal_refactor_advisor.foreign_family import ast_within
-from nominal_refactor_advisor.json_reports import DataclassJsonReport
+from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_field
 from nominal_refactor_advisor.module_node_index import ModuleImportFromTargets, ModuleImportStatements
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.restated_fact_observations import ModuleReferenceFamily
 from nominal_refactor_advisor.source_identity import ModuleNameSite
 from functools import partial
+def _unresolved_import_sentence(item: UnresolvedImport) -> str: return f'{item.file_path}:{item.lineno} importing {item.name!r} from {item.module}'
 @dataclass(frozen=True)
 class UnresolvedImport(ModuleNameSite, DataclassJsonReport):
+    _: KW_ONLY
+    _fn_sentence: Callable[[UnresolvedImport], str] = json_report_field(included=False, default=_unresolved_import_sentence)
     @property
-    def sentence(self): return self._fn_sentence(self)
-    _fn_sentence: object = None
+    def sentence(self) -> str: return self._fn_sentence(self)
 DeletedModuleImport = partial(UnresolvedImport, _fn_sentence=lambda self: f'{self.file_path}:{self.lineno} importing deleted module {self.module}')
 @dataclass(frozen=True)
 class ComposedImports(DataclassJsonReport):

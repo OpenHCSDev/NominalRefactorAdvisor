@@ -506,29 +506,26 @@ class EveryDetectorCoverage(FindingCoverage):
 class NamedDetectorCoverage(FindingCoverage):
     detector_ids: tuple[str, ...]
     _: KW_ONLY
-    mode: object = None
-    source: str | None = None
+    mode: CodemodProjectedScanMode = CodemodProjectedScanMode.TARGET_DETECTOR_PARTIAL
+    source: str = 'the stage proof'
     def covers(self, finding: RefactorFinding) -> bool: return finding.detector_id in self.detector_ids
     def counted(self, count: int) -> str: return f"{count} from {self.source}'s {len(self.detector_ids)} detectors; every other detector's findings are the next full scan's"
 
 @dataclass(frozen=True)
 class StageProofCoverage(NamedDetectorCoverage):
-    mode = CodemodProjectedScanMode.TARGET_DETECTOR_PARTIAL
-    source = 'the stage proof'
-    _: KW_ONLY
-    _state: tuple[object, ...] = ()
-    _fn_stale_file_paths: object = None
-    _fn_exact_detector_ids: object = None
-    _fn_settled: object = None
-    _fn_covers: object = None
+    deferred_detector_ids: tuple[str, ...] = ()
+    deferred_file_paths: tuple[str, ...] = ()
     @property
-    def exact_detector_ids(self): return self._fn_exact_detector_ids(self)
+    def stale_file_paths(self) -> frozenset[str]: return frozenset(self.deferred_file_paths)
     @property
-    def stale_file_paths(self) -> frozenset[str]: return self._fn_stale_file_paths(self)
-    def settled(self, scans: CodemodRefactorGoalRunner, scan: CodemodWorkflowScan) -> CodemodWorkflowScan: return self._fn_settled(self, scans, scan)
-    def covers(self, finding: RefactorFinding) -> bool: return self._fn_covers(self, finding)
+    def exact_detector_ids(self) -> frozenset[str]: return frozenset(self.detector_ids) - frozenset(self.deferred_detector_ids)
+    def covers(self, finding: RefactorFinding) -> bool:
+        return super().covers(finding) and not (finding.detector_id in self.deferred_detector_ids and any((evidence.file_path in self.stale_file_paths for evidence in finding.evidence)))
+    def settled(self, scans: CodemodRefactorGoalRunner, scan: CodemodWorkflowScan) -> CodemodWorkflowScan:
+        return scans.reproved_files(scan, detector_ids=frozenset(self.deferred_detector_ids), file_paths=self.stale_file_paths, coverage=StageProofCoverage(self.detector_ids)) if self.deferred_detector_ids else scan
 
-def DeferredStageProofCoverage(detector_ids, deferred_detector_ids: tuple[str, ...] = (), deferred_file_paths: tuple[str, ...] = (), *, mode=None, source=None) -> StageProofCoverage: return StageProofCoverage(detector_ids=detector_ids, mode=mode, source=source, _state=(deferred_detector_ids, deferred_file_paths), _fn_stale_file_paths=lambda self: frozenset(self._state[1]), _fn_exact_detector_ids=lambda self: frozenset(self.detector_ids) - frozenset(self._state[0]), _fn_settled=lambda self, scans, scan: scans.reproved_files(scan, detector_ids=frozenset(self._state[0]), file_paths=self.stale_file_paths, coverage=StageProofCoverage(self.detector_ids)), _fn_covers=lambda self, finding: super(StageProofCoverage, self).covers(finding) and (not (finding.detector_id in self._state[0] and any((evidence.file_path in self.stale_file_paths for evidence in finding.evidence)))))
+def DeferredStageProofCoverage(detector_ids: tuple[str, ...], deferred_detector_ids: tuple[str, ...] = (), deferred_file_paths: tuple[str, ...] = ()) -> StageProofCoverage:
+    return StageProofCoverage(detector_ids, deferred_detector_ids=deferred_detector_ids, deferred_file_paths=deferred_file_paths)
 EvidenceLocalCoverage = partial(NamedDetectorCoverage, mode=CodemodProjectedScanMode.EVIDENCE_LOCAL_PARTIAL, source='an evidence-local rerun')
 @dataclass(frozen=True)
 class CodemodWorkflowScan:

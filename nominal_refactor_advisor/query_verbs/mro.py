@@ -3,7 +3,7 @@ from nominal_refactor_advisor.ast_projection import visit_children
 import argparse
 import ast
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from nominal_refactor_advisor.codemod_arguments import AdoptMixinArguments, HoistBaseArguments
 from nominal_refactor_advisor.query_fast_absent import ABSENT_CLASS_PRECHECK
@@ -36,6 +36,8 @@ class MroFieldCollision(TextReportRow):
     owners: tuple[FieldCollisionOwner, ...]
     def lines(self): return [f'    {self.field} [{self.kind}] ({len(self.owners)} owners):', *(owner.render_line() for owner in self.owners)]
 
+def _unspecified_generic_param_detail(row: GenericParamBindingRow) -> str: return f'unspecified; declared at {row.location}'
+
 @dataclass(frozen=True)
 class GenericParamBindingRow(QueryReportRow):
     parameter: str
@@ -45,16 +47,19 @@ class GenericParamBindingRow(QueryReportRow):
     bound: str | None = None
     default: str | None = None
     _: KW_ONLY
-    _fn__detail_text: object = None
+    _fn__detail_text: Callable[[GenericParamBindingRow], str] = _unspecified_generic_param_detail
     def render_line(self) -> str:
-        detail = f'unspecified; declared at {self.location}'
+        detail = self._detail_text()
         if self.bound: detail = f'{detail}; bound: {self.bound}'
         return f'      {self.parameter} = {self.value}  [{detail}]'
-    def _detail_text(self): return self._fn__detail_text(self)
+    def _detail_text(self) -> str: return self._fn__detail_text(self)
 ExplicitGenericParamBinding = partial(GenericParamBindingRow, _fn__detail_text=lambda self: f'explicit at {self.bound_at}; declared at {self.location}')
 DefaultedGenericParamBinding = partial(GenericParamBindingRow, _fn__detail_text=lambda self: f'defaulted from {self.location}')
-def _mrogenericbasebindings_lines(self): return [f'    {self._state[0]} ({self.location}):', *(row.render_line() for row in self._state[1])]
-def MroGenericBaseBindings(location, base: str, bindings: tuple[GenericParamBindingRow, ...]) -> TextReportRow: return TextReportRow(location=location, _state=(base, bindings), _fn_lines=_mrogenericbasebindings_lines)
+@dataclass(frozen=True)
+class MroGenericBaseBindings(TextReportRow):
+    base: str
+    bindings: tuple[GenericParamBindingRow, ...]
+    def lines(self) -> list[str]: return [f'    {self.base} ({self.location}):', *(row.render_line() for row in self.bindings)]
 
 @dataclass(frozen=True)
 class _DeclaredTypeParam:
@@ -147,7 +152,7 @@ def _supplied_base_args(cls_def: ast.ClassDef, cls_rec: QueryClassRecord, base_r
         return (_subscript_args_extractor(sub_base), sub_base.lineno) if sub_base is not None else ((), base_expr.lineno)
     return (None, cls_def.lineno)
 
-def _resolve_mro_generic_bindings(index: RepositoryQueryIndex, target: QueryClassRecord, mro: tuple[str, ...]) -> tuple[TextReportRow, ...]:
+def _resolve_mro_generic_bindings(index: RepositoryQueryIndex, target: QueryClassRecord, mro: tuple[str, ...]) -> tuple[MroGenericBaseBindings, ...]:
     class_defs: dict[str, tuple[ast.Module, ast.ClassDef, str]] = {}
     for anc_fqn in mro:
         if (anc := index.classes_by_fqn.get(anc_fqn)) is None: continue
@@ -158,7 +163,7 @@ def _resolve_mro_generic_bindings(index: RepositoryQueryIndex, target: QueryClas
     if target.fqn in class_defs:
         t_tree, t_def, t_file = class_defs[target.fqn]
         env_by_class[target.fqn] = {tp.name: (tp.name, f'{t_file}:{tp.line}') for tp in _declared_type_params(t_tree, t_def, t_file)}
-    results: list[TextReportRow] = []
+    results: list[MroGenericBaseBindings] = []
     seen_bases: set[str] = set()
     for sub_fqn in mro:
         if (sub_rec := index.classes_by_fqn.get(sub_fqn)) is None or (sub_entry := class_defs.get(sub_fqn)) is None: continue

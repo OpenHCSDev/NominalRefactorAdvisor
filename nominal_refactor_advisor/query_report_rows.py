@@ -3,9 +3,12 @@ from dataclasses import dataclass
 from abc import ABC, abstractmethod
 from dataclasses import asdict
 from dataclasses import KW_ONLY
+def _public_payload_dict(items: list[tuple[str, object]]) -> dict[str, object]:
+    return {k: v for k, v in items if k != '_state' and not k.startswith(('_fn_', '_state_'))}
+
 @dataclass(frozen=True)
 class QueryPayload:
-    def to_payload(self): return asdict(self)
+    def to_payload(self) -> dict[str, object]: return asdict(self, dict_factory=_public_payload_dict)
 @dataclass(frozen=True)
 class QueryReportRow(QueryPayload):
     location: str

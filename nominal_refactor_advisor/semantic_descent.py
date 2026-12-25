@@ -47,7 +47,6 @@ from nominal_refactor_advisor.source_identity import resolved_source_path_text
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
-from dataclasses import KW_ONLY
 class _DualMethod:
     def __init__(self, fn): self._fn = fn
     def __get__(self, obj, owner=None): return self._fn.__get__(owner if obj is None else obj)
@@ -827,10 +826,6 @@ class ResolvedDescentCertificate:
 class ResolvedDescentCertificateSelection:
     graph: SemanticDescentGraph
     certificates: tuple[ResolvedDescentCertificate, ...]
-    _: KW_ONLY
-    _state: tuple[object, ...] = ()
-    _fn_authority_claim_for_certificate: object = None
-    _fn_authority_claim_resolver: object = None
     @cached_property
     def authority_names(self) -> tuple[str, ...]: return tuple(dict.fromkeys((certificate.authority.name for certificate in self.certificates)))
     @cached_property
@@ -839,8 +834,8 @@ class ResolvedDescentCertificateSelection:
     def authority_kinds(self) -> tuple[SemanticAuthorityKind, ...]: return tuple(dict.fromkeys((resolved.authority.kind for resolved in self.certificates)))
     @cached_property
     def projection_kinds(self) -> tuple[PresentationProjectionKind, ...]: return tuple(dict.fromkeys((resolved.projection.kind for resolved in self.certificates)))
-    def authority_claim_resolver(self) -> AuthorityClaimResolver: return self._fn_authority_claim_resolver(self)
-    def authority_claim_for_certificate(self, certificate: ResolvedDescentCertificate) -> AuthorityClaim: return self._fn_authority_claim_for_certificate(certificate)
+    def authority_claim_resolver(self) -> AuthorityClaimResolver: return AuthorityClaimResolver(self.graph)
+    def authority_claim_for_certificate(self, certificate: ResolvedDescentCertificate) -> AuthorityClaim: return AuthorityClaim.from_authority(certificate.authority)
     @cached_property
     def authority_claims(self) -> tuple[AuthorityClaimResolution, ...]:
         resolutions_by_claim: dict[AuthorityClaim, AuthorityClaimResolution] = {}
@@ -1015,14 +1010,16 @@ class SemanticDescentGraphCacheLookup:
     def predecessor_graph(self, current_identity: SemanticDescentGraphCacheIdentity, loaded_graphs: dict[str, SemanticDescentGraph]) -> SemanticDescentGraph | None: return None
     def overlay_for_modules(self, modules: ParsedModuleSet, roots: tuple[Path, ...], current_identity: SemanticDescentGraphCacheIdentity, cache: SemanticDescentGraphCache, loaded_graphs: dict[str, SemanticDescentGraph]) -> SemanticDescentGraph | None: return None
     def or_nearest_predecessor(self, cache: SemanticDescentGraphCache, identity: SemanticDescentGraphCacheIdentity) -> SemanticDescentGraphCacheLookup: return cache.load_nearest_predecessor(identity, fallback=self)
-
-@dataclass(frozen=True)
-class SemanticDescentGraphCacheLookup(SemanticDescentGraphCacheLookup): pass
+    def resolve_or_build(self, cache: SemanticDescentGraphCache, identity: SemanticDescentGraphCacheIdentity, modules: ParsedModuleSet) -> SemanticDescentGraph:
+        graph = _build_uncached_semantic_descent_graph(modules)
+        cache.store(identity, graph)
+        return graph
 @dataclass(frozen=True)
 class SemanticDescentGraphCacheHit(SemanticDescentGraphCacheLookup):
     graph: SemanticDescentGraph
     identity: SemanticDescentGraphCacheIdentity
     def or_nearest_predecessor(self, cache: SemanticDescentGraphCache, identity: SemanticDescentGraphCacheIdentity) -> SemanticDescentGraphCacheLookup: return self
+    def resolve_or_build(self, cache: SemanticDescentGraphCache, identity: SemanticDescentGraphCacheIdentity, modules: ParsedModuleSet) -> SemanticDescentGraph: return self.graph
     def predecessor_graph(self, current_identity: SemanticDescentGraphCacheIdentity, loaded_graphs: dict[str, SemanticDescentGraph]) -> SemanticDescentGraph | None:
         if (graph := self.graph.as_incremental_predecessor(self.identity, current_identity)) is not None: loaded_graphs[self.identity.cache_token] = graph
         return graph
@@ -1128,10 +1125,7 @@ def build_semantic_descent_graph(modules: ParsedModuleSet, *, cache_dir: Path | 
     if use_cache and resolved_cache_dir is not None:
         identity = SemanticDescentGraphCacheIdentity.from_modules(modules)
         cache = SemanticDescentGraphCache(resolved_cache_dir)
-        if (lookup := cache.load(identity)).graph is not None: return lookup.graph
-        graph = _build_uncached_semantic_descent_graph(modules)
-        cache.store(identity, graph)
-        return graph
+        return cache.load(identity).resolve_or_build(cache, identity, modules)
     return _build_uncached_semantic_descent_graph(modules)
 
 def _provide_semantic_authority(indexed_class: ClassDeclaration, supplement: SemanticClassSupplement | None, class_facts_loader: Callable[[], tuple[SemanticFact, ...]] | None) -> tuple[SemanticAuthorityKind, tuple[SemanticFact, ...]] | None:

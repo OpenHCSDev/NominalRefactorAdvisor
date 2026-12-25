@@ -305,7 +305,7 @@ class ClassMethodKind(CallableMethodKind):
     def hook_decorators(self, abstract_decorators): return ('classmethod', *abstract_decorators)
 
 def _propertymethodkind_effective_for_siblings(self, sibling_kinds: Sequence[MethodKind], *, unanswered: bool) -> MethodKind:
-    cached = CachedPropertyMethodKind()
+    cached = CachedPropertyMethodKind
     return cached if unanswered and sibling_kinds and all((kind == cached for kind in sibling_kinds)) else self
 PropertyMethodKind = MethodKind(_fn_sibling_hook_decorators=lambda method: tuple((ast.unparse(dec) for dec in method.decorator_list if _decorator_terminal_name(dec) != 'property')), _fn_effective_for_siblings=_propertymethodkind_effective_for_siblings)
 def _cachedpropertymethodkind_template_decorators(self, method: FunctionNode) -> tuple[str, ...]:
@@ -558,6 +558,22 @@ def _render_boolop_atom(source: str, operand: ast.expr) -> str:
     text = _render_expr_source(source, operand)
     return f'({text})' if isinstance(operand, _SHORT_CIRCUIT_OR_DEFERRED_EXPRS) or '\n' in text else text
 
+def _default_hook_declaration_render(
+    self: HookDeclaration,
+    method: FunctionNode,
+    hook_name: str,
+    indent: str,
+    method_kind: MethodKind,
+    source_lines: Sequence[str],
+    *,
+    extra_params: ExtraHookParams = ExtraHookParams(),
+    preserve_return_annotation: bool = True,
+) -> str:
+    header = _method_header_signature(method, hook_name, source_lines, extra_params=extra_params, preserve_return_annotation=preserve_return_annotation)
+    dec_prefix = ''.join((f'{indent}@{dec}\n' for dec in method_kind.hook_decorators(self.abstract_decorators())))
+    indented_header = '\n'.join((f'{indent}{line}' if line.strip() else line for line in header.splitlines()))
+    return f'{dec_prefix}{indented_header}\n{indent}    {self.body_line}\n'
+
 @dataclass(frozen=True)
 class HookDeclaration:
     body_line: str
@@ -565,7 +581,7 @@ class HookDeclaration:
     decorator_source: str | None = None
     _: KW_ONLY
     _state: tuple[object, ...] = ()
-    _fn_render: object = None
+    _fn_render: Callable[..., str] = _default_hook_declaration_render
     def abstract_decorators(self) -> tuple[str, ...]: return (self.decorator_source,) if self.decorator_source is not None else ()
     def obsolete_declaring_decorators(self, declaring_method: FunctionNode) -> tuple[ast.expr, ...]:
         return () if self.is_abstract else tuple((decorator for decorator in declaring_method.decorator_list if _decorator_terminal_name(decorator) in _ABSTRACT_DECORATORS))
