@@ -28,7 +28,8 @@ from nominal_refactor_advisor.codemod_arguments import AdoptMixinArguments, Bind
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import AllRows, FirstRows, ResultLimit
-from nominal_refactor_advisor.query_verbs.leverage import LeverageQueryVerb
+from nominal_refactor_advisor.indirection_graph import _ParsedModuleContext
+from nominal_refactor_advisor.query_verbs.leverage import LeverageQueryVerb, _parse_chain_verbs
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet, PythonModuleInputs, PythonSourcePathPolicy, parse_python_module_roots, release_process_heap_pages
@@ -55,6 +56,7 @@ from nominal_refactor_advisor.refactors.compose_bases import ComposeBasesOperati
 from nominal_refactor_advisor.refactors.rebase_class import RebaseClassOperation, ReorderShadowedBasesOperation
 from nominal_refactor_advisor.refactors.bind_leading_arg import BindLeadingArgOperation
 from nominal_refactor_advisor.refactors.collapse_mixin import CollapseSingleConsumerMixinOperation
+from nominal_refactor_advisor.refactors.collapse_field_subset_mixin import CollapseFieldSubsetMixinOperation
 from nominal_refactor_advisor.refactors.collapse_sole_subclass import CollapseSoleSubclassOperation
 from nominal_refactor_advisor.refactors.collapse_namespace_class import CollapseNamespaceClassOperation
 from nominal_refactor_advisor.refactors.converter_chain import CollapseConverterChainOperation
@@ -446,21 +448,28 @@ def _execute_disjoint_waves(items: Sequence[_WaveStepSpec], snapshot: CodemodSou
                 deferred.append(item)
                 continue
             derivation_checkpoint = active_snapshot.operation_derivation_checkpoint()
+            had_pfr = 'product_flow_repository' in active_snapshot.__dict__
             try:
                 preflight = doc.preflight(active_snapshot)
                 preflight.report.require_clean()
                 preflight.validate_rewrites()
             except KeyboardInterrupt:
                 active_snapshot.evict_operation_derivations_since(derivation_checkpoint)
+                if not had_pfr:
+                    active_snapshot.__dict__.pop('product_flow_repository', None)
                 budget.mark_interrupted(int(signal.SIGINT))
                 budget_exhausted = True
                 deferred.extend(pending[idx:])
                 CodemodProgress.phase(f'round {round_index} wave {wave_num + 1}: interrupted during step {idx + 1}/{len(pending)}; keeping {len(wave_entries)} ready step(s)')
                 break
             except _WAVE_SKIPPABLE_ERRORS as exc:
+                if not had_pfr:
+                    active_snapshot.__dict__.pop('product_flow_repository', None)
                 _record_skip(item, exc)
                 continue
             except Exception as exc:
+                if not had_pfr:
+                    active_snapshot.__dict__.pop('product_flow_repository', None)
                 _record_internal_error(item, exc)
                 continue
             if not wave_entries or preflight.can_compose_with(wave_structural, wave_edits_by_file, wave_touched_classes, wave_mro):
@@ -1207,6 +1216,16 @@ def _build_merge_parallel_classes_op(args: argparse.Namespace) -> RefactorRecipe
 
 _declare_target_verb('DropRestatedBasesCodemodVerb', _TargetClassCodemodVerb, 'drop-restated-bases', DropRestatedBasesOperation, 'Drop bases already supplied by another base of the class (preserving decorators and class keywords like registry_key=...) and prune obsolete imports', class_help='Class name whose redundant bases to drop')
 _declare_target_verb('CollapseMixinCodemodVerb', _TargetClassCodemodVerb, 'collapse-mixin', CollapseSingleConsumerMixinOperation, 'Fold a single-consumer mixin back into its sole concrete owner class and delete the mixin (refuses if >1 concrete subclasses; never creates a pass-through facade)', file_help='Python file declaring the single-consumer mixin', class_help='Qualname of the single-consumer mixin to collapse')
+_declare_target_verb(
+    'CollapseFieldSubsetMixinCodemodVerb',
+    _TargetClassCodemodVerb,
+    'collapse-field-subset-mixin',
+    CollapseFieldSubsetMixinOperation,
+    'Collapse a zero-method, zero-non-base-ref net-bloating field-subset or empty compound-MI mixin '
+    'into its 2..8 direct subclasses and delete it (zero shims, exact C3 & dataclass semantics)',
+    file_help='Python file declaring the field-subset or empty compound-MI mixin',
+    class_help='Qualname of the field-subset mixin to collapse',
+)
 _declare_target_verb('CollapseSoleSubclassCodemodVerb', _TargetClassCodemodVerb, 'collapse-sole-subclass', CollapseSoleSubclassOperation, 'Fold a redundant sole subclass upward into its base class, delete the subclass, and redirect all references and imports to the base', file_help='Python file declaring the sole subclass to collapse upward', class_help='Qualname of the sole subclass to collapse upward')
 _declare_target_verb('CollapseShallowAstProbeCodemodVerb', _TargetClassCodemodVerb, 'collapse-ast-probe', CollapseShallowAstProbeOperation, 'Collapse a module-local ShallowAstNodeProbe or leaf ast.NodeVisitor class onto zero-allocation semantic_match / @singledispatch helpers and rewrite every caller', file_help='Python file declaring the AST probe class', class_help='Top-level class name of the AST probe to collapse')
 _declare_target_verb('CollapseVisitorToMatchCodemodVerb', _TargetClassCodemodVerb, 'collapse-visitor-to-match', CollapseVisitorToMatchOperation, 'Collapse an ast.NodeVisitor subclass (including multi-visit_* and accumulator state) into a plain stdlib-ast function using native match/case, with strictly negative net LOC and bytes', file_help='Python file declaring the ast.NodeVisitor subclass', class_help='Top-level class name of the ast.NodeVisitor subclass to collapse')
@@ -1528,6 +1547,7 @@ class ChainCodemodVerb(CodemodCliVerb):
         parser.add_argument('--min-net-loc', type=int, default=0, help='Minimum estimated LOC reduction for auto-discovered fixpoint rounds (default: 0)')
         parser.add_argument('--limit', type=int, default=60, help='Maximum steps auto-discovered per fixpoint round (default: 60; 0 = all)')
         parser.add_argument('--in', dest='in_subtrees', action='append', default=[], help='Restrict auto-discovered fixpoint rounds to relative subtree prefix (repeatable)')
+        parser.add_argument('--verbs', default='', help='Comma-separated verb subset for auto-discovered fixpoint rounds (default: all verbs)')
         parser.add_argument('--max-seconds', type=float, default=None, help='Stop starting new waves or fixpoint rounds after this wall-clock budget (seconds) and commit all already-proved waves cleanly')
         parser.add_argument('--no-prune-imports', action='store_true', help='Skip automatic end-of-chain F401 newly-unused import pruning and emptied-module cleanup on modified files')
     @classmethod
@@ -1594,23 +1614,61 @@ class ChainCodemodVerb(CodemodCliVerb):
         flushed_sources: dict[str, str] = dict(snapshot.sources_by_file_path)
         flushed_deleted: set[str] = set()
         flush_per_round = (apply or bool(getattr(args, 'apply', False))) and fixpoint_mode and (not cls.enforce_net_negative(args))
+        def _scoped_prod_modules(paths_filter: set[str] | frozenset[str] | None = None) -> tuple:
+            return tuple(
+                mod
+                for mod in active_snapshot.parsed_modules
+                if (paths_filter is None or mod.file_path in paths_filter)
+                and Path(mod.file_path).is_relative_to(primary_root)
+                and prod_policy.allows_file_path(Path(mod.file_path))
+            )
+
+        round_index: RepositoryQueryIndex | None = None
+        pending_index_changed: set[str] = set()
+        pending_index_deleted: set[str] = set()
+        indirection_module_cache: dict[str, tuple[str, _ParsedModuleContext]] = {}
+
         def _load_current_query_index() -> RepositoryQueryIndex:
-            index = RepositoryQueryIndex.load(primary_root, include_tests=False)
-            if not cumulative_changed_paths and (not cumulative_deleted_paths): return index
-            changed_mods = tuple((mod for mod in active_snapshot.parsed_modules if mod.file_path in cumulative_changed_paths and Path(mod.file_path).is_relative_to(primary_root) and prod_policy.allows_file_path(Path(mod.file_path))))
-            scoped_deleted = frozenset((path for path in cumulative_deleted_paths if Path(path).is_relative_to(primary_root)))
-            return index if not changed_mods and (not scoped_deleted) else index.with_parsed_modules(changed_mods, deleted_paths=scoped_deleted)
+            nonlocal round_index
+            if round_index is None:
+                base_idx = RepositoryQueryIndex.load(primary_root, include_tests=False)
+                if cumulative_changed_paths or cumulative_deleted_paths:
+                    changed_mods = _scoped_prod_modules(cumulative_changed_paths)
+                    scoped_del = frozenset(p for p in cumulative_deleted_paths if Path(p).is_relative_to(primary_root))
+                    if changed_mods or scoped_del:
+                        base_idx = base_idx.with_parsed_modules(changed_mods, deleted_paths=scoped_del)
+                round_index = base_idx
+                pending_index_changed.clear()
+                pending_index_deleted.clear()
+                return round_index
+            if pending_index_changed or pending_index_deleted:
+                delta_mods = _scoped_prod_modules(pending_index_changed)
+                scoped_del = frozenset(p for p in pending_index_deleted if Path(p).is_relative_to(primary_root))
+                if delta_mods or scoped_del:
+                    round_index = round_index.with_parsed_modules(delta_mods, deleted_paths=scoped_del)
+                pending_index_changed.clear()
+                pending_index_deleted.clear()
+            return round_index
+
         first = next(iter(snapshot.parsed_modules), None)
         repo_ctx = nullcontext() if first is None else InstalledModule.in_repo(first.path.resolve())
         chain_path_roots = tuple((Path(root) for root in args.root)) if args.root else snapshot.writable_roots
-        round_index: RepositoryQueryIndex | None = None
+        chain_verbs = _parse_chain_verbs(str(args.verbs), fast_only=False)
         with ScanCache.scope(), repo_ctx, _codemod_path_roots(chain_path_roots):
             if args.plan is not None or bool(args.step):
                 initial_tokens: list[list[str]] = _load_chain_step_tokens(args)
             elif fixpoint_mode:
                 CodemodProgress.phase(f'fixpoint round 1/{max_rounds}: discovering net-negative targets')
                 round_index = _load_current_query_index()
-                plan = LeverageQueryVerb.collect_chain_plan(round_index, subtrees=subtrees, min_net_loc=min_net_loc, limit=round_limit)
+                plan = LeverageQueryVerb.collect_chain_plan(
+                    round_index,
+                    subtrees=subtrees,
+                    min_net_loc=min_net_loc,
+                    limit=round_limit,
+                    verbs=chain_verbs,
+                    parsed_modules=active_snapshot.parsed_modules,
+                    indirection_module_cache=indirection_module_cache,
+                )
                 initial_tokens = [list(step) for step in plan.steps]
                 del plan
                 release_process_heap_pages()
@@ -1626,7 +1684,16 @@ class ChainCodemodVerb(CodemodCliVerb):
                         break
                     CodemodProgress.phase(f'fixpoint round {round_idx}/{max_rounds}: re-discovering cascading targets')
                     round_index = _load_current_query_index()
-                    plan = LeverageQueryVerb.collect_chain_plan(round_index, subtrees=subtrees, min_net_loc=min_net_loc, limit=round_limit, exclude_step_keys=frozenset(attempted_step_keys))
+                    plan = LeverageQueryVerb.collect_chain_plan(
+                        round_index,
+                        subtrees=subtrees,
+                        min_net_loc=min_net_loc,
+                        limit=round_limit,
+                        exclude_step_keys=frozenset(attempted_step_keys),
+                        verbs=chain_verbs,
+                        parsed_modules=active_snapshot.parsed_modules,
+                        indirection_module_cache=indirection_module_cache,
+                    )
                     discovered_steps = plan.steps
                     del plan
                     release_process_heap_pages()
@@ -1648,7 +1715,7 @@ class ChainCodemodVerb(CodemodCliVerb):
                 round_started = monotonic()
                 CodemodProgress.phase(f'round {round_idx}/{max_rounds}: evaluating {len(items)} step(s)')
                 has_indirection = any(v == 'collapse-indirection' for _i, v, _b in items)
-                if has_indirection and round_index is None:
+                if has_indirection:
                     round_index = _load_current_query_index()
                 indirection_ctx = bind_indirection_solver_index(round_index) if has_indirection else nullcontext()
                 with indirection_ctx:
@@ -1661,7 +1728,6 @@ class ChainCodemodVerb(CodemodCliVerb):
                         internal_errors=internal_errors,
                         budget=budget,
                     )
-                round_index = None
                 if not outcome.proved_operations:
                     if round_idx == 1:
                         if outcome.budget_exhausted: raise ValueError(f'chain stopped at wall-time budget ({budget.summary()}) with 0 proved steps ({len(skipped_steps)} skipped, {outcome.remaining_step_count} pending)')
@@ -1681,6 +1747,9 @@ class ChainCodemodVerb(CodemodCliVerb):
                 cumulative_changed_paths.update(outcome.changed_file_paths)
                 cumulative_deleted_paths.update(outcome.deleted_file_paths)
                 cumulative_changed_paths.difference_update(outcome.deleted_file_paths)
+                pending_index_changed.update(outcome.changed_file_paths)
+                pending_index_deleted.update(outcome.deleted_file_paths)
+                pending_index_changed.difference_update(outcome.deleted_file_paths)
                 if flush_per_round and (outcome.changed_file_paths or outcome.deleted_file_paths):
                     round_changed = {path: active_snapshot.sources_by_file_path[path] for path in outcome.changed_file_paths if path in active_snapshot.sources_by_file_path and flushed_sources.get(path) != active_snapshot.sources_by_file_path[path]}
                     round_deleted = {path for path in outcome.deleted_file_paths if path not in flushed_deleted}

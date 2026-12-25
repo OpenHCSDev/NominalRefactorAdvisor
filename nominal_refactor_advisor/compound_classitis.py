@@ -1,9 +1,10 @@
 from __future__ import annotations
+import ast
 from dataclasses import dataclass
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 import re
-from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
+from nominal_refactor_advisor.class_index import ClassDeclaration, CompactClassFamilyIndex, CompactIndexedClass
 from nominal_refactor_advisor.class_overlap import ClassUseIndex
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts, InconsistentDeclaredC3
 _CAMEL_TOKEN_RE = re.compile('[A-Z]+(?=[A-Z][a-z]|\\d|\\b)|[A-Z]?[a-z]+|\\d+')
@@ -194,21 +195,30 @@ def find_cartesian_seed_clusters(class_index: CompactClassFamilyIndex, *, max_cl
     return tuple(clusters)
 
 
-def find_cartesian_family_grids(
-    class_index: CompactClassFamilyIndex,
+
+
+
+def _discover_grids_from_graph(
+    all_symbols: Sequence[str],
+    children_map: Mapping[str, Sequence[str]],
+    get_info: Mapping[str, tuple[str, str, tuple[str, ...], bool]],
     *,
     min_leaves: int = 3,
+    min_fill: float = 0.25,
 ) -> tuple[CartesianFamilyGridSeed, ...]:
-    """Discover shared-base families exhibiting either MI orthogonal-axis composition or lexical M x N Cartesian naming."""
-    children_map = class_index.children_by_symbol
+    """Core Cartesian grid finder shared by `CompactClassFamilyIndex`, `ClassFamilyIndex`, and `RepositoryQueryIndex`.
+
+    `get_info[sym] = (qualname, simple_name, resolved_base_symbols, has_no_methods)`.
+    """
     seeds: list[CartesianFamilyGridSeed] = []
     seen_bases: set[str] = set()
-    for base_sym in sorted(class_index.known_symbols):
-        base = class_index.class_for(base_sym)
-        if base is None or '.' in base.qualname:
+    for base_sym in sorted(all_symbols):
+        if base_sym not in get_info:
             continue
-        # Walk direct leaves + leaves reachable through hollow (method-free) intermediate subclasses
-        direct_leaves: list[CompactIndexedClass] = []
+        binfo = get_info[base_sym]
+        if '.' in binfo[0]:
+            continue
+        direct_leaves: list[tuple[str, str]] = []
         leaf_extras_by_sym: dict[str, tuple[str, ...]] = {}
         queue: list[tuple[str, tuple[str, ...]]] = [(base_sym, ())]
         seen_walk: set[str] = {base_sym}
@@ -217,70 +227,69 @@ def find_cartesian_family_grids(
             for cs in children_map.get(cur_sym, ()):
                 if cs in seen_walk:
                     continue
-                ch = class_index.class_for(cs)
-                if ch is None or '.' in ch.qualname:
+                if cs not in get_info:
+                    continue
+                cinfo = get_info[cs]
+                if '.' in cinfo[0]:
                     continue
                 own_extras = tuple(
-                    b for b in ch.resolved_base_symbols
-                    if b != cur_sym and b != base_sym and class_index.class_for(b) is not None
+                    b for b in cinfo[2]
+                    if b != cur_sym and b != base_sym and b in get_info
                 )
                 merged_extras = tuple(dict.fromkeys((*acc_extras, *own_extras)))
                 if not children_map.get(cs):
                     seen_walk.add(cs)
-                    direct_leaves.append(ch)
+                    direct_leaves.append((cs, cinfo[1]))
                     leaf_extras_by_sym[cs] = merged_extras
-                elif not ch.method_names:
+                elif cinfo[3]:
                     seen_walk.add(cs)
                     queue.append((cs, merged_extras))
         if len(direct_leaves) < min_leaves:
             continue
-        # 1. MI orthogonal-axis / capability-lattice grid: leaves inheriting base plus >=1 resolved extra base
-        mi_leaves: list[CompactIndexedClass] = []
+        mi_leaves: list[str] = []
         extra_sets: dict[str, set[str]] = defaultdict(set)
-        for lf in direct_leaves:
-            extras = leaf_extras_by_sym.get(lf.symbol, ())
+        for lsym, _lname in direct_leaves:
+            extras = leaf_extras_by_sym.get(lsym, ())
             if extras:
-                mi_leaves.append(lf)
+                mi_leaves.append(lsym)
                 for eb in extras:
-                    extra_sets[eb].add(lf.symbol)
+                    extra_sets[eb].add(lsym)
         if len(mi_leaves) >= min_leaves and extra_sets:
             axis_labels = tuple(sorted(eb.rsplit('.', 1)[-1] for eb in extra_sets))
             seeds.append(CartesianFamilyGridSeed(
                 base_symbol=base_sym,
                 mode='mi_axes',
-                leaf_symbols=tuple(sorted(lf.symbol for lf in mi_leaves)),
+                leaf_symbols=tuple(sorted(mi_leaves)),
                 axis_a_labels=axis_labels,
                 axis_b_labels=(),
                 fill_ratio=round(len(mi_leaves) / max(len(direct_leaves), 1), 4),
             ))
             seen_bases.add(base_sym)
             continue
-        # 2. Lexical M x N Cartesian grid: strip shared prefix/suffix tokens, then find M >= 2 x N >= 2 biclique
         if len(direct_leaves) < 4:
             continue
-        toks = [(lf, split_camel_tokens(lf.simple_name)) for lf in direct_leaves]
+        toks = [(lsym, split_camel_tokens(lname)) for lsym, lname in direct_leaves]
         while all(len(t) > 1 for _, t in toks) and len({t[-1] for _, t in toks}) == 1:
-            toks = [(lf, t[:-1]) for lf, t in toks]
+            toks = [(lsym, t[:-1]) for lsym, t in toks]
         while all(len(t) > 1 for _, t in toks) and len({t[0] for _, t in toks}) == 1:
-            toks = [(lf, t[1:]) for lf, t in toks]
+            toks = [(lsym, t[1:]) for lsym, t in toks]
         left_to_rights: dict[str, set[str]] = defaultdict(set)
         right_to_lefts: dict[str, set[str]] = defaultdict(set)
         pair_syms: dict[tuple[str, str], list[str]] = defaultdict(list)
-        for lf, t in toks:
+        for lsym, t in toks:
             for split_i in range(1, len(t)):
                 left = ''.join(t[:split_i])
                 right = ''.join(t[split_i:])
                 left_to_rights[left].add(right)
                 right_to_lefts[right].add(left)
-                pair_syms[(left, right)].append(lf.symbol)
-        # Also recognize shared separator tokens (e.g. `SemanticCompletenessPart1` -> `Part`)
+                pair_syms[(left, right)].append(lsym)
         if all(len(t) >= 3 for _, t in toks) and len({t[-2].lower() for _, t in toks}) == 1:
-            for lf, t in toks:
+            for lsym, t in toks:
                 left = ''.join(t[:-2])
                 right = t[-1]
                 left_to_rights[left].add(right)
                 right_to_lefts[right].add(left)
-                pair_syms[(left, right)].append(lf.symbol)
+                pair_syms[(left, right)].append(lsym)
         lefts = {l for l, rs in left_to_rights.items() if len(rs) >= 2}
         rights = {r for r, ls in right_to_lefts.items() if len(ls & lefts) >= 2}
         lefts = {l for l in lefts if len(left_to_rights[l] & rights) >= 2}
@@ -288,7 +297,7 @@ def find_cartesian_family_grids(
             matched = sorted({sym for l in lefts for r in rights for sym in pair_syms.get((l, r), ())})
             if len(matched) >= 4:
                 fill = len(matched) / (len(lefts) * len(rights))
-                if fill >= 0.5:
+                if fill >= min_fill:
                     seeds.append(CartesianFamilyGridSeed(
                         base_symbol=base_sym,
                         mode='lexical_grid',
@@ -302,13 +311,67 @@ def find_cartesian_family_grids(
     return tuple(seeds)
 
 
+def find_cartesian_family_grids(
+    class_index: CompactClassFamilyIndex,
+    *,
+    min_leaves: int = 3,
+) -> tuple[CartesianFamilyGridSeed, ...]:
+    """Discover shared-base families exhibiting either MI orthogonal-axis composition or lexical M x N Cartesian naming."""
+    info: dict[str, tuple[str, str, tuple[str, ...], bool]] = {
+        sym: (ch.qualname, ch.simple_name, ch.resolved_base_symbols, ch.has_no_methods)
+        for sym, ch in class_index.classes_by_symbol.items()
+    }
+    return _discover_grids_from_graph(tuple(info), class_index.children_by_symbol, info, min_leaves=min_leaves)
+
+
+def find_cartesian_query_grids(
+    get_info: Mapping[str, tuple[str, str, tuple[str, ...], bool]],
+    children_map: Mapping[str, Sequence[str]],
+    *,
+    min_leaves: int = 3,
+) -> tuple[CartesianFamilyGridSeed, ...]:
+    """Discover Cartesian grids directly over query-index class metadata."""
+    return _discover_grids_from_graph(tuple(get_info), children_map, get_info, min_leaves=min_leaves)
+
+
+def find_lexical_seed_clusters_from_names(
+    names_by_symbol: Mapping[str, str],
+    *,
+    max_cluster_size: int = 64,
+) -> tuple[frozenset[str], ...]:
+    """Discover lexical prefix/suffix M x N Cartesian clusters directly from `(symbol -> simple_name)` maps."""
+    prefix_groups: dict[str, list[str]] = defaultdict(list)
+    suffix_groups: dict[str, list[str]] = defaultdict(list)
+    for sym, sname in names_by_symbol.items():
+        toks = _norm_tokens(split_camel_tokens(sname))
+        if len(toks) < 2:
+            continue
+        if len(toks[0]) >= _MIN_MODIFIER_CHARS:
+            prefix_groups[toks[0]].append(sym)
+        if len(toks[-1]) >= _MIN_MODIFIER_CHARS:
+            suffix_groups[toks[-1]].append(sym)
+    out: list[frozenset[str]] = []
+    seen: set[frozenset[str]] = set()
+    for groups in (prefix_groups, suffix_groups):
+        for syms in groups.values():
+            if 3 <= len(syms) <= max_cluster_size:
+                fs = frozenset(syms)
+                if fs not in seen:
+                    seen.add(fs)
+                    out.append(fs)
+    out.sort(key=lambda fs: (-len(fs), sorted(fs)[0]))
+    return tuple(out)
+
+
 __all__ = (
     'CartesianFamilyGridSeed',
     'CompoundNameDecomposition',
     'CompoundNameIndex',
     'WrapperTowerCandidate',
     'find_cartesian_family_grids',
+    'find_cartesian_query_grids',
     'find_cartesian_seed_clusters',
+    'find_lexical_seed_clusters_from_names',
     'find_wrapper_tower_candidates',
     'split_camel_tokens',
 )

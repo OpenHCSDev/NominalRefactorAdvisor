@@ -764,8 +764,13 @@ class CollapseHollowSubclassesOperation(RepositorySourceReprovedOperation):
         NeedsInput.fail_if((r := _non_direct_import_refusal_reason(snapshot, frozen_dropped, {s.simple_name: s.cls_obj.file_path for s in specs})), r, NeededInput.PROOF)
         all_dropped = frozenset(specs_by_name)
         all_rewritten: set[str] = set()
-        for parsed in snapshot.parsed_modules:
-            if not any(n in parsed.source for n in all_dropped) or (tree_mod := as_ast(parsed.module, ast.Module)) is None: continue
+        modules_by_token = _snapshot_modules_by_token(snapshot)
+        candidate_parsed_by_path: dict[str, ParsedModule] = {}
+        for dropped_name in all_dropped:
+            for cand_mod in modules_by_token.get(dropped_name, ()):
+                candidate_parsed_by_path[cand_mod.file_path] = cand_mod
+        for parsed in candidate_parsed_by_path.values():
+            if (tree_mod := as_ast(parsed.module, ast.Module)) is None: continue
             bindings = _collect_bindings(parsed, tree_mod)
             if not (active_specs := _active_targets_in_module(parsed=parsed, bindings=bindings, specs_by_name=specs_by_name, dropped_by_module=frozen_dropped)): continue
             unsafe, span_edits, rewritten, rewritten_anns = _collect_hollow_refs(tree_mod, active_specs, frozenset(id(s.cls_obj.node) for s in active_specs.values() if s.cls_obj.file_path == parsed.file_path), parsed.source, base.facts.simple_name)

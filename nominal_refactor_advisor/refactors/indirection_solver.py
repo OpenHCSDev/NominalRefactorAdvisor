@@ -74,6 +74,9 @@ from nominal_refactor_advisor.refactors.answered_method import (
     AnsweredUse,
     MypyProofRequired,
 )
+from nominal_refactor_advisor.refactors.collapse_field_subset_mixin import (
+    CollapseFieldSubsetMixinOperation,
+)
 from nominal_refactor_advisor.refactors.collapse_mixin import (
     CollapseSingleConsumerMixinOperation,
 )
@@ -1381,6 +1384,7 @@ _HIERARCHY_HOP_OP_FACTORIES: Mapping[str, Callable[[SourceRewriteTarget], Refact
     'delete-unused-declaration': lambda target: DeleteUnusedDeclarationOperation(target=target),
     'collapse-phantom-abc': lambda target: CollapseProtocolOperation(target=target),
     'collapse-mixin': lambda target: CollapseSingleConsumerMixinOperation(target=target),
+    'collapse-field-subset-mixin': lambda target: CollapseFieldSubsetMixinOperation(target=target),
     'collapse-namespace-class': lambda target: CollapseNamespaceClassOperation(target=target),
     'collapse-single-caller-wrapper': lambda target: CollapseSingleCallerWrapperOperation(target=target),
     'collapse-sole-subclass': lambda target: CollapseSoleSubclassOperation(target=target),

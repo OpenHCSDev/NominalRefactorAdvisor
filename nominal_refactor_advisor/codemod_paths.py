@@ -1,42 +1,61 @@
 from __future__ import annotations
+from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property, lru_cache
 from pathlib import Path
 from nominal_refactor_advisor.source_identity import resolved_source_path_text, source_path_text
 class ExactSourcePathResolution:
     @staticmethod
-    def matching_paths(requested_path, projection): return tuple((candidate for candidate in projection.paths if candidate == requested_path))
+    def matching_paths(requested_path: str, projection: SourcePathCandidateSet) -> tuple[str, ...]:
+        return (requested_path,) if requested_path in projection.path_set else ()
 
 class NormalizedSourcePathResolution(ExactSourcePathResolution):
     @classmethod
     def matching_paths(cls, requested_path: str, projection: SourcePathCandidateSet) -> tuple[str, ...]:
         if (exact_matches := super().matching_paths(requested_path, projection)): return exact_matches
-        requested_posix = source_path_text(requested_path)
-        return tuple((candidate for candidate, candidate_posix in projection.normalized_rows if candidate_posix == requested_posix))
+        return projection.paths_by_posix.get(source_path_text(requested_path), ())
 
 class ResolvedSourcePathResolution(NormalizedSourcePathResolution):
     @classmethod
     def matching_paths(cls, requested_path: str, projection: SourcePathCandidateSet) -> tuple[str, ...]:
         if (textual_matches := super().matching_paths(requested_path, projection)): return textual_matches
-        requested_resolved = resolved_source_path_text(requested_path)
-        return tuple((candidate for candidate, candidate_resolved in projection.resolved_rows if candidate_resolved == requested_resolved))
+        return projection.paths_by_resolved.get(resolved_source_path_text(requested_path), ())
 
 class RelativeSuffixSourcePathResolution(ResolvedSourcePathResolution):
     @classmethod
     def matching_paths(cls, requested_path: str, projection: SourcePathCandidateSet) -> tuple[str, ...]:
         if (resolved_matches := super().matching_paths(requested_path, projection)): return resolved_matches
         requested = Path(requested_path)
+        if requested.is_absolute(): return ()
         suffix = f'/{requested.as_posix()}'
-        return tuple((candidate for candidate, candidate_posix in projection.normalized_rows if not requested.is_absolute() and candidate_posix.endswith(suffix)))
+        return tuple((candidate for candidate, candidate_posix in projection.rows_by_name.get(requested.name, ()) if candidate_posix.endswith(suffix)))
 @dataclass(frozen=True)
 class SourcePathCandidateSet:
     paths: tuple[str, ...]
     @classmethod
     def from_paths(cls, candidate_paths): return _source_path_candidate_set(candidate_paths)
     @cached_property
-    def normalized_rows(self): return tuple(((candidate, source_path_text(candidate)) for candidate in self.paths))
+    def path_set(self) -> frozenset[str]: return frozenset(self.paths)
     @cached_property
-    def resolved_rows(self): return tuple(((candidate, resolved_source_path_text(candidate)) for candidate in self.paths))
+    def normalized_rows(self) -> tuple[tuple[str, str], ...]: return tuple(((candidate, source_path_text(candidate)) for candidate in self.paths))
+    @cached_property
+    def resolved_rows(self) -> tuple[tuple[str, str], ...]: return tuple(((candidate, resolved_source_path_text(candidate)) for candidate in self.paths))
+    @cached_property
+    def paths_by_posix(self) -> Mapping[str, tuple[str, ...]]:
+        grouped: dict[str, list[str]] = defaultdict(list)
+        for candidate, candidate_posix in self.normalized_rows: grouped[candidate_posix].append(candidate)
+        return {key: tuple(items) for key, items in grouped.items()}
+    @cached_property
+    def paths_by_resolved(self) -> Mapping[str, tuple[str, ...]]:
+        grouped: dict[str, list[str]] = defaultdict(list)
+        for candidate, candidate_resolved in self.resolved_rows: grouped[candidate_resolved].append(candidate)
+        return {key: tuple(items) for key, items in grouped.items()}
+    @cached_property
+    def rows_by_name(self) -> Mapping[str, tuple[tuple[str, str], ...]]:
+        grouped: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        for candidate, candidate_posix in self.normalized_rows: grouped[Path(candidate_posix).name].append((candidate, candidate_posix))
+        return {key: tuple(items) for key, items in grouped.items()}
 
 @lru_cache(maxsize=128)
 def _source_path_candidate_set(candidate_paths: tuple[str, ...]) -> SourcePathCandidateSet: return SourcePathCandidateSet(tuple(sorted(set(candidate_paths))))

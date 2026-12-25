@@ -15,7 +15,7 @@ from __future__ import annotations
 import ast
 import re
 from collections import Counter, defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, cast
 
@@ -28,11 +28,13 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceSpanEdit,
 )
 from nominal_refactor_advisor.compound_classitis import split_camel_tokens
+from nominal_refactor_advisor.class_overlap import _DualMethod
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
 from nominal_refactor_advisor.refactors.collapse_mixin import init_subclass_is_non_enumerating
 from nominal_refactor_advisor.refactors.collapse_protocol import _has_dataclass_decorator
+from nominal_refactor_advisor.refactors.hollow_enum_collapse import _fast_source_segment
 from nominal_refactor_advisor.refactors.horizontal_collapse import (
     _node_accesses_subclasses_dunder,
     _prune_all_exports_edits,
@@ -105,6 +107,12 @@ from nominal_refactor_advisor.refactors.spec_table_hooks import (
 from nominal_refactor_advisor.semantic_match import base_simple_name, is_load_context, name_id
 
 _MAX_EMITTED_LINE_LEN = 118
+_CARTESIAN_IMPLICIT_BUILTINS: frozenset[str] = _IMPLICIT_BUILTINS | frozenset({
+    'sorted', 'min', 'max', 'sum', 'abs', 'round', 'zip', 'enumerate', 'reversed',
+    'range', 'chr', 'ord', 'repr', 'map', 'filter', 'isinstance', 'issubclass',
+    'hasattr', 'getattr', 'slice', 'callable', 'hash', 'id', 'iter', 'next',
+    'pow', 'divmod', 'hex', 'oct', 'bin', 'format', 'complex', 'bytearray', 'memoryview',
+})
 _SKIP_AXIS_ANCESTORS: frozenset[str] = frozenset({
     'ABC',
     'object',
@@ -164,6 +172,8 @@ class _RootLookupDeclaredFamilySpecMode(_DeclaredFamilySpecMode):
         if need_base and self.base_name != self.root_name:
             out.append(f'from {base_module} import {self.base_name}')
         return out
+
+
 
 
 @dataclass(frozen=True, slots=True)
@@ -447,34 +457,7 @@ def _split_top_level_assign_rhs(raw: str) -> int:
     return 0
 
 
-def _wrap_string_literal_line(indent: str, text: str, *, max_width: int = _MAX_EMITTED_LINE_LEN) -> tuple[str, ...] | None:
-    """If `text` is a single string literal or `kw='...'` (optionally followed by `,`) exceeding `max_width`, split cleanly."""
-    raw = text.rstrip('\n')
-    stripped = raw.strip()
-    trailing = ',' if stripped.endswith(',') else ''
-    core = stripped[:-1].rstrip() if trailing else stripped
-    kw_prefix = ''
-    if core and core[0] not in _QUOTE_CHARS and '=' in core:
-        lhs, rhs = core.split('=', 1)
-        lhs_s = lhs.strip()
-        rhs_s = rhs.strip()
-        if lhs_s.isidentifier() and rhs_s and rhs_s[0] in _QUOTE_CHARS:
-            kw_prefix = f'{lhs_s}='
-            core = rhs_s
-    if not core or core[0] not in _QUOTE_CHARS:
-        return None
-    try:
-        node = ast.parse(core, mode='eval').body
-    except SyntaxError:
-        return None
-    if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
-        return None
-    val = node.value
-    actual_indent = raw[: len(raw) - len(raw.lstrip(' '))] or indent
-    chunk_indent = f'{actual_indent}    ' if kw_prefix else actual_indent
-    avail = max_width - len(chunk_indent) - 4  # room for quotes + trailing comma
-    if avail < 24:
-        return None
+def _split_plain_string_chunks(val: str, avail: int) -> list[str]:
     chunks: list[str] = []
     pos = 0
     n = len(val)
@@ -488,6 +471,62 @@ def _wrap_string_literal_line(indent: str, text: str, *, max_width: int = _MAX_E
                 hi = sp + 1
         chunks.append(repr(val[pos:hi]))
         pos = hi
+    return chunks
+
+
+def _wrap_string_literal_line(indent: str, text: str, *, max_width: int = _MAX_EMITTED_LINE_LEN) -> tuple[str, ...] | None:
+    """If `text` is a single string/f-string literal or `kw='...'` / `kw=f'...'` exceeding `max_width`, split cleanly."""
+    raw = text.rstrip('\n')
+    stripped = raw.strip()
+    trailing = ',' if stripped.endswith(',') else ''
+    core = stripped[:-1].rstrip() if trailing else stripped
+    kw_prefix = ''
+    def _is_str_start(txt: str) -> bool:
+        return bool(txt) and (txt[0] in _QUOTE_CHARS or (len(txt) >= 2 and txt[0].lower() in {'f', 'r'} and txt[1] in _QUOTE_CHARS))
+
+    if core and not _is_str_start(core) and '=' in core:
+        lhs, rhs = core.split('=', 1)
+        lhs_s, rhs_s = lhs.strip(), rhs.strip()
+        if lhs_s.isidentifier() and _is_str_start(rhs_s):
+            kw_prefix = f'{lhs_s}='
+            core = rhs_s
+    if not _is_str_start(core):
+        return None
+    try:
+        node = ast.parse(core, mode='eval').body
+    except SyntaxError:
+        return None
+    actual_indent = raw[: len(raw) - len(raw.lstrip(' '))] or indent
+    chunk_indent = f'{actual_indent}    ' if kw_prefix else actual_indent
+    avail = max_width - len(chunk_indent) - 4  # room for quotes + trailing comma
+    if avail < 24:
+        return None
+    chunks: list[str] = []
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        chunks = _split_plain_string_chunks(node.value, avail)
+    elif isinstance(node, ast.JoinedStr):
+        # Split JoinedStr into valid adjacent plain string + single-interpolation f-string chunks
+        pieces: list[str] = []
+        for part in node.values:
+            if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                pieces.extend(_split_plain_string_chunks(part.value, avail))
+            elif isinstance(part, ast.FormattedValue):
+                pieces.append(ast.unparse(ast.JoinedStr(values=[part])))
+            else:
+                return None
+        cur = ''
+        for p in pieces:
+            if not cur:
+                cur = p
+            elif len(cur) + 1 + len(p) <= avail + 2:
+                cur = f'{cur} {p}'
+            else:
+                chunks.append(cur)
+                cur = p
+        if cur:
+            chunks.append(cur)
+    else:
+        return None
     if len(chunks) <= 1:
         return None
     if kw_prefix:
@@ -503,23 +542,38 @@ def _wrap_string_literal_line(indent: str, text: str, *, max_width: int = _MAX_E
     return tuple(out)
 
 
+def _wrap_single_arg_call_string(actual_indent: str, raw: str, *, max_width: int = _MAX_EMITTED_LINE_LEN) -> tuple[str, ...]:
+    """Wrap a single-argument call/tuple like `Clause('...long...')` or `Clause(f'...long...')`."""
+    lpar = raw.find('(')
+    rpar = raw.rfind(')')
+    if lpar < 0 or rpar <= lpar + 1:
+        return ()
+    head = raw[: lpar + 1]
+    inner = raw[lpar + 1 : rpar].strip()
+    tail = raw[rpar:]
+    inner_indent = actual_indent + '    '
+    wrapped_inner = _wrap_string_literal_line(inner_indent, f'{inner_indent}{inner}', max_width=max_width)
+    return (f'{head}\n', *wrapped_inner, f'{actual_indent}{tail}\n') if wrapped_inner else ()
+
+
 def _wrap_call_line(indent: str, text: str, *, max_width: int = _MAX_EMITTED_LINE_LEN) -> tuple[str, ...]:
     """Recursively wrap emitted Python lines to stay <= `max_width` chars (0 >200c lines)."""
     raw = text.rstrip('\n')
     if len(raw) <= max_width:
         return (raw + '\n',)
     actual_indent = raw[: len(raw) - len(raw.lstrip(' '))] or indent
-    str_wrapped = _wrap_string_literal_line(actual_indent, raw, max_width=max_width)
-    if str_wrapped is not None:
+    if (str_wrapped := _wrap_string_literal_line(actual_indent, raw, max_width=max_width)):
         return str_wrapped
     inner_indent = actual_indent + '    '
 
     # Prefer delimiter group on RHS of a top-level assignment `lhs = rhs(...)`
     rhs_start = _split_top_level_assign_rhs(raw)
     found = _find_delimiter_splits(raw, rhs_start) if rhs_start else None
-    if found is None:
+    if not found:
         found = _find_delimiter_splits(raw, 0)
-    if found is None:
+    if not found:
+        if (single_wrapped := _wrap_single_arg_call_string(actual_indent, raw, max_width=max_width)):
+            return single_wrapped
         return (raw + '\n',)
 
     open_pos, close_pos, splits = found
@@ -529,7 +583,7 @@ def _wrap_call_line(indent: str, text: str, *, max_width: int = _MAX_EMITTED_LIN
         while second_start < close_pos and raw[second_start] == ' ':
             second_start += 1
         nested = _find_delimiter_splits(raw, second_start)
-        if nested is not None and nested[1] < close_pos and len(raw[: nested[0] + 1]) <= max_width:
+        if nested and nested[1] < close_pos and len(raw[: nested[0] + 1]) <= max_width:
             open_pos, close_pos, splits = nested
 
     head = raw[: open_pos + 1]
@@ -753,6 +807,27 @@ class CartesianPerAxisTemplateAttr:
 @dataclass(frozen=True)
 class CartesianDataAxisSpec:
     """One orthogonal data axis table (`M` or `N` entries declared once) for Mode 2."""
+
+    def slice_for_keys(self, used_order: Sequence[str], cell_keys: list[str]) -> tuple[CartesianDataAxisSpec, list[str]]:
+        entry_by_k = dict(self.entries)
+        if self.is_indexed_tuple:
+            remap = {k: str(i) for i, k in enumerate(used_order)}
+            sliced = tuple((remap[k], entry_by_k[k]) for k in used_order if k in entry_by_k)
+            new_keys = [remap[k] for k in cell_keys]
+        else:
+            sliced = tuple((k, entry_by_k[k]) for k in used_order if k in entry_by_k)
+            new_keys = cell_keys
+        return (
+            CartesianDataAxisSpec(
+                var_name=self.var_name,
+                key_var=self.key_var,
+                attr_names=self.attr_names,
+                entries=sliced,
+                uses_key_as_code=self.uses_key_as_code,
+                is_indexed_tuple=self.is_indexed_tuple,
+            ),
+            new_keys,
+        )
 
     var_name: str
     key_var: str
@@ -990,7 +1065,7 @@ def _classify_stateful_coop_method(
         if threaded is not None and isinstance(e1, ast.Constant):
             match m_stmts[0]:
                 case ast.Assign(targets=[ast.Tuple(elts=[ast.Name(), ast.Name(id='_')])], value=call_n) if call_n is super_call:
-                    e1_src = (ast.get_source_segment(base_src, e1) or ast.unparse(e1)).strip()
+                    e1_src = (_fast_source_segment(base_src, e1) or ast.unparse(e1)).strip()
                     return ('instance_override_tuple', threaded, e1_src)
     return None
 
@@ -2033,9 +2108,18 @@ def _discover_mi_axes_for_leaves(
     return (tuple(built_axes), leaf_axis_assignments, leaf_markers)
 
 
+_VIRTUAL_DATA_AXIS_COLS: frozenset[str] = frozenset({'_owner', '_caps'})
+
+
 def _unquote_str_expr(expr_src: str) -> str | None:
+    s = expr_src.strip()
+    is_simple_quoted = len(s) >= 2 and s[0] == s[-1]
+    if is_simple_quoted and (s[0] in _QUOTE_CHARS and '\\' not in s):
+        inner = s[1:-1]
+        if s[0] not in inner and '\n' not in inner:
+            return inner
     try:
-        node = ast.parse(expr_src, mode='eval').body
+        node = ast.parse(s, mode='eval').body
     except SyntaxError:
         return None
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
@@ -2165,35 +2249,37 @@ def _try_per_axis_string_template(
     by_a: dict[str, list[tuple[str, str]]] = defaultdict(list)
     for (ak, bk), sv in zip(pairs, str_vals):
         by_a[ak].append((bk, sv))
-    if any(len(items) < 2 for items in by_a.values()):
+    multi_a_count = sum(1 for items in by_a.values() if len(items) >= 2)
+    if multi_a_count == 0:
         return None
 
     # 1. Exact `pre_a + bk + suf_a`
     exact_map: dict[str, tuple[str, str]] = {}
-    exact_ok = True
-    for ak in a_keys:
-        items = by_a[ak]
-        bk0, sv0 = items[0]
-        if not bk0:
-            exact_ok = False
-            break
-        # Find occurrence of bk0 in sv0 that matches every (bk, sv) in this ak group
-        matched_ps: tuple[str, str] | None = None
-        start = 0
-        while True:
-            pos = sv0.find(bk0, start)
-            if pos < 0:
+    exact_ok = multi_a_count >= 2 and all(len(items) >= 2 for items in by_a.values())
+    if exact_ok:
+        for ak in a_keys:
+            items = by_a[ak]
+            bk0, sv0 = items[0]
+            if not bk0:
+                exact_ok = False
                 break
-            pre = sv0[:pos]
-            suf = sv0[pos + len(bk0):]
-            if all(sv == f'{pre}{bk}{suf}' for bk, sv in items):
-                matched_ps = (pre, suf)
+            # Find occurrence of bk0 in sv0 that matches every (bk, sv) in this ak group
+            matched_ps: tuple[str, str] | None = None
+            start = 0
+            while True:
+                pos = sv0.find(bk0, start)
+                if pos < 0:
+                    break
+                pre = sv0[:pos]
+                suf = sv0[pos + len(bk0):]
+                if all(sv == f'{pre}{bk}{suf}' for bk, sv in items):
+                    matched_ps = (pre, suf)
+                    break
+                start = pos + 1
+            if matched_ps is None:
+                exact_ok = False
                 break
-            start = pos + 1
-        if matched_ps is None:
-            exact_ok = False
-            break
-        exact_map[ak] = matched_ps
+            exact_map[ak] = matched_ps
     if exact_ok:
         orig_chars = sum(len(sv) for sv in str_vals)
         sufs = {ps[1] for ps in exact_map.values()}
@@ -2203,10 +2289,13 @@ def _try_per_axis_string_template(
             return ('axis_b_exact', exact_map, '', const_suf, None, orig_chars - new_chars)
 
     # 2. Axis-A common prefix + bk + const_mid + residual + const_suf (e.g. `Paper Title (Part 1: Subtitle)`)
-    lcp_by_a = {ak: _common_prefix_str([sv for _, sv in by_a[ak]]) for ak in a_keys}
+    lcp_by_a = {
+        ak: (_common_prefix_str([sv for _, sv in by_a[ak]]) if len(by_a[ak]) >= 2 else '')
+        for ak in a_keys
+    }
     if all(len(p) >= 10 for p in lcp_by_a.values()):
         # Check if after `lcp_a`, every cell starts with `bk`
-        if all(sv[len(lcp_by_a[ak]):].startswith(bk) for (ak, bk), sv in zip(pairs, str_vals)):
+        if all(bk and sv[len(lcp_by_a[ak]):].startswith(bk) for (ak, bk), sv in zip(pairs, str_vals)):
             after_b = [sv[len(lcp_by_a[ak]) + len(bk):] for (ak, bk), sv in zip(pairs, str_vals)]
             # Detect shared delimiter prefix (e.g. `': '`, `' - '`) and shared 1-char closing suffix (e.g. `')'`)
             shared_mid = _common_prefix_str(after_b)
@@ -2227,13 +2316,14 @@ def _try_per_axis_string_template(
             if orig_chars - new_chars >= 30:
                 return ('axis_b_residual', {ak: (lcp_by_a[ak], '') for ak in a_keys}, mid_clean, const_suf, after_mid, orig_chars - new_chars)
 
-    # 3. Plain Axis-A common prefix + residual
-    if all(len(p) >= 14 for p in lcp_by_a.values()):
-        res_list = [sv[len(lcp_by_a[ak]):] for (ak, _bk), sv in zip(pairs, str_vals)]
+    # 3. Plain Axis-A common prefix + residual (tolerating singleton groups with `pre=''`)
+    trimmed_lcp = {ak: (p if len(p) >= 6 else '') for ak, p in lcp_by_a.items()}
+    if any(trimmed_lcp.values()):
+        res_list = [sv[len(trimmed_lcp[ak]):] for (ak, _bk), sv in zip(pairs, str_vals)]
         orig_chars = sum(len(sv) for sv in str_vals)
-        new_chars = sum(len(p) for p in lcp_by_a.values()) + sum(len(r) for r in res_list)
+        new_chars = sum(len(p) for p in trimmed_lcp.values()) + sum(len(r) for r in res_list)
         if orig_chars - new_chars >= 40:
-            return ('prefix_residual', {ak: (lcp_by_a[ak], '') for ak in a_keys}, '', '', res_list, orig_chars - new_chars)
+            return ('prefix_residual', {ak: (trimmed_lcp[ak], '') for ak in a_keys}, '', '', res_list, orig_chars - new_chars)
 
     return None
 
@@ -2269,27 +2359,39 @@ def _discover_data_axis_product_rows(
     attr_order: Sequence[str],
     registry_key_attr: str,
     base_defaults: Mapping[str, str] | None = None,
+    *,
+    short_axis_names: bool = True,
 ) -> tuple[CartesianDataAxisSpec, CartesianDataAxisSpec, tuple[CartesianTemplateAttr, ...], tuple[CartesianPerAxisTemplateAttr, ...], list[tuple[str, str]], tuple[str, ...], list[dict[str, str]], dict[str, str], int] | None:
     """Discover a 2D functional-dependency + template Cartesian factorization over `(leaf_names, leaf_attrs)`.
 
+    Supports real attributes, optional attributes with defaults, virtual structural axes (`_owner`, `_caps`),
+    multi-token lexical splits, and per-axis string prefix/suffix templates.
     Returns `(axis_a, axis_b, templates, per_axis_templates, leaf_key_pairs, residual_cols, residual_val_overrides, wrapper_by_col, restated_facts_removed)` or `None`.
     """
     k_leaves = len(leaf_names)
     if k_leaves < 4 or len(attr_order) < 2:
         return None
-    base_def_map = dict(base_defaults) if base_defaults is not None else {}
-    # Include both ubiquitous attrs AND optional attrs with a known base MRO default (e.g. `held_out = False`)
+    base_def_map = dict(base_defaults or ())
+    virtual_cols = _VIRTUAL_DATA_AXIS_COLS
     effective_attrs: list[dict[str, str]] = []
     common_attrs: list[str] = []
     for a in attr_order:
-        if all(a in la for la in leaf_attrs) or a in base_def_map:
+        present = sum(1 for la in leaf_attrs if a in la)
+        if present >= 2 or a in base_def_map or a in virtual_cols:
             common_attrs.append(a)
     if len(common_attrs) < 2:
         return None
     for la in leaf_attrs:
         row: dict[str, str] = {}
         for a in common_attrs:
-            row[a] = la[a] if a in la else base_def_map[a]
+            if a in la:
+                row[a] = la[a]
+            elif a in base_def_map:
+                row[a] = base_def_map[a]
+            elif a == '_caps':
+                row[a] = '()'
+            else:
+                row[a] = 'None'
         effective_attrs.append(row)
 
     cand_splits: list[tuple[str, list[tuple[str, str]]]] = []
@@ -2303,44 +2405,60 @@ def _discover_data_axis_product_rows(
         a_set = {p[0] for p in pairs}
         b_set = {p[1] for p in pairs}
         if 2 <= len(a_set) < k_leaves and 2 <= len(b_set) < k_leaves and len(set(pairs)) == k_leaves:
-            if k_leaves / (len(a_set) * len(b_set)) >= 0.5:
+            fill = k_leaves / (len(a_set) * len(b_set))
+            if fill >= 0.5 or (fill >= 0.25 and k_leaves - (len(a_set) + len(b_set)) >= 3):
                 cand_splits.append((label, pairs))
 
-    for split_mode in ('head1', 'tail1', 'tail1_snake'):
-        pairs: list[tuple[str, str]] = []
-        valid = True
-        for t in toks:
-            if len(t) < 2:
-                valid = False
-                break
-            if split_mode == 'head1':
-                pairs.append((t[0].lower(), ''.join(t[1:]).lower()))
-            elif split_mode == 'tail1':
-                pairs.append((''.join(t[:-1]).lower(), t[-1].lower()))
-            else:
-                pairs.append(('_'.join(x.lower() for x in t[:-1]), t[-1].lower()))
-        if valid:
-            _add_lexical_split(pairs, 'lexical')
+    lexical_splitters: tuple[tuple[int, Callable[[Sequence[str]], tuple[str, str]]], ...] = (
+        (2, lambda t: (t[0].lower(), ''.join(t[1:]).lower())),
+        (3, lambda t: ('_'.join(x.lower() for x in t[:2]), '_'.join(x.lower() for x in t[2:]))),
+        (2, lambda t: (''.join(t[:-1]).lower(), t[-1].lower())),
+        (3, lambda t: ('_'.join(x.lower() for x in t[:-2]), '_'.join(x.lower() for x in t[-2:]))),
+        (2, lambda t: ('_'.join(x.lower() for x in t[:-1]), t[-1].lower())),
+    )
+    for need_toks, splitter_fn in lexical_splitters:
+        if all(len(t) >= need_toks for t in toks):
+            _add_lexical_split([splitter_fn(t) for t in toks], 'lexical')
 
     # Shared separator token before trailing axis (e.g. `SemanticCompletenessPart1` -> `('semantic_completeness', '1')`)
     if all(len(t) >= 3 for t in toks) and len({t[-2].lower() for t in toks}) == 1:
         sep_pairs = [('_'.join(x.lower() for x in t[:-2]), t[-1].lower()) for t in toks]
         _add_lexical_split(sep_pairs, 'lexical_sep')
 
-    low_card = [a for a in common_attrs if a != registry_key_attr and 2 <= len({la[a] for la in effective_attrs}) <= max(2, k_leaves // 2)]
+    _TRIVIAL_AXIS_VALS = frozenset({'None', '', "''", '""', '()', 'False', 'True', '0'})
+    low_card: list[str] = []
+    for a in common_attrs:
+        if a == registry_key_attr:
+            continue
+        vc = Counter(la[a] for la in effective_attrs)
+        card = len(vc)
+        max_card = min(24, max(2, k_leaves // 2)) if a in virtual_cols else max(2, k_leaves // 2)
+        non_triv_rep = sum(1 for v, cnt in vc.items() if cnt >= 2 and v not in _TRIVIAL_AXIS_VALS)
+        any_rep = sum(1 for cnt in vc.values() if cnt >= 2)
+        if 2 <= card <= max_card and (non_triv_rep >= 2 or (card <= 3 and any_rep >= 2)):
+            low_card.append(a)
     for i, ca in enumerate(low_card):
         for cb in low_card[i + 1:]:
             pairs = [(la[ca], la[cb]) for la in effective_attrs]
             a_set = {p[0] for p in pairs}
             b_set = {p[1] for p in pairs}
             uniq_cells = len(set(pairs))
-            if 2 <= len(a_set) < k_leaves and 2 <= len(b_set) < k_leaves and uniq_cells >= 4 and uniq_cells / (len(a_set) * len(b_set)) >= 0.5:
-                cand_splits.append((f'attr:{ca}:{cb}', pairs))
+            fill = uniq_cells / (len(a_set) * len(b_set))
+            if 2 <= len(a_set) < k_leaves and 2 <= len(b_set) < k_leaves and uniq_cells >= 4:
+                if fill >= 0.5 or (fill >= 0.20 and (k_leaves - len(a_set) - len(b_set)) >= 2):
+                    cand_splits.append((f'attr:{ca}:{cb}', pairs))
+
+    # Single structural axis + per-axis string templates (e.g. `SelfStudyDocument`: 6 domains x path/title prefixes)
+    for ca in low_card:
+        card = len({la[ca] for la in effective_attrs})
+        if 2 <= card <= min(16, max(2, k_leaves // 2)):
+            cand_splits.append((f'axis_tmpl:{ca}', [(la[ca], '') for la in effective_attrs]))
 
     best_result = None
     best_score = (0, 0)
 
     for split_kind, pairs in cand_splits:
+        is_single_axis_tmpl = split_kind.startswith('axis_tmpl:')
         a_keys = tuple(dict.fromkeys(p[0] for p in pairs))
         b_keys = tuple(dict.fromkeys(p[1] for p in pairs))
         m_cnt, n_cnt = len(a_keys), len(b_keys)
@@ -2362,7 +2480,7 @@ def _discover_data_axis_product_rows(
                 by_a[ak].add(v)
                 by_b[bk].add(v)
             fd_a = all(len(vs) == 1 for vs in by_a.values()) and len({next(iter(vs)) for vs in by_a.values()}) >= 2
-            fd_b = all(len(vs) == 1 for vs in by_b.values()) and len({next(iter(vs)) for vs in by_b.values()}) >= 2
+            fd_b = (not is_single_axis_tmpl) and all(len(vs) == 1 for vs in by_b.values()) and len({next(iter(vs)) for vs in by_b.values()}) >= 2
             if fd_a and not fd_b:
                 a_cols.append(col)
                 for ak, vs in by_a.items():
@@ -2404,11 +2522,14 @@ def _discover_data_axis_product_rows(
         per_axis_char_savings = 0
 
         for col in remaining:
+            if col in virtual_cols:
+                final_remaining.append(col)
+                continue
             unquoted = [_unquote_str_expr(la[col]) for la in effective_attrs]
             if any(u is None for u in unquoted):
                 # Check uniform constructor wrapper (e.g. `Path(...)`)
                 w_hit = _try_uniform_call_wrapper([la[col] for la in effective_attrs])
-                if w_hit is not None:
+                if w_hit:
                     w_name, w_args = w_hit
                     wrapper_by_col[col] = w_name
                     for ci, wa in enumerate(w_args):
@@ -2417,27 +2538,28 @@ def _discover_data_axis_product_rows(
                 continue
             str_vals = [u for u in unquoted if u is not None]
             matched_tmpl: CartesianTemplateAttr | None = None
-            for _is_a_raw, a_cmap in a_code_variants:
-                for is_b_raw, b_cmap in b_code_variants:
-                    if not is_b_raw and not b_cols:
-                        continue
-                    triples = [(a_cmap[ak], b_cmap[bk], sv) for (ak, bk), sv in zip(pairs, str_vals)]
-                    tmpl = _synthesize_exact_string_template(col, triples)
-                    if tmpl is not None:
-                        matched_tmpl = tmpl
-                        used_a_code = a_cmap
-                        if not is_b_raw:
-                            used_b_code_col = next(bc for bc in b_cols if all(b_map[bk][bc] == b_cmap[bk] for bk in b_keys))
+            if not is_single_axis_tmpl:
+                for _is_a_raw, a_cmap in a_code_variants:
+                    for is_b_raw, b_cmap in b_code_variants:
+                        if not is_b_raw and not b_cols:
+                            continue
+                        triples = [(a_cmap[ak], b_cmap[bk], sv) for (ak, bk), sv in zip(pairs, str_vals)]
+                        tmpl = _synthesize_exact_string_template(col, triples)
+                        if tmpl:
+                            matched_tmpl = tmpl
+                            used_a_code = a_cmap
+                            if not is_b_raw:
+                                used_b_code_col = next(bc for bc in b_cols if all(b_map[bk][bc] == b_cmap[bk] for bk in b_keys))
+                            break
+                    if matched_tmpl:
                         break
-                if matched_tmpl is not None:
-                    break
-            if matched_tmpl is not None:
+            if matched_tmpl:
                 templates.append(matched_tmpl)
                 continue
 
             # Try per-Axis-A string template / prefix decomposition (e.g. `relative_path` & `title`)
             pa_hit = _try_per_axis_string_template(col, a_keys, pairs, str_vals)
-            if pa_hit is not None:
+            if pa_hit:
                 pa_kind, pa_pre_suf, pa_mid, pa_const_suf, pa_res_list, pa_csave = pa_hit
                 pre_col_name = f'_pre_{col}'
                 pre_idx = len(a_cols)
@@ -2460,7 +2582,7 @@ def _discover_data_axis_product_rows(
                     const_suffix=pa_const_suf,
                 ))
                 per_axis_char_savings += pa_csave
-                if pa_res_list is not None:
+                if pa_res_list:
                     final_remaining.append(col)
                     for ci, r_str in enumerate(pa_res_list):
                         residual_overrides[ci][col] = repr(r_str)
@@ -2471,39 +2593,68 @@ def _discover_data_axis_product_rows(
         factored_cols = len(real_a_cols) + len(b_cols) + len(templates) + len(per_axis_templates)
         if factored_cols == 0:
             continue
-        # Reject degenerate `attr:ca:cb` splits where neither axis derives any second attribute or template
-        # (a 1-col + 1-col lookup dict is just a flat spec-table, not a genuine 2D Cartesian product!)
-        if split_kind.startswith('attr:') and len(real_a_cols) < 2 and len(b_cols) < 2 and not templates and not per_axis_templates:
-            continue
+
+        # Compute exact repeated-value char savings on both axes (ignoring trivial default literals like `'None'`)
+        a_counts = Counter(p[0] for p in pairs)
+        b_counts = Counter(p[1] for p in pairs)
+        a_char_save = sum(
+            (a_counts[ak] - 1) * max(0, sum(len(a_map[ak][c]) for c in real_a_cols if a_map[ak][c] not in _TRIVIAL_AXIS_VALS) - 2)
+            for ak in a_keys
+        ) + per_axis_char_savings
+        b_char_save = sum(
+            (b_counts[bk] - 1) * max(0, sum(len(b_map[bk][c]) for c in b_cols if b_map[bk][c] not in _TRIVIAL_AXIS_VALS) - 2)
+            for bk in b_keys
+        )
+        # Reject sparse axes where <2 non-trivial keys actually repeat (e.g. `None` x12 + 7 singleton regexes)
+        if split_kind.startswith('attr:'):
+            a_rep_keys = sum(1 for ak in a_keys if a_counts[ak] >= 2)
+            b_rep_keys = sum(1 for bk in b_keys if b_counts[bk] >= 2)
+            if a_rep_keys < 2 or b_rep_keys < 2:
+                continue
+
         old_facts = k_leaves * factored_cols
-        new_facts = m_cnt * (len(real_a_cols) + len(per_axis_templates)) + n_cnt * len(b_cols) + len(templates)
+        new_facts = m_cnt * (len(real_a_cols) + len(per_axis_templates)) + (0 if is_single_axis_tmpl else n_cnt * len(b_cols)) + len(templates)
         savings = old_facts - new_facts
         if savings <= 0:
             continue
+        is_1x1_plain = False if (templates or per_axis_templates) else (len(real_a_cols) < 2 and len(b_cols) < 2)
+        if is_single_axis_tmpl:
+            if not per_axis_templates or per_axis_char_savings < 60:
+                continue
+        elif split_kind.startswith('attr:') and is_1x1_plain:
+            if len(real_a_cols) < 2 and len(b_cols) < 2:
+                major_a = a_char_save >= 120 and b_rep_keys >= 2
+                major_b = b_char_save >= 120 and a_rep_keys >= 2
+                both_compress = (a_char_save >= 14 and b_char_save >= 14) and savings >= 4
+                if not (major_a or major_b or both_compress):
+                    continue
         has_a_contribution = bool(a_cols) or bool(templates) or bool(per_axis_templates)
-        has_b_contribution = bool(b_cols) or bool(templates) or any(pt.kind in ('axis_b_exact', 'axis_b_residual') for pt in per_axis_templates)
+        has_b_contribution = is_single_axis_tmpl or bool(b_cols) or bool(templates) or any(pt.kind in ('axis_b_exact', 'axis_b_residual') for pt in per_axis_templates)
         if not has_a_contribution or not has_b_contribution:
             continue
 
-        # Prefer higher fact savings, breaking ties by lexical_sep (for clean spec_key) and per_axis_char_savings
-        score = (savings, per_axis_char_savings + (50 if split_kind == 'lexical_sep' else 0))
+        # Rank by real char compression + fact savings (preferring true 2-axis over 1-axis when both exist)
+        two_axis_bonus = 0 if is_single_axis_tmpl else 40
+        score = (savings * 8 + a_char_save + b_char_save + two_axis_bonus + (50 if split_kind == 'lexical_sep' else 0), savings)
         if score > best_score:
             best_score = score
             u_base = _upper_snake(base_name)
-            use_idx_tuples = split_kind.startswith('attr:') and not templates and not per_axis_templates
+            a_vname = '_A' if short_axis_names else f'_{u_base}_A'
+            b_vname = '_B' if short_axis_names else f'_{u_base}_B'
+            use_idx_tuples = (split_kind.startswith(('attr:', 'axis_tmpl:')) and not templates)
             if use_idx_tuples:
                 a_idx_map = {ak: str(i) for i, ak in enumerate(a_keys)}
                 b_idx_map = {bk: str(i) for i, bk in enumerate(b_keys)}
-                eff_pairs = [(a_idx_map[ak], b_idx_map[bk]) for ak, bk in pairs]
+                eff_pairs = [(a_idx_map[ak], '' if is_single_axis_tmpl else b_idx_map[bk]) for ak, bk in pairs]
                 a_entries = tuple((a_idx_map[ak], tuple(a_map[ak][c] for c in a_cols)) for ak in a_keys)
-                b_entries = tuple((b_idx_map[bk], tuple(b_map[bk][c] for c in b_cols)) for bk in b_keys)
+                b_entries = () if is_single_axis_tmpl else tuple((b_idx_map[bk], tuple(b_map[bk][c] for c in b_cols)) for bk in b_keys)
             else:
-                eff_pairs = [(used_a_code[ak] if used_a_code is not None else ak, bk) for ak, bk in pairs]
-                a_entries = tuple((used_a_code[ak] if used_a_code is not None else ak, tuple(a_map[ak][c] for c in a_cols)) for ak in a_keys)
+                eff_pairs = [(used_a_code[ak] if used_a_code else ak, bk) for ak, bk in pairs]
+                a_entries = tuple((used_a_code[ak] if used_a_code else ak, tuple(a_map[ak][c] for c in a_cols)) for ak in a_keys)
                 b_entries = tuple((bk, tuple(b_map[bk][c] for c in b_cols)) for bk in b_keys)
             uses_b_in_pa = any(pt.kind in ('axis_b_exact', 'axis_b_residual') for pt in per_axis_templates)
             axis_a = CartesianDataAxisSpec(
-                var_name=f'_{u_base}_A',
+                var_name=a_vname,
                 key_var='_a',
                 attr_names=tuple(a_cols),
                 entries=a_entries,
@@ -2511,7 +2662,7 @@ def _discover_data_axis_product_rows(
                 is_indexed_tuple=use_idx_tuples,
             )
             axis_b = CartesianDataAxisSpec(
-                var_name=f'_{u_base}_B',
+                var_name=b_vname,
                 key_var='_b' if used_b_code_col is None else f'_{used_b_code_col}',
                 attr_names=tuple(b_cols),
                 entries=b_entries,
@@ -2879,12 +3030,12 @@ def _is_foldable_hollow_intermediate_ast(
             case ast.Assign(targets=[ast.Name(id=nm)], value=val):
                 if nm.startswith('__'):
                     return None
-                attrs[nm] = (ast.get_source_segment(source, val) or ast.unparse(val)).strip()
+                attrs[nm] = (_fast_source_segment(source, val) or ast.unparse(val)).strip()
                 attr_nodes[nm] = val
             case ast.AnnAssign(target=ast.Name(id=nm), annotation=ann_node, value=val):
                 if nm.startswith('__'):
                     return None
-                ann_raw = (ast.get_source_segment(source, ann_node) or ast.unparse(ann_node)).strip()
+                ann_raw = (_fast_source_segment(source, ann_node) or ast.unparse(ann_node)).strip()
                 for pref in _CLASSVAR_PREFIXES:
                     if ann_raw.startswith(pref) and ann_raw.endswith(']'):
                         ann_raw = ann_raw[len(pref):-1].strip()
@@ -2892,7 +3043,7 @@ def _is_foldable_hollow_intermediate_ast(
                 if ann_raw:
                     attr_types[nm] = ann_raw
                 if val is not None:
-                    attrs[nm] = (ast.get_source_segment(source, val) or ast.unparse(val)).strip()
+                    attrs[nm] = (_fast_source_segment(source, val) or ast.unparse(val)).strip()
                     attr_nodes[nm] = val
             case _:
                 return None
@@ -3085,12 +3236,12 @@ def plan_cartesian_family_factor(
                 if isinstance(st, ast.FunctionDef) and st.name == '__init__' and not _is_cooperative_noop_init(st):
                     raise NeedsInput(f'Ancestor `{ac.qualname}` defines custom `__init__`.', NeededInput.PROOF)
 
-    # Check .__subclasses__() reads on base
+    # Check .__subclasses__() reads on base (indexed by token — O(1) instead of scanning all modules)
     if not contract.uses_value_family and not contract.uses_autoregister:
         if _node_accesses_subclasses_dunder(base.node):
             raise NeedsInput(f'`{base.qualname}` is inspected via `.__subclasses__()`.', NeededInput.PROOF)
         sub_tok = f'{base.facts.simple_name}.__subclasses__'
-        for pm in parsed_by_path.values():
+        for pm in _snapshot_modules_by_token(snapshot).get(base.facts.simple_name, ()):
             if sub_tok in pm.source:
                 raise NeedsInput(f'`{base.qualname}` is inspected via `.__subclasses__()`.', NeededInput.PROOF)
 
@@ -3500,8 +3651,8 @@ def plan_cartesian_family_factor(
                     for ax in mi_axes
                 )
 
-    # Priority 2: Mode 2 (data_axis_product) when leaves form a compressing 2D functional-dependency grid
-    if not chosen_specs:
+    # Priority 2: Mode 2 (data_axis_product) on direct pure_data_specs ONLY when lattice_candidates does not cover strictly more leaves
+    if not chosen_specs and len(lattice_candidates) <= len(data_candidates) + len(foldable_data_extra):
         pure_data_specs = [sp for sp in data_candidates if not sp.const_methods]
         folded_markers_by_sym: dict[str, tuple[str, ...]] = dict(data_markers_by_sym)
         for fsp, fprofs in foldable_data_extra:
@@ -3699,6 +3850,82 @@ def plan_cartesian_family_factor(
             leaf_axis_kwargs = [{} for _ in chosen_specs]
             mode_chosen = 'marker_capability_lattice'
             restated_facts_removed = sum(len(ms) for ms in leaf_markers) + len(used_interm_syms) + len(used_kept_owners)
+
+            # Upgrade Mode 1D lattice to true Mode 2 (`data_axis_product`, M x N -> M + N) whenever
+            # the full lattice (incl. virtual `_owner` & `_caps` axes + const methods + folded attrs)
+            # admits a compressing orthogonal-axis / per-axis-template factorization!
+            if len(chosen_specs) >= 4:
+                lat_attr_order: list[str] = []
+                skip_decl_name_lat = contract.uses_declared_family and not contract.uses_value_family
+                for sp_l in chosen_specs:
+                    for an in sp_l.class_attrs:
+                        if an == 'declared_name' and skip_decl_name_lat:
+                            continue
+                        if an not in lat_attr_order:
+                            lat_attr_order.append(an)
+                    for mn in sp_l.const_methods:
+                        cfn = _const_field_name(mn)
+                        if cfn not in lat_attr_order:
+                            lat_attr_order.append(cfn)
+                distinct_owners_l = {
+                    (oc.facts.simple_name if oc else base.facts.simple_name)
+                    for oc in leaf_owner_classes
+                }
+                has_multi_owners_l = len(distinct_owners_l) >= 2
+                caps_strs_l = [
+                    (f"({', '.join(ms)}{',' if len(ms) == 1 else ''})" if ms else '()')
+                    for ms in leaf_markers
+                ]
+                has_multi_caps_l = len(set(caps_strs_l)) >= 2
+                if has_multi_owners_l:
+                    lat_attr_order.append('_owner')
+                if has_multi_caps_l:
+                    lat_attr_order.append('_caps')
+                for an in lat_attr_order:
+                    if an.startswith('_'):
+                        continue
+                    _, b_def, _ = _base_mro_attr_annotation_and_default(snapshot, base, contract.linearized_mro, an)
+                    if b_def:
+                        base_defaults_map[an] = b_def
+                lat_rows: list[dict[str, str]] = []
+                for idx_l, sp_l in enumerate(chosen_specs):
+                    r_l = dict(sp_l.class_attrs)
+                    for mn, cm in sp_l.const_methods.items():
+                        r_l[_const_field_name(mn)] = cm.return_expr_src
+                    if has_multi_owners_l:
+                        oc_l = leaf_owner_classes[idx_l]
+                        r_l['_owner'] = oc_l.facts.simple_name if oc_l else base.facts.simple_name
+                    if has_multi_caps_l:
+                        r_l['_caps'] = caps_strs_l[idx_l]
+                    lat_rows.append(r_l)
+                # Avoid `_A`/`_B` name collision with existing bindings in base/leaf files
+                t_file_check = next(iter({sp.cls_obj.file_path for sp in chosen_specs})) if len({sp.cls_obj.file_path for sp in chosen_specs}) == 1 else base.file_path
+                t_bind_check = _bindings_for_parsed_module(parsed_by_path[t_file_check], parsed_by_path[t_file_check].module_name, t_file_check)
+                t_bind_check.collect_module(parsed_by_path[t_file_check].syntax_index.module)
+                use_short_ax = '_A' not in t_bind_check.all_bound and '_B' not in t_bind_check.all_bound
+                d_res_lat = _discover_data_axis_product_rows(
+                    base.facts.simple_name,
+                    [sp_l.cls_obj.facts.simple_name for sp_l in chosen_specs],
+                    lat_rows,
+                    lat_attr_order,
+                    contract.autoregister_key,
+                    base_defaults_map,
+                    short_axis_names=use_short_ax,
+                )
+                if d_res_lat:
+                    (
+                        data_axis_a,
+                        data_axis_b,
+                        data_templates,
+                        data_per_axis_templates,
+                        data_leaf_pairs,
+                        data_residual_cols,
+                        data_residual_overrides,
+                        data_wrapper_by_col,
+                        d_savings,
+                    ) = d_res_lat
+                    mode_chosen = 'data_axis_product'
+                    restated_facts_removed = max(restated_facts_removed, d_savings)
 
     NeedsInput.fail_if(
         not chosen_specs,
@@ -4215,7 +4442,12 @@ def plan_cartesian_family_factor(
                 root_module=root_lookup_mod,
             )
         else:
-            table_mode = _DeclaredFamilySpecMode(base_name=base.facts.simple_name, root_name=contract.root_name)
+            use_compact_df = (
+                bool(df_r_mod and df_r_mod.symbol == base.symbol)
+                and not _class_body_has_binding(base.node, 'register_specs')
+                and len({lp.spec_key for lp in scan_plans}) == len(scan_plans)
+            )
+            table_mode = _DeclaredFamilySpecMode.for_base(base, contract.root_name, compact=use_compact_df)
         ref_scan = _run_repo_leaf_scan(snapshot, base, table_file_path, base_params, scan_plans, table_mode, direct_construct=False)
     else:
         if not has_intra_leaf_refs_pre:
@@ -4676,27 +4908,34 @@ def plan_cartesian_family_factor(
             extra_k = tuple((k, v) for k, v in forced_explicit_defaults.items() if k not in present_k)
             if extra_k:
                 cell_kws = (*cell_kws, *extra_k)
+        ocls = leaf_owner_classes[idx] if idx < len(leaf_owner_classes) else None
+        ocls_sym = ocls.symbol if ocls else ''
+        ocls_name = ocls.facts.simple_name if ocls else ''
+        ak = bk = ''
+        res_tup: tuple[tuple[str, str], ...] = ()
         if mode_chosen == 'data_axis_product':
             ak, bk = data_leaf_pairs[idx]
             ov = data_residual_overrides[idx] if idx < len(data_residual_overrides) else {}
-            res_vals = tuple((c, ov.get(c, lp.leaf.class_attrs.get(c, base_defaults_map.get(c, 'None')))) for c in data_residual_cols)
-            cells.append(CartesianCellSpec(
-                leaf=lp.leaf,
-                spec_key=lp.spec_key,
-                ctor_kwargs=cell_kws,
-                data_a_key=ak,
-                data_b_key=bk,
-                residual_values=res_vals,
-            ))
-        else:
-            ocls = leaf_owner_classes[idx] if idx < len(leaf_owner_classes) else None
-            cells.append(CartesianCellSpec(
-                leaf=lp.leaf,
-                spec_key=lp.spec_key,
-                ctor_kwargs=cell_kws,
-                owner_cls_symbol=ocls.symbol if ocls is not None else '',
-                owner_cls_name=ocls.facts.simple_name if ocls is not None else '',
-            ))
+            kw_map_m2 = dict(cell_kws)
+            cell_val_lookup: dict[str, str] = {
+                **base_defaults_map,
+                **lp.leaf.class_attrs,
+                **kw_map_m2,
+                '_owner': ocls_name or base.facts.simple_name,
+                '_caps': kw_map_m2.get('capabilities', '()'),
+                **ov,
+            }
+            res_tup = tuple((rcol, cell_val_lookup.get(rcol, 'None')) for rcol in data_residual_cols)
+        cells.append(CartesianCellSpec(
+            leaf=lp.leaf,
+            spec_key=lp.spec_key,
+            ctor_kwargs=cell_kws,
+            data_a_key=ak,
+            data_b_key=bk,
+            residual_values=res_tup,
+            owner_cls_symbol=ocls_sym,
+            owner_cls_name=ocls_name,
+        ))
 
     # Order fields cleanly (non-default before default for appended fields)
     appended_fplans = [fp for fp in field_plans if fp.replace_line_span is None]
@@ -4745,8 +4984,13 @@ def plan_cartesian_family_factor(
                 dc_positional_fields = tuple(fn for fn, _ in full_dc_fields)
                 dc_dec_line = f'{base_indent}@dataclass\n' if rel_mutable else f'{base_indent}@dataclass(frozen=True)\n'
 
-    # Compute exact constructor field order for Mode 2
-    data_ctor_field_order = dc_positional_fields if dc_positional_fields else tuple(fp.name for fp in ordered_field_plans)
+    # Compute exact constructor field order for Mode 2 (including const-method fields!)
+    const_fnames_m2 = tuple(cm.field_name for cm in const_method_plans)
+    data_ctor_field_order = (
+        dc_positional_fields
+        if dc_positional_fields
+        else tuple(dict.fromkeys((*(fp.name for fp in ordered_field_plans), *const_fnames_m2)))
+    )
 
     # Detach header edit if detaching DeclaredFamily
     detach_header_edit: tuple[int, int, str] | None = None
@@ -4837,7 +5081,7 @@ def plan_cartesian_family_factor(
         or contract.uses_autoregister
         or (contract.uses_declared_family and not detach_df)
     )
-    use_per_file_tables = len(leaf_files) > 1 and is_registering_mode and mode_chosen != 'data_axis_product'
+    use_per_file_tables = len(leaf_files) > 1 and is_registering_mode
     leaf_lookup_map: dict[str, str] = (
         {c.leaf.cls_obj.facts.simple_name: table_mode.lookup_expr(c.spec_key) for c in cells}
         if is_registering_mode
@@ -4849,42 +5093,42 @@ def plan_cartesian_family_factor(
 
     rewritten_cells: list[CartesianCellSpec] = []
     same_file_deps: dict[int, set[int]] = defaultdict(set)
-    for idx, c in enumerate(cells):
+    for idx, cell_sp in enumerate(cells):
         new_kws: list[tuple[str, str]] = []
-        for k, v in c.ctor_kwargs:
+        for k, v in cell_sp.ctor_kwargs:
             if leaf_lookup_map:
                 new_v, hit_names = _rewrite_intra_leaf_refs_in_expr(v, leaf_lookup_map)
                 for hn in hit_names:
                     dep_i = leaf_idx_by_name[hn]
                     if dep_i == idx:
-                        raise NeedsInput(f'Self-referential leaf expression in `{c.leaf.cls_obj.qualname}`.', NeededInput.PROOF)
+                        raise NeedsInput(f'Self-referential leaf expression in `{cell_sp.leaf.cls_obj.qualname}`.', NeededInput.PROOF)
                     if leaf_file_by_idx[dep_i] == leaf_file_by_idx[idx]:
                         same_file_deps[idx].add(dep_i)
                 new_kws.append((k, new_v))
             else:
                 new_kws.append((k, v))
         new_res: list[tuple[str, str]] = []
-        for k, v in c.residual_values:
+        for k, v in cell_sp.residual_values:
             if leaf_lookup_map:
                 new_v, hit_names = _rewrite_intra_leaf_refs_in_expr(v, leaf_lookup_map)
                 for hn in hit_names:
                     dep_i = leaf_idx_by_name[hn]
                     if dep_i == idx:
-                        raise NeedsInput(f'Self-referential leaf expression in `{c.leaf.cls_obj.qualname}`.', NeededInput.PROOF)
+                        raise NeedsInput(f'Self-referential leaf expression in `{cell_sp.leaf.cls_obj.qualname}`.', NeededInput.PROOF)
                     if leaf_file_by_idx[dep_i] == leaf_file_by_idx[idx]:
                         same_file_deps[idx].add(dep_i)
                 new_res.append((k, new_v))
             else:
                 new_res.append((k, v))
         rewritten_cells.append(CartesianCellSpec(
-            leaf=c.leaf,
-            spec_key=c.spec_key,
+            leaf=cell_sp.leaf,
+            spec_key=cell_sp.spec_key,
             ctor_kwargs=tuple(new_kws),
-            data_a_key=c.data_a_key,
-            data_b_key=c.data_b_key,
+            data_a_key=cell_sp.data_a_key,
+            data_b_key=cell_sp.data_b_key,
             residual_values=tuple(new_res),
-            owner_cls_symbol=c.owner_cls_symbol,
-            owner_cls_name=c.owner_cls_name,
+            owner_cls_symbol=cell_sp.owner_cls_symbol,
+            owner_cls_name=cell_sp.owner_cls_name,
         ))
     cells = rewritten_cells
 
@@ -4920,8 +5164,8 @@ def plan_cartesian_family_factor(
 
     if use_per_file_tables:
         grouped_indices: dict[str, list[int]] = defaultdict(list)
-        for idx, c in enumerate(cells):
-            grouped_indices[c.leaf.cls_obj.file_path].append(idx)
+        for idx, cell_sp in enumerate(cells):
+            grouped_indices[cell_sp.leaf.cls_obj.file_path].append(idx)
         placement_groups: list[tuple[str, list[int]]] = sorted(grouped_indices.items())
     else:
         placement_groups = [(table_file_path, list(range(len(cells))))]
@@ -4949,7 +5193,7 @@ def plan_cartesian_family_factor(
         p_bindings = _bindings_for_parsed_module(p_parsed, p_parsed.module_name, p_fp)
         p_bindings.collect_module(p_parsed.syntax_index.module)
         p_extra_imps: list[str] = []
-        p_bound = set(p_bindings.all_bound) | set(_IMPLICIT_BUILTINS) | {base.facts.simple_name, contract.root_name}
+        p_bound = set(p_bindings.all_bound) | set(_CARTESIAN_IMPLICIT_BUILTINS) | {base.facts.simple_name, contract.root_name}
         if p_fp == base.file_path:
             p_bound.update(extra_imp_bound_base)
         else:
@@ -4967,7 +5211,8 @@ def plan_cartesian_family_factor(
                         NeededInput.PROOF,
                     )
                 p_extra_imps.append(f'from {root_lookup_mod} import {contract.root_name}')
-            if contract.uses_autoregister and contract.root_name != base.facts.simple_name and contract.root_name not in p_bindings.all_bound:
+            needs_ar_root_imp = contract.uses_autoregister and contract.root_name != base.facts.simple_name
+            if needs_ar_root_imp and contract.root_name not in p_bindings.all_bound:
                 ar_mod = parsed_by_path[contract.autoregister_root.file_path].module_name if contract.autoregister_root is not None else base_parsed.module_name
                 if _module_transitively_imports(parsed_by_mod, ar_mod, p_parsed.module_name):
                     raise NeedsInput(
@@ -4979,12 +5224,12 @@ def plan_cartesian_family_factor(
         p_check_exprs: list[str] = []
         p_owner_names: list[str] = []
         for ci in p_indices:
-            c = cells[ci]
-            p_check_exprs.extend(v for _, v in c.ctor_kwargs)
-            p_check_exprs.extend(v for _, v in c.residual_values)
-            if c.owner_cls_name:
-                p_check_exprs.append(c.owner_cls_name)
-                p_owner_names.append(c.owner_cls_name)
+            cell_sp = cells[ci]
+            p_check_exprs.extend(v for _, v in cell_sp.ctor_kwargs)
+            p_check_exprs.extend(v for _, v in cell_sp.residual_values)
+            if cell_sp.owner_cls_name:
+                p_check_exprs.append(cell_sp.owner_cls_name)
+                p_owner_names.append(cell_sp.owner_cls_name)
         if not use_per_file_tables:
             if data_axis_a is not None:
                 for _, vals in data_axis_a.entries:
@@ -5428,37 +5673,70 @@ def _escape_fstr_lit(text: str) -> str:
     return text.replace('\\', '\\\\').replace("'", "\\'").replace('{', '{{').replace('}', '}}')
 
 
-def _render_mode2_table_lines(plan: CartesianFamilyPlan) -> tuple[str, ...]:
+def _render_mode2_table_lines(
+    plan: CartesianFamilyPlan,
+    placement: CartesianFileTablePlacement | None = None,
+) -> tuple[str, ...]:
     """Render Mode 2 (`data_axis_product`) O(M + N) orthogonal axis tables + compact cell loop (`<=118c`)."""
     assert plan.data_axis_a is not None and plan.data_axis_b is not None
     bname = plan.base.facts.simple_name
-    indent = plan.table_indent
+    indent = placement.indent if placement else plan.table_indent
+    is_multi_file = bool(placement) and len(plan.per_file_tables) > 1
+    if placement and is_multi_file:
+        if placement.wave_batches and len(placement.wave_batches) > 1:
+            return _render_mode1_table_lines(plan, placement)
+        target_cells = [plan.cells[ci] for ci in placement.cell_indices]
+        if len(target_cells) < 4:
+            return _render_mode1_table_lines(plan, placement)
+    else:
+        target_cells = list(plan.cells)
+
     ax_a = plan.data_axis_a
     ax_b = plan.data_axis_b
+
+    # When rendering a multi-file placement, slice axis tables to keys used in this file
+    cell_a_keys = [c.data_a_key for c in target_cells]
+    cell_b_keys = [c.data_b_key for c in target_cells]
+    if is_multi_file:
+        ax_a, cell_a_keys = ax_a.slice_for_keys(tuple(dict.fromkeys(cell_a_keys)), cell_a_keys)
+        if ax_b.entries:
+            ax_b, cell_b_keys = ax_b.slice_for_keys(tuple(dict.fromkeys(cell_b_keys)), cell_b_keys)
+        if (len(ax_a.entries) <= 1 and len(ax_b.entries) <= 1) and not (plan.data_templates or plan.data_per_axis_templates):
+            return _render_mode1_table_lines(plan, placement)
+
     lines: list[str] = []
+    virtual_axis_set = _VIRTUAL_DATA_AXIS_COLS
 
     def _is_identity_axis(ax: CartesianDataAxisSpec) -> bool:
-        return not ax.is_indexed_tuple and len(ax.attr_names) == 1 and not ax.attr_names[0].startswith(('_pre_', '_suf_')) and all(_unquote_str_expr(vals[0]) == k for k, vals in ax.entries)
+        if ax.is_indexed_tuple or len(ax.attr_names) != 1:
+            return False
+        col0 = ax.attr_names[0]
+        if col0.startswith(('_pre_', '_suf_')) or col0 in virtual_axis_set:
+            return False
+        return all(_unquote_str_expr(vals[0]) == k for k, vals in ax.entries)
 
-    def _singleton_bool_axis(ax: CartesianDataAxisSpec) -> tuple[str, str] | None:
-        """If `ax` has 1 bool column with a unique True (or unique False) key, return `(op, key)` e.g. `('==', '3')`."""
+    def _singleton_bool_axis(ax: CartesianDataAxisSpec) -> tuple[str, str]:
         if len(ax.attr_names) != 1 or len(ax.entries) < 3:
-            return None
+            return ('', '')
         vals = [vs[0] for _, vs in ax.entries]
         if not all(v in ('True', 'False') for v in vals):
-            return None
+            return ('', '')
         trues = [k for k, vs in ax.entries if vs[0] == 'True']
         falses = [k for k, vs in ax.entries if vs[0] == 'False']
         if len(trues) == 1:
             return ('==', trues[0])
         if len(falses) == 1:
             return ('!=', falses[0])
-        return None
+        return ('', '')
 
     a_identity = _is_identity_axis(ax_a)
     b_identity = _is_identity_axis(ax_b)
-    a_bool_cmp = None if a_identity else _singleton_bool_axis(ax_a)
-    b_bool_cmp = None if b_identity else _singleton_bool_axis(ax_b)
+    a_bool_cmp = ('', '') if a_identity else _singleton_bool_axis(ax_a)
+    b_bool_cmp = ('', '') if b_identity else _singleton_bool_axis(ax_b)
+    a_has_bool = bool(a_bool_cmp[0])
+    b_has_bool = bool(b_bool_cmp[0])
+    a_const_val = ax_a.entries[0][1][0] if (len(ax_a.entries) == 1 and len(ax_a.attr_names) == 1 and not ax_a.uses_key_as_code) else ''
+    b_const_val = ax_b.entries[0][1][0] if (len(ax_b.entries) == 1 and len(ax_b.attr_names) == 1 and not ax_b.uses_key_as_code) else ''
 
     def _pack_wrapped_items(base_ind: str, items: Sequence[str], *, force_trailing_comma: bool = False) -> list[str]:
         raw_packed = _pack_table_items(base_ind, items, force_trailing_comma=force_trailing_comma)
@@ -5467,8 +5745,8 @@ def _render_mode2_table_lines(plan: CartesianFamilyPlan) -> tuple[str, ...]:
             out.extend(_wrap_call_line(f'{base_ind}    ', ln))
         return out
 
-    def _emit_axis_dict(ax: CartesianDataAxisSpec, is_ident: bool, bool_cmp: tuple[str, str] | None) -> None:
-        if not ax.attr_names or is_ident or bool_cmp is not None:
+    def _emit_axis_dict(ax: CartesianDataAxisSpec) -> None:
+        if not ax.attr_names or not ax.entries:
             return
         if ax.is_indexed_tuple:
             if len(ax.attr_names) == 1:
@@ -5496,23 +5774,23 @@ def _render_mode2_table_lines(plan: CartesianFamilyPlan) -> tuple[str, ...]:
             lines.extend(_pack_wrapped_items(indent, items))
             lines.append(f'{indent}}}\n')
 
-    _emit_axis_dict(ax_a, a_identity, a_bool_cmp)
-    _emit_axis_dict(ax_b, b_identity, b_bool_cmp)
+    if not (a_identity or a_has_bool or a_const_val):
+        _emit_axis_dict(ax_a)
+    if not (b_identity or b_has_bool or b_const_val):
+        _emit_axis_dict(ax_b)
 
-    # Build variable bindings per cell tuple: (_sk if needed and not derivable, _a, _b, *residual_vars)
     need_spec_key = isinstance(plan.table_mode, (_DeclaredFamilySpecMode, _DictTableSpecMode)) or (
         isinstance(plan.table_mode, _DetachedDeclaredFamilySpecMode) and 'declared_name' in plan.detached_df_apis
     )
     res_cols = plan.data_cell_residual_cols
-    need_a_var = bool(ax_a.attr_names) or ax_a.uses_key_as_code
-    need_b_var = bool(ax_b.attr_names) or ax_b.uses_key_as_code
+    need_a_var = (bool(ax_a.attr_names) and not a_const_val) or ax_a.uses_key_as_code
+    need_b_var = (bool(ax_b.attr_names) and not b_const_val) or ax_b.uses_key_as_code
 
-    # Check if `spec_key` itself is an exact string template of `(data_a_key, data_b_key)` (e.g. `f'{_a}_{_b}'`)
     sk_expr = '_sk'
     store_sk_in_tuple = need_spec_key
-    if need_spec_key and need_a_var and need_b_var:
-        sk_tmpl = _synthesize_exact_string_template('spec_key', [(c.data_a_key, c.data_b_key, c.spec_key) for c in plan.cells])
-        if sk_tmpl is not None:
+    both_axis_vars = need_a_var and need_b_var
+    if need_spec_key and both_axis_vars:
+        if (sk_tmpl := _synthesize_exact_string_template('spec_key', [(ak, bk, c.spec_key) for ak, bk, c in zip(cell_a_keys, cell_b_keys, target_cells)])):
             pre_s = _escape_fstr_lit(sk_tmpl.prefix)
             mid_s = _escape_fstr_lit(sk_tmpl.mid)
             suf_s = _escape_fstr_lit(sk_tmpl.suffix)
@@ -5523,6 +5801,9 @@ def _render_mode2_table_lines(plan: CartesianFamilyPlan) -> tuple[str, ...]:
             )
             store_sk_in_tuple = False
 
+    def _res_var_name(rc: str) -> str:
+        return '_own' if rc == '_owner' else ('_cap' if rc == '_caps' else f'_{rc}')
+
     tuple_vars: list[str] = []
     if store_sk_in_tuple:
         tuple_vars.append('_sk')
@@ -5531,17 +5812,17 @@ def _render_mode2_table_lines(plan: CartesianFamilyPlan) -> tuple[str, ...]:
     if need_b_var:
         tuple_vars.append('_b')
     for rc in res_cols:
-        tuple_vars.append(f'_{rc}')
+        tuple_vars.append(_res_var_name(rc))
 
     cell_items: list[str] = []
-    for cell in plan.cells:
+    for ak, bk, cell in zip(cell_a_keys, cell_b_keys, target_cells):
         elems: list[str] = []
         if store_sk_in_tuple:
             elems.append(repr(cell.spec_key))
         if need_a_var:
-            elems.append(cell.data_a_key if ax_a.is_indexed_tuple else repr(cell.data_a_key))
+            elems.append(ak if ax_a.is_indexed_tuple else repr(ak))
         if need_b_var:
-            elems.append(cell.data_b_key if ax_b.is_indexed_tuple else repr(cell.data_b_key))
+            elems.append(bk if ax_b.is_indexed_tuple else repr(bk))
         res_dict = dict(cell.residual_values)
         for rc in res_cols:
             elems.append(res_dict[rc])
@@ -5550,34 +5831,47 @@ def _render_mode2_table_lines(plan: CartesianFamilyPlan) -> tuple[str, ...]:
         else:
             cell_items.append(f"({', '.join(elems)})")
 
-    # Build kwarg expressions for Base(...)
+    # Build kwarg expressions for Owner(...) / Base(...)
+    col_alias_map = {'_caps': 'capabilities'}
+
     def _build_ctor_expr(use_unpacked_a: bool) -> tuple[str, dict[str, str]]:
         val_expr_by_col: dict[str, str] = {}
+        owner_expr = ''
+
+        def _store_col(raw_col: str, expr_s: str) -> None:
+            nonlocal owner_expr
+            if raw_col == '_owner':
+                owner_expr = expr_s
+            else:
+                val_expr_by_col[col_alias_map.get(raw_col, raw_col)] = expr_s
+
         for i, c in enumerate(ax_a.attr_names):
             if c.startswith(('_pre_', '_suf_')):
                 continue
-            if a_identity:
-                val_expr_by_col[c] = '_a'
-            elif a_bool_cmp is not None:
+            if a_const_val:
+                _store_col(c, a_const_val)
+            elif a_identity:
+                _store_col(c, '_a')
+            elif a_has_bool:
                 k_lit = a_bool_cmp[1] if ax_a.is_indexed_tuple else repr(a_bool_cmp[1])
-                val_expr_by_col[c] = f'_a {a_bool_cmp[0]} {k_lit}'
+                _store_col(c, f'_a {a_bool_cmp[0]} {k_lit}')
             elif use_unpacked_a and len(ax_a.attr_names) > 1:
-                val_expr_by_col[c] = f'_a{i}'
+                _store_col(c, f'_a{i}')
             else:
-                val_expr_by_col[c] = f'{ax_a.var_name}[_a]' if len(ax_a.attr_names) == 1 else f'{ax_a.var_name}[_a][{i}]'
+                _store_col(c, f'{ax_a.var_name}[_a]' if len(ax_a.attr_names) == 1 else f'{ax_a.var_name}[_a][{i}]')
         for i, c in enumerate(ax_b.attr_names):
-            if b_identity:
-                val_expr_by_col[c] = '_b'
-            elif b_bool_cmp is not None:
+            if b_const_val:
+                _store_col(c, b_const_val)
+            elif b_identity:
+                _store_col(c, '_b')
+            elif b_has_bool:
                 k_lit = b_bool_cmp[1] if ax_b.is_indexed_tuple else repr(b_bool_cmp[1])
-                val_expr_by_col[c] = f'_b {b_bool_cmp[0]} {k_lit}'
+                _store_col(c, f'_b {b_bool_cmp[0]} {k_lit}')
             else:
-                val_expr_by_col[c] = f'{ax_b.var_name}[_b]' if len(ax_b.attr_names) == 1 else f'{ax_b.var_name}[_b][{i}]'
+                _store_col(c, f'{ax_b.var_name}[_b]' if len(ax_b.attr_names) == 1 else f'{ax_b.var_name}[_b][{i}]')
         for rc in res_cols:
-            if rc in plan.data_wrapper_by_col:
-                val_expr_by_col[rc] = f'{plan.data_wrapper_by_col[rc]}(_{rc})'
-            else:
-                val_expr_by_col[rc] = f'_{rc}'
+            rv = _res_var_name(rc)
+            _store_col(rc, f'{plan.data_wrapper_by_col[rc]}({rv})' if rc in plan.data_wrapper_by_col else rv)
         for tmpl in plan.data_templates:
             a_expr = '_a'
             b_expr = val_expr_by_col[ax_b.key_var.lstrip('_')] if ax_b.key_var != '_b' and ax_b.key_var.lstrip('_') in val_expr_by_col else '_b'
@@ -5601,9 +5895,15 @@ def _render_mode2_table_lines(plan: CartesianFamilyPlan) -> tuple[str, ...]:
             elif pt.kind == 'axis_b_residual':
                 mid_s = _escape_fstr_lit(pt.const_mid)
                 suf_s = _escape_fstr_lit(pt.const_suffix)
-                val_expr_by_col[pt.attr_name] = f"f'{{{pre_e}}}{{_b}}{mid_s}{{_{pt.attr_name}}}{suf_s}'"
+                val_expr_by_col[pt.attr_name] = f"f'{{{pre_e}}}{{_b}}{mid_s}{{{_res_var_name(pt.attr_name)}}}{suf_s}'"
             else:
-                val_expr_by_col[pt.attr_name] = f"f'{{{pre_e}}}{{_{pt.attr_name}}}'"
+                val_expr_by_col[pt.attr_name] = f"f'{{{pre_e}}}{{{_res_var_name(pt.attr_name)}}}'"
+
+        ctor_cls = owner_expr or bname
+        if ctor_cls == bname:
+            distinct_o = tuple(dict.fromkeys((c.owner_cls_name or bname) for c in target_cells))
+            if len(distinct_o) == 1:
+                ctor_cls = distinct_o[0]
 
         ctor_args: list[str] = []
         pos_fields_2 = plan.dc_positional_fields
@@ -5624,72 +5924,120 @@ def _render_mode2_table_lines(plan: CartesianFamilyPlan) -> tuple[str, ...]:
             else:
                 pos_open_2 = False
                 ctor_args.append(f'{fname}={v_e2}')
-        return f"{bname}({', '.join(ctor_args)})", val_expr_by_col
+        return f"{ctor_cls}({', '.join(ctor_args)})", val_expr_by_col
 
     ctor_expr, val_expr_by_col = _build_ctor_expr(use_unpacked_a=False)
     var_lhs = ', '.join(tuple_vars)
 
+    # Detect exact 100%-dense 2D Cartesian product (`for _a in ... for _b in ...`, zero M*N cell table!)
+    is_full_product = (
+        need_a_var
+        and need_b_var
+        and not res_cols
+        and not store_sk_in_tuple
+        and len(ax_a.entries) >= 2
+        and len(ax_b.entries) >= 2
+        and len(target_cells) == len(ax_a.entries) * len(ax_b.entries)
+        and [(ak, bk) for ak, bk in zip(cell_a_keys, cell_b_keys)]
+        == [(k_a, k_b) for k_a, _ in ax_a.entries for k_b, _ in ax_b.entries]
+    )
+    a_iter_expr = f'range({len(ax_a.entries)})' if ax_a.is_indexed_tuple else (
+        f"({', '.join(repr(k) for k, _ in ax_a.entries)})" if (a_identity or a_has_bool or not ax_a.attr_names) else ax_a.var_name
+    )
+    b_iter_expr = f'range({len(ax_b.entries)})' if ax_b.is_indexed_tuple else (
+        f"({', '.join(repr(k) for k, _ in ax_b.entries)})" if (b_identity or b_has_bool or not ax_b.attr_names) else ax_b.var_name
+    )
+
+    def _for_in_header_lines(base_ind: str, lhs: str, *, lead: str = 'for ') -> list[str]:
+        one = f'{base_ind}{lead}{lhs} in (\n'
+        if len(one) <= _MAX_EMITTED_LINE_LEN + 1:
+            return [one]
+        return list(_wrap_call_line(base_ind, f'{base_ind}{lead}({lhs}) in (\n'))
+
     if isinstance(plan.table_mode, _AutoRegisterSpecMode):
         root_name = plan.table_mode.root_name
         key_attr = plan.table_mode.registry_key_attr
-        lines.append(f'{indent}for {var_lhs} in (\n')
-        lines.extend(_pack_wrapped_items(indent, cell_items, force_trailing_comma=True))
-        lines.append(f'{indent}):\n')
-        reg_stmt = f'{indent}    {root_name}.__registry__[{val_expr_by_col[key_attr]}] = {ctor_expr}\n'
-        lines.extend(_wrap_call_line(f'{indent}    ', reg_stmt))
+        if is_full_product:
+            lines.append(f'{indent}for _a in {a_iter_expr}:\n')
+            lines.append(f'{indent}    for _b in {b_iter_expr}:\n')
+            lines.extend(_wrap_call_line(f'{indent}        ', f'{indent}        {root_name}.__registry__[{val_expr_by_col[key_attr]}] = {ctor_expr}\n'))
+        else:
+            lines.extend(_for_in_header_lines(indent, var_lhs))
+            lines.extend(_pack_wrapped_items(indent, cell_items, force_trailing_comma=True))
+            lines.append(f'{indent}):\n')
+            reg_stmt = f'{indent}    {root_name}.__registry__[{val_expr_by_col[key_attr]}] = {ctor_expr}\n'
+            lines.extend(_wrap_call_line(f'{indent}    ', reg_stmt))
     elif isinstance(plan.table_mode, _DeclaredFamilySpecMode):
         reg_owner_2 = plan.table_mode.lookup_expr('_').partition('.')[0]
-        gen_lines: list[str] = [f'{indent}{reg_owner_2}.register_specs(*(\n']
-        item_expr = f'{indent}    ({sk_expr}, {ctor_expr})\n'
-        gen_lines.extend(_wrap_call_line(f'{indent}    ', item_expr))
-        gen_lines.append(f'{indent}    for {var_lhs} in (\n')
-        gen_lines.extend(_pack_wrapped_items(f'{indent}    ', cell_items, force_trailing_comma=True))
-        gen_lines.append(f'{indent}    )\n')
-        gen_lines.append(f'{indent}))\n')
-        # Also try compact flat `for` loop (unpacking multi-col Axis A tuple to avoid repeating long axis var name!)
-        unpack_a = len(ax_a.attr_names) > 1 and not a_identity and a_bool_cmp is None
-        loop_ctor, _ = _build_ctor_expr(use_unpacked_a=unpack_a)
-        loop_lines: list[str] = [f'{indent}for {var_lhs} in (\n']
-        loop_lines.extend(_pack_wrapped_items(indent, cell_items, force_trailing_comma=True))
-        loop_lines.append(f'{indent}):\n')
-        if unpack_a:
-            a_vars = ', '.join(f'_a{i}' for i in range(len(ax_a.attr_names)))
-            loop_lines.append(f'{indent}    {a_vars} = {ax_a.var_name}[_a]\n')
-        loop_lines.extend(_wrap_call_line(f'{indent}    ', f'{indent}    {reg_owner_2}.register_specs(({sk_expr}, {loop_ctor}))\n'))
-        lines.extend(loop_lines if sum(len(l) for l in loop_lines) < sum(len(l) for l in gen_lines) else gen_lines)
+        if is_full_product:
+            lines.append(f'{indent}{reg_owner_2}.register_specs(*(\n')
+            lines.extend(_wrap_call_line(f'{indent}    ', f'{indent}    ({sk_expr}, {ctor_expr})\n'))
+            lines.append(f'{indent}    for _a in {a_iter_expr}\n')
+            lines.append(f'{indent}    for _b in {b_iter_expr}\n')
+            lines.append(f'{indent}))\n')
+        else:
+            gen_lines: list[str] = [f'{indent}{reg_owner_2}.register_specs(*(\n']
+            item_expr = f'{indent}    ({sk_expr}, {ctor_expr})\n'
+            gen_lines.extend(_wrap_call_line(f'{indent}    ', item_expr))
+            gen_lines.extend(_for_in_header_lines(f'{indent}    ', var_lhs))
+            gen_lines.extend(_pack_wrapped_items(f'{indent}    ', cell_items, force_trailing_comma=True))
+            gen_lines.append(f'{indent}    )\n')
+            gen_lines.append(f'{indent}))\n')
+            unpack_a = len(ax_a.attr_names) > 1 and not a_identity and not (a_has_bool or a_const_val)
+            loop_ctor, _ = _build_ctor_expr(use_unpacked_a=unpack_a)
+            loop_lines: list[str] = _for_in_header_lines(indent, var_lhs)
+            loop_lines.extend(_pack_wrapped_items(indent, cell_items, force_trailing_comma=True))
+            loop_lines.append(f'{indent}):\n')
+            if unpack_a:
+                a_vars = ', '.join(f'_a{i}' for i in range(len(ax_a.attr_names)))
+                loop_lines.append(f'{indent}    {a_vars} = {ax_a.var_name}[_a]\n')
+            loop_lines.extend(_wrap_call_line(f'{indent}    ', f'{indent}    {reg_owner_2}.register_specs(({sk_expr}, {loop_ctor}))\n'))
+            lines.extend(loop_lines if sum(len(l) for l in loop_lines) < sum(len(l) for l in gen_lines) else gen_lines)
     elif isinstance(plan.table_mode, _DetachedDeclaredFamilySpecMode):
         lines.append(f'{indent}{bname}._specs = tuple(\n')
         lines.extend(_wrap_call_line(f'{indent}    ', f'{indent}    {ctor_expr}\n'))
-        lines.append(f'{indent}    for {var_lhs} in (\n')
-        lines.extend(_pack_wrapped_items(f'{indent}    ', cell_items, force_trailing_comma=True))
-        lines.append(f'{indent}    )\n')
+        if is_full_product:
+            lines.append(f'{indent}    for _a in {a_iter_expr}\n')
+            lines.append(f'{indent}    for _b in {b_iter_expr}\n')
+        else:
+            lines.extend(_for_in_header_lines(f'{indent}    ', var_lhs))
+            lines.extend(_pack_wrapped_items(f'{indent}    ', cell_items, force_trailing_comma=True))
+            lines.append(f'{indent}    )\n')
         lines.append(f'{indent})\n')
     elif isinstance(plan.table_mode, _ValueFamilySpecMode):
         lines.append(f'{indent}{bname}.register_all(tuple(\n')
         lines.extend(_wrap_call_line(f'{indent}    ', f'{indent}    {ctor_expr}\n'))
-        lines.append(f'{indent}    for {var_lhs} in (\n')
-        lines.extend(_pack_wrapped_items(f'{indent}    ', cell_items, force_trailing_comma=True))
-        lines.append(f'{indent}    )\n')
+        if is_full_product:
+            lines.append(f'{indent}    for _a in {a_iter_expr}\n')
+            lines.append(f'{indent}    for _b in {b_iter_expr}\n')
+        else:
+            lines.extend(_for_in_header_lines(f'{indent}    ', var_lhs))
+            lines.extend(_pack_wrapped_items(f'{indent}    ', cell_items, force_trailing_comma=True))
+            lines.append(f'{indent}    )\n')
         lines.append(f'{indent}))\n')
     elif isinstance(plan.table_mode, _IndexedTupleSpecMode):
         lines.append(f'{indent}{plan.table_mode.table_name} = tuple(\n')
         lines.extend(_wrap_call_line(f'{indent}    ', f'{indent}    {ctor_expr}\n'))
-        lines.append(f'{indent}    for {var_lhs} in (\n')
-        lines.extend(_pack_wrapped_items(f'{indent}    ', cell_items, force_trailing_comma=True))
-        lines.append(f'{indent}    )\n')
+        if is_full_product:
+            lines.append(f'{indent}    for _a in {a_iter_expr}\n')
+            lines.append(f'{indent}    for _b in {b_iter_expr}\n')
+        else:
+            lines.extend(_for_in_header_lines(f'{indent}    ', var_lhs))
+            lines.extend(_pack_wrapped_items(f'{indent}    ', cell_items, force_trailing_comma=True))
+            lines.append(f'{indent}    )\n')
         lines.append(f'{indent})\n')
     else:
         tname = plan.table_mode.table_name if isinstance(plan.table_mode, _DictTableSpecMode) else f'_{_upper_snake(bname)}_SPECS'
         lines.append(f'{indent}{tname} = {{\n')
         lines.extend(_wrap_call_line(f'{indent}    ', f'{indent}    {sk_expr}: {ctor_expr}\n'))
-        lines.append(f'{indent}    for {var_lhs} in (\n')
-        lines.extend(_pack_wrapped_items(f'{indent}    ', cell_items, force_trailing_comma=True))
-        lines.append(f'{indent}    )\n')
+        if is_full_product:
+            lines.append(f'{indent}    for _a in {a_iter_expr}\n')
+            lines.append(f'{indent}    for _b in {b_iter_expr}\n')
+        else:
+            lines.extend(_for_in_header_lines(f'{indent}    ', var_lhs))
+            lines.extend(_pack_wrapped_items(f'{indent}    ', cell_items, force_trailing_comma=True))
+            lines.append(f'{indent}    )\n')
         lines.append(f'{indent}}}\n')
-    # On small 2D families, flat Mode 1 packed tuple unpacking can beat two axis dicts in total char count
-    mode1_alt = _render_mode1_cells_lines(plan, plan.cells, indent)
-    if sum(len(l) for l in mode1_alt) < sum(len(l) for l in lines):
-        return mode1_alt
     return tuple(lines)
 
 
@@ -5724,7 +6072,7 @@ def render_cartesian_family_edits(
     table_lines_by_file: dict[str, tuple[str, ...]] = {}
     for pl in placements:
         table_lines_by_file[pl.file_path] = (
-            _render_mode2_table_lines(plan)
+            _render_mode2_table_lines(plan, pl)
             if plan.mode == 'data_axis_product'
             else _render_mode1_table_lines(plan, pl)
         )
@@ -5849,7 +6197,7 @@ def render_cartesian_family_edits(
                             ta = ast.parse(raw_ann_d, mode='eval')
                             if any(
                                 isinstance(n, ast.Name)
-                                and n.id not in _IMPLICIT_BUILTINS
+                                and n.id not in _CARTESIAN_IMPLICIT_BUILTINS
                                 and n.id not in d_bind.all_bound
                                 for n in ast.walk(ta)
                             ):
@@ -6213,17 +6561,19 @@ def render_cartesian_family_edits(
         ro_indent = (' ' * df_root.node.col_offset + '    ') if df_root.symbol != base.symbol else body_indent
         target_buf = root_added_lines if df_root.symbol != base.symbol else added_methods
         specs_ref = 'cls._specs'
+        use_dict_specs = plan.table_mode.uses_dict_specs and df_root.symbol == base.symbol
         ro_preds: list[str] = (
             ['any(issubclass(x, c) for x in m.capabilities)']
             if (plan.needs_capabilities_field and df_root.symbol != base.symbol)
             else (axis_check_exprs if df_root.symbol == base.symbol else [])
         )
-        reg_body = f"{ro_indent}    for k, s in specs: object.__setattr__(s, 'declared_name', k){hook_replay_stmt}; {specs_ref}.append((k, s))\n"
+        reg_store = f'{specs_ref}[k] = s' if use_dict_specs else f'{specs_ref}.append((k, s))'
+        reg_body = f"{ro_indent}    for k, s in specs: object.__setattr__(s, 'declared_name', k){hook_replay_stmt}; {reg_store}\n"
         if len(reg_body) > _MAX_EMITTED_LINE_LEN + 1:
             reg_lines: tuple[str, ...] = (
                 f'{ro_indent}    for k, s in specs:\n',
                 f"{ro_indent}        object.__setattr__(s, 'declared_name', k){hook_replay_stmt}\n",
-                f'{ro_indent}        {specs_ref}.append((k, s))\n',
+                f'{ro_indent}        {reg_store}\n',
             )
         else:
             reg_lines = (reg_body,)
@@ -6232,8 +6582,9 @@ def render_cartesian_family_edits(
             and df_root.symbol != base.symbol
             and not _class_body_has_binding(df_root.node, 'capabilities')
         )
+        specs_decl = f'{ro_indent}_specs: ClassVar[dict[str, {ro_name}]] = {{}}\n' if use_dict_specs else f'{ro_indent}_specs: ClassVar[list[tuple[str, {ro_name}]]] = []\n'
         target_buf.extend((
-            f'{ro_indent}_specs: ClassVar[list[tuple[str, {ro_name}]]] = []\n',
+            specs_decl,
             *((f'{ro_indent}capabilities: tuple[type, ...] = ()\n',) if add_ro_caps else ()),
             f'{ro_indent}@classmethod\n',
             f'{ro_indent}def register_specs(cls, *specs: tuple[str, object]) -> None:\n'
@@ -6253,20 +6604,29 @@ def render_cartesian_family_edits(
             target_buf.append(f'{ro_indent}def __call__(self) -> {ro_name}: return self\n')
         if 'members_with' in plan.df_root_apis:
             ro_cap_check = f"(isinstance(m, c) or {' or '.join(ro_preds)})" if ro_preds else 'isinstance(m, c)'
+            specs_iter = f'm for m in {specs_ref}.values()' if use_dict_specs else f'm for _, m in {specs_ref}'
             if plan.specs_before_super:
-                mw_line = f'{ro_indent}    return (*(m for _, m in {specs_ref} if isinstance(m, cls) and {ro_cap_check}), *super().members_with(c))\n'
+                mw_line = f'{ro_indent}    return (*({specs_iter} if isinstance(m, cls) and {ro_cap_check}), *super().members_with(c))\n'
                 mw_multi: tuple[str, ...] = (
                     f'{ro_indent}    return (\n',
-                    *_render_cap_gen_lines(f'{ro_indent}        ', specs_ref, 'isinstance(m, cls)', ro_preds),
+                    *(
+                        (f'{ro_indent}        *(m for m in {specs_ref}.values() if isinstance(m, cls) and {ro_cap_check}),\n',)
+                        if use_dict_specs and len(f'{ro_indent}        *(m for m in {specs_ref}.values() if isinstance(m, cls) and {ro_cap_check}),\n') <= _MAX_EMITTED_LINE_LEN + 1
+                        else _render_cap_gen_lines(f'{ro_indent}        ', f'{specs_ref}.items()' if use_dict_specs else specs_ref, 'isinstance(m, cls)', ro_preds)
+                    ),
                     f'{ro_indent}        *super().members_with(c),\n',
                     f'{ro_indent}    )\n',
                 )
             else:
-                mw_line = f'{ro_indent}    return (*super().members_with(c), *(m for _, m in {specs_ref} if isinstance(m, cls) and {ro_cap_check}))\n'
+                mw_line = f'{ro_indent}    return (*super().members_with(c), *({specs_iter} if isinstance(m, cls) and {ro_cap_check}))\n'
                 mw_multi = (
                     f'{ro_indent}    return (\n',
                     f'{ro_indent}        *super().members_with(c),\n',
-                    *_render_cap_gen_lines(f'{ro_indent}        ', specs_ref, 'isinstance(m, cls)', ro_preds),
+                    *(
+                        (f'{ro_indent}        *(m for m in {specs_ref}.values() if isinstance(m, cls) and {ro_cap_check}),\n',)
+                        if use_dict_specs and len(f'{ro_indent}        *(m for m in {specs_ref}.values() if isinstance(m, cls) and {ro_cap_check}),\n') <= _MAX_EMITTED_LINE_LEN + 1
+                        else _render_cap_gen_lines(f'{ro_indent}        ', f'{specs_ref}.items()' if use_dict_specs else specs_ref, 'isinstance(m, cls)', ro_preds)
+                    ),
                     f'{ro_indent}    )\n',
                 )
             mw_one_r = f'{ro_indent}def members_with(cls, c: type): {mw_line.strip()}\n'
@@ -6279,31 +6639,52 @@ def render_cartesian_family_edits(
                     *((mw_line,) if len(mw_line) <= _MAX_EMITTED_LINE_LEN + 1 else mw_multi),
                 ))
         if 'member_named' in plan.df_root_apis:
-            mn_line = f'{ro_indent}    return next((m for k, m in {specs_ref} if isinstance(m, cls) and k == n), None) or super().member_named(n)\n'
-            mn_one_r = f'{ro_indent}def member_named(cls, n: object): {mn_line.strip()}\n'
-            if len(mn_one_r) <= _MAX_EMITTED_LINE_LEN + 1:
-                target_buf.extend((f'{ro_indent}@classmethod\n', mn_one_r))
+            if use_dict_specs:
+                mn_line = f'{ro_indent}    return {specs_ref}[n] if isinstance(n, str) and n in {specs_ref} and isinstance({specs_ref}[n], cls) else super().member_named(n)\n'
+                mn_short = f'{ro_indent}    return m if isinstance(n, str) and isinstance(m := {specs_ref}.get(n), cls) else super().member_named(n)\n'
+                mn_one_r = f'{ro_indent}def member_named(cls, n: object): {mn_short.strip()}\n'
+                if len(mn_one_r) <= _MAX_EMITTED_LINE_LEN + 1:
+                    target_buf.extend((f'{ro_indent}@classmethod\n', mn_one_r))
+                else:
+                    target_buf.extend((
+                        f'{ro_indent}@classmethod\n',
+                        f'{ro_indent}def member_named(cls, n: object):\n',
+                        *(
+                            (mn_short,)
+                            if len(mn_short) <= _MAX_EMITTED_LINE_LEN + 1
+                            else (
+                                f'{ro_indent}    m = {specs_ref}.get(n) if isinstance(n, str) else None\n',
+                                f'{ro_indent}    return m if isinstance(m, cls) else super().member_named(n)\n',
+                            )
+                        ),
+                    ))
             else:
-                target_buf.extend((
-                    f'{ro_indent}@classmethod\n',
-                    f'{ro_indent}def member_named(cls, n: object):\n',
-                    *(
-                        (mn_line,)
-                        if len(mn_line) <= _MAX_EMITTED_LINE_LEN + 1
-                        else (
-                            f'{ro_indent}    m = next((s for k, s in {specs_ref} if isinstance(s, cls) and k == n), None)\n',
-                            f'{ro_indent}    return m if m is not None else super().member_named(n)\n',
-                        )
-                    ),
-                ))
+                mn_line = f'{ro_indent}    return next((m for k, m in {specs_ref} if isinstance(m, cls) and k == n), None) or super().member_named(n)\n'
+                mn_one_r = f'{ro_indent}def member_named(cls, n: object): {mn_line.strip()}\n'
+                if len(mn_one_r) <= _MAX_EMITTED_LINE_LEN + 1:
+                    target_buf.extend((f'{ro_indent}@classmethod\n', mn_one_r))
+                else:
+                    target_buf.extend((
+                        f'{ro_indent}@classmethod\n',
+                        f'{ro_indent}def member_named(cls, n: object):\n',
+                        *(
+                            (mn_line,)
+                            if len(mn_line) <= _MAX_EMITTED_LINE_LEN + 1
+                            else (
+                                f'{ro_indent}    m = next((s for k, s in {specs_ref} if isinstance(s, cls) and k == n), None)\n',
+                                f'{ro_indent}    return m if m is not None else super().member_named(n)\n',
+                            )
+                        ),
+                    ))
 
+    base_has_dual_class = _DualMethod.__name__ in base_parsed.class_names
     dual_class_lines: tuple[str, ...] = (
         (
             'class _DualMethod:\n',
             '    def __init__(self, f): self._f = f\n',
             '    def __get__(self, o, c=None): return self._f.__get__(c if o is None else o)\n',
         )
-        if plan.needs_dual_method_class and not hook_dual_in_base_file
+        if plan.needs_dual_method_class and not hook_dual_in_base_file and not base_has_dual_class
         else ()
     )
     emit_dual_before_root = bool(

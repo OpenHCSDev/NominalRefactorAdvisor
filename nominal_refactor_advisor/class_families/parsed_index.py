@@ -4,7 +4,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Iterable
-from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, ParsedModuleSetFact
+from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, FunctionDefinitionNode, ParsedModule, ParsedModuleSet, ParsedModuleSetFact
 from nominal_refactor_advisor.class_index import ModuleClassHeaderCore, ClassDeclaration, ClassDeclarationIndex, ClassLineBindingSnapshots, ClassMethodPromotionSafeDecorator, ClassRegistryFacts, CompactClassFamilyIndexBuilder, CompactModuleClassProjectionFamily, CompactRepositoryPublicExposureIndex, ModuleClassOverlapProjection, RegisteringMetaclassAuthority, _class_scope_qualified_import_name, _dataclass_declaration, _single_assignment_target_name, module_import_aliases
 from nominal_refactor_advisor.class_namespace import ClassNamespaceExecutionEvidence
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority, _unique_known_symbol_by_suffix, _UniqueKnownSymbolSuffixIndex, iter_class_definitions
@@ -18,6 +18,8 @@ class IndexedClass(ClassDeclaration, ClassNamespaceDeclaration):
     @cached_property
     def namespace_execution(self): return ClassNamespaceExecutionEvidence.from_class(self.node)
     def ast_class_node(self): return self.node
+    @property
+    def has_no_methods(self) -> bool: return not any(isinstance(st, FunctionDefinitionNode) for st in self.node.body)
     @property
     def is_final(self): return any((isinstance(decorator, ast.Name) and decorator.id == 'final' or (isinstance(decorator, ast.Attribute) and decorator.attr == 'final') for decorator in self.node.decorator_list))
     @classmethod

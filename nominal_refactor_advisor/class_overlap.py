@@ -56,6 +56,11 @@ class ClassOverlapMove(Case):
     reorders_fields: bool
     merges_twins: ClassVar[bool] = False
     'Whether the move deletes one class of an identical pair and keeps the other.'
+    creates_new_mixin: bool = False
+    'Whether the move extracts a brand-new mixin class.'
+    @_DualMethod
+    def suppresses_field_only_reporting(cls, restating_count: int, owned_field_count: int) -> bool:
+        return cls.creates_new_mixin and restating_count == 1 and owned_field_count <= 2
     @classmethod
     def obligation_classes(cls, owner_symbol: str, restating_symbols: Sequence[str]) -> tuple[str, ...]: return (owner_symbol, *sorted(restating_symbols))
     @classmethod
@@ -118,6 +123,7 @@ ComposeExisting = ExistingClassOverlapMoveABC(value='compose_existing', _fn_chec
 @dataclass(frozen=True, kw_only=True)
 class NewBaseClassOverlapMoveABC(ClassOverlapMove):
     reorders_fields = True
+    creates_new_mixin: bool = False
     value: object | None = None
     _fn_inherited_checked_symbols: object = None
     _fn_finish_ladder_candidate: object = None
@@ -137,7 +143,13 @@ def _extractmixin_finish_ladder_candidate(judged, overlap, shape, extractable, m
 def _extractmixin_overlap_owner_candidates(cls, first, second, caller: ClassOverlapVerdicts, extractable: tuple[SharedClassBodyDeclaration, ...]):
     owned = tuple((shared for shared in extractable if shared.first_owner.symbol == first.symbol and shared.second_owner.symbol == second.symbol))
     return () if not owned else caller.owner_question(first, second, tuple((shared.name for shared in owned)), {shared.name: shared.kind.shared_receipt.weight for shared in owned}).candidates()
-ExtractMixin = NewBaseClassOverlapMoveABC(value='extract_mixin', _fn_inherited_checked_symbols=_extractmixin_inherited_checked_symbols, _fn_finish_ladder_candidate=_extractmixin_finish_ladder_candidate, _fn_overlap_owner_candidates=_extractmixin_overlap_owner_candidates)
+ExtractMixin = NewBaseClassOverlapMoveABC(
+    value='extract_mixin',
+    creates_new_mixin=True,
+    _fn_inherited_checked_symbols=_extractmixin_inherited_checked_symbols,
+    _fn_finish_ladder_candidate=_extractmixin_finish_ladder_candidate,
+    _fn_overlap_owner_candidates=_extractmixin_overlap_owner_candidates,
+)
 FEW_SHARED_DECLARATIONS = 3
 """Below this many shared declarations the overlap is weak evidence of one concept."""
 @dataclass(frozen=True)
@@ -365,7 +377,17 @@ class ClassOverlapCandidate(ScoredByReceipts):
     @property
     def is_inherited_spelling_coincidence(self) -> bool: return False if len(self.owned_shared_names) > 1 or any((shared.kind.is_concrete_method for shared in self.overlap.shared)) else not any((receipt.kind in (OverlapReceiptKind.SAME_FAMILY, OverlapReceiptKind.SHARED_CONSUMER) for receipt in self.receipts))
     def append_if_reportable(self, out: list[ClassOverlapCandidate]) -> None:
-        if self.offered is None and (not self.python_forbids_inheritance) and (not self.is_disconnected_package_coincidence) and (not self.is_uncertified_concept_score) and (not self.is_inherited_spelling_coincidence):
+        if self.move.suppresses_field_only_reporting(
+            len(self.restating_classes), len(self.owned_shared_names)
+        ) and not any((shared.kind.is_concrete_method for shared in self.overlap.shared)):
+            return
+        if (
+            self.offered is None
+            and not self.python_forbids_inheritance
+            and not self.is_disconnected_package_coincidence
+            and not self.is_uncertified_concept_score
+            and not self.is_inherited_spelling_coincidence
+        ):
             out.append(self)
     @property
     def repairs(self) -> bool: return False if any((receipt.kind in (OverlapReceiptKind.DECLARATION_DIFFERS, OverlapReceiptKind.UNRELATED_PACKAGES) for receipt in self.refusals)) else any((owner.permitted or owner.keyword_cure for owner in self.owner_candidates)) if self.owner_candidates else self.permitted
@@ -1072,7 +1094,7 @@ class ClassOverlapVerdicts:
         checked_classes = move.checked_construction_classes(first, second, owner)
         consumer_receipts = self._consumer_receipts(first, second)
         family_receipts = self._family_receipts(first, second)
-        return ClassOverlapCandidate(shape=shape, move=move, owner=owner, restating=restating, overlap=overlap, co_restating=co_restating, has_incompatible_base_regime=self._has_incompatible_base_regime(checked_classes), owner_candidates=move.overlap_owner_candidates(first, second, self, extractable), receipts=self._with_package_boundary_receipt(first, second, extractable, family_receipts, consumer_receipts, (*shared_receipts, *(() if co_restating is None else (Receipt(OverlapReceiptKind.EXISTING_OWNER, f'`{owner.qualname}` already declares the block; both classes restate it', (_location(owner),)),)), *difference_receipts, *self._inherited_receipts(overlap, move.inherited_checked_symbols(overlap, owner, restating, co_restating)), *(() if len(extractable) >= FEW_SHARED_DECLARATIONS else (Receipt(OverlapReceiptKind.FEW_DECLARATIONS, f'only {len(extractable)} shared declaration(s)', (_location(first), _location(second))),)), *self._member_receipts(overlap, members), *tuple((Receipt(OverlapReceiptKind.KEPT_DIFFERENCE, f'`{divergent.name}` answers differently and stays in each class', (_location(overlap.first, divergent.first.line, divergent.name), _location(overlap.second, divergent.second.line, divergent.name))) for divergent in overlap.divergent)), *consumer_receipts, *family_receipts, *self._construction_receipts(first, second, move, owner, tuple((shared.name for shared in extractable))), *self._identity_receipts(owner, restating, move), *self._supplied_member_receipts(move, owner, tuple((composer for composer in (restating, co_restating) if composer is not None)), frozenset((shared.name for shared in overlap.shared))), *move.field_order_receipts(owner, tuple((composer for composer in (restating, co_restating) if composer is not None)), self), *(self._positional_construction_receipts(move, (first, second)) if move is not ExtractMixin else ()))))
+        return ClassOverlapCandidate(shape=shape, move=move, owner=owner, restating=restating, overlap=overlap, co_restating=co_restating, has_incompatible_base_regime=self._has_incompatible_base_regime(checked_classes), owner_candidates=move.overlap_owner_candidates(first, second, self, extractable), receipts=self._with_package_boundary_receipt(first, second, extractable, family_receipts, consumer_receipts, (*shared_receipts, *(() if co_restating is None else (Receipt(OverlapReceiptKind.EXISTING_OWNER, f'`{owner.qualname}` already declares the block; both classes restate it', (_location(owner),)),)), *difference_receipts, *self._inherited_receipts(overlap, move.inherited_checked_symbols(overlap, owner, restating, co_restating)), *(() if len(extractable) >= FEW_SHARED_DECLARATIONS else (Receipt(OverlapReceiptKind.FEW_DECLARATIONS, f'only {len(extractable)} shared declaration(s)', (_location(first), _location(second))),)), *self._member_receipts(overlap, members), *tuple((Receipt(OverlapReceiptKind.KEPT_DIFFERENCE, f'`{divergent.name}` answers differently and stays in each class', (_location(overlap.first, divergent.first.line, divergent.name), _location(overlap.second, divergent.second.line, divergent.name))) for divergent in overlap.divergent)), *consumer_receipts, *family_receipts, *self._construction_receipts(first, second, move, owner, tuple((shared.name for shared in extractable))), *self._identity_receipts(owner, restating, move), *self._supplied_member_receipts(move, owner, tuple((composer for composer in (restating, co_restating) if composer is not None)), frozenset((shared.name for shared in overlap.shared))), *move.field_order_receipts(owner, tuple((composer for composer in (restating, co_restating) if composer is not None)), self), *(self._positional_construction_receipts(move, (first, second)) if not move.creates_new_mixin else ()))))
     @cached_property
     def module_imports(self) -> ModuleImportGraph:
         if ScanCache.active() is not None:

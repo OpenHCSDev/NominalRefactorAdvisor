@@ -326,10 +326,15 @@ def _enum_class_qualnames(modules: tuple[ParsedModule, ...]) -> frozenset[str]:
                 for sub in ast.walk(st.annotation):
                     if isinstance(sub, ast.Name):
                         mod_spec_targets.add(sub.id)
+            elif (assign := as_ast(st, ast.Assign)):
+                if len(assign.targets) == 1 and as_ast(assign.targets[0], ast.Tuple):
+                    for sub in ast.walk(assign.value):
+                        if (call_n := as_ast(sub, ast.Call)) and (callee_n := name_id(call_n.func)):
+                            mod_spec_targets.add(callee_n)
         for st in m.module.body:
             if not isinstance(st, ast.ClassDef):
                 continue
-            if any((name_id(b) or '').rsplit('.', 1)[-1] in ('Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag') for b in st.bases):
+            if any((name_id(b) or '').rsplit('.', 1)[-1] in ('Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ValueFamily') for b in st.bases):
                 names.add(st.name)
             elif st.name in mod_spec_targets:
                 names.add(st.name)
