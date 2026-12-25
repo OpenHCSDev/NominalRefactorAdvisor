@@ -1260,17 +1260,17 @@ class IndirectionFixpointResult(BudgetedSnapshotOutcome):
             counts[rec.category] = counts.get(rec.category, 0) + 1
         return counts
 
-    def format_summary(self) -> str:
+    def format_refusal_counts(self, sep: str = ' ') -> str:
         rc = self.refusal_counts()
+        return sep.join(f'{cat}={rc[cat]}' for cat in REFUSAL_CATEGORY_ORDER)
+
+    def format_summary(self) -> str:
         return (
             f'rounds={self.rounds_executed} waves={len(self.stages)} '
             f'proved={len(self.proved_operations_tuple())} '
             f'classes_delta={self.net_classes_delta:+d} '
             f'net_loc={self.net_loc_delta:+d} net_chars={self.net_chars_delta:+d} '
-            f'refused_non_compressing={rc["refused_non_compressing"]} '
-            f'refused_unsupported={rc["refused_unsupported"]} '
-            f'stale_target={rc["stale_target"]} '
-            f'refused_unsound={rc["refused_unsound"]}'
+            f'{self.format_refusal_counts()}'
         )
 
 

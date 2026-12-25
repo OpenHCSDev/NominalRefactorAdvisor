@@ -89,6 +89,7 @@ from nominal_refactor_advisor.refactors.method_to_classvar import MethodToClassV
 from nominal_refactor_advisor.refactors.fold_keywords import FoldKeywordBundleOperation
 from nominal_refactor_advisor.refactors.require_param import RequireParameterOperation
 from nominal_refactor_advisor.refactors.binding_rename import RenameTopLevelBindingAuthorityOperation, RenameTopLevelDeclarationAuthorityOperation
+from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import MaterializeDynamicFactoryOperation, materialize_dynamic_factory_operation
 from nominal_refactor_advisor.refactors.target_deletion import DeleteUnusedDeclarationOperation
 from nominal_refactor_advisor.refactors.class_base import DeleteUnusedBaseOperation, HoistSharedBaseOperation
 from nominal_refactor_advisor.refactors.restated_bases import DropRestatedBasesOperation
@@ -1068,6 +1069,7 @@ def _build_extract_method_op(args: argparse.Namespace) -> RefactorRecipeOperatio
     return extract_method_operation(args.source, owner_qualname, method_name, start_line, end_line, args.helper_name)
 
 _declare_single_op_verb('DissolveCodemodVerb', 'dissolve', 'Dissolve a module and retarget importers to its successor/peer module(s)', (_cli_arg('source', 'Source Python module file path to dissolve'), _cli_arg('--successor', 'Optional successor module path (required with --into-existing)', default=None), _cli_arg('--peer', 'Repeatable peer module path receiving dissolved symbols', action='append', default=[]), _cli_arg('--into-existing', 'Cut over a non-empty module to an already-existing --successor module (e.g. merged external submodule), verifying symbol coverage and deleting source', action='store_true')), _build_dissolve_op)
+_declare_single_op_verb('MaterializeDynamicFactoryCodemodVerb', 'materialize-dynamic-factory', 'Materialize dynamic class factory call(s) (declare_*, @register_*, make_dataclass, new_class, 3-arg type()) into explicit Python class declarations (Pattern 183)', (_cli_arg('target_file', 'Python file containing dynamic class factory call(s)'), _cli_arg('target_symbol', 'Optional class name to materialize (default: all dynamic factories in file)', nargs='?', default='')), lambda args: materialize_dynamic_factory_operation(args.target_file, args.target_symbol))
 _declare_single_op_verb('DeleteUnusedDeclarationCodemodVerb', 'delete-unused-declaration', 'Delete an unreferenced top-level declaration (including decorated dataclasses) after verifying zero indexed references and no registration side effects', (_cli_arg('target_file', 'Python file containing the unused declaration'), _cli_arg('target_symbol', 'Top-level class, function, or symbol name to delete')), lambda args: delete_unused_declaration_operation(args.target_file, args.target_symbol))
 _declare_single_op_verb('DeleteDeadModuleCodemodVerb', 'delete-dead-module', 'Delete an unreached dead module (with or without dead declarations), refusing entry points, scripts, tests, package walks, and cross-repo consumers', (_cli_arg('source', 'Dead Python module file path to delete'),), lambda args: delete_dead_module_operation(args.source))
 _declare_single_op_verb('InlineThinModuleCodemodVerb', 'inline-thin-module', 'Atomically inline a thin module into its sole importer (or --into DEST), carry needed imports, redirect any other consumers, and delete the source file', (_cli_arg('source', 'Thin Python module file path to inline and delete'), _cli_arg('--into', 'Optional destination module path (defaults to the sole scanned importer)', default=None), _cli_arg('--allow-internal', 'Allow inlining modules under [tool.nominal-refactor-advisor] public-modules prefixes when cross-repo callers are verified via --with (console/gui/manifest entry points remain protected)', action='store_true')), lambda args: inline_thin_module_operation(args.source, destination_path=args.into, allow_internal=bool(args.allow_internal)))
@@ -1346,14 +1348,9 @@ class CollapseIndirectionCodemodVerb(CodemodCliVerb):
             max_seconds=args.max_seconds,
         )
         if not outcome.stages:
-            rc = outcome.refusal_counts()
             sample = '; '.join((f'{r.target_fqn} ({r.verb}, {r.category}): {r.error}' for r in outcome.refusals[:5]))
             raise ValueError(
-                'collapse-indirection proved 0 strictly compressing contractions '
-                f'(refused_non_compressing={rc["refused_non_compressing"]}, '
-                f'refused_unsupported={rc["refused_unsupported"]}, '
-                f'stale_target={rc["stale_target"]}, '
-                f'refused_unsound={rc["refused_unsound"]}: {sample})'
+                f'collapse-indirection proved 0 strictly compressing contractions ({outcome.format_refusal_counts(", ")}: {sample})'
             )
         proved_ops, combined_sequence, combined_sim = outcome.materialize_simulation(check_cycles=True)
         skipped_steps = tuple(

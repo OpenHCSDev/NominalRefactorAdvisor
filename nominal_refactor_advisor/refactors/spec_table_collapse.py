@@ -11,6 +11,7 @@ from typing import ClassVar, cast
 from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.ast_tools import ParsedModule, rewrite_ast
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
+from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import SubclassTargetedDynamicLoweringOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, PhysicalSourceEdit, SourceInsertion, SourceSpanEdit
@@ -3623,10 +3624,9 @@ def render_spec_table_edits(
 
 
 @dataclass(frozen=True, kw_only=True)
-class CollapseFamilyToSpecTableOperation(RepositorySourceReprovedOperation):
+class CollapseFamilyToSpecTableOperation(SubclassTargetedDynamicLoweringOperation):
     """Collapse >= 3 pure-data / constant-return / default-override sibling subclasses into a declarative spec table with zero shims and zero lambdas."""
 
-    subclasses: tuple[SourceRewriteTarget, ...] = ()
     min_leaves: int = 3
 
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
