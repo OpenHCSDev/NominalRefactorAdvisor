@@ -7,13 +7,14 @@ from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import cast
+from typing import ClassVar, cast
 from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.ast_tools import ParsedModule, rewrite_ast
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, PhysicalSourceEdit, SourceInsertion, SourceSpanEdit
+from nominal_refactor_advisor.class_overlap import _DualMethod
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.local_dataflow import names_stored_in
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
@@ -30,6 +31,7 @@ from nominal_refactor_advisor.refactors.collapse_mixin import (
 )
 from nominal_refactor_advisor.refactors.collapse_protocol import _decorator_leaf_name, _has_dataclass_decorator
 from nominal_refactor_advisor.refactors.hollow_enum_collapse import (
+    _fast_source_segment,
     _class_deletion_end_line,
     _class_keyword_refusal_reason,
     _extract_affix_keyword,
@@ -202,6 +204,7 @@ def _pack_table_items(indent: str, items: Sequence[str], *, max_width: int = 118
 
 
 class _SpecTableMode(ABC):
+    uses_dict_specs: ClassVar[bool] = False
     @abstractmethod
     def lookup_expr(self, key: str) -> str: ...
 
@@ -286,6 +289,11 @@ class _DeclaredFamilySpecMode(_SpecTableMode):
     base_name: str
     root_name: str
 
+    @classmethod
+    def for_base(cls, base: OverlapClass, root_name: str, *, compact: bool = False) -> _DeclaredFamilySpecMode:
+        target_cls = _CompactDeclaredFamilySpecMode if compact else cls
+        return target_cls(base_name=base.facts.simple_name, root_name=root_name)
+
     def lookup_expr(self, key: str) -> str:
         return f'{self.base_name}.member_named({key!r})'
 
@@ -313,6 +321,28 @@ class _DeclaredFamilySpecMode(_SpecTableMode):
 
     def extra_imports_for_consumer(self, base_module: str, table_module: str, *, need_table: bool, need_base: bool) -> list[str]:
         return [f'from {base_module} import {self.base_name}'] if (need_table or need_base) else []
+
+    @classmethod
+    def select_for_base(
+        cls,
+        base: OverlapClass,
+        root_name: str,
+        df_root: OverlapClass | None,
+        *,
+        has_unique_keys: bool,
+    ) -> _DeclaredFamilySpecMode:
+        use_compact = has_unique_keys and bool(df_root and df_root.symbol == base.symbol and not _class_body_has_binding(df_root.node, 'register_specs'))
+        mode_cls = _CompactDeclaredFamilySpecMode if use_compact else _DeclaredFamilySpecMode
+        return mode_cls(base_name=base.facts.simple_name, root_name=root_name)
+
+
+@dataclass(frozen=True, slots=True)
+class _CompactDeclaredFamilySpecMode(_DeclaredFamilySpecMode):
+    uses_dict_specs: ClassVar[bool] = True
+    """DeclaredFamily spec mode storing `_specs: ClassVar[dict[str, Base]] = {}` for O(1) compact `Base._specs[k]` lookup."""
+
+    def lookup_expr(self, key: str) -> str:
+        return f'{self.base_name}._specs[{key!r}]'
 
 
 @dataclass(frozen=True, slots=True)
@@ -572,11 +602,11 @@ def _extract_constant_method_decl(fn: ast.FunctionDef | ast.AsyncFunctionDef, so
         return None
     if not _is_pure_constant_expr(val):
         return None
-    seg = ast.get_source_segment(source, val)
+    seg = _fast_source_segment(source, val)
     expr_src = seg.strip() if seg is not None and '\n' not in seg else ast.unparse(val)
     if '\n' in expr_src:
         return None
-    ret_src = (ast.get_source_segment(source, fn.returns) or ast.unparse(fn.returns)).strip() if fn.returns is not None else ''
+    ret_src = (_fast_source_segment(source, fn.returns) or ast.unparse(fn.returns)).strip() if fn.returns is not None else ''
     has_extra = (len(pos_args) > (0 if kind == 'staticmethod' else 1)) or bool(fn.args.kwonlyargs or fn.args.vararg or fn.args.kwarg)
     return _ConstantMethodDecl(
         name=fn.name,
@@ -1427,10 +1457,10 @@ def _render_direct_construct_call(
         supplied_names.add(pos_params[idx].name)
     arg_parts: list[str] = []
     for a in call_node.args:
-        seg = ast.get_source_segment(source, a)
+        seg = _fast_source_segment(source, a)
         arg_parts.append(seg.strip() if seg is not None and '\n' not in seg else ast.unparse(a))
     for kw in call_node.keywords:
-        seg = ast.get_source_segment(source, kw)
+        seg = _fast_source_segment(source, kw)
         arg_parts.append(seg.strip() if seg is not None and '\n' not in seg else ast.unparse(kw))
     for k, v in spec_kwargs:
         if k not in supplied_names:
@@ -2655,7 +2685,12 @@ def plan_spec_table_collapse(
         if ('declared_name' in detached_df_apis) != ('declared_name' in prelim_detached_apis):
             leaf_plans = _build_leaf_plans(include_declared_name='declared_name' in detached_df_apis)
     elif contract.uses_declared_family:
-        mode = _DeclaredFamilySpecMode(base_name=base.facts.simple_name, root_name=contract.root_name)
+        mode = _DeclaredFamilySpecMode.select_for_base(
+            base,
+            contract.root_name,
+            contract.declared_family_root,
+            has_unique_keys=len({lp.spec_key for lp in leaf_plans}) == len(leaf_plans),
+        )
         ref_scan = _run_repo_leaf_scan(snapshot, base, table_file_path, base_params, leaf_plans, mode, direct_construct=False)
     else:
         dict_mode = _DictTableSpecMode(base_name=base.facts.simple_name, table_name=table_name)
@@ -2979,7 +3014,7 @@ def plan_spec_table_collapse(
             contract.declared_family_root,
             base,
             has_zero_arg_calls=ref_scan.has_zero_arg_calls,
-            has_leaf_refs=ref_scan.has_any_refs or bool(sibling_ref_fields),
+            has_leaf_refs=(not mode.uses_dict_specs) and (ref_scan.has_any_refs or bool(sibling_ref_fields)),
         )
         if emit_df_helpers and contract.declared_family_root is not None
         else frozenset()
@@ -2998,7 +3033,8 @@ def plan_spec_table_collapse(
         max_appended_def_supply = max((all_supply_count[fp.name] for fp in appended_fplans if fp.default_rhs), default=0)
         kept_inplace: list[SpecTableFieldPlan] = []
         for fp in inplace_fplans:
-            if fp.default_rhs and fp.replace_line_span is not None and all_supply_count[fp.name] < max_appended_def_supply:
+            rspan = fp.replace_line_span
+            if rspan and (fp.default_rhs and all_supply_count[fp.name] < max_appended_def_supply):
                 relocated_inplace_names.add(fp.name)
                 appended_fplans.append(SpecTableFieldPlan(
                     name=fp.name,
@@ -3006,7 +3042,7 @@ def plan_spec_table_collapse(
                     default_rhs=fp.default_rhs,
                     is_registry_key=fp.is_registry_key,
                     replace_line_span=None,
-                    delete_assign_spans=(*fp.delete_assign_spans, fp.replace_line_span),
+                    delete_assign_spans=(*fp.delete_assign_spans, rspan),
                 ))
             else:
                 kept_inplace.append(fp)
@@ -3385,36 +3421,86 @@ def render_spec_table_edits(
         ro_name = df_root.facts.simple_name
         ro_indent = (' ' * df_root.node.col_offset + '    ') if df_root.symbol != base.symbol else body_indent
         target_buf = root_added_lines if df_root.symbol != base.symbol else added_methods
+        use_dict_specs = plan.mode.uses_dict_specs and df_root.symbol == base.symbol
         cap_check = '(isinstance(m, c) or any(issubclass(x, c) for x in m.capabilities))' if plan.needs_capabilities_field else 'isinstance(m, c)'
+        specs_decl = (
+            f'{ro_indent}_specs: ClassVar[dict[str, {ro_name}]] = {{}}\n'
+            if use_dict_specs
+            else f'{ro_indent}_specs: ClassVar[list[tuple[str, {ro_name}]]] = []\n'
+        )
+        reg_store = 'cls._specs[k] = s' if use_dict_specs else f'{ro_name}._specs.append((k, s))'
+        reg_one = f"{ro_indent}    for k, s in specs: object.__setattr__(s, 'declared_name', k){hook_replay_stmt}; {reg_store}\n"
+        reg_lines: tuple[str, ...] = (
+            (reg_one,)
+            if len(reg_one) <= 119
+            else (
+                f'{ro_indent}    for k, s in specs:\n',
+                f"{ro_indent}        object.__setattr__(s, 'declared_name', k){hook_replay_stmt}\n",
+                f'{ro_indent}        {reg_store}\n',
+            )
+        )
+        add_ro_caps = (
+            plan.needs_capabilities_field
+            and df_root.symbol != base.symbol
+            and not _class_body_has_binding(df_root.node, 'capabilities')
+        )
         target_buf.extend((
-            f'{ro_indent}_specs: ClassVar[list[tuple[str, {ro_name}]]] = []\n',
-            *((f'{ro_indent}capabilities: ClassVar[tuple[type, ...]] = ()\n',) if plan.needs_capabilities_field and df_root.symbol != base.symbol and not _class_body_has_binding(df_root.node, 'capabilities') else ()),
+            specs_decl,
+            *((f'{ro_indent}capabilities: ClassVar[tuple[type, ...]] = ()\n',) if add_ro_caps else ()),
             f'{ro_indent}@classmethod\n',
             f'{ro_indent}def register_specs(cls, *specs: tuple[str, {ro_name}]) -> None:\n',
-            f"{ro_indent}    for k, s in specs: object.__setattr__(s, 'declared_name', k){hook_replay_stmt}; {ro_name}._specs.append((k, s))\n",
+            *reg_lines,
         ))
         if '__call__' in plan.df_root_apis:
             target_buf.append(f'{ro_indent}def __call__(self) -> {ro_name}: return self\n')
         if 'members_with' in plan.df_root_apis:
-            target_buf.extend((
-                f'{ro_indent}@classmethod\n',
-                f'{ro_indent}def members_with(cls, c: type) -> tuple[object, ...]: return (*super().members_with(c), *(m for _, m in {ro_name}._specs if isinstance(m, cls) and {cap_check}))\n',
-            ))
+            specs_iter = 'm for m in cls._specs.values()' if use_dict_specs else f'm for _, m in {ro_name}._specs'
+            mw_one = f'{ro_indent}def members_with(cls, c: type): return (*super().members_with(c), *({specs_iter} if isinstance(m, cls) and {cap_check}))\n'
+            if len(mw_one) <= 119:
+                target_buf.extend((f'{ro_indent}@classmethod\n', mw_one))
+            else:
+                target_buf.extend((
+                    f'{ro_indent}@classmethod\n',
+                    f'{ro_indent}def members_with(cls, c: type):\n',
+                    f'{ro_indent}    return (\n',
+                    f'{ro_indent}        *super().members_with(c),\n',
+                    f'{ro_indent}        *({specs_iter} if isinstance(m, cls) and {cap_check}),\n',
+                    f'{ro_indent}    )\n',
+                ))
         if 'member_named' in plan.df_root_apis:
-            target_buf.extend((
-                f'{ro_indent}@classmethod\n',
-                f'{ro_indent}def member_named(cls, n: str) -> object: return next((m for k, m in {ro_name}._specs if isinstance(m, cls) and k == n), None) or super().member_named(n)\n',
-            ))
+            if use_dict_specs:
+                mn_one = f'{ro_indent}def member_named(cls, n: object): return m if isinstance(n, str) and isinstance(m := cls._specs.get(n), cls) else super().member_named(n)\n'
+                if len(mn_one) <= 119:
+                    target_buf.extend((f'{ro_indent}@classmethod\n', mn_one))
+                else:
+                    target_buf.extend((
+                        f'{ro_indent}@classmethod\n',
+                        f'{ro_indent}def member_named(cls, n: object):\n',
+                        f'{ro_indent}    m = cls._specs.get(n) if isinstance(n, str) else None\n',
+                        f'{ro_indent}    return m if isinstance(m, cls) else super().member_named(n)\n',
+                    ))
+            else:
+                mn_one = f'{ro_indent}def member_named(cls, n: str): return next((m for k, m in {ro_name}._specs if isinstance(m, cls) and k == n), None) or super().member_named(n)\n'
+                if len(mn_one) <= 119:
+                    target_buf.extend((f'{ro_indent}@classmethod\n', mn_one))
+                else:
+                    target_buf.extend((
+                        f'{ro_indent}@classmethod\n',
+                        f'{ro_indent}def member_named(cls, n: str):\n',
+                        f'{ro_indent}    m = next((s for k, s in {ro_name}._specs if isinstance(s, cls) and k == n), None)\n',
+                        f'{ro_indent}    return m if m is not None else super().member_named(n)\n',
+                    ))
     elif has_register_hook and not (plan.contract.uses_declared_family and not plan.contract.uses_value_family):
         added_methods.append(f'{body_indent}def __post_init__(self) -> None: self._register_spec()\n')
 
+    base_has_dual_class = _DualMethod.__name__ in base_parsed.class_names
     dual_class_lines: tuple[str, ...] = (
         (
             'class _DualMethod:\n',
             '    def __init__(self, f): self._f = f\n',
             '    def __get__(self, o, c=None): return self._f.__get__(c if o is None else o)\n',
         )
-        if plan.needs_dual_method_class and not hook_dual_in_base_file
+        if plan.needs_dual_method_class and not hook_dual_in_base_file and not base_has_dual_class
         else ()
     )
     only_stub = len(base.node.body) == 1 and (

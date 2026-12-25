@@ -1,0 +1,1148 @@
+"""Collapse zero-method, zero-non-base-reference field-subset & empty compound MI mixins.
+
+Eliminates the combinatorial power-set / ``C(N, 2)`` explosion of 0–2-field
+``@dataclass``, ``WireRecord``, ``DeclaredFamily(declared_name=None)``, and empty
+compound-MI intermediate classes that carry zero methods, zero runtime identity or
+contract consumers, and net-bloat LOC/chars relative to inlining into their
+``2..max_children`` direct subclasses.
+
+Paper 1 grounding:
+- Never copies behavior (Theorem 4.7): refuses any class declaring a method,
+  ``@property``, ``__post_init__``, or ``__init_subclass__``.
+- Never erases runtime nominal identity or contracts (Theorem 4.8, Paper 4):
+  requires zero non-base references anywhere in the repository, excludes
+  ``Enum``/``Protocol``/``TypedDict``/``NamedTuple``/registered families, and
+  protects ancestors of any class participating in ``.inherited_from(...)`` MRO
+  shared-field introspection.
+- Preserves exact Python C3 MRO across all children and diamond descendants,
+  exact ``dataclasses.fields()`` order, and ``kw_only`` / ``frozen`` / ``slots``
+  semantics.
+- Enforces strict ``net_classes == -1`` and ``net_loc < 0`` and ``net_chars < 0``
+  with ``<= 190c`` wrapped output and zero shims.
+"""
+
+from __future__ import annotations
+
+import ast
+from collections import defaultdict
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from nominal_refactor_advisor.ast_field_decoders import statement_start_line
+from nominal_refactor_advisor.ast_projection import CallKeywords
+from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.class_overlap import InconsistentDeclaredC3, c3_merge as _c3_merge
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
+from nominal_refactor_advisor.codemod_source_edits import (
+    NominalSourceEdit,
+    SourceSpanEdit,
+)
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
+from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
+from nominal_refactor_advisor.refactors.collapse_mixin import (
+    _KNOWN_EMPTY_EXTERNAL_SYMBOLS,
+    _TRIVIAL_BASES,
+    _TopLevelBindingsCollector,
+    _ancestor_closure_for_symbols,
+    _append_folded_member_edits,
+    _apply_cross_file_import_edits,
+    _ast_leaf_name,
+    _bindings_for_parsed_module,
+    _class_line_bounds,
+    _collect_cross_file_imports,
+    _dataclass_field_name,
+    _declared_member_names,
+    _declared_type_param_names,
+    _decorator_leaf_name,
+    _extract_mixin_member_lines,
+    _following_attr_doc,
+    _generic_base_param_names,
+    _has_annassign_fields,
+    _intervening_mro_refusal,
+    _is_dataclass_decorator,
+    _is_docstring_or_pass,
+    _is_empty_slots_stmt,
+    _is_none_const,
+    _kept_mixin_body_statements,
+    _lineage_symbols,
+    _merge_or_append_import_lines_edits,
+    _non_direct_import_refusal_reason,
+    _open_extension_ancestor_refusal_reason,
+    _optional_overlap_class,
+    _partial_c3_mro,
+    _reconcile_mixin_decorators,
+    _registered_family_refusal_reason,
+    _resolve_symbol_following_aliases,
+    _snapshot_modules_by_token,
+    _string_import_refusal_reason,
+    _subscript_args,
+    _wrap_overlong_single_line,
+)
+from nominal_refactor_advisor.refactors.collapse_protocol import _AllExportFinder, _AnyReferenceFinder
+from nominal_refactor_advisor.refactors.module_move_redirects import _SourceModuleObjectReads
+from nominal_refactor_advisor.refactors.restated_bases import ClassHeaderSpanSourceAuthority
+from nominal_refactor_advisor.semantic_match import (
+    as_ast,
+    base_simple_name as _base_simple_name,
+    constant_bool,
+    is_ast,
+    iter_ast_nodes,
+    name_id,
+    single_assign_target,
+)
+
+_DEFAULT_MAX_CHILDREN: int = 8
+_FORBIDDEN_LINEAGE_TAILS: frozenset[str] = frozenset(
+    {
+        'Enum',
+        'IntEnum',
+        'StrEnum',
+        'Flag',
+        'IntFlag',
+        'ReprEnum',
+        'Protocol',
+        'TypedDict',
+        'NamedTuple',
+        'StageCliSpec',
+        'CliFlagMixin',
+    }
+)
+_BLOCKED_CLASS_KEYWORDS: frozenset[str] = frozenset({'affix', 'extensible'})
+_FORBIDDEN_MEMBER_NAMES: frozenset[str] = frozenset(
+    {
+        '__init_subclass__',
+        '__registry__',
+        '__registry_key__',
+        '__registry_family__',
+        '__match_args__',
+        '__slots__',
+        'entry_point_group',
+    }
+)
+
+
+def _is_skippable_mixin_body_stmt(stmt: ast.stmt, idx: int, skip_doc_indices: set[int]) -> bool:
+    if idx in skip_doc_indices:
+        return True
+    return _is_docstring_or_pass(stmt, idx) or _is_empty_slots_stmt(stmt)
+
+
+def is_field_subset_mixin_ast_candidate(node: ast.ClassDef) -> bool:
+    """Fast syntactic screen: zero methods, zero nested classes, zero control flow.
+
+    Admits only empty intermediates, ``@dataclass`` field-subset mixins, and
+    ``ClassVar``/constant-attribute intermediates (with optional docstrings and
+    empty ``__slots__ = ()``).
+    """
+    kws = CallKeywords.of(node.keywords)
+    if kws.splats or any(k.name in _BLOCKED_CLASS_KEYWORDS for k in kws.named):
+        return False
+    for dec in node.decorator_list:
+        if not _is_dataclass_decorator(dec) and _decorator_leaf_name(dec) != 'total_ordering':
+            return False
+    skip_doc_indices: set[int] = set()
+    body = node.body
+    for idx, stmt in enumerate(body):
+        if _is_skippable_mixin_body_stmt(stmt, idx, skip_doc_indices):
+            continue
+        if ann_stmt := as_ast(stmt, ast.AnnAssign):
+            nm = name_id(ann_stmt.target)
+            if not nm or nm in _FORBIDDEN_MEMBER_NAMES:
+                return False
+            if _ast_leaf_name(ann_stmt.annotation) == 'KW_ONLY':
+                return False
+            if _following_attr_doc(body, idx):
+                skip_doc_indices.add(idx + 1)
+            continue
+        if assign_stmt := as_ast(stmt, ast.Assign):
+            nm = name_id(single_assign_target(assign_stmt))
+            if not nm or nm in _FORBIDDEN_MEMBER_NAMES:
+                return False
+            if _following_attr_doc(body, idx):
+                skip_doc_indices.add(idx + 1)
+            continue
+        return False
+    return True
+
+
+def _parsed_modules_by_path(snapshot: CodemodSourceSnapshot) -> Mapping[str, ParsedModule]:
+    return snapshot.retained_operation_derivation(
+        ('field_subset_parsed_by_path',),
+        lambda: {m.file_path: m for m in snapshot.parsed_modules},
+    )
+
+
+def _module_top_bindings(snapshot: CodemodSourceSnapshot, parsed: ParsedModule) -> _TopLevelBindingsCollector:
+    def _build() -> _TopLevelBindingsCollector:
+        bindings = _bindings_for_parsed_module(parsed, parsed.module_name, parsed.file_path)
+        if mod := as_ast(parsed.module, ast.Module):
+            bindings.collect_module(mod)
+        return bindings
+
+    return snapshot.retained_operation_derivation(('field_subset_module_bindings', parsed.file_path), _build)
+
+
+def _inherited_from_sensitive_symbols(snapshot: CodemodSourceSnapshot) -> frozenset[str]:
+    """Return every class symbol (and its ancestors/descendants) participating in ``.inherited_from(...)``."""
+
+    def _build() -> frozenset[str]:
+        by_tok = _snapshot_modules_by_token(snapshot)
+        candidates = by_tok.get('inherited_from', ())
+        if not candidates:
+            return frozenset()
+        index = snapshot.overlap_class_index
+        sensitive_roots: set[str] = set()
+        for parsed in candidates:
+            mod = as_ast(parsed.module, ast.Module)
+            if not mod:
+                continue
+            class_stack: list[str] = []
+
+            def _walk(node: ast.AST) -> None:
+                if cls_def := as_ast(node, ast.ClassDef):
+                    class_stack.append(cls_def.name)
+                    for stmt in cls_def.body:
+                        _walk(stmt)
+                    class_stack.pop()
+                    return
+                if call := as_ast(node, ast.Call):
+                    attr = as_ast(call.func, ast.Attribute)
+                    if attr and attr.attr == 'inherited_from':
+                        recv_name = name_id(attr.value)
+                        if recv_name in ('cls', 'self') and class_stack:
+                            sym = f"{parsed.module_name}.{'.'.join(class_stack)}"
+                            if sym in index.classes_by_symbol:
+                                sensitive_roots.add(sym)
+                                return
+                        if recv_name:
+                            local_sym = f'{parsed.module_name}.{recv_name}'
+                            if local_sym in index.classes_by_symbol:
+                                sensitive_roots.add(local_sym)
+                                return
+                            for sym in index.symbols_by_simple_name.get(recv_name, ()):
+                                sensitive_roots.add(sym)
+                                return
+                        for cls_sym, cf in index.classes_by_symbol.items():
+                            if cf.file_path == parsed.file_path:
+                                sensitive_roots.add(cls_sym)
+                        return
+                for subnode in ast.iter_child_nodes(node):
+                    _walk(subnode)
+
+            _walk(mod)
+        if not sensitive_roots:
+            return frozenset()
+        sensitive: set[str] = set()
+        for root_sym in sensitive_roots:
+            sensitive.add(root_sym)
+            sensitive.update(index.ancestor_symbols(root_sym))
+            for desc in index.descendant_symbols(root_sym):
+                sensitive.add(desc)
+                sensitive.update(index.ancestor_symbols(desc))
+        return frozenset(sensitive)
+
+    return snapshot.retained_operation_derivation(('field_subset_inherited_from_sensitive',), _build)
+
+
+def _direct_bases_introspected_names(snapshot: CodemodSourceSnapshot) -> frozenset[str]:
+    """Return simple class names whose ``.__bases__`` is directly accessed anywhere in the snapshot."""
+
+    def _build() -> frozenset[str]:
+        by_tok = _snapshot_modules_by_token(snapshot)
+        found: set[str] = set()
+        for parsed in by_tok.get('__bases__', ()):
+            for attr in iter_ast_nodes(parsed.module, ast.Attribute):
+                if attr.attr != '__bases__':
+                    continue
+                if nm := name_id(attr.value):
+                    found.add(nm)
+        return frozenset(found)
+
+    return snapshot.retained_operation_derivation(('field_subset_direct_bases_introspected',), _build)
+
+
+def _non_base_reference_refusal(
+    snapshot: CodemodSourceSnapshot,
+    mixin: OverlapClass,
+    mixin_parsed: ParsedModule,
+    children: Sequence[OverlapClass],
+) -> str:
+    """Prove ``mixin`` has zero non-base references anywhere in the repository."""
+    mixin_simple = mixin.facts.simple_name
+    mixin_mod = mixin_parsed.module_name
+    children_by_file: dict[str, list[OverlapClass]] = defaultdict(list)
+    for child in children:
+        children_by_file[child.file_path].append(child)
+    allowed_importers = frozenset(children_by_file) | {mixin.file_path}
+
+    for parsed in _snapshot_modules_by_token(snapshot).get(mixin_simple, ()):
+        fp = parsed.file_path
+        tree = as_ast(parsed.module, ast.Module)
+        if not tree:
+            continue
+        if mixin_simple in _AllExportFinder.in_module(tree).all_names:
+            return f'`{mixin.qualname}` is exported via `__all__` in `{fp}` and cannot be deleted.'
+        bindings = _module_top_bindings(snapshot, parsed)
+        matching_imports = [
+            imp_from
+            for im in bindings.import_nodes
+            if (imp_from := as_ast(im, ast.ImportFrom))
+            and (
+                (res := bindings._resolve_import_from_module(imp_from)) == mixin_mod
+                or res.endswith(f'.{mixin_mod}')
+            )
+            and any(a.name == mixin_simple for a in imp_from.names)
+        ]
+        if fp not in allowed_importers and matching_imports:
+            return (
+                f'`{mixin.qualname}` is imported in non-child module `{fp}:{matching_imports[0].lineno}` '
+                'and cannot be collapsed without rewriting external consumers.'
+            )
+        for im in matching_imports:
+            if any(a.name == mixin_simple and a.asname for a in im.names):
+                return f'`{mixin.qualname}` is imported with an alias in `{fp}:{im.lineno}`.'
+
+        syntax = parsed.syntax_index
+        excluded_ids: set[int] = {id(im) for im in matching_imports}
+        if fp == mixin.file_path and mixin.node.lineno in syntax.classes_by_line:
+            excluded_ids.add(id(syntax.classes_by_line[mixin.node.lineno]))
+        for child in children_by_file.get(fp, ()):
+            if child.node.lineno in syntax.classes_by_line:
+                child_ast = syntax.classes_by_line[child.node.lineno]
+                for base in child_ast.bases:
+                    if _base_simple_name(base) == mixin_simple:
+                        excluded_ids.add(id(base))
+
+        if fp != mixin.file_path and not matching_imports:
+            if mixin_simple in bindings.local_defs or mixin_simple in bindings.import_stmt_by_name:
+                continue
+            short_mod = mixin_mod.rsplit('.', 1)[-1]
+            if short_mod not in parsed.source:
+                continue
+
+        finder = _AnyReferenceFinder(mixin_simple, frozenset(excluded_ids))
+        finder.visit(tree)
+        if finder.found:
+            return (
+                f'`{mixin.qualname}` has non-base reference at `{fp}:{finder.first_lineno}`; '
+                'multi-child field-subset collapse requires zero non-base references.'
+            )
+    return ''
+
+
+def _base_symbol_map(snapshot: CodemodSourceSnapshot, cls_obj: OverlapClass) -> dict[int, str]:
+    verdicts = snapshot.class_overlap_verdicts
+    brefs = cls_obj.facts.base_references
+    if cls_obj.facts.base_references_are_complete and len(brefs) == len(cls_obj.node.bases):
+        return {
+            i: _resolve_symbol_following_aliases(snapshot, qn)
+            for i, r in enumerate(brefs)
+            if (qn := '.'.join(r.resolved_parts))
+        }
+    try:
+        rsyms = verdicts.bases(cls_obj.symbol)[: len(cls_obj.node.bases)]
+    except (ValueError, NeedsInput):
+        rsyms = cls_obj.facts.resolved_base_symbols
+    mapping: dict[int, str] = {}
+    used: set[int] = set()
+    for i, base in enumerate(cls_obj.node.bases):
+        if sp := _base_simple_name(base):
+            for ri, sym in enumerate(rsyms):
+                if ri not in used and sym.rsplit('.', 1)[-1] == sp:
+                    mapping[i] = _resolve_symbol_following_aliases(snapshot, sym)
+                    used.add(ri)
+                    break
+    return mapping
+
+
+def _all_children_c3_consistent(
+    snapshot: CodemodSourceSnapshot,
+    overrides: Mapping[str, tuple[str, ...]],
+    child_symbols: Sequence[str],
+) -> tuple[bool, str]:
+    """Verify simultaneous C3 MRO consistency across all children and every diamond descendant."""
+    verdicts = snapshot.class_overlap_verdicts
+    index = snapshot.overlap_class_index
+    for sym, bases in overrides.items():
+        if len(bases) > 1:
+            if len(set(bases)) != len(bases):
+                return (False, sym)
+            memo: dict[str, tuple[str, ...] | None] = {}
+            pseqs: list[list[str]] = []
+            for base_sym in bases:
+                m = _partial_c3_mro(snapshot, base_sym, overrides, memo, set())
+                if not m:
+                    return (False, sym)
+                pseqs.append(list(m))
+            pseqs.append(list(bases))
+            if not _c3_merge(pseqs):
+                return (False, sym)
+
+    checked: set[str] = set()
+    to_check: list[str] = []
+    for csym in child_symbols:
+        for sym in (csym, *sorted(index.descendant_symbols(csym))):
+            if sym not in checked:
+                checked.add(sym)
+                to_check.append(sym)
+    pmemo: dict[str, tuple[str, ...] | None] = {}
+    for sym in to_check:
+        label = index.classes_by_symbol[sym].qualname if sym in index.classes_by_symbol else sym
+        try:
+            verdicts.linearized_with(sym, overrides)
+            continue
+        except (InconsistentDeclaredC3, ValueError):
+            return (False, label)
+        except NeedsInput:
+            pass
+        try:
+            verdicts.linearized(sym)
+        except InconsistentDeclaredC3:
+            return (False, label)
+        except (ValueError, NeedsInput):
+            if not _partial_c3_mro(snapshot, sym, overrides, pmemo, set()):
+                return (False, label)
+        else:
+            return (False, label)
+    return (True, '')
+
+
+@dataclass(frozen=True)
+class _PlannedChildFold:
+    child: OverlapClass
+    rebuilt_override: tuple[str, ...]
+    edits: tuple[NominalSourceEdit, ...]
+    imports_to_add: tuple[str, ...]
+    needs_dc_field_import: bool
+
+
+def _has_dataclass_true_kwarg(cls_node: ast.ClassDef, kw_name: str) -> bool:
+    for dec in cls_node.decorator_list:
+        if not _is_dataclass_decorator(dec):
+            continue
+        call = as_ast(dec, ast.Call)
+        if not call:
+            continue
+        kws = CallKeywords.of(call.keywords)
+        if kw_name in kws.by_name and constant_bool(kws.by_name[kw_name]) is True:
+            return True
+    return False
+
+
+def _dataclass_reordering_is_order_safe(
+    snapshot: CodemodSourceSnapshot,
+    mixin: OverlapClass,
+    child: OverlapClass,
+    *,
+    force_field_kw_only: bool | None,
+) -> bool:
+    """True when moving ``mixin``'s fields after a left dataclass base cannot alter runtime behavior."""
+    if not (_has_dataclass_true_kwarg(mixin.node, 'kw_only') or force_field_kw_only is True):
+        return False
+    index = snapshot.overlap_class_index
+    verdicts = snapshot.class_overlap_verdicts
+    for sym in (child.symbol, *index.descendant_symbols(child.symbol)):
+        if verdicts.field_order_reads.first_read(sym):
+            return False
+        if sym in index.classes_by_symbol:
+            cf = index.classes_by_symbol[sym]
+            if verdicts.uses.constructions_of(cf, positional=True):
+                return False
+            if cls_obj := _optional_overlap_class(snapshot, sym):
+                if _has_dataclass_true_kwarg(cls_obj.node, 'order'):
+                    return False
+    return True
+
+
+def _should_skip_promoted_base(
+    nm: str,
+    rs: str,
+    existing_bnames: frozenset[str],
+    child_spec_gen: bool,
+    rem_ancs: frozenset[str],
+) -> bool:
+    if not nm or nm in _TRIVIAL_BASES:
+        return True
+    if nm in existing_bnames or (nm == 'Generic' and child_spec_gen):
+        return True
+    return bool(rs and rs in rem_ancs)
+
+
+def _conflicting_unresolved_external_promotion(
+    snapshot: CodemodSourceSnapshot,
+    promoted_entries: Sequence[tuple[str, str]],
+    right_syms: Sequence[str],
+) -> str:
+    if not promoted_entries or not right_syms:
+        return ''
+    index = snapshot.overlap_class_index
+    verdicts = snapshot.class_overlap_verdicts
+
+    def _is_unres_ext(sym: str) -> bool:
+        if sym in _KNOWN_EMPTY_EXTERNAL_SYMBOLS or sym in index.classes_by_symbol:
+            return False
+        return not verdicts.ancestor(sym)
+
+    r_pkgs = frozenset(
+        a.split('.', 1)[0]
+        for a in _ancestor_closure_for_symbols(snapshot, right_syms)
+        if '.' in a and _is_unres_ext(a)
+    )
+    if not r_pkgs:
+        return ''
+    for src_t, sym in promoted_entries:
+        if not sym:
+            return src_t
+        if '.' not in sym or not _is_unres_ext(sym):
+            continue
+        if sym.split('.', 1)[0] in r_pkgs:
+            return sym
+    return ''
+
+
+def _left_dataclass_ancestor_name(
+    snapshot: CodemodSourceSnapshot,
+    left_syms: Sequence[str],
+) -> str:
+    index = snapshot.overlap_class_index
+    for asym in _ancestor_closure_for_symbols(snapshot, left_syms):
+        if asym not in index.classes_by_symbol:
+            continue
+        af = index.classes_by_symbol[asym]
+        if not af.dataclass_declaration.generates_construction:
+            continue
+        ac = _optional_overlap_class(snapshot, asym)
+        has_fields = _has_annassign_fields(ac.node) if ac else bool(af.own_dataclass_field_names)
+        if has_fields:
+            return af.qualname
+    return ''
+
+
+def _wrap_member_lines(lines: Sequence[str], *, limit: int = 190) -> list[str]:
+    out: list[str] = []
+    for ln in lines:
+        if len(ln.rstrip('\r\n')) > limit:
+            out.extend(_wrap_overlong_single_line(ln, limit=limit).splitlines(keepends=True))
+        else:
+            out.append(ln)
+    return out
+
+
+def _plan_single_child_fold(
+    snapshot: CodemodSourceSnapshot,
+    mixin: OverlapClass,
+    mixin_source: str,
+    mixin_parsed: ParsedModule,
+    mixin_base_syms: Mapping[int, str],
+    mixin_tparams: tuple[str, ...],
+    child: OverlapClass,
+    parsed_by_path: Mapping[str, ParsedModule],
+    rationale: str,
+) -> _PlannedChildFold:
+    index = snapshot.overlap_class_index
+    verdicts = snapshot.class_overlap_verdicts
+    mixin_simple = mixin.facts.simple_name
+    child_members = _declared_member_names(child.node)
+    child_source = snapshot.sources_by_file_path[child.file_path]
+    child_header = ClassHeaderSpanSourceAuthority(child.node, child_source)
+    NeedsInput.fail_if(
+        not child_header.can_rewrite,
+        f'`{child.qualname}` has an unrewritable class header.',
+        NeededInput.OPERATION,
+    )
+    dropped_bases = tuple(b for b in child.node.bases if _base_simple_name(b) == mixin_simple)
+    NeedsInput.fail_if(
+        not dropped_bases,
+        f'`{child.qualname}` does not directly list `{mixin_simple}` in its bases.',
+        NeededInput.SOURCE_CHANGE,
+    )
+    dropped_sub_args = _subscript_args(dropped_bases[0])
+    if mixin_tparams:
+        if len(dropped_sub_args) == len(mixin_tparams):
+            type_param_subs = {
+                p: ast.unparse(a)
+                for p, a in zip(mixin_tparams, dropped_sub_args, strict=True)
+                if ast.unparse(a) != p
+            }
+        else:
+            child_tp_set = frozenset(_declared_type_param_names(child.node)) | frozenset(
+                _generic_base_param_names(child.node)
+            )
+            if unbound := [p for p in mixin_tparams if p not in child_tp_set]:
+                raise NeedsInput(
+                    f"`{mixin.node.name}` declares type parameter(s) {', '.join(unbound)} "
+                    f'not bound on `{child.node.name}`.',
+                    NeededInput.PROOF,
+                )
+            type_param_subs = {}
+    else:
+        type_param_subs = {}
+
+    child_base_syms = _base_symbol_map(snapshot, child)
+    mixin_pos = next(i for i, b in enumerate(child.node.bases) if _base_simple_name(b) == mixin_simple)
+    rem_child_syms = tuple(
+        child_base_syms[i]
+        for i, b in enumerate(child.node.bases)
+        if _base_simple_name(b) != mixin_simple and i in child_base_syms
+    )
+    rem_ancs = _ancestor_closure_for_symbols(snapshot, rem_child_syms)
+    existing_bnames = frozenset(_base_simple_name(b) for b in child.node.bases)
+    child_spec_gen = bool(dropped_sub_args)
+    promoted_entries: list[tuple[str, str]] = []
+    promoted_nodes: list[ast.expr] = []
+    for i, base_node in enumerate(mixin.node.bases):
+        nm = _base_simple_name(base_node)
+        rs = mixin_base_syms.get(i, '')
+        if _should_skip_promoted_base(nm, rs, existing_bnames, child_spec_gen, rem_ancs):
+            continue
+        promoted_entries.append((ast.unparse(base_node), rs))
+        promoted_nodes.append(base_node)
+
+    rebuilt_bases: list[str] = []
+    rebuilt_syms: list[str] = []
+    inserted_p = False
+    for i, base_node in enumerate(child.node.bases):
+        if _base_simple_name(base_node) == mixin_simple:
+            if not inserted_p:
+                for src_t, sym in promoted_entries:
+                    rebuilt_bases.append(src_t)
+                    if sym and sym != 'builtins.object':
+                        rebuilt_syms.append(sym)
+                inserted_p = True
+        else:
+            rebuilt_bases.append(child_header.item_source_in(child_header.source, base_node))
+            if (sym := child_base_syms.get(i, '')) and sym != 'builtins.object':
+                rebuilt_syms.append(sym)
+
+    right_syms = tuple(
+        child_base_syms[i] for i in range(mixin_pos + 1, len(child.node.bases)) if i in child_base_syms
+    )
+    if bad_ext := _conflicting_unresolved_external_promotion(snapshot, promoted_entries, right_syms):
+        raise NeedsInput(
+            f"promoting unresolved external base `{bad_ext}` from `{mixin.qualname}` "
+            f"ahead of `{child.qualname}`'s remaining bases cannot be proved C3-consistent.",
+            NeededInput.PROOF,
+        )
+
+    try:
+        implicit_child = verdicts.bases(child.symbol)[len(child.node.bases) :]
+    except (ValueError, NeedsInput):
+        implicit_child = ()
+    rebuilt_override = tuple(s for s in (*rebuilt_syms, *implicit_child) if s and s != 'builtins.object')
+
+    xfer_dec_lines, xfer_dc, force_field_kw_only = _reconcile_mixin_decorators(
+        mixin, mixin_source, child, child_members
+    )
+    inherited_concrete = frozenset(
+        m
+        for anc in rem_ancs
+        if (af := index.classes_by_symbol.get(anc) or verdicts.ancestor(anc))
+        for m in af.method_names
+        if m not in af.abstract_method_names
+    )
+    left_syms_all = tuple(child_base_syms[i] for i in range(mixin_pos) if i in child_base_syms)
+    left_anc_members: set[str] = set()
+    if left_syms_all:
+        for asym in _ancestor_closure_for_symbols(snapshot, left_syms_all):
+            if af := (index.classes_by_symbol.get(asym) or verdicts.ancestor(asym)):
+                left_anc_members.update(d.name for d in af.direct_member_declarations)
+                left_anc_members.update(af.method_names)
+    effective_child_members = child_members | frozenset(left_anc_members)
+
+    kept_stmts = _kept_mixin_body_statements(mixin.node, effective_child_members, inherited_concrete)
+    if inter_refusal := _intervening_mro_refusal(
+        snapshot,
+        mixin,
+        child,
+        mixin_pos=mixin_pos,
+        owner_base_syms=child_base_syms,
+        kept_stmts=kept_stmts,
+        extra_super_stmts=(),
+    ):
+        raise NeedsInput(inter_refusal, NeededInput.PROOF)
+
+    is_dc_hier = (
+        xfer_dc
+        or child.facts.dataclass_declaration.generates_construction
+        or any(
+            s in index.classes_by_symbol and index.classes_by_symbol[s].dataclass_declaration.generates_construction
+            for s in index.descendant_symbols(child.symbol)
+        )
+    )
+    hoisted_fields: dict[str, list[str]] = {}
+    hoisted_stmts: list[ast.stmt] = []
+    if is_dc_hier and (mf_names := frozenset(n for st in mixin.node.body if (n := _dataclass_field_name(st)))):
+        c_lines = child_source.splitlines(keepends=True)
+        seen_kw = False
+        for i, st in enumerate(child.node.body):
+            if (ann_st := as_ast(st, ast.AnnAssign)) and _ast_leaf_name(ann_st.annotation) == 'KW_ONLY':
+                seen_kw = True
+                continue
+            if not (nm := _dataclass_field_name(st)) or nm not in mf_names:
+                continue
+            NeedsInput.fail_if(
+                seen_kw,
+                f'`{child.qualname}` overrides `{mixin.qualname}` dataclass field `{nm}` after `KW_ONLY`.',
+                NeededInput.PROOF,
+            )
+            s_ln, e_ln = statement_start_line(st), st.end_lineno or st.lineno
+            hoisted_stmts.append(st)
+            if ad := _following_attr_doc(child.node.body, i):
+                e_ln = ad.end_lineno or ad.lineno
+                hoisted_stmts.append(ad)
+            hoisted_fields[nm] = list(c_lines[s_ln - 1 : e_ln])
+
+    raw_field_lines, raw_other_lines = _extract_mixin_member_lines(
+        mixin.node,
+        mixin_source,
+        effective_child_members,
+        ' ' * (child.node.col_offset + 4),
+        inherited_concrete=inherited_concrete,
+        self_ref_reps=(),
+        mixin_name=mixin_simple,
+        hoisted_owner_fields=hoisted_fields,
+        type_param_subs=type_param_subs,
+        force_field_kw_only=force_field_kw_only,
+    )
+    field_lines = _wrap_member_lines(raw_field_lines, limit=190)
+    other_lines = _wrap_member_lines(raw_other_lines, limit=190)
+    NeedsInput.fail_if(
+        (child.facts.dataclass_declaration.generates_construction or xfer_dc)
+        and not mixin.facts.dataclass_declaration.generates_construction
+        and _has_annassign_fields(mixin.node, excluded_names=effective_child_members),
+        f'`{mixin.qualname}` is not a dataclass while `{child.qualname}` is a dataclass; '
+        'inlining annotated attributes would turn them into dataclass fields.',
+        NeededInput.PROOF,
+    )
+    has_moved_dc_fields = bool(is_dc_hier and any(_dataclass_field_name(st) for st in kept_stmts))
+    if has_moved_dc_fields and not _dataclass_reordering_is_order_safe(
+        snapshot, mixin, child, force_field_kw_only=force_field_kw_only
+    ):
+        if blocking_anc := _left_dataclass_ancestor_name(snapshot, left_syms_all):
+            raise NeedsInput(
+                f'`{child.qualname}` inherits dataclass base `{blocking_anc}` before `{mixin.qualname}`; '
+                f"inlining `{mixin.qualname}`'s fields would reorder `dataclasses.fields()` relative to `{blocking_anc}`.",
+                NeededInput.PROOF,
+            )
+
+    mixin_kws = CallKeywords.of(mixin.node.keywords)
+    child_kws = CallKeywords.of(child.node.keywords)
+    NeedsInput.fail_if(
+        mixin_kws.splats,
+        f'`{mixin.qualname}` unpacks `**` class-header keywords.',
+        NeededInput.PROOF,
+    )
+    if 'metaclass' in mixin_kws.by_name and 'metaclass' in child_kws.by_name:
+        mm = ast.unparse(mixin_kws.by_name['metaclass'])
+        cm = ast.unparse(child_kws.by_name['metaclass'])
+        NeedsInput.fail_if(
+            cm != mm,
+            f'`{mixin.qualname}` declares `metaclass={mm}` while `{child.qualname}` declares `metaclass={cm}`.',
+            NeededInput.PROOF,
+        )
+    carried_kws = tuple(
+        k.node
+        for k in mixin_kws.named
+        if not (k.name == 'declared_name' and _is_none_const(k.value)) and k.name not in child_kws.by_name
+    )
+    merged_kws = (
+        *(child_header.item_source_in(child_header.source, k) for k in child.node.keywords),
+        *(ClassHeaderSpanSourceAuthority.item_source_in(mixin_source, k) for k in carried_kws),
+    )
+
+    edits: list[NominalSourceEdit] = []
+    hdr_lines = tuple(
+        _wrap_member_lines(
+            child_header.with_items(tuple(rebuilt_bases), merged_kws)
+            if merged_kws
+            else child_header.with_base_items(tuple(rebuilt_bases)),
+            limit=190,
+        )
+    )
+    if xfer_dec_lines:
+        wrapped_decs = tuple(_wrap_member_lines(xfer_dec_lines, limit=190))
+        if child.node.decorator_list:
+            fdl = child.node.decorator_list[0].lineno
+            edits.append(
+                SourceSpanEdit.from_replacement_lines(
+                    file_path=child.file_path,
+                    start_line=fdl,
+                    end_line=fdl,
+                    replacement_lines=(*wrapped_decs, child_source.splitlines(keepends=True)[fdl - 1]),
+                    rationale=rationale,
+                )
+            )
+        else:
+            hdr_lines = (*wrapped_decs, *hdr_lines)
+
+    inline_pass_folded = (
+        len(child.node.body) == 1
+        and is_ast(child.node.body[0], ast.Pass)
+        and child.node.body[0].lineno <= child_header.end_line
+        and bool(field_lines or other_lines)
+    )
+    if inline_pass_folded:
+        comb = [*field_lines, *(['\n'] if field_lines and other_lines else []), *other_lines]
+        edits.append(
+            SourceSpanEdit.from_replacement_lines(
+                file_path=child.file_path,
+                start_line=child_header.start_line,
+                end_line=child_header.end_line,
+                replacement_lines=(*hdr_lines, *comb),
+                rationale=rationale,
+            )
+        )
+    else:
+        edits.extend(child_header.source_edits(hdr_lines, file_path=child.file_path, rationale=rationale))
+        _append_folded_member_edits(
+            edits,
+            child,
+            child_source,
+            field_lines,
+            other_lines,
+            rationale,
+            hoisted_owner_stmts=tuple(hoisted_stmts),
+        )
+
+    imports_to_add: tuple[str, ...] = ()
+    if child.file_path != mixin.file_path:
+        child_parsed = parsed_by_path[child.file_path]
+        mb = _module_top_bindings(snapshot, mixin_parsed)
+        cb = _module_top_bindings(snapshot, child_parsed)
+        imports_to_add = _collect_cross_file_imports(
+            mixin_node=mixin.node,
+            mixin_module_name=mixin_parsed.module_name,
+            mixin_bindings=mb,
+            owner_module_name=child_parsed.module_name,
+            owner_bindings=cb,
+            mixin_name=mixin_simple,
+            owner_name=child.facts.simple_name,
+            include_decorators=bool(xfer_dec_lines),
+            carried_keywords=carried_kws,
+            carried_bases=tuple(promoted_nodes),
+            carried_body=kept_stmts,
+        )
+    needs_dc_field = force_field_kw_only in (True, False) and bool(field_lines)
+    return _PlannedChildFold(
+        child=child,
+        rebuilt_override=rebuilt_override,
+        edits=tuple(edits),
+        imports_to_add=imports_to_add,
+        needs_dc_field_import=needs_dc_field,
+    )
+
+
+def _delete_class_span(source: str, node: ast.ClassDef) -> tuple[int, int]:
+    raw_s, raw_e = _class_line_bounds(node)
+    ms_lines = source.splitlines(keepends=True)
+    prev_nb = next((i for i in range(raw_s - 1, 0, -1) if ms_lines[i - 1].strip()), 0)
+    next_nb = next((i for i in range(raw_e + 1, len(ms_lines) + 1) if ms_lines[i - 1].strip()), 0)
+    if not next_nb:
+        return (prev_nb + 1, len(ms_lines))
+    if not prev_nb:
+        return (1, next_nb - 1)
+    excess = (raw_s - 1 - prev_nb) + (next_nb - 1 - raw_e) - 2
+    if excess <= 0:
+        return (raw_s, raw_e)
+    eat_after = min(next_nb - 1 - raw_e, excess)
+    return (raw_s - min(raw_s - 1 - prev_nb, excess - eat_after), raw_e + eat_after)
+
+
+def _exact_edits_delta(
+    snapshot: CodemodSourceSnapshot,
+    edits: Sequence[NominalSourceEdit],
+) -> tuple[int, int]:
+    lines_cache: dict[str, list[str]] = {}
+    net_loc = 0
+    net_chars = 0
+    for edit in edits:
+        for window in edit.resolved_windows(snapshot):
+            phys = window.physical_edit
+            fp = phys.file_path
+            if fp not in lines_cache:
+                lines_cache[fp] = snapshot.sources_by_file_path[fp].splitlines(keepends=True)
+            old_slice = lines_cache[fp][phys.start_line - 1 : phys.end_line]
+            repl = phys.replacement_lines
+            net_loc += len(repl) - len(old_slice)
+            net_chars += sum(len(ln) for ln in repl) - sum(len(ln) for ln in old_slice)
+    return (net_loc, net_chars)
+
+
+def _new_import_target_modules(import_lines: Iterable[str]) -> tuple[str, ...]:
+    mods: list[str] = []
+    for raw in import_lines:
+        stripped = raw.strip()
+        if stripped.startswith('from ') and ' import ' in stripped:
+            mod = stripped[5:].split(' import ', 1)[0].strip()
+            if mod and mod not in mods:
+                mods.append(mod)
+        elif stripped.startswith('import '):
+            mod = stripped[7:].split(' as ', 1)[0].strip()
+            if mod and mod not in mods:
+                mods.append(mod)
+    return tuple(mods)
+
+
+@dataclass(frozen=True, kw_only=True)
+class CollapseFieldSubsetMixinOperation(RepositorySourceReprovedOperation):
+    """Collapse a net-bloating zero-method field-subset or empty compound-MI mixin into its ``2..max_children`` direct subclasses."""
+
+    max_children: int = _DEFAULT_MAX_CHILDREN
+
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
+        try:
+            mixin = OverlapClass.require(snapshot, self.target)
+        except ValueError as exc:
+            raise NeedsInput(
+                f'`{self.target.qualname or self.target.target_id}` is not a rewritable `class` statement ({exc}).',
+                NeededInput.OPERATION,
+            ) from exc
+
+        NeedsInput.fail_if(
+            not is_field_subset_mixin_ast_candidate(mixin.node),
+            f'`{mixin.qualname}` declares methods, nested classes, or unsupported statements; '
+            'Paper 1 Theorem 4.7 forbids duplicating behavior across multiple subclasses.',
+            NeededInput.PROOF,
+        )
+        index = snapshot.overlap_class_index
+        direct_sub_facts = sorted(
+            (
+                index.classes_by_symbol[ds]
+                for ds in index.descendant_symbols(mixin.symbol)
+                if ds in index.classes_by_symbol and mixin.symbol in index.classes_by_symbol[ds].resolved_base_symbols
+            ),
+            key=lambda cf: (cf.file_path, cf.line, cf.symbol),
+        )
+        NeedsInput.fail_if(
+            len(direct_sub_facts) < 2,
+            f'`{mixin.qualname}` has {len(direct_sub_facts)} direct subclass(es); '
+            'use `collapse-mixin` for single-consumer mixins (requires >= 2 direct subclasses).',
+            NeededInput.SOURCE_CHANGE,
+        )
+        NeedsInput.fail_if(
+            len(direct_sub_facts) > self.max_children,
+            f'`{mixin.qualname}` has {len(direct_sub_facts)} direct subclasses (> max_children={self.max_children}).',
+            NeededInput.PROOF,
+        )
+        NeedsInput.fail_if(
+            (r := _registered_family_refusal_reason(snapshot, mixin)),
+            r,
+            NeededInput.SOURCE_CHANGE,
+        )
+        NeedsInput.fail_if(
+            (r := _open_extension_ancestor_refusal_reason(snapshot, mixin)),
+            r,
+            NeededInput.PROOF,
+        )
+
+        verdicts = snapshot.class_overlap_verdicts
+        lineage = (mixin.symbol, *_lineage_symbols(verdicts, mixin.symbol, mixin.facts.resolved_base_symbols))
+        for sym in lineage:
+            if sym.rsplit('.', 1)[-1] in _FORBIDDEN_LINEAGE_TAILS:
+                raise NeedsInput(
+                    f'`{mixin.qualname}` inherits protected base `{sym}` and cannot be collapsed.',
+                    NeededInput.PROOF,
+                )
+            if (anc := verdicts.ancestor(sym)) and any(
+                b.rsplit('.', 1)[-1] in _FORBIDDEN_LINEAGE_TAILS for b in anc.declared_base_names
+            ):
+                raise NeedsInput(
+                    f'`{mixin.qualname}` inherits protected lineage via `{sym}` and cannot be collapsed.',
+                    NeededInput.PROOF,
+                )
+
+        if mixin.facts.dataclass_declaration.generates_construction and mixin.symbol in _inherited_from_sensitive_symbols(snapshot):
+            raise NeedsInput(
+                f'`{mixin.qualname}` is a shared `@dataclass` ancestor of a class calling `.inherited_from(...)`; '
+                'collapsing it would remove it from `cls.__mro__` shared-field introspection.',
+                NeededInput.PROOF,
+            )
+
+        parsed_by_path = _parsed_modules_by_path(snapshot)
+        mixin_parsed = parsed_by_path[mixin.file_path]
+        mixin_simple = mixin.facts.simple_name
+        children: list[OverlapClass] = []
+        bases_introspected = _direct_bases_introspected_names(snapshot)
+        for sub_fact in direct_sub_facts:
+            try:
+                child_cls = OverlapClass.for_symbol(snapshot, sub_fact.symbol)
+            except ValueError as exc:
+                raise NeedsInput(
+                    f'direct subclass `{sub_fact.symbol}` is not a rewritable `class` statement ({exc}).',
+                    NeededInput.OPERATION,
+                ) from exc
+            NeedsInput.fail_if(
+                child_cls.facts.simple_name in bases_introspected,
+                f'`{child_cls.qualname}.__bases__` is directly introspected; collapsing `{mixin.qualname}` would alter `.__bases__`.',
+                NeededInput.PROOF,
+            )
+            children.append(child_cls)
+
+        for st in mixin.node.body:
+            if any(name_id(n) == mixin_simple for n in iter_ast_nodes(st, ast.Name)):
+                raise NeedsInput(
+                    f'`{mixin.qualname}` references itself inside its own body.',
+                    NeededInput.PROOF,
+                )
+
+        NeedsInput.fail_if(
+            (r := _non_base_reference_refusal(snapshot, mixin, mixin_parsed, children)),
+            r,
+            NeededInput.SOURCE_CHANGE,
+        )
+        NeedsInput.fail_if(
+            (r := _string_import_refusal_reason(snapshot, mixin_parsed.module_name, mixin_simple)),
+            r,
+            NeededInput.PROOF,
+        )
+        NeedsInput.fail_if(
+            (
+                r := _non_direct_import_refusal_reason(
+                    snapshot,
+                    {mixin_parsed.module_name: frozenset({mixin_simple})},
+                    {mixin_simple: mixin.file_path},
+                )
+            ),
+            r,
+            NeededInput.PROOF,
+        )
+        short_mod = mixin_parsed.module_name.rsplit('.', 1)[-1]
+        for parsed in _snapshot_modules_by_token(snapshot).get(mixin_simple, ()):
+            if parsed.module_name != mixin_parsed.module_name and short_mod in parsed.source:
+                try:
+                    _SourceModuleObjectReads.of(
+                        parsed,
+                        PythonModulePathIdentity.from_retained_name(Path(parsed.file_path), parsed.module_name),
+                        source_module_name=mixin_parsed.module_name,
+                        moved_names=frozenset({mixin_simple}),
+                        file_path=parsed.file_path,
+                        selector_context=snapshot,
+                    )
+                except ValueError as exc:
+                    raise NeedsInput(
+                        f'module `{mixin_parsed.module_name}` escapes as a module object ({exc}).',
+                        NeededInput.PROOF,
+                    ) from exc
+
+        mixin_source = snapshot.sources_by_file_path[mixin.file_path]
+        mixin_base_syms = _base_symbol_map(snapshot, mixin)
+        mixin_tparams = _declared_type_param_names(mixin.node)
+        rationale = self.rationale_text(
+            f'Collapses net-bloating zero-method field-subset mixin `{mixin.qualname}` into its '
+            f'{len(children)} direct subclass(es) and deletes `{mixin.qualname}` (zero shims).'
+        )
+
+        planned_folds: list[_PlannedChildFold] = []
+        overrides: dict[str, tuple[str, ...]] = {}
+        for child in children:
+            fold = _plan_single_child_fold(
+                snapshot,
+                mixin,
+                mixin_source,
+                mixin_parsed,
+                mixin_base_syms,
+                mixin_tparams,
+                child,
+                parsed_by_path,
+                rationale,
+            )
+            planned_folds.append(fold)
+            overrides[child.symbol] = fold.rebuilt_override
+
+        c3_ok, c3_broken = _all_children_c3_consistent(
+            snapshot, overrides, [c.symbol for c in children]
+        )
+        NeedsInput.fail_if(
+            not c3_ok,
+            f'collapsing `{mixin.qualname}` across {len(children)} subclass(es) produces an inconsistent C3 MRO for `{c3_broken}`.',
+            NeededInput.PROOF,
+        )
+
+        edits: list[NominalSourceEdit] = []
+        for fold in planned_folds:
+            edits.extend(fold.edits)
+
+        del_s, del_e = _delete_class_span(mixin_source, mixin.node)
+        edits.append(
+            SourceSpanEdit.from_replacement_lines(
+                file_path=mixin.file_path,
+                start_line=del_s,
+                end_line=del_e,
+                replacement_lines=(),
+                rationale=rationale,
+            )
+        )
+
+        imports_by_file: dict[str, list[str]] = defaultdict(list)
+        needs_dc_field_files: set[str] = set()
+        for fold in planned_folds:
+            fp = fold.child.file_path
+            for imp_line in fold.imports_to_add:
+                if imp_line not in imports_by_file[fp]:
+                    imports_by_file[fp].append(imp_line)
+            if fold.needs_dc_field_import:
+                needs_dc_field_files.add(fp)
+
+        import_graph = verdicts.module_imports
+        for fp in sorted(set(imports_by_file) | needs_dc_field_files | {c.file_path for c in children}):
+            target_parsed = parsed_by_path[fp]
+            target_mod = as_ast(target_parsed.module, ast.Module)
+            if not target_mod:
+                continue
+            tb = _module_top_bindings(snapshot, target_parsed)
+            file_imports = list(imports_by_file.get(fp, ()))
+            if fp in needs_dc_field_files and 'field' not in tb.all_bound:
+                if 'from dataclasses import field' not in file_imports:
+                    file_imports.append('from dataclasses import field')
+
+            if fp != mixin.file_path:
+                for new_mod in _new_import_target_modules(file_imports):
+                    if new_mod == target_parsed.module_name:
+                        continue
+                    if new_mod in import_graph.imports and target_parsed.module_name in import_graph.reachable(new_mod):
+                        raise NeedsInput(
+                            f'inlining `{mixin.qualname}` into `{target_parsed.module_name}` would import '
+                            f'`{new_mod}` in an import cycle.',
+                            NeededInput.PROOF,
+                        )
+                _apply_cross_file_import_edits(
+                    edits=edits,
+                    mixin_module_name=mixin_parsed.module_name,
+                    owner_file_path=fp,
+                    owner_source=snapshot.sources_by_file_path[fp],
+                    owner_mod=target_mod,
+                    owner_bindings=tb,
+                    mixin_name=mixin_simple,
+                    imports_to_add=tuple(file_imports),
+                    rationale=rationale,
+                )
+            elif file_imports:
+                edits.extend(
+                    _merge_or_append_import_lines_edits(
+                        fp,
+                        snapshot.sources_by_file_path[fp],
+                        target_mod,
+                        tb.import_nodes,
+                        tuple(file_imports),
+                        frozenset(),
+                        rationale,
+                    )
+                )
+
+        net_loc, net_chars = _exact_edits_delta(snapshot, edits)
+        NeedsInput.fail_if(
+            net_loc >= 0 or net_chars >= 0,
+            f'collapsing `{mixin.qualname}` across {len(children)} subclass(es) is non-compressing '
+            f'(net_loc={net_loc:+d}, net_chars={net_chars:+d}); keeping shared base.',
+            NeededInput.PROOF,
+        )
+        return tuple(edits)
+
+
+__all__ = (
+    'CollapseFieldSubsetMixinOperation',
+    'is_field_subset_mixin_ast_candidate',
+)

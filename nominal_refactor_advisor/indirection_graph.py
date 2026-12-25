@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar
 
+from nominal_refactor_advisor.ast_projection import CallKeywords
 from nominal_refactor_advisor.ast_tools import (
     CompactModuleIdentity,
     ParsedModule,
@@ -73,6 +74,17 @@ _WIRE_BASE_TAILS: frozenset[str] = frozenset({
 })
 _ENUMERATION_BASE_TAILS: frozenset[str] = (
     _HARD_ENUMERATION_BASE_TAILS | _DECLARED_FAMILY_BASE_TAILS | _WIRE_BASE_TAILS
+)
+_BLOCKED_FIELD_SUBSET_KEYWORDS: frozenset[str] = frozenset({'affix', 'extensible'})
+_FORBIDDEN_FIELD_SUBSET_MEMBERS: frozenset[str] = frozenset(
+    {
+        '__init_subclass__',
+        '__registry__',
+        '__registry_key__',
+        '__registry_family__',
+        '__match_args__',
+        'entry_point_group',
+    }
 )
 _IDENTITY_TYPE_TEST_CALLS: frozenset[str] = frozenset({
     'isinstance',
@@ -3160,6 +3172,48 @@ class IndirectionGraph:
                     return True
         return False
 
+    @staticmethod
+    def _is_field_subset_mixin_candidate(cr: QueryClassRecord, cnode: ast.ClassDef) -> bool:
+        kws = CallKeywords.of(cnode.keywords)
+        if kws.splats or any(k.name in _BLOCKED_FIELD_SUBSET_KEYWORDS for k in kws.named):
+            return False
+        if any(d not in {'dataclass', 'total_ordering'} for d in cr.decorator_names):
+            return False
+        if any(m[5] for m in cr.members):
+            return False
+        if any(m[0] in _FORBIDDEN_FIELD_SUBSET_MEMBERS for m in cr.members):
+            return False
+        field_stmts = sum(1 for m in cr.members if not m[5] and not m[0].startswith('__'))
+        return field_stmts <= 4
+
+    @classmethod
+    def _is_field_subset_hop_eligible(
+        cls,
+        *,
+        cr: QueryClassRecord,
+        cnode: ast.ClassDef,
+        pmod: _ParsedModuleContext,
+        is_df: bool,
+        has_unsafe_kw: bool,
+        has_init_sub: bool,
+        index: RepositoryQueryIndex,
+        norm_subtrees: Sequence[str],
+        identity_referenced_classes: frozenset[str] | set[str],
+        sib_fqns: frozenset[str] | set[str],
+        ctors_by_fqn: Mapping[str, set[tuple[str, str]]],
+    ) -> bool:
+        if cr.fqn in sib_fqns or cr.fqn in identity_referenced_classes:
+            return False
+        if cr.fqn in ctors_by_fqn or not cls._in_subtrees(pmod.rel_path, norm_subtrees):
+            return False
+        if has_unsafe_kw or has_init_sub:
+            return False
+        if is_df and not cls._is_unregistered_family_intermediate(cnode, cr.raw_bases):
+            return False
+        if cls._has_base_in_tails(cr.fqn, index, frozenset({'Protocol', 'StageCliSpec', 'CliFlagMixin'})):
+            return False
+        return cls._is_field_subset_mixin_candidate(cr, cnode)
+
     @classmethod
     def _is_sole_subclass_hop_candidate(
         cls,
@@ -3260,7 +3314,8 @@ class IndirectionGraph:
                 and not _class_has_concrete_method(cnode)
             )
             has_init_sub = cls._class_has_init_subclass(cnode)
-            has_unsafe_kw = any(kw.arg is None or kw.arg == 'affix' for kw in cnode.keywords)
+            cnode_kws = CallKeywords.of(cnode.keywords)
+            has_unsafe_kw = bool(cnode_kws.splats) or 'affix' in cnode_kws.by_name
             if len(direct_children) == 0:
                 if (
                     (is_protocol or is_pure_abc)
@@ -3308,6 +3363,22 @@ class IndirectionGraph:
                         if cscope != cr.fqn and not cscope.startswith(f'{cr.fqn}.'):
                             _add_hop('collapse-single-caller-wrapper', cr, pmod, f'{cmod}.{cscope}')
                 continue
+            if 2 <= len(direct_children) <= 8:
+                if cls._is_field_subset_hop_eligible(
+                    cr=cr,
+                    cnode=cnode,
+                    pmod=pmod,
+                    is_df=is_df,
+                    has_unsafe_kw=has_unsafe_kw,
+                    has_init_sub=has_init_sub,
+                    index=index,
+                    norm_subtrees=norm_subtrees,
+                    identity_referenced_classes=identity_referenced_classes,
+                    sib_fqns=sib_fqns,
+                    ctors_by_fqn=ctors_by_fqn,
+                ):
+                    _add_hop('collapse-field-subset-mixin', cr, pmod)
+                continue
             if len(direct_children) != 1:
                 continue
             sole_child = direct_children[0]
@@ -3339,9 +3410,10 @@ class IndirectionGraph:
             'delete-unused-declaration': 0,
             'collapse-phantom-abc': 1,
             'collapse-mixin': 2,
-            'collapse-namespace-class': 3,
-            'collapse-single-caller-wrapper': 4,
-            'collapse-sole-subclass': 5,
+            'collapse-field-subset-mixin': 3,
+            'collapse-namespace-class': 4,
+            'collapse-single-caller-wrapper': 5,
+            'collapse-sole-subclass': 6,
         }
         hops.sort(key=lambda h: (verb_rank.get(h.codemod_verb, 9), h.source_fqn))
         return tuple(hops)

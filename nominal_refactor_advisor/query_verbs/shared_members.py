@@ -83,13 +83,20 @@ class SharedKind(LabelledKind, metaclass=AutoRegisterMeta):
     @classmethod
     def preferred_destination_modules(cls, index: RepositoryQueryIndex, declarations: tuple[Declaration, ...]) -> tuple[str, ...]: return ()
     @classmethod
-    def estimated_net_loc(cls, class_count: int, declarations: tuple[Declaration, ...]) -> int: return cls.header_overhead_loc - (class_count - 1) * sum((item.loc for item in declarations))
+    def estimated_net_loc(cls, class_count: int, declarations: tuple[Declaration, ...]) -> int:
+        overhead = cls.header_overhead_loc
+        if overhead > 0 and not any(item.is_method for item in declarations):
+            overhead = max(overhead, 5)
+        return overhead - (class_count - 1) * sum((item.loc for item in declarations))
     @classmethod
     def skips_covered_non_methods(cls, declarations: tuple[Declaration, ...], covered_names: frozenset[str]) -> bool: return False if any((declaration.is_method for declaration in declarations)) else covered_names >= {declaration.name for declaration in declarations}
     @classmethod
     def non_negative_tier(cls, estimated_net_loc: int) -> int: return int(estimated_net_loc >= 0)
     @classmethod
-    def admits_chain_block(cls, block: SharedBlock) -> bool: return True
+    def admits_chain_block(cls, block: SharedBlock) -> bool:
+        if block.method_count == 0 and block.estimated_net_loc >= 0:
+            return False
+        return True
     @classmethod
     def format_block_header(cls, class_count: int, decl_count: int, copies: int, estimated_net_loc: int) -> str: return f'  {class_count} classes x {decl_count} declarations: {copies} copies to delete (~{estimated_net_loc:+d} net LOC)'
     @classmethod
@@ -373,11 +380,12 @@ class SharedDeclarations:
         pairs: list[tuple[SharedBlock, list[str]]] = []
         for block in blocks:
             if limit.full(len(pairs)): break
-            if not self.kind.admits_chain_block(block) or (cells := {(cls_fqn, decl) for cls_fqn in block.classes for decl in block.declarations}) & claimed_cells: continue
+            if (cells := {(cls_fqn, decl) for cls_fqn in block.classes for decl in block.declarations}) & claimed_cells: continue
             if (pure_owner := self.kind.existing_pure_owner(self.index, block, import_cache)) is not None and (adopters := tuple((self._selector(fqn) for fqn in block.classes if fqn != pure_owner))):
                 pairs.append((block, [AdoptMixinArguments.verb_name, '--base', self._selector(pure_owner), '--targets', *adopters, '--drop-member', ','.join((item.name for item in block.declarations))]))
                 claimed_cells |= cells
                 continue
+            if not self.kind.admits_chain_block(block): continue
             if len((regular_classes := tuple((fqn for fqn in block.classes if not self.index.classes_by_fqn[fqn].is_dynamic_factory)))) < 2: continue
             tokens = self.kind.name_tokens(block.declarations)
             stem_parts: list[str] = []

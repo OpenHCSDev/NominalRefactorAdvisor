@@ -247,6 +247,8 @@ class ClassDeclaration(QualifiedDeclaration):
     def member_binding_names(self) -> frozenset[str]: raise NotImplementedError(type(self).__name__)
     def ast_class_node(self) -> ast.ClassDef | None: return None
     @property
+    def has_no_methods(self) -> bool: return True
+    @property
     def unresolved_base_names(self) -> tuple[str, ...]:
         if len(self.resolved_base_symbols) == len(self.declared_base_names): return ()
         resolved = {symbol.rsplit('.', 1)[-1] for symbol in self.resolved_base_symbols}
@@ -563,6 +565,8 @@ class CompactIndexedClass(ClassDeclaration):
     mro_bases_are_named_or_subscripted: bool = False
     subscripted_base_positions: tuple[int, ...] = ()
     star_resolution: CompactStarResolvedFacets | None = field(default=None, kw_only=True)
+    @property
+    def has_no_methods(self) -> bool: return not self.method_names
     @property
     def concrete_abstract_satisfiers(self) -> frozenset[str]:
         names = set(self.method_names) - set(self.abstract_method_names)

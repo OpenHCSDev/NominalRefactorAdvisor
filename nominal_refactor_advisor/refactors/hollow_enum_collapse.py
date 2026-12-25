@@ -263,6 +263,39 @@ def extract_descriptor_property_decl(name: str, val: ast.expr, source: str, ann_
     return None
 
 
+_SOURCE_LINES_CACHE: dict[int, tuple[str, list[str]]] = {}
+
+
+def _fast_source_segment(source: str, node: ast.expr | ast.stmt | ast.keyword) -> str | None:
+    """O(1) replacement for `ast.get_source_segment` caching `source.splitlines()` by object identity."""
+    lineno = node.lineno
+    end_lineno = node.end_lineno or 0
+    col = node.col_offset
+    end_col = -1 if node.end_col_offset == 0 else (node.end_col_offset or 0)
+    if not end_lineno or not end_col:
+        return None
+    if end_col < 0:
+        end_col = 0
+    key = id(source)
+    if key in _SOURCE_LINES_CACHE and _SOURCE_LINES_CACHE[key][0] is source:
+        lines = _SOURCE_LINES_CACHE[key][1]
+    else:
+        if len(_SOURCE_LINES_CACHE) >= 128:
+            _SOURCE_LINES_CACHE.clear()
+        lines = source.splitlines()
+        _SOURCE_LINES_CACHE[key] = (source, lines)
+    if lineno < 1 or end_lineno > len(lines):
+        return None
+    if lineno == end_lineno:
+        ln = lines[lineno - 1]
+        return ln[col:end_col] if ln.isascii() else ln.encode('utf-8')[col:end_col].decode('utf-8')
+    l0 = lines[lineno - 1]
+    l1 = lines[end_lineno - 1]
+    first = l0[col:] if l0.isascii() else l0.encode('utf-8')[col:].decode('utf-8')
+    last = l1[:end_col] if l1.isascii() else l1.encode('utf-8')[:end_col].decode('utf-8')
+    return '\n'.join((first, *lines[lineno:end_lineno - 1], last))
+
+
 def _extract_class_body_attrs(cls_node: ast.ClassDef, source: str, *, lower_descriptor_properties: bool = False, unwrap_staticmethod: bool = False) -> _ClassBodyAttrs:
     docstring = ''
     attr_order: list[str] = []
@@ -274,8 +307,8 @@ def _extract_class_body_attrs(cls_node: ast.ClassDef, source: str, *, lower_desc
     descriptor_properties: dict[str, TrivialReturnMethodDecl] = {}
     methods: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
     def _record_value(name: str, value: ast.expr) -> None:
-        seg = ast.get_source_segment(source, value)
-        attr_values[name] = seg if seg is not None and '\n' not in seg else ast.unparse(value)
+        seg = _fast_source_segment(source, value)
+        attr_values[name] = seg if seg and '\n' not in seg else ast.unparse(value)
         attr_is_pure[name] = _is_pure_constant_expr(value)
         attr_is_tuple[name] = isinstance(value, ast.Tuple)
         attr_nodes[name] = value
@@ -284,7 +317,7 @@ def _extract_class_body_attrs(cls_node: ast.ClassDef, source: str, *, lower_desc
             case ast.Pass(): continue
             case ast.Expr(value=val):
                 if idx == 0 and _string_constant(val) is not None:
-                    raw = ast.get_source_segment(source, stmt)
+                    raw = _fast_source_segment(source, stmt)
                     docstring = raw if raw is not None else ast.unparse(stmt)
                 elif isinstance(val, ast.Constant) and val.value is Ellipsis:
                     continue
@@ -297,7 +330,7 @@ def _extract_class_body_attrs(cls_node: ast.ClassDef, source: str, *, lower_desc
                     continue
                 if name.startswith('__') and name.endswith('__'):
                     return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'declares dunder attribute `{name}`', attr_nodes, descriptor_properties)
-                stripped = (ast.get_source_segment(source, ann) or ast.unparse(ann)).strip()
+                stripped = (_fast_source_segment(source, ann) or ast.unparse(ann)).strip()
                 unwrapped_ann = next((stripped[len(p):-1].strip() for p in ('ClassVar[', 'typing.ClassVar[') if stripped.startswith(p) and stripped.endswith(']')), stripped)
                 if unwrap_staticmethod and isinstance(val, ast.Call) and name_id(val.func) == 'staticmethod' and len(val.args) == 1 and not val.keywords:
                     val = val.args[0]
