@@ -1,6 +1,5 @@
 from __future__ import annotations
-from typing import ClassVar
-from abc import ABC, abstractmethod
+from abc import ABC
 import ast
 import builtins
 from collections import Counter
@@ -18,7 +17,31 @@ from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, Sou
 from nominal_refactor_advisor.compound_classitis import find_wrapper_tower_candidates
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
-from nominal_refactor_advisor.refactors.collapse_mixin import _KNOWN_EMPTY_BASE_NAMES, _KNOWN_EMPTY_EXTERNAL_SYMBOLS, _TopLevelBindingsCollector, _ancestor_closure_for_symbols, _append_folded_member_edits, _apply_cross_file_import_edits, _base_simple_name, _class_declared_member_names_from_facts, _class_line_bounds, _collect_cross_file_imports, _dataclass_restricts_instance_writes, _declared_member_names, _is_dataclass_decorator, _is_docstring_or_pass, _is_empty_slots_stmt, _non_direct_import_refusal_reason, _open_extension_ancestor_refusal_reason, _registered_family_refusal_reason, _statement_name, _string_import_refusal_reason, reindent_source_lines
+from nominal_refactor_advisor.refactors.collapse_mixin import (
+    _KNOWN_EMPTY_BASE_NAMES,
+    _KNOWN_EMPTY_EXTERNAL_SYMBOLS,
+    _TopLevelBindingsCollector,
+    _ancestor_closure_for_symbols,
+    _append_folded_member_edits,
+    _apply_cross_file_import_edits,
+    _base_simple_name,
+    _class_declared_member_names_from_facts,
+    _class_line_bounds,
+    _collect_cross_file_imports,
+    _dataclass_restricts_instance_writes,
+    _declared_member_names,
+    _format_from_import_lines,
+    _is_dataclass_decorator,
+    _is_docstring_or_pass,
+    _is_empty_slots_stmt,
+    _non_direct_import_refusal_reason,
+    _open_extension_ancestor_refusal_reason,
+    _registered_family_refusal_reason,
+    _statement_name,
+    _string_import_refusal_reason,
+    _wrap_overlong_span_edits,
+    reindent_source_lines,
+)
 from nominal_refactor_advisor.refactors.own_state_branch_answer import _DefaultFactoryFieldKeyword, _DefaultFieldKeyword, _InitFieldKeyword, _KwOnlyFieldKeyword
 from nominal_refactor_advisor.refactors.sibling_override_block import NON_INSTANCE_METHOD_DECORATORS, _ClassMethodBinding, _StaticMethodBinding
 from nominal_refactor_advisor.registration_facets import _string_constant
@@ -920,7 +943,7 @@ def _build_ephemeral_helper_edits(snapshot: CodemodSourceSnapshot, wrapper: Over
     for idx, block in enumerate(rendered_blocks):
         if idx > 0: combined_lifted.extend(['\n', '\n'])
         combined_lifted.extend(block)
-    edits: list[NominalSourceEdit] = []
+    edits: list[SourceSpanEdit] = []
     del_start, del_end = _class_line_bounds(wrapper.node)
     edits.append(SourceSpanEdit.from_replacement_lines(file_path=wrapper.file_path, start_line=del_start, end_line=del_end, replacement_lines=tuple(combined_lifted) if dest_file_path == wrapper.file_path else (), rationale=rationale))
     caller_span_reps: list[_SpanReplacement] = []
@@ -967,11 +990,44 @@ def _build_ephemeral_helper_edits(snapshot: CodemodSourceSnapshot, wrapper: Over
     elif append_at_eof and not eof_handled:
         if (tail := (caller_lines[-1] if caller_lines else '')) and (not tail.endswith('\n')): tail = f'{tail}\n'
         edits.append(SourceSpanEdit.from_replacement_lines(file_path=caller_file_path, start_line=eof_line, end_line=eof_line, replacement_lines=(tail, '\n', '\n', *combined_lifted), rationale=rationale))
+    cross_import_edits: list[NominalSourceEdit] = []
     if caller_file_path != wrapper.file_path and (caller_mod := as_ast(caller_parsed.module, ast.Module)) is not None:
         caller_bindings = _module_bindings(caller_parsed)
-        imports_to_add = _collect_cross_file_imports(mixin_node=wrapper.node, mixin_module_name=wrapper_parsed.module_name, mixin_bindings=_module_bindings(wrapper_parsed), owner_module_name=caller_parsed.module_name, owner_bindings=caller_bindings, mixin_name=wrapper_simple, owner_name='', include_decorators=False) if dest_file_path == caller_file_path else ((f"from {wrapper_parsed.module_name} import {', '.join(sorted(called_top_names))}",) if called_top_names else ())
-        _apply_cross_file_import_edits(edits=edits, mixin_module_name=wrapper_parsed.module_name, owner_file_path=caller_file_path, owner_source=caller_source, owner_mod=caller_mod, owner_bindings=caller_bindings, mixin_name=wrapper_simple, imports_to_add=imports_to_add, rationale=rationale)
-    return tuple(edits)
+        imports_to_add = (
+            _collect_cross_file_imports(
+                mixin_node=wrapper.node,
+                mixin_module_name=wrapper_parsed.module_name,
+                mixin_bindings=_module_bindings(wrapper_parsed),
+                owner_module_name=caller_parsed.module_name,
+                owner_bindings=caller_bindings,
+                mixin_name=wrapper_simple,
+                owner_name='',
+                include_decorators=False,
+            )
+            if dest_file_path == caller_file_path
+            else tuple(
+                line.rstrip('\n')
+                for line in _format_from_import_lines(
+                    '',
+                    wrapper_parsed.module_name,
+                    [ast.alias(name=nm, asname=None) for nm in sorted(called_top_names)],
+                )
+            )
+            if called_top_names
+            else ()
+        )
+        _apply_cross_file_import_edits(
+            edits=cross_import_edits,
+            mixin_module_name=wrapper_parsed.module_name,
+            owner_file_path=caller_file_path,
+            owner_source=caller_source,
+            owner_mod=caller_mod,
+            owner_bindings=caller_bindings,
+            mixin_name=wrapper_simple,
+            imports_to_add=imports_to_add,
+            rationale=rationale,
+        )
+    return (*_wrap_overlong_span_edits(edits), *cross_import_edits)
 
 def _discover_single_caller_edits(snapshot: CodemodSourceSnapshot, wrapper: OverlapClass, rationale: str) -> tuple[NominalSourceEdit, ...]:
     NeedsInput.fail_if((r := _registered_family_refusal_reason(snapshot, wrapper)), r, NeededInput.PROOF)
@@ -1171,7 +1227,7 @@ class CollapseWrapperTowerOperation(RepositorySourceReprovedOperation):
             if rec.file_path != matched.leaf.file_path and rec.simple_name not in existing_imported:
                 missing_imports.append(f'from {rec.module_name} import {rec.simple_name}\n')
                 existing_imported.add(rec.simple_name)
-        edits: list[NominalSourceEdit] = []
+        edits: list[SourceSpanEdit] = []
         for fpath in sorted(set(by_file_removals) | {leaf_path}):
             lines = snapshot.sources_by_file_path[str(fpath)].splitlines(keepends=True)
             replacements: list[tuple[int, int, str]] = [(s, e, '') for s, e in by_file_removals.get(fpath, [])]
