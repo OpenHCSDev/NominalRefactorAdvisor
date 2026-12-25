@@ -16,6 +16,7 @@ from functools import wraps
 from pathlib import Path
 from typing import Literal, TypeVar
 from nominal_refactor_advisor.analysis_scope import AnalysisContextRootResolver
+from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, ParsedModule
 from nominal_refactor_advisor.class_index import CompactModuleClassProjection, CompactModuleClassProjectionFamily, build_compact_class_family_index, repository_settled_projections
@@ -39,6 +40,10 @@ from nominal_refactor_advisor.query_verbs.shared_members import MemberKind, Meth
 from nominal_refactor_advisor.query_verbs.slice import ModuleDeclarationGraph, SliceQueryVerb
 from nominal_refactor_advisor.query_verbs.state_shapes import ConverterChainRow, DtoOverlapCluster, converter_chain_step, dto_overlap_hoist_steps, find_converter_chains, find_dto_overlap_clusters, index_has_project_dataclass
 from nominal_refactor_advisor.refactors.classitis_codemods import partition_all_stateful_thin_leaf_groups_ast, select_schema_superset_dto_pairs
+from nominal_refactor_advisor.refactors.collapse_field_subset_mixin import (
+    _FORBIDDEN_LINEAGE_TAILS as _FIELD_SUBSET_FORBIDDEN_TAILS,
+    is_field_subset_mixin_ast_candidate,
+)
 from nominal_refactor_advisor.refactors.collapse_mixin import _REGISTERING_FAMILY_BASE_NAMES, init_subclass_is_non_enumerating
 from nominal_refactor_advisor.refactors.collapse_namespace_class import collect_module_namespace_class_bindings, inspect_namespace_class_node, namespace_class_refs_are_safe, top_level_class_defs_by_line
 from nominal_refactor_advisor.refactors.collapse_protocol import _ContractBodyInspector, _has_dataclass_decorator
@@ -72,6 +77,7 @@ from nominal_refactor_advisor.semantic_match import constant_str, name_id, seque
 
 _OPEN_COLLAPSE_EXCLUSION_MARKERS = ('Protocol', 'Interface', 'Plugin', 'Hook', 'Extension', 'Contract', 'API')
 _WRAPPER_COLLAPSE_MARKERS = ('Mixin', 'Wrapper', 'Helper', 'Bridge', 'Adapter', 'Shim', 'Facade')
+_BASE_OR_IMPORT_REF_KINDS: frozenset[str] = frozenset({'base', 'import'})
 _BUILTIN_EXCEPTION_NAMES = frozenset(n for n, o in vars(builtins).items() if isinstance(o, type) and issubclass(o, BaseException))
 _NON_COLLAPSIBLE_BASE_NAMES = frozenset({'Protocol', 'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum', 'TypedDict', 'NamedTuple', 'ValidatedScalar', 'WireValue', DeclaredFamily.__name__, 'DeclaredChoice', 'LifecycleState'}) | _REGISTERING_FAMILY_BASE_NAMES | _BUILTIN_EXCEPTION_NAMES
 _REGISTRATION_AUTHORITY_MEMBERS = frozenset({'__init_subclass__', '__registry_key__', '__registry_family__', '__registry__', 'validate_module_name'})
@@ -91,13 +97,14 @@ _DEFAULT_DEAD_MODULE_BUILD_HOOKS = frozenset({'hatch_build.py', 'setup.py', 'con
 _DEFAULT_DEAD_MODULE_NON_PROD_DIRS = frozenset({'docs', 'examples', 'benchmarks', 'tools'})
 _FAST_CHAIN_VERBS = frozenset({
     'delete-dead-module', 'dissolve', 'inline-thin-module', 'delete-unused-declaration',
-    'drop-restated-bases', 'collapse-phantom-abc', 'collapse-mixin', 'collapse-sole-subclass',
-    'collapse-namespace-class', 'collapse-single-caller-wrapper', 'collapse-wrapper-tower',
-    'collapse-shadow-enum-strategy', 'collapse-hollow-to-enum', 'factor-cartesian-family',
-    'collapse-family-to-spec-table', 'collapse-visitor-to-match', 'collapse-singledispatch-to-match',
-    'collapse-family-to-instances', 'collapse-dataclass-leaves-to-factory',
-    'collapse-stateful-leaves-to-enum', 'collapse-hollow-subclasses', 'push-enum-switch',
-    'merge-parallel-classes', 'collapse-converter-chain', 'collapse-indirection',
+    'drop-restated-bases', 'collapse-phantom-abc', 'collapse-mixin', 'collapse-field-subset-mixin',
+    'collapse-sole-subclass', 'collapse-namespace-class', 'collapse-single-caller-wrapper',
+    'collapse-wrapper-tower', 'collapse-shadow-enum-strategy', 'collapse-hollow-to-enum',
+    'factor-cartesian-family', 'collapse-family-to-spec-table', 'collapse-visitor-to-match',
+    'collapse-singledispatch-to-match', 'collapse-family-to-instances',
+    'collapse-dataclass-leaves-to-factory', 'collapse-stateful-leaves-to-enum',
+    'collapse-hollow-subclasses', 'push-enum-switch', 'merge-parallel-classes',
+    'collapse-converter-chain', 'collapse-indirection',
 })
 _ALL_CHAIN_VERBS = _FAST_CHAIN_VERBS | frozenset(
     {
@@ -666,7 +673,7 @@ def _find_single_consumer_collapses(ctx: _LeverageContext, subtrees: Sequence[st
         if sole_child.is_dynamic_factory: continue
         refs = index.references_to(cls_rec.fqn, short_name='')
         if any(k == 'call' for _, _, _, k, _ in refs): continue
-        non_base_paths = {rp for rp, _, _, k, _ in refs if k not in ('base', 'import')}
+        non_base_paths = {rp for rp, _, _, k, _ in refs if k not in _BASE_OR_IMPORT_REF_KINDS}
         cls_abs = str(index.module_source_path(cls_rec.owner_module))
         child_abs = str(index.module_source_path(sole_child.owner_module))
         def _has_ext_bare_ref(rp: str) -> bool:
@@ -693,6 +700,62 @@ def _find_single_consumer_collapses(ctx: _LeverageContext, subtrees: Sequence[st
     rows.sort(key=lambda r: (0 if r.extra['same_file'] else 1, int(r.extra['external_ref_count']), r.estimated_net_loc, -int(r.extra['class_loc']), r.cls_fqn))  # type: ignore[arg-type]
     excluded.sort(key=lambda d: str(d['cls_fqn']))
     return (rows, excluded)
+
+
+def _find_field_subset_mixin_collapses(ctx: _LeverageContext, subtrees: Sequence[str]) -> list[_CollapseRow]:
+    """Emit `collapse-field-subset-mixin` leads for 2..8-child zero-method, zero-non-base-ref net-bloating mixins."""
+    index = ctx.index
+    rows: list[_CollapseRow] = []
+    for cls_rec in index.classes_by_fqn.values():
+        if cls_rec.is_dynamic_factory or '.' in cls_rec.local_qualname:
+            continue
+        if cls_rec.fqn in ctx.constructed_fqns or cls_rec.fqn in ctx.sib_fqns:
+            continue
+        if cls_rec.short_name in ctx.sib_names:
+            continue
+        if _class_has_non_collapsible_ancestor(index, cls_rec, allow_unreg_df=True, allow_protocol=False, allow_exception=False):
+            continue
+        if any(m[5] for m in cls_rec.members):
+            continue
+        if any(anc.rsplit('.', 1)[-1] in _FIELD_SUBSET_FORBIDDEN_TAILS for anc in index.c3_mro(cls_rec.fqn)):
+            continue
+        rel = index.relpath(index.module_source_path(cls_rec.owner_module))
+        if subtrees and not matches_subtrees(rel, subtrees):
+            continue
+        dsubs = tuple(ch for ch in index.direct_subclasses.get(cls_rec.fqn, ()) if cls_rec.fqn in ch.resolved_bases and not ch.is_dynamic_factory)
+        if not (2 <= len(dsubs) <= 8):
+            continue
+        abs_path = str(index.module_source_path(cls_rec.owner_module))
+        _, cls_nodes = _load_class_nodes_by_line(abs_path)
+        if cls_rec.start_line not in cls_nodes:
+            continue
+        cnode = cls_nodes[cls_rec.start_line]
+        if not is_field_subset_mixin_ast_candidate(cnode):
+            continue
+        field_count = sum(1 for m in cls_rec.members if not m[5] and not m[0].startswith('__'))
+        deleted_loc = max(cls_rec.stop_line - statement_start_line(cnode) + 1, 1) + 2
+        est_net_loc = len(dsubs) * field_count - deleted_loc
+        if est_net_loc >= 0:
+            continue
+        refs = index.references_to(cls_rec.fqn, short_name='')
+        if any(k not in _BASE_OR_IMPORT_REF_KINDS for _, _, _, k, _ in refs):
+            continue
+        same_file = all(ch.owner_module == cls_rec.owner_module for ch in dsubs)
+        rows.append(
+            _CollapseRow(
+                f'{rel}:{cls_rec.start_line}',
+                est_net_loc,
+                -1,
+                abs_path,
+                f'nra codemod collapse-field-subset-mixin --root {index.root} {rel} {cls_rec.local_qualname}',
+                ('collapse-field-subset-mixin', abs_path, cls_rec.local_qualname),
+                cls_rec.fqn,
+                cls_rec.local_qualname,
+                extra={'child_count': len(dsubs), 'field_count': field_count, 'same_file': same_file},
+            )
+        )
+    rows.sort(key=lambda r: (0 if r.extra['same_file'] else 1, r.estimated_net_loc, r.cls_fqn))
+    return rows
 
 
 def _find_sole_subclass_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *, already_emitted_bases: frozenset[str] = frozenset()) -> list[_CollapseRow]:
@@ -2940,6 +3003,11 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             _add(1, sc.step, 'collapse-mixin', sc.estimated_net_loc, sc.net_classes, (10 if sc.extra['same_file'] else 0) + (6 if sc.extra['external_ref_count'] == 0 else 0))
             dropped.add(f'{sc.file_path}:{sc.local_qualname}')
             emitted_mixin_bases.add(sc.cls_fqn)
+        for fsm in (_find_field_subset_mixin_collapses(ctx, norm_sub) if 'collapse-field-subset-mixin' in allowed else ()):
+            if f'{fsm.file_path}:{fsm.local_qualname}' in dropped: continue
+            _add(1, fsm.step, 'collapse-field-subset-mixin', fsm.estimated_net_loc, fsm.net_classes, 12 if fsm.extra['same_file'] else 6)
+            dropped.add(f'{fsm.file_path}:{fsm.local_qualname}')
+            emitted_mixin_bases.add(fsm.cls_fqn)
         for ss in (_find_sole_subclass_collapses(ctx, norm_sub, already_emitted_bases=frozenset(emitted_mixin_bases)) if 'collapse-sole-subclass' in allowed else ()):
             if f'{ss.file_path}:{ss.local_qualname}' in dropped: continue
             _add(1, ss.step, 'collapse-sole-subclass', ss.estimated_net_loc, ss.net_classes, (10 if ss.extra['same_file'] else 0) + (4 if not ss.extra['base_called'] else 0))

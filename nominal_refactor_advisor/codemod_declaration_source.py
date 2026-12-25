@@ -78,7 +78,7 @@ class ClassSourceAuthority(NamedDeclarationSourceAuthority):
 
 @dataclass(frozen=True)
 class ClassHeaderSpanSourceAuthority(ClassSourceAuthority):
-    single_line_header_limit: ClassVar[int] = 88
+    single_line_header_limit: ClassVar[int] = 118
     indentation = AliasProperty[str]('declaration_indentation')
     @cached_property
     def signature_span(self) -> SourceTextSpan: return SourceTextSpan(self.name_span.end_offset, self.geometry.token_position_offset(self.source_span.end_position))
@@ -129,7 +129,9 @@ class ClassHeaderSpanSourceAuthority(ClassSourceAuthority):
     def header_lines(self, base_items: tuple[str, ...], indentation: str, *, keyword_items: tuple[str, ...] | None=None) -> tuple[str, ...]:
         items = (*base_items, *(self.keyword_items if keyword_items is None else keyword_items))
         header = f"{self.declaration_prefix}({', '.join(items)}):" if items else f'{self.declaration_prefix}:'
-        keep_single = len(f'{indentation}{header}') <= self.single_line_header_limit
+        orig_single_len = len(self.current_header_lines[0].rstrip('\r\n')) if len(self.current_header_lines) == 1 else 0
+        effective_limit = min(190, max(self.single_line_header_limit, orig_single_len))
+        keep_single = len(f'{indentation}{header}') <= effective_limit
         return (f'{indentation}{header}\n',) if keep_single else (f'{indentation}{self.declaration_prefix}(\n', *(f'{indentation}    {item},\n' for item in items), f'{indentation}):\n')
 
 @dataclass(frozen=True)
