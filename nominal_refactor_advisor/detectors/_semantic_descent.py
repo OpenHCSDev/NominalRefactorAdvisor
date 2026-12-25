@@ -37,7 +37,14 @@ def _focused_semantic_descent_bundle(modules: ParsedModuleSet, target_paths: fro
     non_target_mods = tuple((m for m in modules if m.file_path not in target_paths and not m.has_family_batch(CompactSemanticModuleProjectionFamily)))
     if target_mods: CollectedFamilyCacheContext.preload_family_batches(target_mods, CompactSemanticModuleProjectionFamily)
     if non_target_mods: CollectedFamilyCacheContext.preload_family_batches(non_target_mods, CompactSemanticAuthorityModuleProjectionFamily)
-    sem_projs = tuple((item for m in modules for item in collect_family_items(m, CompactSemanticModuleProjectionFamily if m.file_path in target_paths or m.has_family_batch(CompactSemanticModuleProjectionFamily) else CompactSemanticAuthorityModuleProjectionFamily)))
+    authority_demand = CompactSemanticModuleProjectionFamily.report_demand((), None)
+    sem_projs = tuple((
+        item
+        if m.file_path in target_paths
+        else CompactSemanticModuleProjectionFamily.project_cached_demand((item,), authority_demand)[0]
+        for m in modules
+        for item in collect_family_items(m, CompactSemanticModuleProjectionFamily if m.file_path in target_paths or m.has_family_batch(CompactSemanticModuleProjectionFamily) else CompactSemanticAuthorityModuleProjectionFamily)
+    ))
     projs_by_family: CompactProjectionGroups = {CompactSemanticModuleProjectionFamily: sem_projs}
     repo = CompactSemanticDescentRepository.from_projections(sem_projs, CompactModuleClassProjection.from_modules(modules.modules), class_index=CompactClassFamilyIndex.from_modules(modules.modules))  # type: ignore[arg-type]
     return (projs_by_family, repo)

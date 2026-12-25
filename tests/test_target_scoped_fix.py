@@ -178,3 +178,56 @@ def test_bounded_wave_build_lazy_artifacts_matches_single_wave(
         wave_artifacts.source_index.ast_targets
         == full_artifacts.source_index.ast_targets
     )
+
+
+
+def test_dynamic_class_factory_descent_and_non_target_prewarm_isolation(tmp_path: Path) -> None:
+    from nominal_refactor_advisor.ast_tools import collect_family_items, parse_python_module_roots
+    from nominal_refactor_advisor.detectors._base import DetectorConfig
+    from nominal_refactor_advisor.detectors._semantic_descent import SemanticMirrorWithoutDescentDetector
+    from nominal_refactor_advisor.semantic_descent import CompactSemanticModuleProjectionFamily
+
+    (tmp_path / "base_mod.py").write_text(
+        "class SidecarMixin:\n"
+        "    default_filename = None\n"
+        "    beside_suffix = ''\n"
+        "    placed_filename = 'x'\n"
+        "    in_directory = 'y'\n"
+        "\n"
+        "class BaseSidecar(SidecarMixin):\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "child_mod.py").write_text(
+        "from base_mod import BaseSidecar\n"
+        "AnchorFile = declare_dataclass_member(\n"
+        "    BaseSidecar, 'AnchorFile', __name__,\n"
+        "    _bases=(BaseSidecar,),\n"
+        "    default_filename='anchor.safetensors',\n"
+        "    beside_suffix='anchor.safetensors',\n"
+        "    placed_filename='anchor.safetensors',\n"
+        "    in_directory='anchor.safetensors',\n"
+        ")\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "unrelated_mirror.py").write_text(
+        "MIRROR = ('default_filename', 'beside_suffix', 'placed_filename', 'in_directory')\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "touched_mod.py").write_text(
+        "PAIR = ('alpha', 'beta')\n",
+        encoding="utf-8",
+    )
+    modules = parse_python_module_roots((tmp_path,), use_parse_cache=False)
+    for mod in modules:
+        if mod.path.name == "unrelated_mirror.py":
+            collect_family_items(mod, CompactSemanticModuleProjectionFamily)
+    detector = SemanticMirrorWithoutDescentDetector()
+    child_findings = detector.detect_focused_report_scope(
+        modules, DetectorConfig(), lambda p: p.name == "child_mod.py"
+    )
+    assert child_findings == []
+    touched_findings = detector.detect_focused_report_scope(
+        modules, DetectorConfig(), lambda p: p.name == "touched_mod.py"
+    )
+    assert all(Path(loc.file_path).name != "unrelated_mirror.py" for f in touched_findings for loc in f.evidence)

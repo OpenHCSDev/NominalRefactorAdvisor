@@ -1,17 +1,22 @@
+from collections.abc import Sequence
 from dataclasses import dataclass
-from enum import StrEnum
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
-class SourceInsertionLayer(StrEnum):
-    IMPORTS = 'imports'
-    CLASS_MEMBER = 'class_member'
-    MODULE_CONSTANT = 'module_constant'
-    BODY = 'body'
+class SourceInsertionLayer(AttributedStrEnum):
+    IMPORTS = ('imports', False)
+    CLASS_MEMBER = ('class_member', True)
+    MODULE_CONSTANT = ('module_constant', True)
+    BODY = ('body', True)
+    _overlaps_class_definitions: bool
     @property
     def rank(self) -> int: return tuple(type(self)).index(self)
-    def sort_bucket(self, *, indentation: int, attaches_to_following: bool) -> tuple[int, int, int, int]: return (0 if self is SourceInsertionLayer.IMPORTS else 1, -indentation, 1 if attaches_to_following else 0, self.rank)
+    def sort_bucket(self, *, indentation: int, attaches_to_following: bool) -> tuple[int, int, int, int]: return (0 if not self._overlaps_class_definitions else 1, -indentation, 1 if attaches_to_following else 0, self.rank)
     @property
     def commutes_within_layer(self) -> bool: return self in {SourceInsertionLayer.MODULE_CONSTANT, SourceInsertionLayer.CLASS_MEMBER}
+    def collect_overlapping_class_symbols(self, start_line: int, end_line: int, class_spans: Sequence[tuple[int, int, str]], touched_classes: set[str]) -> None:
+        if not self._overlaps_class_definitions: return
+        for cs, ce, csym in class_spans:
+            if cs - 2 <= end_line and start_line <= ce + 1: touched_classes.add(csym)
 
 class SourceInsertionBoundary(AttributedStrEnum):
     PRESERVE = ('preserve', None)

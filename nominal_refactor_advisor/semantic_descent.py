@@ -19,7 +19,7 @@ from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations, variadic_parameters
 from nominal_refactor_advisor.ast_projection import ExpressionReference, CallKeywords
 from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex, IndexedClass, ClassFamilyIndexBuilder, ModuleClassReferenceResolver
-from nominal_refactor_advisor.class_symbols import iter_class_definitions
+from nominal_refactor_advisor.class_symbols import SyntheticClassDef, _synthetic_dynamic_class_defs, iter_class_definitions
 from nominal_refactor_advisor.foreign_family import FunctionDefinition, NestedScope, ast_within
 from nominal_refactor_advisor.interpreter import PythonVersion
 from nominal_refactor_advisor.assignment_projection import SingleAssignmentAndValueNameProjection
@@ -1879,7 +1879,19 @@ class _ProjectionVisitor:
             if frame is not None:
                 self.class_supplement_stack.pop()
                 self._class_supplements[frame.supplement_index] = SemanticClassSupplement.from_class_declaration(f'{self.parsed_module.module_name}.{frame.qualname}', node, constructed_type_names=frame.constructed_type_names)
+    def _visit_top_level_dynamic_classes(self, node: ast.stmt) -> bool:
+        if self.class_stack or self.function_stack:
+            return False
+        if not (synths := _synthetic_dynamic_class_defs(node)):
+            return False
+        for synth in synths:
+            self.visit_ClassDef(synth)
+        return True
+    def visit_Expr(self, node: ast.Expr) -> None:
+        if self._visit_top_level_dynamic_classes(node): return
+        self.generic_visit(node)
     def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        if self._visit_top_level_dynamic_classes(node): return
         direct_class_frames = tuple((frame for frame in self.class_supplement_stack if id(node) in frame.direct_method_ids))
         self.active_class_method_frames.extend(direct_class_frames)
         if (frame := (ProjectionOwnerConstructionFrame(constructions=set(), projection_indices=[]) if self.include_presentations else None)) is not None: self.owner_construction_stack.append(frame)
@@ -1932,6 +1944,7 @@ class _ProjectionVisitor:
         if not constructions: return
         for frame in self.owner_construction_stack: frame.constructions.update(constructions)
     def visit_Assign(self, node: ast.Assign) -> None:
+        if self._visit_top_level_dynamic_classes(node): return
         if not self.include_presentations:
             self.generic_visit(node)
             return
@@ -2007,6 +2020,8 @@ class _ProjectionVisitor:
 
 _PROJECTION_VISITOR_DISPATCH: dict[type[ast.AST], Callable[[_ProjectionVisitor, ast.AST], None]] = {
     ast.ClassDef: _ProjectionVisitor.visit_ClassDef,  # type: ignore[dict-item]
+    SyntheticClassDef: _ProjectionVisitor.visit_ClassDef,  # type: ignore[dict-item]
+    ast.Expr: _ProjectionVisitor.visit_Expr,  # type: ignore[dict-item]
     ast.FunctionDef: _ProjectionVisitor.visit_FunctionDef,  # type: ignore[dict-item]
     ast.AsyncFunctionDef: _ProjectionVisitor.visit_AsyncFunctionDef,  # type: ignore[dict-item]
     ast.Call: _ProjectionVisitor.visit_Call,  # type: ignore[dict-item]
