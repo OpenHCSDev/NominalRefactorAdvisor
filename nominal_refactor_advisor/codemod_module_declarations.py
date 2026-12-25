@@ -81,7 +81,7 @@ class _ModuleExportBindingAuthority:
             return _ModuleImportDependencyResolution.from_candidates(((binding, imported_identities[0]),))
         if imported_identities: return _ModuleImportDependencyResolution.unresolved_star(self.source_file.module_name)
         return _ModuleImportDependencyResolution.from_candidates(((binding, FromModuleImportBindingIdentity(module_name=self.source_file.module_name, member_name=name)),)) if len((local_bindings := tuple((statement for statement in self.symbol_table.binding_statements(name) if not isinstance(statement, ast.Import | ast.ImportFrom))))) == 1 else _ModuleImportDependencyResolution.unresolved_star(self.source_file.module_name) if local_bindings or self.symbol_table.star_import_projections else _ModuleImportDependencyResolution()
-_StarProjectedModuleImportBinding = partial(ModuleImportBinding, _fn_register_candidate=lambda self, *, key, identity, explicit_by_key, fallback_by_key: (fallback_by_key.setdefault(key, (self, identity)), None)[1], _fn_requires_source_removal=lambda kept_names: False, _fn_can_prune_unused_binding=lambda import_graph, *, file_path, bound_name, binding_count: False)
+_StarProjectedModuleImportBinding = partial(ModuleImportBinding, _fn_register_candidate=lambda self, *, key, identity, explicit_by_key, fallback_by_key: (fallback_by_key.setdefault(key, (self, identity)), None)[1], _fn_requires_source_removal=lambda self, kept_names: False, _fn_can_prune_unused_binding=lambda self, import_graph, *, file_path, bound_name, binding_count: False)
 
 @dataclass(frozen=True)
 class _ModuleStarImportProjection:

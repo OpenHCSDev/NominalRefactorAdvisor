@@ -3,7 +3,7 @@ import ast
 import builtins
 import keyword as keyword_module
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from metaclass_registry import AutoRegisterMeta
@@ -204,12 +204,13 @@ class ClassSource(ClassBoundSource):
             raise ValueError(f'{where} calls {self.moved.name!r} {binding.describes}, which may bind cls to a descendant of {self.moved.source_class.name}; move that caller first or call the class')
     def leading_body_rename_target(self) -> str: return self.moved.source_class.name
     def free_names(self) -> frozenset[str]: return frozenset({self.moved.source_class.name}) if self.moved.body_reads('cls') else frozenset()
+def _positional_argument_spelled(parameter: str, receiver: str) -> str: return receiver
 @dataclass(frozen=True)
 class PassedArgument:
     node: ast.AST
     value: ast.expr
-    _fn_spelled: object = None
-    def spelled(self, parameter, receiver): return self._fn_spelled(parameter, receiver)
+    _fn_spelled: Callable[[str, str], str] = _positional_argument_spelled
+    def spelled(self, parameter: str, receiver: str) -> str: return self._fn_spelled(parameter, receiver)
 KeywordArgument = partial(PassedArgument, _fn_spelled=lambda parameter, receiver: f'{parameter}={receiver}')
 @dataclass(frozen=True)
 class DestinationMember:

@@ -483,26 +483,30 @@ class ClassOverlapVerdicts:
         return tuple(named_bases) or (NativeMroBase.OBJECT.value,)
     @cached_property
     def inert_types(self) -> dict[str, type]: return {}
-    def inert(self, symbol: str) -> type:
+    def inert(self, symbol: str, visiting: frozenset[str] = frozenset()) -> type:
         if symbol not in self.inert_types:
+            if symbol in visiting:
+                raise InconsistentDeclaredC3(f"`{symbol.rpartition('.')[2]}` has a cyclic base chain", NeededInput.PROOF)
             native = RuntimeProofBases().foreign_base(symbol)
-            self.inert_types[symbol] = native if native is not None else self.composed(symbol, self.bases(symbol))
+            self.inert_types[symbol] = native if native is not None else self.composed(symbol, self.bases(symbol), visiting | {symbol})
         return self.inert_types[symbol]
-    def composed(self, symbol: str, bases: tuple[str, ...]) -> type:
-        try: return DeclarationMroType.from_declaration(self.declared(symbol), tuple((self.inert(base) for base in bases)))
+    def composed(self, symbol: str, bases: tuple[str, ...], visiting: frozenset[str] = frozenset()) -> type:
+        try: return DeclarationMroType.from_declaration(self.declared(symbol), tuple((self.inert(base, visiting) for base in bases)))
         except TypeError as refused:
             raise InconsistentDeclaredC3(f"`{symbol.rpartition('.')[2]}` has no C3 order with bases " + ', '.join((f"`{base.rpartition('.')[2]}`" for base in bases)), NeededInput.PROOF) from refused
     @staticmethod
     def entry_symbol(entry: type) -> str:
         if isinstance(entry, DeclarationMroType): return entry.declaration.symbol
         return entry.__name__ if (native := NativeMroBase.for_python_type(entry)) is None else native.value
-    def _inert_with(self, symbol: str, overrides: Mapping[str, tuple[str, ...]], built: dict[str, type]) -> type:
+    def _inert_with(self, symbol: str, overrides: Mapping[str, tuple[str, ...]], built: dict[str, type], visiting: frozenset[str] = frozenset()) -> type:
         if symbol in built: return built[symbol]
+        if symbol in visiting:
+            raise InconsistentDeclaredC3(f"`{symbol.rpartition('.')[2]}` has a cyclic base chain", NeededInput.PROOF)
         if symbol not in overrides and (native := RuntimeProofBases().foreign_base(symbol)) is not None:
             built[symbol] = native
             return native
         bases = overrides[symbol] if symbol in overrides else self.bases(symbol)
-        base_types = tuple((self._inert_with(base, overrides, built) for base in bases))
+        base_types = tuple((self._inert_with(base, overrides, built, visiting | {symbol}) for base in bases))
         if symbol not in overrides and all((base_type is self.inert_types.get(base) for base, base_type in zip(bases, base_types, strict=True))):
             entry = self.inert(symbol)
         else:

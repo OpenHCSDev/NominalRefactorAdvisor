@@ -10,16 +10,39 @@ from nominal_refactor_advisor.codemod_imports import ImportFromSource, ImportLay
 from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_property
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
+def _explicit_register_candidate(
+    binding: ModuleImportBinding,
+    *,
+    key: tuple[ModuleImportBindingIdentity, ModuleImportScope],
+    identity: ModuleImportBindingIdentity,
+    explicit_by_key: dict[tuple[ModuleImportBindingIdentity, ModuleImportScope], tuple[ModuleImportBinding, ModuleImportBindingIdentity]],
+    fallback_by_key: dict[tuple[ModuleImportBindingIdentity, ModuleImportScope], tuple[ModuleImportBinding, ModuleImportBindingIdentity]],
+) -> None:
+    explicit_by_key.setdefault(key, (binding, identity))
+
+def _explicit_requires_source_removal(binding: ModuleImportBinding, kept_names: Collection[str]) -> bool:
+    return binding.name not in kept_names
+
+def _explicit_can_prune_unused_binding(
+    binding: ModuleImportBinding,
+    import_graph: SourceModuleImportGraph,
+    *,
+    file_path: str,
+    bound_name: str,
+    binding_count: int,
+) -> bool:
+    return (identity := binding.identity(import_graph, file_path)) is not None and identity.module_name != '__future__' and (not identity.may_have_import_side_effects(import_graph, bound_name=bound_name, binding_count=binding_count))
+
 @dataclass(frozen=True)
 class ModuleImportBinding:
     name: str
     request: RequestedImportStatement
-    _fn_register_candidate: object = None
-    _fn_requires_source_removal: object = None
-    _fn_can_prune_unused_binding: object = None
+    _fn_register_candidate: Callable[..., None] = _explicit_register_candidate
+    _fn_requires_source_removal: Callable[[ModuleImportBinding, Collection[str]], bool] = _explicit_requires_source_removal
+    _fn_can_prune_unused_binding: Callable[..., bool] = _explicit_can_prune_unused_binding
     def register_candidate(self, *, key: tuple[ModuleImportBindingIdentity, ModuleImportScope], identity: ModuleImportBindingIdentity, explicit_by_key: dict[tuple[ModuleImportBindingIdentity, ModuleImportScope], tuple[ModuleImportBinding, ModuleImportBindingIdentity]], fallback_by_key: dict[tuple[ModuleImportBindingIdentity, ModuleImportScope], tuple[ModuleImportBinding, ModuleImportBindingIdentity]]) -> None: return self._fn_register_candidate(self, key=key, identity=identity, explicit_by_key=explicit_by_key, fallback_by_key=fallback_by_key)
-    def requires_source_removal(self, kept_names: Collection[str]) -> bool: return self._fn_requires_source_removal(kept_names)
-    def can_prune_unused_binding(self, import_graph: SourceModuleImportGraph, *, file_path: str, bound_name: str, binding_count: int) -> bool: return self._fn_can_prune_unused_binding(import_graph, file_path=file_path, bound_name=bound_name, binding_count=binding_count)
+    def requires_source_removal(self, kept_names: Collection[str]) -> bool: return self._fn_requires_source_removal(self, kept_names)
+    def can_prune_unused_binding(self, import_graph: SourceModuleImportGraph, *, file_path: str, bound_name: str, binding_count: int) -> bool: return self._fn_can_prune_unused_binding(self, import_graph, file_path=file_path, bound_name=bound_name, binding_count=binding_count)
     def identity(self, import_graph: SourceModuleImportGraph, importing_file_path: str) -> ModuleImportBindingIdentity | None:
         statement = self.request.statement
         alias = statement.names[0]
