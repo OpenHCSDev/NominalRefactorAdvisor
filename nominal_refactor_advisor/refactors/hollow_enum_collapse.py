@@ -8,6 +8,7 @@ from enum import Enum
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
+from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import DynamicTargetLoweringOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
@@ -674,7 +675,7 @@ def _render_enum_class_lines(*, base: OverlapClass, base_source: str, specs: Seq
     return tuple(f'{line}\n' for line in lines)
 
 @dataclass(frozen=True, kw_only=True)
-class CollapseHollowHierarchyToEnumOperation(RepositorySourceReprovedOperation):
+class CollapseHollowHierarchyToEnumOperation(DynamicTargetLoweringOperation):
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         base = OverlapClass.require(snapshot, self.target)
         parsed_by_path = {m.file_path: m for m in snapshot.parsed_modules}

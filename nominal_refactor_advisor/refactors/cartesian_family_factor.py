@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Literal, cast
 
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
+from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import SubclassTargetedDynamicLoweringOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, ParsedModule
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import (
@@ -6884,10 +6885,9 @@ def render_cartesian_family_edits(
 
 
 @dataclass(frozen=True, kw_only=True)
-class FactorCartesianFamilyOperation(RepositorySourceReprovedOperation):
+class FactorCartesianFamilyOperation(SubclassTargetedDynamicLoweringOperation):
     """Factor a Cartesian M x N family (orthogonal MI axes or 2D functional-dependency data axes) into M + N owners with zero shims."""
 
-    subclasses: tuple[SourceRewriteTarget, ...] = ()
     min_leaves: int = 3
 
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:

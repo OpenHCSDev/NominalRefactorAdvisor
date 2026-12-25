@@ -19,6 +19,7 @@ from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.anti_cheat_codemods import evaluate_inline_delegating_wrapper_finding, evaluate_move_free_functions_finding
+from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import materialize_dynamic_factory_operation
 from nominal_refactor_advisor.refactors.collapse_wrapper import CollapseSingleCallerWrapperOperation
 from nominal_refactor_advisor.refactors.false_distinctions import ClassTargetFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer, PrimaryEvidenceActionKeysMixin
@@ -427,6 +428,16 @@ class InlineDelegatingWrapperFindingRecipeSynthesizer(PrimaryEvidenceActionKeysM
     @classmethod
     def target_detector_types(cls): return (CeremonyBoundWrapperDetector, SingleOwnerPassthroughFacadeDetector)
     def evaluate_recipe_for_finding(self, finding, context=None): return self.rejected_evaluation('inlining a delegating wrapper requires source context', (NeededInput.PROOF,)) if context is None else evaluate_inline_delegating_wrapper_finding(self, finding, context)
+class DynamicClassFactoryFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer):
+    target_detector_classes = (DynamicClassFactoryDetector,)
+    def evaluate_recipe_for_finding(self, finding, context=None):
+        if context is None or not finding.evidence:
+            return self.rejected_evaluation('materializing a dynamic class factory requires source context', (NeededInput.PROOF,))
+        loc = finding.evidence[0]
+        if not loc.file_path or not loc.symbol:
+            return self.rejected_evaluation('dynamic class factory finding lacks file_path or symbol', (NeededInput.PROOF,))
+        return self.prove_operation_for_finding(finding, context, materialize_dynamic_factory_operation(loc.file_path, loc.symbol), f'Materialize dynamic class factory `{loc.symbol}` into an explicit Python `class` declaration.')
+
 class PrivateAttrFreeFunctionDumpFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer):
     @classmethod
     def target_detector_types(cls): return (PrivateAttrFreeFunctionDumpDetector, FreeFunctionReceiverClusterDetector)

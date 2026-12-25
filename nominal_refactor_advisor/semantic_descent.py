@@ -1191,7 +1191,7 @@ class CompactSemanticModuleProjectionFamily(AstFreeCollectedFamily[CompactSemant
     ast_demand_collector = staticmethod(_collect_demanded_semantic_projection_from_ast)
     @classmethod
     def class_supplements_from_syntax_index(cls, parsed_module: ParsedModule) -> tuple[SemanticClassSupplement, ...]:
-        if 'class ' not in parsed_module.source or not (indexed_class_nodes := iter_class_definitions(list(parsed_module.module.body))): return ()
+        if not (indexed_class_nodes := iter_class_definitions(list(parsed_module.module.body))): return ()
         constructed_type_names_by_class_id: dict[int, set[str]] = {}
         for _qualname, class_node in indexed_class_nodes:
             class_id = id(class_node)

@@ -10,6 +10,7 @@ from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.codemod_call_binding import _ModuleImportAndMentionFact
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
+from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import SubclassTargetedDynamicLoweringOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceInsertion, SourceSpanEdit
@@ -331,8 +332,7 @@ def _scan_and_rewrite_instance_leaf_refs(
 
 
 @dataclass(frozen=True, kw_only=True)
-class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
-    subclasses: tuple[SourceRewriteTarget, ...] = ()
+class CollapseFamilyToInstancesOperation(SubclassTargetedDynamicLoweringOperation):
 
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         base = OverlapClass.require(snapshot, self.target)

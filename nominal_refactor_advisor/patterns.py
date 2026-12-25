@@ -216,6 +216,16 @@ class PatternId(IntEnum):
         ),
         witness_capabilities=(CapabilityTag.CLOSED_FAMILY_DISPATCH, CapabilityTag.NOMINAL_IDENTITY),
     )
+    CANDIDATE_FILTER_INFLATION = _pattern(
+        stable_id=187,
+        display_name='Diff Adds Silent Candidate-Skipping Prefilters Shrinking Denominator Coverage',
+        required_relation=(
+            'Do not add silent `is_dynamic_factory`, source-substring (`not in source`), or unlogged early-`continue` '
+            'bail-outs in discovery/refactor modules to suppress edge cases without clearing debt; handle the declaration '
+            'form at its owner or emit an explicit counted refusal receipt.'
+        ),
+        witness_capabilities=(CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.PROVENANCE),
+    )
     is_micro_split: bool
     def __new__(cls, stable_id: int, display_name: str, required_relation: str, witness_capabilities: tuple[CapabilityTag, ...], is_micro_split: bool=False) -> PatternId:
         member = int.__new__(cls, stable_id)

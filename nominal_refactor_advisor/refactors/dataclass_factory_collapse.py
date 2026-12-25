@@ -11,6 +11,7 @@ from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact, ParsedModuleSet
 from nominal_refactor_advisor.codemod_call_binding import _ModuleImportAndMentionFact
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
+from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import SubclassTargetedDynamicLoweringOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
@@ -1230,9 +1231,8 @@ def _class_mutates_self_or_has_init(node: ast.ClassDef) -> bool:
 
 
 @dataclass(frozen=True, kw_only=True)
-class CollapseDataclassLeavesToFactoryOperation(RepositorySourceReprovedOperation):
+class CollapseDataclassLeavesToFactoryOperation(SubclassTargetedDynamicLoweringOperation):
     """Collapse 1+ 0/1/2-method leaf subclasses (`@dataclass` or plain) into `functools.partial` or private-`_state` factory functions on their base class (zero added classes, zero IMPL-9 field bloat)."""
-    subclasses: tuple[SourceRewriteTarget, ...] = ()
 
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         base = OverlapClass.require(snapshot, self.target)

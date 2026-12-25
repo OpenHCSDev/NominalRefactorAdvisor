@@ -49,6 +49,7 @@ from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.new_type_errors import start_type_errors_written
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.semantic_match import as_ast
 from nominal_refactor_advisor.planner import build_refactor_plans
 from nominal_refactor_advisor.query_ast_probes import _bare_name_id, _constant_str_values
 from nominal_refactor_advisor.query_index import QueryIndexIdentity, QueryRetentionPolicy, RepositoryQueryIndex
@@ -1565,6 +1566,85 @@ def _top_none_check_growth_location(head_modules: ParsedModuleSet, base_modules:
             )
     return SourceLocation(best_rel, best_line, best_rel)
 
+@dataclass(frozen=True)
+class _CandidateFilterInflationGate(DiffGateFinding):
+    location: SourceLocation
+    rel_path: str
+    delta_guards: int
+    pattern_id = PatternId.CANDIDATE_FILTER_INFLATION
+    detector_id = 'candidate_filter_inflation'
+    title = 'Diff adds silent candidate-skipping prefilters shrinking denominator coverage'
+    why = 'Silent `is_dynamic_factory` or source-substring early bail-outs in discovery/refactor modules erase real candidates from the denominator to hide unhandled AST shapes.'
+    capability_gap = 'unified declaration lowering or explicit counted refusal buckets instead of silent early-return/continue prefilters'
+    relation_context = 'net growth of silent dynamic-factory or source-substring skip guards in query/refactor modules'
+    capability_tags = (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.PROVENANCE)
+    observation_tags = (ObservationTag.PARTIAL_VIEW,)
+
+    @property
+    def evidence(self) -> tuple[SourceLocation, ...]:
+        return (self.location,)
+
+    @property
+    def summary(self) -> str:
+        return (
+            f'Diff added +{self.delta_guards} silent candidate-skipping guard(s) (`is_dynamic_factory` / `'
+            f"class ' not in source`) in `{self.rel_path}`; lower declarations through a unified owner or emit "
+            f'a counted refusal bucket instead of silently shrinking the refactor denominator.'
+        )
+
+
+def _is_empty_bailout_body(body: Sequence[ast.stmt]) -> bool:
+    if len(body) != 1:
+        return False
+    st0 = body[0]
+    if as_ast(st0, ast.Continue):
+        return True
+    ret = as_ast(st0, ast.Return)
+    if not ret:
+        return False
+    return (not ret.value) or ast.unparse(ret.value) in {'()', '[]', 'None', 'False'}
+
+
+def _count_silent_nerf_guards(mod: ast.Module) -> tuple[int, int]:
+    nerf_tokens = 0
+    first_line = 1
+    for node in ast.walk(mod):
+        if_n = as_ast(node, ast.If)
+        if not if_n or not _is_empty_bailout_body(if_n.body):
+            continue
+        test_src = ast.unparse(if_n.test)
+        has_dyn_skip = '.is_dynamic_factory' in test_src
+        has_cls_skip = "'class ' not in " in test_src or '"class " not in ' in test_src
+        if has_dyn_skip or has_cls_skip:
+            nerf_tokens += 1
+            if first_line == 1:
+                first_line = if_n.lineno
+    return (nerf_tokens, first_line)
+
+
+def _detect_candidate_filter_inflation(
+    head_modules: ParsedModuleSet,
+    base_modules: ParsedModuleSet,
+    *,
+    repo_root: Path,
+    changed_files: Sequence[str],
+) -> tuple[RefactorFinding, ...]:
+    head_by_rel = {relative_posix_path(m.resolved_file_path, repo_root): m for m in head_modules}
+    base_by_rel = {relative_posix_path(m.resolved_file_path, repo_root): m for m in base_modules}
+    scope_prefixes = ('nominal_refactor_advisor/query_verbs/', 'nominal_refactor_advisor/refactors/')
+    scope_exact = {'nominal_refactor_advisor/semantic_descent.py', 'nominal_refactor_advisor/indirection_graph.py'}
+    out: list[RefactorFinding] = []
+    for rel in changed_files:
+        in_scope = rel in scope_exact or rel.startswith(scope_prefixes)
+        if not in_scope or rel not in head_by_rel:
+            continue
+        h_cnt, h_ln = _count_silent_nerf_guards(head_by_rel[rel].module)
+        b_cnt = _count_silent_nerf_guards(base_by_rel[rel].module)[0] if rel in base_by_rel else 0
+        if h_cnt > b_cnt:
+            out.append(_CandidateFilterInflationGate(SourceLocation(rel, h_ln, rel), rel, h_cnt - b_cnt).finding())
+    return tuple(out)
+
+
 def newly_introduced_type_widening_findings(*, repo_root: Path, head_modules: Sequence[ParsedModule], base_modules: Sequence[ParsedModule], changed_files: Sequence[str]) -> tuple[RefactorFinding, ...]:
     return tuple((TypeAnnotationWideningEscape(location=SourceLocation(rec.rel_path, rec.line, rec.symbol_key), record=rec).finding() for rec in collect_type_widening_records(repo_root=repo_root, head_modules=head_modules, base_modules=base_modules, changed_files=changed_files)))
 _CAPABILITY_CLASS_SUFFIXES = ('Capability', 'Policy', 'Mixin', 'Controller')
@@ -2317,7 +2397,9 @@ def run_diff_base_analysis(requested_paths: Sequence[Path], *, base_ref: str, co
                     ThinLeafCreation(location=SourceLocation(rec.rel_path, rec.line, rec.symbol), record=rec).finding()
                     for rec in thin_leaf_records
                 )
+                nerf_filter_findings = _detect_candidate_filter_inflation(head_modules, base_modules, repo_root=repo_root, changed_files=changed_files)
                 extra_diff_findings = (
+                    *nerf_filter_findings,
                     *cycle_findings,
                     *widening_findings,
                     *split_findings,
