@@ -4,7 +4,7 @@ import ast
 from collections import Counter
 import subprocess
 import tomllib
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from pathlib import Path
@@ -15,6 +15,7 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
+from nominal_refactor_advisor.source_identity import PythonSourcePathDiscovery, PythonSourcePathPolicy
 _ADDITIVE_SPLIT_GAMING_PATTERNS: frozenset[PatternId] = frozenset({PatternId.BASE_CLASSVAR_DISCRIMINANT_OR_NOOP_OPTOUT, PatternId.SIBLING_OVERRIDE_STEP, PatternId.SINGLE_CONSUMER_MIXIN, PatternId.OWN_STATE_BRANCH_ANSWER, PatternId.CONSTANT_SUBTYPE_ANSWER})
 
 def _logical_loc(source: str) -> int:
@@ -411,16 +412,25 @@ def _count_consumers(root: ast.AST, tracked_names: frozenset[str], module_key: s
     scan(root, '')
     return consumers
 
-def _iter_sibling_py_trees(context_roots: Sequence[Path]) -> list[tuple[str, ast.Module]]:
-    trees: list[tuple[str, ast.Module]] = []
+def _iter_sibling_py_trees(
+    context_roots: Sequence[Path],
+    *,
+    tracked: frozenset[str],
+    already_scanned: frozenset[str],
+) -> Iterator[tuple[str, ast.Module]]:
+    policy = PythonSourcePathPolicy(include_tests=False)
     for root in context_roots:
-        if root.exists():
-            for py_path in root.rglob('*.py'):
-                if _is_test_relpath((rel := str(py_path.relative_to(root)))): continue
-                try: tree = ast.parse(py_path.read_text(encoding='utf-8', errors='ignore'))
-                except SyntaxError: continue
-                trees.append((f'{root.name}/{rel}', tree))
-    return trees
+        if not root.exists(): continue
+        resolved_root = root.resolve()
+        for py_path in PythonSourcePathDiscovery(resolved_root, policy).paths():
+            if str(py_path.resolve()) in already_scanned: continue
+            rel = str(py_path.relative_to(resolved_root))
+            if _is_test_relpath(rel): continue
+            source = py_path.read_text(encoding='utf-8', errors='ignore')
+            if not any((name in source for name in tracked)): continue
+            try: tree = ast.parse(source)
+            except SyntaxError: continue
+            yield (f'{root.name}/{rel}', tree)
 
 def detect_generalization_tax(size_delta: ChangedCodeSizeDelta, *, repo_root: Path, head_modules: Iterable[ParsedModule], changed_files: Sequence[str], context_roots: Sequence[Path]=(), cross_repo_net_loc: CrossRepoProdNetLoc | None=None) -> tuple[GeneralizationTaxRecord, ...]:
     if (effective_loc_delta := (cross_repo_net_loc.combined_net_loc if cross_repo_net_loc else size_delta.loc_delta)) <= 0 or not size_delta.added_classes: return ()
@@ -435,10 +445,13 @@ def detect_generalization_tax(size_delta: ChangedCodeSizeDelta, *, repo_root: Pa
     if not candidates: return ()
     tracked = frozenset((item[1] for item in candidates))
     consumers_by_name: dict[str, set[str]] = {name: set() for name in tracked}
+    scanned_paths: set[str] = set()
     for mod in modules_list:
+        scanned_paths.add(mod.resolved_file_path)
         if _is_test_relpath((rel := relative_posix_path(mod.resolved_file_path, repo_root))): continue
+        if not any((name in mod.source for name in tracked)): continue
         for name, sites in _count_consumers(mod.module, tracked, rel).items(): consumers_by_name[name].update(sites)
-    for sib_key, sib_tree in _iter_sibling_py_trees(context_roots):
+    for sib_key, sib_tree in _iter_sibling_py_trees(context_roots, tracked=tracked, already_scanned=frozenset(scanned_paths)):
         for name, sites in _count_consumers(sib_tree, tracked, sib_key).items(): consumers_by_name[name].update(sites)
     return tuple((GeneralizationTaxRecord(rel_path=rel, line=lineno, symbol=cls_name, abstraction_kind=kind, class_loc=cls_loc, consumer_count=consumer_count, effective_loc_delta=effective_loc_delta) for rel, cls_name, lineno, kind, cls_loc in candidates if (consumer_count := len(consumers_by_name[cls_name])) <= 1))
 _THIN_LEAF_DENSE_FAMILY_MIN_SIBLINGS = 4
