@@ -1,6 +1,7 @@
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children
 import ast
+import os
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
@@ -116,10 +117,15 @@ def _iter_project_files(roots: Sequence[str], *, suffixes: frozenset[str]) -> tu
                 collected.append(root_path)
             continue
         if not root_path.is_dir(): continue
-        for candidate in root_path.rglob('*'):
-            if not (any((part in _IGNORED_DIR_NAMES for part in candidate.parts)) or candidate.suffix not in suffixes or (not candidate.is_file())) and (key := candidate.resolve().as_posix()) not in seen:
-                seen.add(key)
-                collected.append(candidate.resolve())
+        for dirpath, dirnames, filenames in os.walk(root_path):
+            dirnames[:] = sorted((d for d in dirnames if d not in _IGNORED_DIR_NAMES))
+            dir_path = Path(dirpath)
+            for filename in sorted(filenames):
+                candidate = dir_path / filename
+                if candidate.suffix not in suffixes or not candidate.is_file(): continue
+                if (key := candidate.resolve().as_posix()) not in seen:
+                    seen.add(key)
+                    collected.append(candidate.resolve())
     return tuple(sorted(collected, key=lambda p: p.as_posix()))
 
 def _append_reference_if_matched(refs: list[StringModuleReference], *, file_path: str, line: int, kind: str, text: str, pattern: re.Pattern[str]) -> None:
