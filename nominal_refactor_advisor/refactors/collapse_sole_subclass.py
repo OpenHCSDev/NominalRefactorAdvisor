@@ -746,7 +746,7 @@ class CollapseSoleSubclassOperation(ClassRedirectOperationABC):
             if parsed.file_path == base.file_path:
                 raise NeedsInput(f'`{base.file_path}` imports its own subclass `{child_simple}`; resolve that circular import before collapsing.', NeededInput.PROOF)
             for im in matching:
-                NeedsInput.fail_if(any(a.name == child_simple and a.asname for a in im.names), f'`{child_simple}` is imported with an alias in `{parsed.file_path}`.', NeededInput.PROOF)
+                NeedsInput.fail_if(any(a.name == child_simple and a.asname and a.asname != child_simple for a in im.names), f'`{child_simple}` is imported with an alias in `{parsed.file_path}`.', NeededInput.PROOF)
             # Check if parsed already binds base_simple to something DIFFERENT
             already_has_base = False
             if base_simple in pbindings.all_bound:

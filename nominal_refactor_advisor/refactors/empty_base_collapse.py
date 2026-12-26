@@ -181,8 +181,8 @@ class MergeDetectorSynthesizerOperation(RepositorySourceReprovedOperation):
 
         source = snapshot.sources_by_file_path[synth.file_path]
         src_lines = source.splitlines(keepends=True)
-        det_header = ClassHeaderSpanSourceAuthority.of(det.node, source)
-        synth_header = ClassHeaderSpanSourceAuthority.of(synth.node, source)
+        det_header = ClassHeaderSpanSourceAuthority(det.node, source)
+        synth_header = ClassHeaderSpanSourceAuthority(synth.node, source)
 
         existing_base_srcs = [det_header.item_source_in(det_header.source, b) for b in det.node.bases]
         added_base_srcs = [

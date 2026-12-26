@@ -1616,7 +1616,7 @@ def _registered_codemod_verbs() -> dict[str, type[CodemodCliVerb]]:
     return {verb.verb_name: verb for verb in sorted(CodemodCliVerb.concrete_members(), key=lambda item: item.verb_name)}
 
 def _build_codemod_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog=' '.join(CodemodCliVerb.command_prefix), formatter_class=argparse.RawDescriptionHelpFormatter, description="Change every site of a structure at once. Each verb proves the whole change\nfirst (binding, MRO, typed receivers, reflective lookups) and refuses with\nfile:line and what it needs when it can't; it writes nothing without --apply,\nand leaves no compatibility shims.\n\n" + render_sections((CHANGE,)) + "\n\nRun multiple steps atomically over one parse (parallel disjoint waves):\n  nra codemod chain --plan plan.json --apply --skip-unproved\n  nra codemod chain --step 'extract-mixin ...' --step 'delete-dead-module ...' --apply\n  nra codemod chain --fixpoint --apply --skip-unproved")
+    parser = argparse.ArgumentParser(prog=' '.join(CodemodCliVerb.command_prefix), formatter_class=argparse.RawDescriptionHelpFormatter, description="Change every site of a structure at once. Each verb proves the whole change\nfirst (binding, MRO, typed receivers, reflective lookups) and refuses with\nfile:line and what it needs when it can't; it writes nothing without --apply,\nand leaves no compatibility shims.\n\n" + render_sections((CHANGE,)) + "\n\nRun multiple steps atomically over one parse (parallel disjoint waves):\n  nra codemod chain --plan plan.py --apply --skip-unproved\n  nra codemod chain --step 'extract-mixin ...' --step 'delete-dead-module ...' --apply\n  nra codemod chain --fixpoint --apply --skip-unproved")
     add_shared_codemod_flags(parser, suppress_defaults=False)
     subparsers = parser.add_subparsers(dest='verb', metavar='VERB')
     for verb_name, verb_cls in _registered_codemod_verbs().items():
@@ -1780,7 +1780,7 @@ def _run_chain_cleanup_passes(*, base_snapshot: CodemodSourceSnapshot, active_sn
 
 class ChainCodemodVerb(CodemodCliVerb):
     verb_name = 'chain'
-    help_text = "Run multiple codemod steps atomically over one parse in simultaneous disjoint waves (`--step '<verb> <args...>'`, `--plan file.json`, or `--fixpoint` auto-discovery), optionally enforcing net-negative LOC"
+    help_text = "Run multiple codemod steps atomically over one parse in simultaneous disjoint waves (`--step '<verb> <args...>'`, `--plan file.py`, or `--fixpoint` auto-discovery), optionally enforcing net-negative LOC"
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:

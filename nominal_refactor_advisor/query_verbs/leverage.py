@@ -788,7 +788,7 @@ def _find_single_consumer_collapses(ctx: _LeverageContext, subtrees: Sequence[st
 
 
 def _find_field_subset_mixin_collapses(ctx: _LeverageContext, subtrees: Sequence[str]) -> list[_CollapseRow]:
-    """Emit `collapse-field-subset-mixin` leads for 2..8-child zero-method, zero-non-base-ref net-bloating mixins."""
+    """Emit `collapse-field-subset-mixin` leads for 2..N-child unconstructed field-subset and micro-mixins (including annotation-only bases)."""
     index = ctx.index
     rows: list[_CollapseRow] = []
     for cls_rec in index.classes_by_fqn.values():
@@ -797,24 +797,24 @@ def _find_field_subset_mixin_collapses(ctx: _LeverageContext, subtrees: Sequence
         raw_dsubs = index.direct_subclasses.get(cls_rec.fqn, ())
         if len(raw_dsubs) < 2:
             continue
-        callable_members = [m for m in cls_rec.members if m[5]]
-        if len(callable_members) > 2 or (len(callable_members) == 2 and len(raw_dsubs) != 2) or (len(callable_members) == 1 and len(raw_dsubs) not in (2, 3)):
-            continue
-        if cls_rec.fqn in ctx.constructed_fqns or cls_rec.fqn in ctx.non_base_import_ref_fqns:
+        if cls_rec.fqn in ctx.constructed_fqns:
             continue
         if cls_rec.fqn in ctx.sib_fqns or cls_rec.short_name in ctx.sib_names:
             continue
         dsubs = tuple(ch for ch in raw_dsubs if cls_rec.fqn in ch.resolved_bases)
         if len(dsubs) < 2:
             continue
-        allowed_importers = {cls_rec.owner_module, *(ch.owner_module for ch in dsubs)}
-        if any(im not in allowed_importers for im in ctx.importers_by_fqn.get(cls_rec.fqn, ())):
+        has_ext_refs = cls_rec.fqn in ctx.non_base_import_ref_fqns or any(
+            im not in {cls_rec.owner_module, *(ch.owner_module for ch in dsubs)}
+            for im in ctx.importers_by_fqn.get(cls_rec.fqn, ())
+        )
+        if has_ext_refs and len(dsubs) > 4:
             continue
         abs_path = str(index.module_source_path(cls_rec.owner_module))
         rel = index.relpath(abs_path)
         if subtrees and not matches_subtrees(rel, subtrees):
             continue
-        if any(anc.rsplit('.', 1)[-1] in _FIELD_SUBSET_FORBIDDEN_TAILS for anc in index.c3_mro(cls_rec.fqn)):
+        if any(anc.rsplit('.', 1)[-1] in _FIELD_SUBSET_FORBIDDEN_TAILS or anc.rsplit('.', 1)[-1] == 'RefactorConcept' for anc in index.c3_mro(cls_rec.fqn)):
             continue
         if _class_has_non_collapsible_ancestor(index, cls_rec, allow_unreg_df=True, allow_protocol=False, allow_exception=False):
             continue
@@ -823,9 +823,35 @@ def _find_field_subset_mixin_collapses(ctx: _LeverageContext, subtrees: Sequence
             continue
         if not is_field_subset_mixin_ast_candidate(cnode):
             continue
-        body_stmts = [st for st in cnode.body if isinstance(st, (ast.AnnAssign, ast.Assign, ast.FunctionDef))]
+        child_member_sets = [{m[0] for m in ch.members} for ch in dsubs]
+        uncovered_concrete = 0
+        for st in cnode.body:
+            if isinstance(st, ast.FunctionDef):
+                is_abs = any(
+                    (d.id if isinstance(d, ast.Name) else (d.attr if isinstance(d, ast.Attribute) else '')) == 'abstractmethod'
+                    for d in st.decorator_list
+                )
+                if is_abs or all(st.name in cms for cms in child_member_sets):
+                    continue
+                uncovered_concrete += 1
+        if (
+            uncovered_concrete > 3
+            or (uncovered_concrete == 3 and len(dsubs) != 2)
+            or (uncovered_concrete == 2 and len(dsubs) not in (2, 3))
+            or (uncovered_concrete == 1 and len(dsubs) not in (2, 3, 4))
+        ):
+            continue
+        body_stmts = [
+            st
+            for st in cnode.body
+            if isinstance(st, (ast.AnnAssign, ast.Assign))
+            or (
+                isinstance(st, ast.FunctionDef)
+                and not any((d.id if isinstance(d, ast.Name) else (d.attr if isinstance(d, ast.Attribute) else '')) == 'abstractmethod' for d in st.decorator_list)
+                and not all(st.name in cms for cms in child_member_sets)
+            )
+        ]
         field_count = len(body_stmts)
-        src_lines = src_text.splitlines() if src_text else []
         stmt_loc_per_child = sum(max((st.end_lineno or st.lineno) - statement_start_line(st) + 1, 1) for st in body_stmts)
         c_start = statement_start_line(cnode)
         c_end = cnode.end_lineno or cls_rec.stop_line
@@ -833,9 +859,9 @@ def _find_field_subset_mixin_collapses(ctx: _LeverageContext, subtrees: Sequence
         one_line_children = sum(1 for ch in dsubs if ch.stop_line <= ch.start_line)
         cross_file_importers = len({ch.owner_module for ch in dsubs if ch.owner_module != cls_rec.owner_module}) if body_stmts else 0
         est_net_loc = len(dsubs) * stmt_loc_per_child + one_line_children + cross_file_importers - deleted_loc
-        if est_net_loc > (12 if callable_members else 2):
+        if est_net_loc > 16:
             continue
-        same_file = all(ch.owner_module == cls_rec.owner_module for ch in dsubs)
+        same_file = all(ch.owner_module == cls_rec.owner_module for ch in dsubs) and not has_ext_refs
         rows.append(
             _CollapseRow(
                 f'{rel}:{cls_rec.start_line}',
@@ -851,7 +877,6 @@ def _find_field_subset_mixin_collapses(ctx: _LeverageContext, subtrees: Sequence
         )
     rows.sort(key=lambda r: (0 if r.extra['same_file'] else 1, r.estimated_net_loc, r.cls_fqn))
     return rows
-
 
 def _find_sole_subclass_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *, already_emitted_bases: frozenset[str] = frozenset()) -> list[_CollapseRow]:
     """Emit upward `collapse-sole-subclass` leads for 1-child bases skipped by downward `collapse-mixin` (concrete/constructed bases + uncalled bases with runtime refs)."""
@@ -1544,24 +1569,33 @@ def _find_detector_synthesizer_merges(ctx: _LeverageContext, subtrees: Sequence[
 def _find_procedure_class_dissolves(ctx: _LeverageContext, subtrees: Sequence[str]) -> list[_CollapseRow]:
     index = ctx.index
     ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
-    # Build fast token presence across modules so we only emit strictly 1-file-only classes!
     other_mod_names: dict[str, set[str]] = {}
     for mod in index.modules:
         sp = str(mod.source_path)
         txt = _read_module_text_safe(sp)
         if not txt:
             continue
-        # Fast identifier scan for capitalized names
         for tok in set(re.findall(r'\b_*[A-Z][A-Za-z0-9_]*\b', txt)):
             other_mod_names.setdefault(tok, set()).add(mod.import_name)
+    test_tokens: set[str] = set()
+    tests_dir = index.root / 'tests'
+    if tests_dir.is_dir():
+        for tf in tests_dir.rglob('*.py'):
+            ttxt = _read_module_text_safe(str(tf))
+            if ttxt:
+                test_tokens.update(re.findall(r'\b_*[A-Z][A-Za-z0-9_]*\b', ttxt))
     rows: list[_CollapseRow] = []
     for fqn, c in sorted(index.classes_by_fqn.items()):
         if '.' in c.local_qualname or index.direct_subclasses.get(fqn) or c.fqn in ctx.sib_fqns or c.short_name in ctx.sib_names:
+            continue
+        if c.short_name in test_tokens:
             continue
         other_mods = other_mod_names.get(c.short_name, set()) - {c.owner_module}
         if len(other_mods) > 6 or any(m == 'tests' or m.startswith('tests.') for m in other_mods):
             continue
         abs_path = str(index.module_source_path(c.owner_module))
+        if Path(abs_path).name == '__init__.py':
+            continue
         rel = index.relpath(abs_path)
         if subtrees and not matches_subtrees(rel, subtrees):
             continue
@@ -1578,10 +1612,11 @@ def _find_procedure_class_dissolves(ctx: _LeverageContext, subtrees: Sequence[st
                 ('dissolve-procedure-class', abs_path, c.local_qualname),
                 c.fqn,
                 c.local_qualname,
+                extra={'other_mods': len(other_mods)},
             )
         )
+    rows.sort(key=lambda r: (int(r.extra['other_mods']), r.cls_fqn))
     return rows
-
 
 def _find_visitor_to_match_collapses(ctx: _LeverageContext, subtrees: Sequence[str]) -> list[VisitorToMatchCandidate]:
     index = ctx.index
@@ -2650,7 +2685,8 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         cands: list[tuple[int, int, int, int, str, tuple[str, ...]]] = []
         seen = set(exclude_step_keys)
         def _add(phase: int, step: tuple[str, ...], verb: str, net_loc: int, net_cls: int, bonus: int = 0) -> None:
-            if step and verb in allowed and -net_loc >= min_loc and step not in seen:
+            loc_ok = (-net_loc >= min_loc) or (min_loc == 0 and net_cls < 0 and verb in ('collapse-field-subset-mixin', 'dissolve-procedure-class') and net_loc <= 16)
+            if step and verb in allowed and loc_ok and step not in seen:
                 seen.add(step); cands.append((phase, max(-net_loc, 0) + bonus, net_loc, net_cls, verb, step))
         for d in dead_mods: _add(0, d.step, str(d.extra['verb']), d.estimated_net_loc, d.net_classes, 18)
         dropped: set[str] = set()

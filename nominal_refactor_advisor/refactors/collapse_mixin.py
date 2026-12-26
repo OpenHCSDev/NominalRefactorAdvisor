@@ -1306,7 +1306,32 @@ def _ancestor_closure_for_symbols(snapshot: CodemodSourceSnapshot, symbols: Iter
     return frozenset(closure)
 
 
-def _partial_c3_mro(snapshot: CodemodSourceSnapshot, symbol: str, overrides: Mapping[str, tuple[str, ...]], memo: dict[str, tuple[str, ...] | None], visiting: set[str]) -> tuple[str, ...] | None:
+
+def _dc_field_positional_kind(st: ast.stmt) -> str:
+    """Return 'pos_def', 'pos_req', or 'non_pos' for a dataclass AnnAssign statement."""
+    if not isinstance(st, ast.AnnAssign) or not _dataclass_field_name(st):
+        return 'non_pos'
+    val = st.value
+    if val is None:
+        return 'pos_req'
+    if isinstance(val, ast.Call):
+        fn = val.func
+        leaf = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else '')
+        if leaf == 'field':
+            kws = {k.arg: k.value for k in val.keywords if k.arg is not None}
+            if ('init' in kws and isinstance(kws['init'], ast.Constant) and kws['init'].value is False) or (
+                'kw_only' in kws and isinstance(kws['kw_only'], ast.Constant) and kws['kw_only'].value is True
+            ):
+                return 'non_pos'
+            if 'default' in kws or 'default_factory' in kws:
+                return 'pos_def'
+            return 'pos_req'
+    return 'pos_def'
+
+
+def _partial_c3_mro(snapshot: CodemodSourceSnapshot, symbol: str, overrides: Mapping[str, tuple[str, ...]], memo: dict[str, tuple[str, ...] | None] | None = None, visiting: set[str] | None = None) -> tuple[str, ...] | None:
+    if memo is None: memo = {}
+    if visiting is None: visiting = set()
     if symbol in memo: return memo[symbol]
     if symbol in visiting: return None
     visiting.add(symbol)
@@ -1658,16 +1683,16 @@ class CollapseSingleConsumerMixinOperation(DynamicTargetLoweringOperation):
                 if (ad := _following_attr_doc(owner.node.body, i)) is not None: e_ln = ad.end_lineno or ad.lineno; hoisted_stmts.append(ad)
                 hoisted_fields[nm] = list(o_lines[s_ln - 1:e_ln])
             if hoisted_stmts and not force_field_kw_only and not (owner.option('kw_only') == 'True'):
-                hoisted_has_def = any(isinstance(hst, ast.AnnAssign) and hst.value is not None for hst in hoisted_stmts)
-                rem_has_non_def = any(st not in hoisted_stmts and isinstance(st, ast.AnnAssign) and st.value is None and _dataclass_field_name(st) for st in owner.node.body)
+                hoisted_has_def = any(_dc_field_positional_kind(hst) == 'pos_def' for hst in hoisted_stmts)
+                rem_has_non_def = any(st not in hoisted_stmts and _dc_field_positional_kind(st) == 'pos_req' for st in owner.node.body)
                 NeedsInput.fail_if(hoisted_has_def and rem_has_non_def, f'hoisting defaulted field override on `{owner.qualname}` ahead of non-defaulted field would raise TypeError in `@dataclass`.', NeededInput.PROOF)
         field_lines, other_lines = _extract_mixin_member_lines(mixin.node, mixin_source, owner_members, ' ' * (owner.node.col_offset + 4), inherited_concrete=inherited_concrete, self_ref_reps=self_ref_reps, mixin_name=mixin_simple, hoisted_owner_fields=hoisted_fields, type_param_subs=type_param_subs, force_field_kw_only=force_field_kw_only)
         if field_lines and is_dc_hier and not force_field_kw_only and not (owner.option('kw_only') == 'True'):
-            mixin_has_def_dc = any(isinstance(st, ast.AnnAssign) and st.value is not None and _dataclass_field_name(st) for st in kept_stmts)
+            mixin_has_def_dc = any(_dc_field_positional_kind(st) == 'pos_def' for st in kept_stmts)
             if mixin_has_def_dc:
                 for sym_chk in (owner.symbol, *index.descendant_symbols(owner.symbol)):
                     if sym_chk in index.classes_by_symbol and (oc_chk := _optional_overlap_class(snapshot, sym_chk)) is not None:
-                        if not (oc_chk.option('kw_only') == 'True') and any(isinstance(cst, ast.AnnAssign) and cst.value is None and _dataclass_field_name(cst) and cst not in hoisted_stmts for cst in oc_chk.node.body):
+                        if not (oc_chk.option('kw_only') == 'True') and any(_dc_field_positional_kind(cst) == 'pos_req' and cst not in hoisted_stmts for cst in oc_chk.node.body):
                             raise NeedsInput(f'folding defaulted field from `{mixin.qualname}` ahead of non-defaulted field on `{oc_chk.qualname}` would raise TypeError in `@dataclass`.', NeededInput.PROOF)
         NeedsInput.fail_if((owner.facts.dataclass_declaration.generates_construction or xfer_dc) and not mixin.facts.dataclass_declaration.generates_construction and _has_annassign_fields(mixin.node, excluded_names=owner_members), f'`{mixin.qualname}` is not a dataclass while `{owner.qualname}` is a dataclass; inlining annotated attributes would turn them into dataclass fields.', NeededInput.PROOF)
         if field_lines and is_dc_hier:
@@ -1728,7 +1753,7 @@ class CollapseSingleConsumerMixinOperation(DynamicTargetLoweringOperation):
             owner_imp = f'from {res_omod} import {owner_name}' if uses_owner and owner_name not in bindings.all_bound else ''
             skip_lns, ins = set(), False
             for im in matching:
-                NeedsInput.fail_if(any(a.name == mixin_simple and a.asname for a in im.names), f'`{mixin_simple}` is imported with an alias in `{fp}`.', NeededInput.PROOF)
+                NeedsInput.fail_if(any(a.name == mixin_simple and a.asname and a.asname != mixin_simple for a in im.names), f'`{mixin_simple}` is imported with an alias in `{fp}`.', NeededInput.PROOF)
                 s_ln, e_ln = im.lineno, im.end_lineno or im.lineno
                 skip_lns.update(range(s_ln, e_ln + 1))
                 rem = [a for a in im.names if a.name != mixin_simple]

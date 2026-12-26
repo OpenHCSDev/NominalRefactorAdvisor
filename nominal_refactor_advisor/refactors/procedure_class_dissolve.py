@@ -1,46 +1,51 @@
-"""Strictly nominal dissolution of file-local stateless singletons, non-escaping procedure classes, 1-field scalar wrappers, and 1-member enums.
+"""Strictly nominal dissolution of non-escaping procedure classes, stateless singletons, 1-field scalar wrappers, 1-member enums, and dead internal classes.
 
 Invariants (slop.md):
 - Never flattens multi-field escaping value records into tuples, dicts, NamedTuples, or TypedDicts.
 - Never emits ``functools.partial``, ``_fn_*`` callable slots, ``*_SPECS`` instance tables, or ``match`` switches replacing polymorphic dispatch.
-- Operates strictly on 1-file-only, 0-subclass, uninherited (or passive marker-base) classes with 0 ``isinstance``/``issubclass`` checks and 0 ``__all__`` exports.
+- Operates strictly on 0-subclass, non-registering (passive/no-base) classes with 0 ``isinstance``/``issubclass`` checks and 0 test references.
 """
 
 from __future__ import annotations
 
 import ast
+import builtins
 import keyword
 import re
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.collapse_shadow_enum import _module_all_exported_names
+from nominal_refactor_advisor.refactors.collapse_mixin import _bindings_for_parsed_module
 
 _CAMEL_RE = re.compile(r'(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])')
-_PASSIVE_MARKER_BASES: frozenset[str] = frozenset({'object', 'ABC'})
-_STATELESS_PASSIVE_BASES: frozenset[str] = frozenset(
+_IDENT_TOKEN_RE = re.compile(r'\b[A-Za-z_][A-Za-z0-9_]*\b')
+_BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins)) | frozenset({'Self', 'Any', 'Callable', 'Sequence', 'Mapping', 'Iterable', 'Iterator', 'ClassVar', 'Final', 'Literal'})
+
+# Only truly passive non-registering bases (excludes DataclassPayloadProjection, ParsedModuleFact, RefactorConcept, DeclaredFamily, Family, etc.)
+_PASSIVE_BASES: frozenset[str] = frozenset(
     {
         'object',
         'ABC',
         'SemanticRecord',
         'StoredDataclassState',
         'FastSlottedState',
-        'DataclassPayloadProjection',
-        'CodemodPayloadRecord',
     }
 )
 _ENUM_BASES: frozenset[str] = frozenset({'Enum', 'StrEnum', 'IntEnum'})
-_ALLOWED_METHOD_DECS: frozenset[str] = frozenset({'staticmethod', 'classmethod', 'property'})
+_ALLOWED_METHOD_DECS: frozenset[str] = frozenset({'staticmethod', 'classmethod', 'property', 'cached_property'})
 
 
-def _snake_prefix(class_name: str) -> str:
+def _snake_prefix(class_name: str, *, private: bool) -> str:
     cleaned = class_name.lstrip('_')
     snake = _CAMEL_RE.sub('_', cleaned).lower() if cleaned else 'helper'
-    return f'_{snake}'
+    return f'_{snake}' if private else snake
 
 
 def _dec_name(dec: ast.expr) -> str:
@@ -91,7 +96,30 @@ def _node_src(node: ast.AST, offsets: list[int], source: str) -> str:
     return source[s:e]
 
 
-def _apply_byte_replacements(source: str, replacements: list[tuple[int, int, str]]) -> str:
+def _clean_one_line_expr(node: ast.AST, offsets: list[int], source: str) -> str | None:
+    raw = _node_src(node, offsets, source)
+    if '\n' not in raw:
+        return raw
+    if '#' in raw:
+        cand = ast.unparse(node)
+    else:
+        cand = ' '.join(part.strip() for part in raw.splitlines() if part.strip())
+    if '\n' in cand:
+        return None
+    try:
+        ast.parse(cand, mode='eval')
+    except SyntaxError:
+        cand = ast.unparse(node)
+        if '\n' in cand:
+            return None
+        try:
+            ast.parse(cand, mode='eval')
+        except SyntaxError:
+            return None
+    return cand
+
+
+def _apply_byte_replacements(source: str, replacements: Sequence[tuple[int, int, str]]) -> str:
     if not replacements:
         return source
     ordered = sorted(replacements, key=lambda it: (it[0], it[1]))
@@ -118,10 +146,15 @@ def _parent_map(tree: ast.AST) -> dict[int, ast.AST]:
     return parents
 
 
-def _is_in_annotation(node: ast.AST, parents: dict[int, ast.AST]) -> bool:
+def _is_in_annotation(node: ast.AST, parents: Mapping[int, ast.AST]) -> bool:
     cur = node
     while id(cur) in parents:
         par = parents[id(cur)]
+        if isinstance(par, ast.Subscript):
+            v = par.value
+            vn = v.id if isinstance(v, ast.Name) else (v.attr if isinstance(v, ast.Attribute) else '')
+            if vn in ('type', 'Type'):
+                return False
         if isinstance(par, ast.arg) and par.annotation is cur:
             return True
         if isinstance(par, (ast.FunctionDef, ast.AsyncFunctionDef)) and par.returns is cur:
@@ -160,9 +193,6 @@ def _fresh_name(base: str, used: set[str]) -> str:
     return res
 
 
-_IDENT_TOKEN_RE = re.compile(r'\b[A-Za-z_][A-Za-z0-9_]*\b')
-
-
 def _snapshot_files_by_token(snapshot: CodemodSourceSnapshot) -> dict[str, frozenset[str]]:
     def _build() -> dict[str, frozenset[str]]:
         by_tok: dict[str, set[str]] = {}
@@ -172,41 +202,143 @@ def _snapshot_files_by_token(snapshot: CodemodSourceSnapshot) -> dict[str, froze
                 by_tok.setdefault(tok, set()).add(fp)
         return {k: frozenset(v) for k, v in by_tok.items()}
 
-    return snapshot.retained_operation_derivation(('procedure_dissolve_files_by_token',), _build)
+    return snapshot.retained_operation_derivation(('procedure_dissolve_files_by_token_v2',), _build)
 
 
-def _is_strictly_file_local_class(
+def _pyproject_protected_tokens(snapshot: CodemodSourceSnapshot) -> frozenset[str]:
+    def _build() -> frozenset[str]:
+        if not snapshot.parsed_modules:
+            return frozenset()
+        first_p = Path(snapshot.parsed_modules[0].file_path)
+        for anc in (first_p.parent, *first_p.parents):
+            pp = anc / 'pyproject.toml'
+            if pp.is_file():
+                try:
+                    return frozenset(_IDENT_TOKEN_RE.findall(pp.read_text(encoding='utf-8')))
+                except OSError:
+                    return frozenset()
+        return frozenset()
+
+    return snapshot.retained_operation_derivation(('procedure_dissolve_pyproject_tokens',), _build)
+
+
+def _plan_owner_all_prune(
+    mod: ast.Module,
+    cname: str,
+    offsets: list[int],
+    source: str,
+) -> tuple[bool, list[tuple[int, int, str]], set[int]]:
+    """Return ``(ok, replacements, excluded_node_ids)`` pruning ``cname`` from literal ``__all__`` if present."""
+    reps: list[tuple[int, int, str]] = []
+    excl: set[int] = set()
+    for st in mod.body:
+        if isinstance(st, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+            targets = st.targets if isinstance(st, ast.Assign) else ([st.target] if isinstance(st, (ast.AugAssign, ast.AnnAssign)) else [])
+            if any(isinstance(t, ast.Name) and t.id == '__all__' for t in targets):
+                val = st.value
+                if not isinstance(st, ast.Assign) or not isinstance(val, (ast.Tuple, ast.List)) or not all(
+                    isinstance(el, ast.Constant) and isinstance(el.value, str) for el in val.elts
+                ):
+                    if any(isinstance(n, ast.Constant) and n.value == cname for n in ast.walk(st)):
+                        return (False, [], set())
+                    continue
+                kept = [el.value for el in val.elts if isinstance(el, ast.Constant) and el.value != cname]
+                if len(kept) != len(val.elts):
+                    excl.update(id(x) for x in ast.walk(st))
+                    s_b, e_b = _node_byte_span(st, offsets, source)
+                    bo, bc = ('[', ']') if isinstance(val, ast.List) else ('(', ')')
+                    if not kept:
+                        rep = f'__all__ = {bo}{bc}'
+                    elif len(kept) == 1 and bo == '(':
+                        rep = f'__all__ = ({kept[0]!r},)'
+                    else:
+                        rep = f"__all__ = {bo}{', '.join(repr(x) for x in kept)}{bc}"
+                    reps.append((s_b, e_b, rep))
+    return (True, reps, excl)
+
+
+def _check_global_non_polymorphic_class(
     snapshot: CodemodSourceSnapshot,
     file_path: str,
+    owner_module_name: str,
     mod: ast.Module,
     cls_node: ast.ClassDef,
-) -> str | None:
+    *,
+    max_other_files: int = 5,
+) -> tuple[str | None, tuple[str, ...]]:
+    """Verify ``cls_node`` has 0 subclasses, 0 test refs, 0 dynamic reflection, and <= max_other_files consumer modules."""
     cname = cls_node.name
+    if Path(file_path).name == '__init__.py':
+        return (f'`{cname}` is declared in `__init__.py`.', ())
     if cls_node.keywords:
-        return f'`{cname}` uses metaclass or class keywords.'
-    if cname in _module_all_exported_names(mod):
-        return f'`{cname}` is exported in `__all__`.'
-    other_fps = _snapshot_files_by_token(snapshot).get(cname, frozenset()) - {file_path}
-    if other_fps:
-        return f'`{cname}` appears in {len(other_fps)} other module(s).'
+        return (f'`{cname}` uses metaclass or class keywords.', ())
+    if cname in _pyproject_protected_tokens(snapshot):
+        return (f'`{cname}` is referenced in `pyproject.toml`.', ())
+
+    other_fps = sorted(_snapshot_files_by_token(snapshot).get(cname, frozenset()) - {file_path})
+    if any('/tests/' in fp.replace('\\', '/') or Path(fp).name.startswith('test_') for fp in other_fps):
+        return (f'`{cname}` is referenced in tests.', ())
+    if len(other_fps) > max_other_files:
+        return (f'`{cname}` appears in {len(other_fps)} other module(s) (> {max_other_files}).', ())
+
+    index = snapshot.overlap_class_index
+    sym = f'{owner_module_name}.{cname}'
+    if sym in index.classes_by_symbol and index.descendant_symbols(sym):
+        return (f'`{cname}` has subclasses.', ())
+
+    parsed_by_fp = {pm.file_path: pm for pm in snapshot.parsed_modules}
     inside_cls = {id(n) for n in ast.walk(cls_node)}
-    for other in ast.walk(mod):
-        if isinstance(other, ast.ClassDef) and other is not cls_node:
-            for b in other.bases:
-                if cname in {n.id for n in ast.walk(b) if isinstance(n, ast.Name)}:
-                    return f'`{cname}` is subclassed by `{other.name}`.'
-        if isinstance(other, ast.Constant) and other.value == cname and id(other) not in inside_cls:
-            return f'`{cname}` is referenced as a string literal in its module.'
-        if isinstance(other, ast.Call) and isinstance(other.func, ast.Name) and other.func.id in ('isinstance', 'issubclass', 'getattr', 'hasattr', 'setattr'):
-            if any(isinstance(n, ast.Name) and n.id == cname for a in other.args for n in ast.walk(a)):
-                return f'`{cname}` is used in `{other.func.id}(...)`.'
-    return None
+    actual_consumer_fps: list[str] = []
+
+    for fp in (file_path, *other_fps):
+        pm = parsed_by_fp.get(fp)
+        if pm is None or not isinstance(pm.module, ast.Module):
+            continue
+        t = pm.module
+        if fp != file_path:
+            # Check if fp actually imports cname from owner_module_name
+            b = _bindings_for_parsed_module(pm, pm.module_name, fp)
+            b.collect_module(t)
+            matching_imps = [
+                im
+                for im in b.import_nodes
+                if isinstance(im, ast.ImportFrom)
+                and ((res := b._resolve_import_from_module(im)) == owner_module_name or res.endswith(f'.{owner_module_name}'))
+                and any(a.name == cname for a in im.names)
+            ]
+            if not matching_imps:
+                short_mod = owner_module_name.rsplit('.', 1)[-1]
+                if short_mod in pm.source:
+                    return (f'`{cname}` may be accessed via module attribute on `{short_mod}` in `{fp}`.', ())
+                # Unrelated homonym or comment/docstring token in fp
+                continue
+            if any(a.name == cname and a.asname for a in matching_imps[0].names) or len(matching_imps) > 1:
+                return (f'`{cname}` has aliased or duplicate import in `{fp}`.', ())
+            # Refuse if consumer module re-exports cname in __all__
+            for st in t.body:
+                if isinstance(st, ast.Assign) and any(isinstance(tg, ast.Name) and tg.id == '__all__' for tg in st.targets):
+                    if any(isinstance(c, ast.Constant) and c.value == cname for c in ast.walk(st)):
+                        return (f'`{cname}` is re-exported in `__all__` of `{fp}`.', ())
+            actual_consumer_fps.append(fp)
+
+        for other in ast.walk(t):
+            if fp == file_path and id(other) in inside_cls:
+                continue
+            if isinstance(other, ast.ClassDef) and other is not cls_node:
+                for bnode in other.bases:
+                    if cname in {n.id for n in ast.walk(bnode) if isinstance(n, ast.Name)}:
+                        return (f'`{cname}` is subclassed by `{other.name}`.', ())
+            if isinstance(other, ast.Call) and isinstance(other.func, ast.Name) and other.func.id in ('isinstance', 'issubclass', 'getattr', 'hasattr', 'setattr'):
+                if any(isinstance(n, ast.Name) and n.id == cname for a in other.args for n in ast.walk(a)):
+                    return (f'`{cname}` is used in `{other.func.id}(...)`.', ())
+
+    return (None, tuple(actual_consumer_fps))
 
 
 @dataclass(frozen=True)
 class _MethodInfo:
     node: ast.FunctionDef
-    kind: str  # 'instance' | 'classmethod' | 'staticmethod' | 'property'
+    kind: str  # 'instance' | 'classmethod' | 'staticmethod' | 'property' | 'cached_property'
     new_name: str
 
 
@@ -221,49 +353,217 @@ def _format_extra_params(fn: ast.FunctionDef, offsets: list[int], source: str, *
         return None
     parts: list[str] = []
     for idx, a in enumerate(pos_args):
-        ann = f': {_node_src(a.annotation, offsets, source)}' if a.annotation is not None else ''
-        if '\n' in ann:
-            return None
-        if idx >= def_start:
-            d_src = _node_src(args.defaults[idx - def_start], offsets, source)
-            if '\n' in d_src:
+        ann = ''
+        if a.annotation is not None:
+            ann_c = _clean_one_line_expr(a.annotation, offsets, source)
+            if ann_c is None:
                 return None
-            parts.append(f'{a.arg}{ann} = {d_src}' if ann else f'{a.arg}={d_src}')
+            ann = f': {ann_c}'
+        if idx >= def_start:
+            d_c = _clean_one_line_expr(args.defaults[idx - def_start], offsets, source)
+            if d_c is None:
+                return None
+            parts.append(f'{a.arg}{ann} = {d_c}' if ann else f'{a.arg}={d_c}')
         else:
             parts.append(f'{a.arg}{ann}')
     if args.vararg is not None:
-        v_ann = f': {_node_src(args.vararg.annotation, offsets, source)}' if args.vararg.annotation is not None else ''
-        if '\n' in v_ann:
-            return None
+        v_ann = ''
+        if args.vararg.annotation is not None:
+            vc = _clean_one_line_expr(args.vararg.annotation, offsets, source)
+            if vc is None:
+                return None
+            v_ann = f': {vc}'
         parts.append(f'*{args.vararg.arg}{v_ann}')
     elif args.kwonlyargs:
         parts.append('*')
     for a, kd in zip(args.kwonlyargs, args.kw_defaults, strict=True):
-        ann = f': {_node_src(a.annotation, offsets, source)}' if a.annotation is not None else ''
-        if '\n' in ann:
-            return None
-        if kd is not None:
-            kd_src = _node_src(kd, offsets, source)
-            if '\n' in kd_src:
+        ann = ''
+        if a.annotation is not None:
+            ac = _clean_one_line_expr(a.annotation, offsets, source)
+            if ac is None:
                 return None
-            parts.append(f'{a.arg}{ann} = {kd_src}' if ann else f'{a.arg}={kd_src}')
+            ann = f': {ac}'
+        if kd is not None:
+            kdc = _clean_one_line_expr(kd, offsets, source)
+            if kdc is None:
+                return None
+            parts.append(f'{a.arg}{ann} = {kdc}' if ann else f'{a.arg}={kdc}')
         else:
             parts.append(f'{a.arg}{ann}')
     if args.kwarg is not None:
-        k_ann = f': {_node_src(args.kwarg.annotation, offsets, source)}' if args.kwarg.annotation is not None else ''
-        if '\n' in k_ann:
-            return None
+        k_ann = ''
+        if args.kwarg.annotation is not None:
+            kc = _clean_one_line_expr(args.kwarg.annotation, offsets, source)
+            if kc is None:
+                return None
+            k_ann = f': {kc}'
         parts.append(f'**{args.kwarg.arg}{k_ann}')
     return ', '.join(parts)
 
 
-def _try_plan_single_member_enum(
+def _emit_function_block(
+    fn: ast.FunctionDef,
+    new_name: str,
+    full_sig: str,
+    inner_reps: list[tuple[int, int, str]],
+    offsets: list[int],
+    source: str,
+) -> str | None:
+    ret_src = ''
+    if fn.returns is not None:
+        r_s, r_e = _node_byte_span(fn.returns, offsets, source)
+        r_sub = [(s - r_s, e - r_s, r) for s, e, r in inner_reps if r_s <= s and e <= r_e]
+        raw_ret = _apply_byte_replacements(source[r_s:r_e], r_sub)
+        if '\n' in raw_ret:
+            if '#' in raw_ret:
+                return None
+            raw_ret = ' '.join(p.strip() for p in raw_ret.splitlines() if p.strip())
+            try:
+                ast.parse(raw_ret, mode='eval')
+            except SyntaxError:
+                return None
+        ret_src = f' -> {raw_ret}'
+
+    b_start_ln = statement_start_line(fn.body[0])
+    b_end_ln = fn.end_lineno or fn.lineno
+    if b_start_ln == fn.lineno:
+        b0_s, b0_e = _node_byte_span(fn.body[0], offsets, source)
+        sh0 = [(s - b0_s, e - b0_s, r) for s, e, r in inner_reps if b0_s <= s and e <= b0_e]
+        one_stmt = _apply_byte_replacements(source[b0_s:b0_e], sh0)
+        return f'def {new_name}({full_sig}){ret_src}:\n    {one_stmt}\n'
+    b_s = offsets[b_start_ln - 1]
+    b_e = offsets[b_end_ln]
+    sh = [(s - b_s, e - b_s, r) for s, e, r in inner_reps if b_s <= s and e <= b_e]
+    raw_b = _apply_byte_replacements(source[b_s:b_e], sh)
+    ded: list[str] = []
+    for ln in raw_b.splitlines(keepends=True):
+        ded.append(ln[4:] if ln.startswith('    ') else ('\n' if not ln.strip() else ln))
+    if ded and not ded[-1].endswith('\n'):
+        ded[-1] += '\n'
+    return f'def {new_name}({full_sig}){ret_src}:\n' + ''.join(ded)
+
+
+def _passes_receiver_cluster_guard(mod: ast.Module, emitted_blocks: Sequence[str]) -> bool:
+    """Ensure owner module never reaches >= 4 top-level functions taking the same local class as args[0]."""
+    local_classes = {st.name for st in mod.body if isinstance(st, ast.ClassDef)}
+    if not local_classes:
+        return True
+    counts: dict[str, int] = defaultdict(int)
+    for st in mod.body:
+        if isinstance(st, ast.FunctionDef) and st.args.args:
+            ann = st.args.args[0].annotation
+            if isinstance(ann, ast.Name) and ann.id in local_classes:
+                counts[ann.id] += 1
+    new_counts: dict[str, int] = defaultdict(int)
+    for blk in emitted_blocks:
+        try:
+            bmod = ast.parse(blk)
+        except SyntaxError:
+            return False
+        for st in bmod.body:
+            if isinstance(st, ast.FunctionDef) and st.args.args:
+                ann = st.args.args[0].annotation
+                if isinstance(ann, ast.Name) and ann.id in local_classes:
+                    new_counts[ann.id] += 1
+    for cls_nm, added in new_counts.items():
+        if added > 0 and counts[cls_nm] + added >= 4:
+            return False
+    return True
+
+
+def _rewrite_consumer_import_stmt(
+    pm_mod: ast.Module,
+    pm_source: str,
+    pm_offsets: list[int],
+    owner_module_name: str,
+    pm_bindings,
+    old_cname: str,
+    needed_imports_from_owner: Sequence[str],
+) -> tuple[bool, tuple[int, int, str] | None, set[int]]:
+    """Replace `old_cname` in `from owner_mod import ...` with `needed_imports_from_owner`."""
+    matching = [
+        im
+        for im in pm_bindings.import_nodes
+        if isinstance(im, ast.ImportFrom)
+        and ((res := pm_bindings._resolve_import_from_module(im)) == owner_module_name or res.endswith(f'.{owner_module_name}'))
+        and any(a.name == old_cname for a in im.names)
+    ]
+    if len(matching) != 1:
+        return (False, None, set())
+    im = matching[0]
+    if im.col_offset != 0:
+        return (False, None, set())
+    for sym in needed_imports_from_owner:
+        if sym in pm_bindings.all_bound and sym != old_cname:
+            # Check if already imported from owner_module_name
+            already = any(a.name == sym and (a.asname or a.name) == sym for a in im.names)
+            if not already:
+                return (False, None, set())
+    kept_aliases: list[str] = []
+    inserted = False
+    for a in im.names:
+        if a.name == old_cname:
+            if not inserted:
+                for sym in needed_imports_from_owner:
+                    if sym not in kept_aliases and not any(x.name == sym for x in im.names if x.name != old_cname):
+                        kept_aliases.append(sym)
+                inserted = True
+        else:
+            kept_aliases.append(f'{a.name} as {a.asname}' if a.asname else a.name)
+    s_ln = statement_start_line(im)
+    e_ln = im.end_lineno or im.lineno
+    s_b, e_b = pm_offsets[s_ln - 1], pm_offsets[e_ln]
+    mod_spec = f"{'.' * im.level}{im.module or ''}"
+    rep = f"from {mod_spec} import {', '.join(kept_aliases)}\n" if kept_aliases else ''
+    excl = {id(x) for x in ast.walk(im)}
+    return (True, (s_b, e_b, rep), excl)
+
+
+def _try_plan_dead_unreferenced_class(
     cls_node: ast.ClassDef,
     mod: ast.Module,
     source: str,
     offsets: list[int],
-    parents: dict[int, ast.AST],
-) -> list[tuple[int, int, str]] | None:
+    consumer_fps: Sequence[str],
+    all_reps: Sequence[tuple[int, int, str]],
+    all_excl: set[int],
+) -> dict[str, list[tuple[int, int, str]]] | None:
+    if consumer_fps:
+        return None
+    for b in cls_node.bases:
+        bn = b.id if isinstance(b, ast.Name) else (b.attr if isinstance(b, ast.Attribute) else '')
+        if bn not in (_PASSIVE_BASES | _ENUM_BASES):
+            return None
+    for dec in cls_node.decorator_list:
+        if not _is_dataclass_dec(dec):
+            return None
+    cname = cls_node.name
+    inside = {id(n) for n in ast.walk(cls_node)} | all_excl
+    for n in ast.walk(mod):
+        if id(n) in inside:
+            continue
+        if isinstance(n, ast.Name) and n.id == cname:
+            return None
+        if isinstance(n, ast.Constant) and n.value == cname:
+            return None
+    cls_s = offsets[statement_start_line(cls_node) - 1]
+    cls_e = offsets[cls_node.end_lineno or cls_node.lineno]
+    return {'__owner__': [*all_reps, (cls_s, cls_e, '')]}
+
+
+def _try_plan_single_member_enum(
+    snapshot: CodemodSourceSnapshot,
+    file_path: str,
+    owner_module_name: str,
+    cls_node: ast.ClassDef,
+    mod: ast.Module,
+    source: str,
+    offsets: list[int],
+    parents: Mapping[int, ast.AST],
+    consumer_fps: Sequence[str],
+    all_reps: Sequence[tuple[int, int, str]],
+    all_excl: set[int],
+) -> dict[str, list[tuple[int, int, str]]] | None:
     if cls_node.decorator_list or len(cls_node.bases) != 1:
         return None
     base_name = cls_node.bases[0].id if isinstance(cls_node.bases[0], ast.Name) else (
@@ -295,54 +595,93 @@ def _try_plan_single_member_enum(
     val_repr = repr(member_val)
     type_name = 'str' if isinstance(member_val, str) else 'int'
     cname = cls_node.name
-    inside = {id(n) for n in ast.walk(cls_node)}
-    reps: list[tuple[int, int, str]] = []
-    for n in ast.walk(mod):
-        if id(n) in inside or not isinstance(n, ast.Name) or n.id != cname:
-            continue
-        if _is_in_annotation(n, parents):
-            s, e = _node_byte_span(n, offsets, source)
-            reps.append((s, e, type_name))
-            continue
-        par = parents.get(id(n))
-        if isinstance(par, ast.Attribute) and par.value is n and par.attr == member_name:
-            gpar = parents.get(id(par))
-            if isinstance(gpar, ast.Attribute) and gpar.value is par and gpar.attr in ('value', 'name'):
-                s, e = _node_byte_span(gpar, offsets, source)
-                reps.append((s, e, repr(member_name) if gpar.attr == 'name' else val_repr))
-            else:
-                s, e = _node_byte_span(par, offsets, source)
-                reps.append((s, e, val_repr))
-            continue
+
+    def _rewrite_mod(t_mod: ast.Module, t_src: str, t_offs: list[int], t_parents: Mapping[int, ast.AST], excl: set[int]) -> list[tuple[int, int, str]] | None:
+        reps: list[tuple[int, int, str]] = []
+        for n in ast.walk(t_mod):
+            if id(n) in excl:
+                continue
+            if isinstance(n, ast.Constant) and n.value == cname:
+                return None
+            if not isinstance(n, ast.Name) or n.id != cname:
+                continue
+            if _is_in_annotation(n, t_parents):
+                s, e = _node_byte_span(n, t_offs, t_src)
+                reps.append((s, e, type_name))
+                continue
+            par = t_parents.get(id(n))
+            if isinstance(par, ast.Attribute) and par.value is n and par.attr == member_name and isinstance(par.ctx, ast.Load):
+                gpar = t_parents.get(id(par))
+                if isinstance(gpar, ast.Attribute) and gpar.value is par and gpar.attr in ('value', 'name') and isinstance(gpar.ctx, ast.Load):
+                    s, e = _node_byte_span(gpar, t_offs, t_src)
+                    reps.append((s, e, repr(member_name) if gpar.attr == 'name' else val_repr))
+                else:
+                    s, e = _node_byte_span(par, t_offs, t_src)
+                    reps.append((s, e, val_repr))
+                continue
+            return None
+        return reps
+
+    inside_owner = {id(n) for n in ast.walk(cls_node)} | all_excl
+    owner_reps = _rewrite_mod(mod, source, offsets, parents, inside_owner)
+    if owner_reps is None:
         return None
-    cls_start_ln = statement_start_line(cls_node)
-    cls_end_ln = cls_node.end_lineno or cls_node.lineno
-    reps.append((offsets[cls_start_ln - 1], offsets[cls_end_ln], ''))
-    return reps
+    cls_s = offsets[statement_start_line(cls_node) - 1]
+    cls_e = offsets[cls_node.end_lineno or cls_node.lineno]
+    out: dict[str, list[tuple[int, int, str]]] = {file_path: [*all_reps, *owner_reps, (cls_s, cls_e, '')]}
+
+    parsed_by_fp = {pm.file_path: pm for pm in snapshot.parsed_modules}
+    for cfp in consumer_fps:
+        pm = parsed_by_fp[cfp]
+        assert isinstance(pm.module, ast.Module)
+        c_offs = _line_offsets(pm.source)
+        c_par = _parent_map(pm.module)
+        b = _bindings_for_parsed_module(pm, pm.module_name, cfp)
+        b.collect_module(pm.module)
+        ok_imp, imp_rep, imp_excl = _rewrite_consumer_import_stmt(pm.module, pm.source, c_offs, owner_module_name, b, cname, ())
+        if not ok_imp or imp_rep is None:
+            return None
+        c_reps = _rewrite_mod(pm.module, pm.source, c_offs, c_par, imp_excl)
+        if c_reps is None:
+            return None
+        out[cfp] = [imp_rep, *c_reps]
+    return out
 
 
-def _try_plan_stateless_singleton(
+def _try_plan_zero_field_class(
     snapshot: CodemodSourceSnapshot,
     file_path: str,
+    owner_module_name: str,
     cls_node: ast.ClassDef,
     mod: ast.Module,
     source: str,
     offsets: list[int],
-    parents: dict[int, ast.AST],
-) -> list[tuple[int, int, str]] | None:
+    parents: Mapping[int, ast.AST],
+    consumer_fps: Sequence[str],
+    all_reps: Sequence[tuple[int, int, str]],
+    all_excl: set[int],
+) -> dict[str, list[tuple[int, int, str]]] | None:
     for dec in cls_node.decorator_list:
         if not _is_dataclass_dec(dec):
             return None
     for b in cls_node.bases:
         bname = b.id if isinstance(b, ast.Name) else (b.attr if isinstance(b, ast.Attribute) else '')
-        if bname not in _STATELESS_PASSIVE_BASES:
+        if bname not in _PASSIVE_BASES:
             return None
     cname = cls_node.name
-    prefix = _snake_prefix(cname)
+    prefix = _snake_prefix(cname, private=not bool(consumer_fps))
     used_names = _module_used_top_names(mod)
+    parsed_by_fp = {pm.file_path: pm for pm in snapshot.parsed_modules}
+    for cfp in consumer_fps:
+        cpm = parsed_by_fp[cfp]
+        if isinstance(cpm.module, ast.Module):
+            used_names |= _module_used_top_names(cpm.module)
+
     consts: dict[str, tuple[ast.stmt, str]] = {}
     methods: dict[str, _MethodInfo] = {}
     body_order: list[tuple[str, str]] = []
+    has_cached_prop = False
+
     for idx, st in enumerate(cls_node.body):
         if _is_docstring_expr(st, idx) or isinstance(st, ast.Pass):
             continue
@@ -354,11 +693,8 @@ def _try_plan_stateless_singleton(
             body_order.append(('const', nm))
             continue
         if isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name):
-            if st.value is None or any(_is_dataclass_dec(d) for d in cls_node.decorator_list):
-                ann_s = ast.unparse(st.annotation)
-                if not ann_s.startswith('ClassVar'):
-                    return None
-            if st.value is None:
+            ann_s = ast.unparse(st.annotation)
+            if not ann_s.startswith('ClassVar') or st.value is None:
                 return None
             nm = st.target.id
             if nm.startswith('__'):
@@ -367,12 +703,21 @@ def _try_plan_stateless_singleton(
             body_order.append(('const', nm))
             continue
         if isinstance(st, ast.FunctionDef):
+            if st.name == '__init__':
+                # Only allow empty 0-arg __init__(self): pass
+                if len(st.args.args) != 1 or st.args.kwonlyargs or st.args.vararg or st.args.kwarg:
+                    return None
+                if not all(isinstance(bs, ast.Pass) or _is_docstring_expr(bs, bi) for bi, bs in enumerate(st.body)):
+                    return None
+                continue
             if st.name.startswith('__') and st.name.endswith('__'):
                 return None
             decs = [_dec_name(d) for d in st.decorator_list]
             if any(d not in _ALLOWED_METHOD_DECS for d in decs) or len(decs) > 1:
                 return None
             kind = decs[0] if decs else 'instance'
+            if kind == 'cached_property':
+                has_cached_prop = True
             if kind != 'staticmethod' and (not st.args.args or st.args.posonlyargs):
                 return None
             for sub in ast.walk(st):
@@ -384,9 +729,11 @@ def _try_plan_stateless_singleton(
             body_order.append(('method', st.name))
             continue
         return None
-    if not methods:
+
+    if not methods and not consts:
         return None
 
+    # Validate self/cls/cname uses inside methods
     for minfo in methods.values():
         fn = minfo.node
         recv = '' if minfo.kind == 'staticmethod' else fn.args.args[0].arg
@@ -404,228 +751,340 @@ def _try_plan_stateless_singleton(
                 if attr in methods:
                     m_t = methods[attr]
                     gpar = fn_parents.get(id(par))
-                    if m_t.kind == 'property':
+                    if m_t.kind in ('property', 'cached_property'):
                         if isinstance(gpar, ast.Call) and gpar.func is par:
                             return None
-                    else:
-                        if not (isinstance(gpar, ast.Call) and gpar.func is par):
-                            return None
+                    elif not (isinstance(gpar, ast.Call) and gpar.func is par):
+                        return None
                     continue
                 return None
 
-    inside_cls = {id(n) for n in ast.walk(cls_node)}
-    singleton_vars_by_scope: dict[int, set[str]] = {}
-    delete_stmt_spans: list[tuple[int, int]] = []
-    direct_call_rewrites: list[tuple[int, int, str]] = []
+    def _plan_module_uses(
+        t_mod: ast.Module,
+        t_src: str,
+        t_offs: list[int],
+        t_parents: Mapping[int, ast.AST],
+        excl_ids: set[int],
+    ) -> tuple[list[tuple[int, int, str]], set[str]] | None:
+        reps: list[tuple[int, int, str]] = []
+        used_syms: set[str] = set()
+        singleton_vars_by_scope: dict[int, set[str]] = {}
 
-    def _enclosing_scope_node(node: ast.AST) -> ast.AST:
-        cur = node
-        while id(cur) in parents:
-            cur = parents[id(cur)]
-            if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)):
-                return cur
-        return mod
+        def _enclosing_scope(node: ast.AST) -> ast.AST:
+            cur = node
+            while id(cur) in t_parents:
+                cur = t_parents[id(cur)]
+                if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)):
+                    return cur
+            return t_mod
 
-    for n in ast.walk(mod):
-        if id(n) in inside_cls or not isinstance(n, ast.Name) or n.id != cname:
-            continue
-        par = parents.get(id(n))
-        if isinstance(par, ast.Attribute) and par.value is n and isinstance(par.ctx, ast.Load):
-            attr = par.attr
-            if attr in consts:
-                s, e = _node_byte_span(par, offsets, source)
-                direct_call_rewrites.append((s, e, consts[attr][1]))
+        for n in ast.walk(t_mod):
+            if id(n) in excl_ids:
                 continue
-            if attr in methods and methods[attr].kind != 'property':
-                gpar = parents.get(id(par))
-                if isinstance(gpar, ast.Call) and gpar.func is par:
-                    s, e = _node_byte_span(par, offsets, source)
-                    direct_call_rewrites.append((s, e, methods[attr].new_name))
-                    continue
-            return None
-        if isinstance(par, ast.Call) and par.func is n and not par.args and not par.keywords:
-            gpar = parents.get(id(par))
-            if isinstance(gpar, ast.Attribute) and gpar.value is par and isinstance(gpar.ctx, ast.Load):
-                attr = gpar.attr
+            if isinstance(n, ast.Constant) and n.value == cname:
+                return None
+            if not isinstance(n, ast.Name) or n.id != cname:
+                continue
+            par = t_parents.get(id(n))
+            if isinstance(par, ast.Attribute) and par.value is n and isinstance(par.ctx, ast.Load):
+                attr = par.attr
                 if attr in consts:
-                    s, e = _node_byte_span(gpar, offsets, source)
-                    direct_call_rewrites.append((s, e, consts[attr][1]))
+                    s, e = _node_byte_span(par, t_offs, t_src)
+                    reps.append((s, e, consts[attr][1]))
+                    used_syms.add(consts[attr][1])
+                    continue
+                if attr in methods and methods[attr].kind not in ('property', 'cached_property'):
+                    gpar = t_parents.get(id(par))
+                    if isinstance(gpar, ast.Call) and gpar.func is par:
+                        s, e = _node_byte_span(par, t_offs, t_src)
+                        reps.append((s, e, methods[attr].new_name))
+                        used_syms.add(methods[attr].new_name)
+                        continue
+                return None
+            if isinstance(par, ast.Call) and par.func is n and not par.args and not par.keywords:
+                gpar = t_parents.get(id(par))
+                if isinstance(gpar, ast.Attribute) and gpar.value is par and isinstance(gpar.ctx, ast.Load):
+                    attr = gpar.attr
+                    if attr in consts:
+                        s, e = _node_byte_span(gpar, t_offs, t_src)
+                        reps.append((s, e, consts[attr][1]))
+                        used_syms.add(consts[attr][1])
+                        continue
+                    if attr in methods:
+                        mt = methods[attr]
+                        ggpar = t_parents.get(id(gpar))
+                        if mt.kind in ('property', 'cached_property'):
+                            s, e = _node_byte_span(gpar, t_offs, t_src)
+                            reps.append((s, e, f'{mt.new_name}()'))
+                            used_syms.add(mt.new_name)
+                            continue
+                        if isinstance(ggpar, ast.Call) and ggpar.func is gpar:
+                            s, e = _node_byte_span(gpar, t_offs, t_src)
+                            reps.append((s, e, mt.new_name))
+                            used_syms.add(mt.new_name)
+                            continue
+                    return None
+                if isinstance(gpar, ast.Assign) and len(gpar.targets) == 1 and isinstance(gpar.targets[0], ast.Name) and not has_cached_prop:
+                    sc = _enclosing_scope(gpar)
+                    singleton_vars_by_scope.setdefault(id(sc), set()).add(gpar.targets[0].id)
+                    sl, el = statement_start_line(gpar), gpar.end_lineno or gpar.lineno
+                    reps.append((t_offs[sl - 1], t_offs[el], ''))
+                    continue
+                if isinstance(gpar, ast.AnnAssign) and isinstance(gpar.target, ast.Name) and isinstance(gpar.annotation, ast.Name) and gpar.annotation.id == cname and not has_cached_prop:
+                    sc = _enclosing_scope(gpar)
+                    singleton_vars_by_scope.setdefault(id(sc), set()).add(gpar.target.id)
+                    sl, el = statement_start_line(gpar), gpar.end_lineno or gpar.lineno
+                    reps.append((t_offs[sl - 1], t_offs[el], ''))
+                    excl_ids.add(id(gpar.annotation))
+                    continue
+            if id(n) in excl_ids:
+                continue
+            return None
+
+        # Second check: verify no annotation Name slipped through before AnnAssign registered it, and rewrite singleton_vars
+        for sc_node in [t_mod, *(x for x in ast.walk(t_mod) if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef)) and id(x) not in excl_ids)]:
+            svars = singleton_vars_by_scope.get(id(sc_node))
+            if not svars:
+                continue
+            stores = [
+                x
+                for x in ast.walk(sc_node)
+                if isinstance(x, ast.Name) and x.id in svars and isinstance(x.ctx, (ast.Store, ast.Del))
+            ]
+            if len(stores) != len(svars):
+                return None
+            for x in ast.walk(sc_node):
+                if not isinstance(x, ast.Name) or x.id not in svars or isinstance(x.ctx, ast.Store):
+                    continue
+                par = t_parents.get(id(x))
+                if not (isinstance(par, ast.Attribute) and par.value is x and isinstance(par.ctx, ast.Load)):
+                    return None
+                attr = par.attr
+                if attr in consts:
+                    s, e = _node_byte_span(par, t_offs, t_src)
+                    reps.append((s, e, consts[attr][1]))
+                    used_syms.add(consts[attr][1])
                     continue
                 if attr in methods:
-                    m_t = methods[attr]
-                    ggpar = parents.get(id(gpar))
-                    if m_t.kind == 'property':
-                        s, e = _node_byte_span(gpar, offsets, source)
-                        direct_call_rewrites.append((s, e, f'{m_t.new_name}()'))
+                    mt = methods[attr]
+                    gpar = t_parents.get(id(par))
+                    if mt.kind in ('property', 'cached_property'):
+                        s, e = _node_byte_span(par, t_offs, t_src)
+                        reps.append((s, e, f'{mt.new_name}()'))
+                        used_syms.add(mt.new_name)
                         continue
-                    if isinstance(ggpar, ast.Call) and ggpar.func is gpar:
-                        s, e = _node_byte_span(gpar, offsets, source)
-                        direct_call_rewrites.append((s, e, m_t.new_name))
+                    if isinstance(gpar, ast.Call) and gpar.func is par:
+                        s, e = _node_byte_span(par, t_offs, t_src)
+                        reps.append((s, e, mt.new_name))
+                        used_syms.add(mt.new_name)
                         continue
                 return None
-            if isinstance(gpar, ast.Assign) and len(gpar.targets) == 1 and isinstance(gpar.targets[0], ast.Name) and gpar.value is par:
-                vname = gpar.targets[0].id
-                sc = _enclosing_scope_node(gpar)
-                singleton_vars_by_scope.setdefault(id(sc), set()).add(vname)
-                s_ln = statement_start_line(gpar)
-                e_ln = gpar.end_lineno or gpar.lineno
-                delete_stmt_spans.append((offsets[s_ln - 1], offsets[e_ln]))
-                continue
-            if isinstance(gpar, ast.AnnAssign) and isinstance(gpar.target, ast.Name) and gpar.value is par:
-                if not (isinstance(gpar.annotation, ast.Name) and gpar.annotation.id == cname):
-                    return None
-                vname = gpar.target.id
-                sc = _enclosing_scope_node(gpar)
-                singleton_vars_by_scope.setdefault(id(sc), set()).add(vname)
-                s_ln = statement_start_line(gpar)
-                e_ln = gpar.end_lineno or gpar.lineno
-                delete_stmt_spans.append((offsets[s_ln - 1], offsets[e_ln]))
-                continue
-            return None
-        if isinstance(par, ast.AnnAssign) and par.annotation is n and isinstance(par.value, ast.Call) and isinstance(par.value.func, ast.Name) and par.value.func.id == cname and not par.value.args and not par.value.keywords:
-            continue
-        return None
+        return (reps, used_syms)
 
-    deleted_ranges = sorted(delete_stmt_spans)
-
-    def _in_deleted_stmt(pos: int) -> bool:
-        return any(ds <= pos < de for ds, de in deleted_ranges)
-
-    scope_nodes_by_id = {id(sc): sc for sc in ast.walk(mod) if id(sc) in singleton_vars_by_scope}
-    for sc_id, vnames in singleton_vars_by_scope.items():
-        sc_node = scope_nodes_by_id[sc_id]
-        if isinstance(sc_node, ast.Module):
-            if vnames & _module_all_exported_names(mod):
-                return None
-            tok_map = _snapshot_files_by_token(snapshot)
-            if any((tok_map.get(vn, frozenset()) - {file_path}) for vn in vnames):
-                return None
-        for sub in ast.walk(sc_node):
-            if id(sub) in inside_cls or not isinstance(sub, ast.Name) or sub.id not in vnames:
-                continue
-            s_pos, _ = _node_byte_span(sub, offsets, source)
-            if _in_deleted_stmt(s_pos):
-                continue
-            if isinstance(sub.ctx, (ast.Store, ast.Del)):
-                return None
-            par = parents.get(id(sub))
-            if not (isinstance(par, ast.Attribute) and par.value is sub and isinstance(par.ctx, ast.Load)):
-                return None
-            attr = par.attr
-            if attr in consts:
-                ps, pe = _node_byte_span(par, offsets, source)
-                direct_call_rewrites.append((ps, pe, consts[attr][1]))
-            elif attr in methods:
-                m_t = methods[attr]
-                gpar = parents.get(id(par))
-                if m_t.kind == 'property':
-                    ps, pe = _node_byte_span(par, offsets, source)
-                    direct_call_rewrites.append((ps, pe, f'{m_t.new_name}()'))
-                elif isinstance(gpar, ast.Call) and gpar.func is par:
-                    ps, pe = _node_byte_span(par, offsets, source)
-                    direct_call_rewrites.append((ps, pe, m_t.new_name))
-                else:
-                    return None
-            else:
-                return None
-
+    # Emit top-level constants and functions in body_order
     emitted_blocks: list[str] = []
-    for kind_tag, member_nm in body_order:
-        if kind_tag == 'const':
-            st, new_cn = consts[member_nm]
-            if isinstance(st, ast.Assign):
-                val_s = _node_src(st.value, offsets, source)
-                emitted_blocks.append(f'{new_cn} = {val_s}\n')
-            elif isinstance(st, ast.AnnAssign) and st.value is not None:
-                val_s = _node_src(st.value, offsets, source)
-                emitted_blocks.append(f'{new_cn} = {val_s}\n')
+    for item_kind, item_nm in body_order:
+        if item_kind == 'const':
+            cst, new_cnm = consts[item_nm]
+            val = cst.value if isinstance(cst, (ast.Assign, ast.AnnAssign)) else None
+            if val is None:
+                return None
+            val_s = _node_src(val, offsets, source)
+            emitted_blocks.append(f'{new_cnm} = {val_s}\n')
         else:
-            minfo = methods[member_nm]
+            minfo = methods[item_nm]
             fn = minfo.node
             recv = '' if minfo.kind == 'staticmethod' else fn.args.args[0].arg
-            params_src = _format_extra_params(fn, offsets, source, skip_first=minfo.kind != 'staticmethod')
-            if params_src is None:
+            sig = _format_extra_params(fn, offsets, source, skip_first=minfo.kind != 'staticmethod')
+            if sig is None:
                 return None
-            ret_src = f' -> {_node_src(fn.returns, offsets, source)}' if fn.returns is not None else ''
-            if '\n' in ret_src:
-                return None
-            fn_parents = _parent_map(fn)
+            fn_p = _parent_map(fn)
             inner_reps: list[tuple[int, int, str]] = []
             for sub in ast.walk(fn):
                 if isinstance(sub, ast.Name) and sub.id in tuple(filter(None, (recv, cname))):
-                    par = fn_parents.get(id(sub))
+                    par = fn_p.get(id(sub))
                     if isinstance(par, ast.Attribute) and par.value is sub:
                         ps, pe = _node_byte_span(par, offsets, source)
                         if par.attr in consts:
                             inner_reps.append((ps, pe, consts[par.attr][1]))
                         elif par.attr in methods:
                             mt = methods[par.attr]
-                            inner_reps.append((ps, pe, f'{mt.new_name}()' if mt.kind == 'property' else mt.new_name))
-            body_start_ln = statement_start_line(fn.body[0])
-            body_end_ln = fn.end_lineno or fn.lineno
-            if body_start_ln == fn.lineno:
-                b0_s, b0_e = _node_byte_span(fn.body[0], offsets, source)
-                sh0 = [(s - b0_s, e - b0_s, r) for s, e, r in inner_reps if b0_s <= s and e <= b0_e]
-                one_stmt = _apply_byte_replacements(source[b0_s:b0_e], sh0)
-                emitted_blocks.append(f'def {minfo.new_name}({params_src}){ret_src}:\n    {one_stmt}\n')
-            else:
-                b_start_off = offsets[body_start_ln - 1]
-                b_end_off = offsets[body_end_ln]
-                shifted_reps = [(s - b_start_off, e - b_start_off, r) for s, e, r in inner_reps if b_start_off <= s and e <= b_end_off]
-                rewritten_raw_body = _apply_byte_replacements(source[b_start_off:b_end_off], shifted_reps)
-                dedented: list[str] = []
-                for ln in rewritten_raw_body.splitlines(keepends=True):
-                    dedented.append(ln[4:] if ln.startswith('    ') else ('\n' if not ln.strip() else ln))
-                if dedented and not dedented[-1].endswith('\n'):
-                    dedented[-1] += '\n'
-                emitted_blocks.append(f'def {minfo.new_name}({params_src}){ret_src}:\n' + ''.join(dedented))
+                            if mt.kind in ('property', 'cached_property'):
+                                inner_reps.append((ps, pe, f'{mt.new_name}()'))
+                            else:
+                                inner_reps.append((ps, pe, mt.new_name))
+            blk = _emit_function_block(fn, minfo.new_name, sig, inner_reps, offsets, source)
+            if blk is None:
+                return None
+            emitted_blocks.append(blk)
 
-    cls_s_ln = statement_start_line(cls_node)
-    cls_e_ln = cls_node.end_lineno or cls_node.lineno
-    return [
-        *direct_call_rewrites,
-        *((ds, de, '') for ds, de in delete_stmt_spans),
-        (offsets[cls_s_ln - 1], offsets[cls_e_ln], '\n'.join(emitted_blocks)),
-    ]
+    if not _passes_receiver_cluster_guard(mod, emitted_blocks):
+        return None
+
+    inside_owner = {id(n) for n in ast.walk(cls_node)} | set(all_excl)
+    # Pre-exclude AnnAssign annotations for `v: Cls = Cls()`
+    for st_chk in ast.walk(mod):
+        if (
+            isinstance(st_chk, ast.AnnAssign)
+            and id(st_chk) not in inside_owner
+            and isinstance(st_chk.target, ast.Name)
+            and isinstance(st_chk.annotation, ast.Name)
+            and st_chk.annotation.id == cname
+            and isinstance(st_chk.value, ast.Call)
+            and isinstance(st_chk.value.func, ast.Name)
+            and st_chk.value.func.id == cname
+            and not st_chk.value.args
+            and not st_chk.value.keywords
+            and not has_cached_prop
+        ):
+            inside_owner.add(id(st_chk.annotation))
+
+    owner_plan = _plan_module_uses(mod, source, offsets, parents, inside_owner)
+    if owner_plan is None:
+        return None
+    owner_reps, _ = owner_plan
+    cls_s = offsets[statement_start_line(cls_node) - 1]
+    cls_e = offsets[cls_node.end_lineno or cls_node.lineno]
+    out: dict[str, list[tuple[int, int, str]]] = {
+        file_path: [*all_reps, *owner_reps, (cls_s, cls_e, '\n'.join(emitted_blocks))]
+    }
+
+    for cfp in consumer_fps:
+        pm = parsed_by_fp[cfp]
+        assert isinstance(pm.module, ast.Module)
+        c_offs = _line_offsets(pm.source)
+        c_par = _parent_map(pm.module)
+        b = _bindings_for_parsed_module(pm, pm.module_name, cfp)
+        b.collect_module(pm.module)
+        # Find import nodes first to exclude them during AST walk
+        ok_pre, _, imp_excl = _rewrite_consumer_import_stmt(pm.module, pm.source, c_offs, owner_module_name, b, cname, ())
+        if not ok_pre:
+            return None
+        c_excl = set(imp_excl)
+        for st_chk in ast.walk(pm.module):
+            if (
+                isinstance(st_chk, ast.AnnAssign)
+                and isinstance(st_chk.target, ast.Name)
+                and isinstance(st_chk.annotation, ast.Name)
+                and st_chk.annotation.id == cname
+                and isinstance(st_chk.value, ast.Call)
+                and isinstance(st_chk.value.func, ast.Name)
+                and st_chk.value.func.id == cname
+                and not st_chk.value.args
+                and not st_chk.value.keywords
+                and not has_cached_prop
+            ):
+                c_excl.add(id(st_chk.annotation))
+        c_plan = _plan_module_uses(pm.module, pm.source, c_offs, c_par, c_excl)
+        if c_plan is None:
+            return None
+        c_reps, c_used = c_plan
+        ok_imp, imp_rep, _ = _rewrite_consumer_import_stmt(
+            pm.module, pm.source, c_offs, owner_module_name, b, cname, sorted(c_used)
+        )
+        if not ok_imp or imp_rep is None:
+            return None
+        out[cfp] = [imp_rep, *c_reps]
+    return out
+
+
+def _extract_dataclass_default_expr(val: ast.expr | None, offsets: list[int], source: str) -> tuple[bool, str | None]:
+    """Return ``(ok, default_expr_or_None)`` for a dataclass field value."""
+    if val is None:
+        return (True, None)
+    if isinstance(val, ast.Call):
+        fn = val.func
+        leaf = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else '')
+        if leaf == 'field':
+            kws = {k.arg: k.value for k in val.keywords if k.arg is not None}
+            if any(k.arg is None for k in val.keywords):
+                return (False, None)
+            if 'init' in kws and isinstance(kws['init'], ast.Constant) and kws['init'].value is False:
+                return (False, None)
+            if 'default' in kws:
+                c = _clean_one_line_expr(kws['default'], offsets, source)
+                return (c is not None, c)
+            if 'default_factory' in kws:
+                df = kws['default_factory']
+                if isinstance(df, ast.Name) and df.id == 'tuple':
+                    return (True, '()')
+                if isinstance(df, ast.Name) and df.id == 'frozenset':
+                    return (True, 'frozenset()')
+                return (False, None)
+            return (True, None)
+    c = _clean_one_line_expr(val, offsets, source)
+    return (c is not None, c)
 
 
 def _try_plan_single_field_scalar_box(
+    snapshot: CodemodSourceSnapshot,
+    file_path: str,
+    owner_module_name: str,
     cls_node: ast.ClassDef,
     mod: ast.Module,
     source: str,
     offsets: list[int],
-    parents: dict[int, ast.AST],
-) -> list[tuple[int, int, str]] | None:
-    if cls_node.bases or not cls_node.decorator_list or not all(_is_dataclass_dec(d) for d in cls_node.decorator_list):
+    parents: Mapping[int, ast.AST],
+    consumer_fps: Sequence[str],
+    all_reps: Sequence[tuple[int, int, str]],
+    all_excl: set[int],
+) -> dict[str, list[tuple[int, int, str]]] | None:
+    if len(consumer_fps) > 3:
         return None
+    for b in cls_node.bases:
+        bname = b.id if isinstance(b, ast.Name) else (b.attr if isinstance(b, ast.Attribute) else '')
+        if bname not in _PASSIVE_BASES:
+            return None
+    is_dc = False
+    for dec in cls_node.decorator_list:
+        if _is_dataclass_dec(dec):
+            is_dc = True
+        else:
+            return None
+
     cname = cls_node.name
-    prefix = _snake_prefix(cname)
+    prefix = _snake_prefix(cname, private=not bool(consumer_fps))
     used_names = _module_used_top_names(mod)
+    parsed_by_fp = {pm.file_path: pm for pm in snapshot.parsed_modules}
+    for cfp in consumer_fps:
+        cpm = parsed_by_fp[cfp]
+        if isinstance(cpm.module, ast.Module):
+            used_names |= _module_used_top_names(cpm.module)
 
     field_name: str | None = None
     inner_type_src: str | None = None
+    default_src: str | None = None
     methods: dict[str, _MethodInfo] = {}
     method_order: list[str] = []
+    init_node: ast.FunctionDef | None = None
 
     for idx, st in enumerate(cls_node.body):
         if _is_docstring_expr(st, idx) or isinstance(st, ast.Pass):
             continue
-        if isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name):
+        if is_dc and isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name):
             ann_u = ast.unparse(st.annotation)
             if ann_u.startswith('ClassVar'):
                 return None
-            if field_name is not None or st.value is not None:
+            if field_name is not None:
+                return None
+            ok_def, def_s = _extract_dataclass_default_expr(st.value, offsets, source)
+            if not ok_def:
+                return None
+            it_c = _clean_one_line_expr(st.annotation, offsets, source)
+            if it_c is None or cname in set(_IDENT_TOKEN_RE.findall(it_c)):
                 return None
             field_name = st.target.id
-            inner_type_src = _node_src(st.annotation, offsets, source)
-            if '\n' in inner_type_src or cname in {n.id for n in ast.walk(st.annotation) if isinstance(n, ast.Name)}:
-                return None
+            inner_type_src = it_c
+            default_src = def_s
             continue
         if isinstance(st, ast.FunctionDef):
+            if st.name == '__init__' and not is_dc:
+                init_node = st
+                continue
             if st.name.startswith('__') and st.name.endswith('__'):
                 return None
             decs = [_dec_name(d) for d in st.decorator_list]
-            if any(d not in _ALLOWED_METHOD_DECS for d in decs) or len(decs) > 1:
+            if any(d not in ('staticmethod', 'classmethod', 'property') for d in decs) or len(decs) > 1:
                 return None
             kind = decs[0] if decs else 'instance'
             if kind != 'staticmethod' and (not st.args.args or st.args.posonlyargs):
@@ -640,61 +1099,81 @@ def _try_plan_single_field_scalar_box(
             continue
         return None
 
+    if not is_dc:
+        if init_node is None or init_node.decorator_list or len(init_node.args.args) != 2 or init_node.args.posonlyargs or init_node.args.kwonlyargs or init_node.args.vararg or init_node.args.kwarg:
+            return None
+        recv_a, val_a = init_node.args.args
+        if val_a.annotation is None or len(init_node.body) != 1:
+            return None
+        b0 = init_node.body[0]
+        if not (
+            isinstance(b0, ast.Assign)
+            and len(b0.targets) == 1
+            and isinstance(b0.targets[0], ast.Attribute)
+            and isinstance(b0.targets[0].value, ast.Name)
+            and b0.targets[0].value.id == recv_a.arg
+            and isinstance(b0.value, ast.Name)
+            and b0.value.id == val_a.arg
+        ):
+            return None
+        if b0.targets[0].attr != val_a.arg:
+            return None
+        it_c = _clean_one_line_expr(val_a.annotation, offsets, source)
+        if it_c is None or cname in set(_IDENT_TOKEN_RE.findall(it_c)):
+            return None
+        if init_node.args.defaults:
+            dc = _clean_one_line_expr(init_node.args.defaults[0], offsets, source)
+            if dc is None:
+                return None
+            default_src = dc
+        field_name = val_a.arg
+        inner_type_src = it_c
+
     if field_name is None or inner_type_src is None:
         return None
+    # Cap receiver-taking methods at <= 3 so FreeFunctionReceiverClusterDetector never triggers
+    if sum(1 for m in methods.values() if m.kind in ('instance', 'property')) > 3:
+        return None
 
-    def _extract_ctor_arg_src(call: ast.Call) -> str | None:
+    def _extract_ctor_arg_src(call: ast.Call, c_offs: list[int], c_src: str) -> str | None:
         if len(call.args) == 1 and not call.keywords and not isinstance(call.args[0], ast.Starred):
-            arg_node = call.args[0]
-        elif not call.args and len(call.keywords) == 1 and call.keywords[0].arg == field_name:
-            arg_node = call.keywords[0].value
-        else:
-            return None
-        return _node_src(arg_node, offsets, source)
+            return _node_src(call.args[0], c_offs, c_src)
+        if not call.args and len(call.keywords) == 1 and call.keywords[0].arg == field_name:
+            return _node_src(call.keywords[0].value, c_offs, c_src)
+        if not call.args and not call.keywords and default_src is not None:
+            return default_src
+        return None
 
     emitted_funcs: list[str] = []
     classmethod_returns_box: set[str] = set()
-    for mname in method_order:
-        minfo = methods[mname]
-        fn = minfo.node
-        if minfo.kind == 'classmethod' and fn.returns is not None and isinstance(fn.returns, ast.Name) and fn.returns.id == cname:
-            classmethod_returns_box.add(mname)
 
     for mname in method_order:
         minfo = methods[mname]
         fn = minfo.node
+        recv = '' if minfo.kind == 'staticmethod' else fn.args.args[0].arg
         fn_parents = _parent_map(fn)
         inner_reps: list[tuple[int, int, str]] = []
-        recv = '' if minfo.kind == 'staticmethod' else fn.args.args[0].arg
-
-        local_box_vars: set[str] = set()
-        for sub in ast.walk(fn):
-            if isinstance(sub, ast.Assign) and len(sub.targets) == 1 and isinstance(sub.targets[0], ast.Name):
-                if isinstance(sub.value, ast.Call) and isinstance(sub.value.func, ast.Name) and sub.value.func.id in tuple(filter(None, (recv if minfo.kind == 'classmethod' else '', cname))):
-                    local_box_vars.add(sub.targets[0].id)
 
         for sub in ast.walk(fn):
-            if not isinstance(sub, ast.Name):
-                continue
-            if sub.id == cname and _is_in_annotation(sub, fn_parents):
-                s, e = _node_byte_span(sub, offsets, source)
-                inner_reps.append((s, e, inner_type_src))
-                continue
-            if minfo.kind in ('instance', 'property') and sub.id == recv:
+            if isinstance(sub, ast.Name) and sub.id == recv and minfo.kind in ('instance', 'property'):
+                if _is_in_annotation(sub, fn_parents):
+                    s, e = _node_byte_span(sub, offsets, source)
+                    inner_reps.append((s, e, inner_type_src))
+                    continue
                 par = fn_parents.get(id(sub))
                 if isinstance(par, ast.Attribute) and par.value is sub and isinstance(par.ctx, ast.Load):
+                    attr = par.attr
                     ps, pe = _node_byte_span(par, offsets, source)
-                    if par.attr == field_name:
+                    if attr == field_name:
                         inner_reps.append((ps, pe, recv))
                         continue
-                    if par.attr in methods:
-                        mt = methods[par.attr]
+                    if attr in methods:
+                        mt = methods[attr]
                         gpar = fn_parents.get(id(par))
                         if mt.kind == 'property':
+                            if isinstance(gpar, ast.Call) and gpar.func is par:
+                                return None
                             inner_reps.append((ps, pe, f'{mt.new_name}({recv})'))
-                            continue
-                        if mt.kind == 'staticmethod' and isinstance(gpar, ast.Call) and gpar.func is par:
-                            inner_reps.append((ps, pe, mt.new_name))
                             continue
                         if mt.kind == 'instance' and isinstance(gpar, ast.Call) and gpar.func is par:
                             cs, ce = _node_byte_span(gpar, offsets, source)
@@ -703,26 +1182,22 @@ def _try_plan_single_field_scalar_box(
                             else:
                                 inner_reps.append((cs, ce, f'{mt.new_name}({recv})'))
                             continue
+                        if mt.kind in ('staticmethod', 'classmethod') and isinstance(gpar, ast.Call) and gpar.func is par:
+                            inner_reps.append((ps, pe, mt.new_name))
+                            continue
                 return None
-            if sub.id in local_box_vars and not isinstance(sub.ctx, ast.Store):
-                par = fn_parents.get(id(sub))
-                if isinstance(par, ast.Return) and par.value is sub and mname in classmethod_returns_box:
+            if isinstance(sub, ast.Name) and (sub.id == cname or (minfo.kind == 'classmethod' and sub.id == recv)):
+                if _is_in_annotation(sub, fn_parents):
+                    s, e = _node_byte_span(sub, offsets, source)
+                    inner_reps.append((s, e, inner_type_src))
                     continue
-                if isinstance(par, ast.Attribute) and par.value is sub and isinstance(par.ctx, ast.Load):
-                    ps, pe = _node_byte_span(par, offsets, source)
-                    if par.attr == field_name:
-                        inner_reps.append((ps, pe, sub.id))
-                        continue
-                    if par.attr in methods and methods[par.attr].kind == 'property':
-                        inner_reps.append((ps, pe, f'{methods[par.attr].new_name}({sub.id})'))
-                        continue
-                return None
-            if sub.id in tuple(filter(None, (recv if minfo.kind == 'classmethod' else '', cname))):
                 par = fn_parents.get(id(sub))
                 if isinstance(par, ast.Call) and par.func is sub:
-                    arg_s = _extract_ctor_arg_src(par)
+                    arg_s = _extract_ctor_arg_src(par, offsets, source)
                     if arg_s is None:
                         return None
+                    if minfo.kind == 'classmethod':
+                        classmethod_returns_box.add(mname)
                     cs, ce = _node_byte_span(par, offsets, source)
                     inner_reps.append((cs, ce, f'({arg_s})'))
                     continue
@@ -741,93 +1216,106 @@ def _try_plan_single_field_scalar_box(
             full_params = f'{recv}: {inner_type_src}, {extra_params}' if extra_params else f'{recv}: {inner_type_src}'
         else:
             full_params = extra_params
-        if fn.returns is not None:
-            r_s, r_e = _node_byte_span(fn.returns, offsets, source)
-            r_sub = [(s - r_s, e - r_s, r) for s, e, r in inner_reps if r_s <= s and e <= r_e]
-            ret_src = ' -> ' + _apply_byte_replacements(source[r_s:r_e], r_sub)
-            if '\n' in ret_src:
-                return None
-        else:
-            ret_src = ''
+        blk = _emit_function_block(fn, minfo.new_name, full_params, inner_reps, offsets, source)
+        if blk is None:
+            return None
+        emitted_funcs.append(blk)
 
-        body_start_ln = statement_start_line(fn.body[0])
-        body_end_ln = fn.end_lineno or fn.lineno
-        if body_start_ln == fn.lineno:
-            b0_s, b0_e = _node_byte_span(fn.body[0], offsets, source)
-            sh0 = [(s - b0_s, e - b0_s, r) for s, e, r in inner_reps if b0_s <= s and e <= b0_e]
-            one_stmt = _apply_byte_replacements(source[b0_s:b0_e], sh0)
-            emitted_funcs.append(f'def {minfo.new_name}({full_params}){ret_src}:\n    {one_stmt}\n')
-        else:
-            b_s = offsets[body_start_ln - 1]
-            b_e = offsets[body_end_ln]
-            sh = [(s - b_s, e - b_s, r) for s, e, r in inner_reps if b_s <= s and e <= b_e]
-            raw_b = _apply_byte_replacements(source[b_s:b_e], sh)
-            ded: list[str] = []
-            for ln in raw_b.splitlines(keepends=True):
-                ded.append(ln[4:] if ln.startswith('    ') else ('\n' if not ln.strip() else ln))
-            if ded and not ded[-1].endswith('\n'):
-                ded[-1] += '\n'
-            emitted_funcs.append(f'def {minfo.new_name}({full_params}){ret_src}:\n' + ''.join(ded))
+    if not _passes_receiver_cluster_guard(mod, emitted_funcs):
+        return None
 
-    inside_cls = {id(n) for n in ast.walk(cls_node)}
-    funcs_returning_box: set[str] = {
-        st.name
-        for st in mod.body
-        if isinstance(st, ast.FunctionDef) and isinstance(st.returns, ast.Name) and st.returns.id == cname
-    }
-    func_box_param_positions: dict[str, set[int]] = {}
-    func_box_param_names: dict[str, set[str]] = {}
-    for st in mod.body:
-        if isinstance(st, ast.FunctionDef):
-            for idx, a in enumerate(st.args.args):
-                if isinstance(a.annotation, ast.Name) and a.annotation.id == cname:
-                    func_box_param_positions.setdefault(st.name, set()).add(idx)
-                    func_box_param_names.setdefault(st.name, set()).add(a.arg)
-            for a in st.args.kwonlyargs:
-                if isinstance(a.annotation, ast.Name) and a.annotation.id == cname:
-                    func_box_param_names.setdefault(st.name, set()).add(a.arg)
+    # Identify identifiers inside inner_type_src so cross-file annotations can import them if needed
+    inner_type_ast = ast.parse(inner_type_src, mode='eval').body
+    inner_type_names = {n.id for n in ast.walk(inner_type_ast) if isinstance(n, ast.Name)} - _BUILTIN_NAMES
+    owner_bindings = _bindings_for_parsed_module(
+        next(pm for pm in snapshot.parsed_modules if pm.file_path == file_path),
+        owner_module_name,
+        file_path,
+    )
+    owner_bindings.collect_module(mod)
 
-    def _is_box_producing_expr(expr: ast.expr) -> bool:
-        if isinstance(expr, ast.Call):
-            if isinstance(expr.func, ast.Name) and (expr.func.id == cname or expr.func.id in funcs_returning_box):
+    def _plan_box_in_module(
+        t_mod: ast.Module,
+        t_src: str,
+        t_offs: list[int],
+        t_parents: Mapping[int, ast.AST],
+        excl_ids: set[int],
+    ) -> tuple[list[tuple[int, int, str]], set[str], bool] | None:
+        ext_reps: list[tuple[int, int, str]] = []
+        used_syms: set[str] = set()
+        wrote_ann = False
+
+        funcs_returning_box: set[str] = {
+            st.name
+            for st in t_mod.body
+            if isinstance(st, ast.FunctionDef) and isinstance(st.returns, ast.Name) and st.returns.id == cname
+        }
+        func_box_param_positions: dict[str, set[int]] = {}
+        func_box_param_names: dict[str, set[str]] = {}
+        for st in t_mod.body:
+            if isinstance(st, ast.FunctionDef):
+                for idx_a, a in enumerate(st.args.args):
+                    if isinstance(a.annotation, ast.Name) and a.annotation.id == cname:
+                        func_box_param_positions.setdefault(st.name, set()).add(idx_a)
+                        func_box_param_names.setdefault(st.name, set()).add(a.arg)
+                for a in st.args.kwonlyargs:
+                    if isinstance(a.annotation, ast.Name) and a.annotation.id == cname:
+                        func_box_param_names.setdefault(st.name, set()).add(a.arg)
+
+        def _is_box_producing_expr(expr: ast.expr) -> bool:
+            if isinstance(expr, ast.Call):
+                if isinstance(expr.func, ast.Name) and (expr.func.id == cname or expr.func.id in funcs_returning_box):
+                    return True
+                if (
+                    isinstance(expr.func, ast.Attribute)
+                    and isinstance(expr.func.value, ast.Name)
+                    and expr.func.value.id == cname
+                    and expr.func.attr in classmethod_returns_box
+                ):
+                    return True
+            return False
+
+        def _rewrite_box_attr_use(recv_expr_src: str, attr_node: ast.Attribute) -> bool:
+            attr = attr_node.attr
+            ps, pe = _node_byte_span(attr_node, t_offs, t_src)
+            if attr == field_name:
+                ext_reps.append((ps, pe, recv_expr_src))
                 return True
-            if (
-                isinstance(expr.func, ast.Attribute)
-                and isinstance(expr.func.value, ast.Name)
-                and expr.func.value.id == cname
-                and expr.func.attr in classmethod_returns_box
-            ):
-                return True
-        return False
+            if attr in methods:
+                mt = methods[attr]
+                gpar = t_parents.get(id(attr_node))
+                if mt.kind == 'property':
+                    ext_reps.append((ps, pe, f'{mt.new_name}({recv_expr_src})'))
+                    used_syms.add(mt.new_name)
+                    return True
+                if mt.kind == 'instance' and isinstance(gpar, ast.Call) and gpar.func is attr_node:
+                    cs, ce = _node_byte_span(gpar, t_offs, t_src)
+                    used_syms.add(mt.new_name)
+                    if gpar.args or gpar.keywords:
+                        ext_reps.append((cs, pe + 1, f'{mt.new_name}({recv_expr_src}, '))
+                    else:
+                        ext_reps.append((cs, ce, f'{mt.new_name}({recv_expr_src})'))
+                    return True
+            return False
 
-    ext_reps: list[tuple[int, int, str]] = []
+        # Support module-level `CONST = Box(...)` constants too!
+        mod_const_boxes: set[str] = set()
+        for st in t_mod.body:
+            if id(st) in excl_ids:
+                continue
+            if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name) and _is_box_producing_expr(st.value):
+                mod_const_boxes.add(st.targets[0].id)
+            elif isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name) and isinstance(st.annotation, ast.Name) and st.annotation.id == cname and st.value is not None and _is_box_producing_expr(st.value):
+                mod_const_boxes.add(st.target.id)
 
-    def _rewrite_box_attr_use(recv_expr_src: str, attr_node: ast.Attribute) -> bool:
-        attr = attr_node.attr
-        ps, pe = _node_byte_span(attr_node, offsets, source)
-        if attr == field_name:
-            ext_reps.append((ps, pe, recv_expr_src))
-            return True
-        if attr in methods:
-            mt = methods[attr]
-            gpar = parents.get(id(attr_node))
-            if mt.kind == 'property':
-                ext_reps.append((ps, pe, f'{mt.new_name}({recv_expr_src})'))
-                return True
-            if mt.kind == 'instance' and isinstance(gpar, ast.Call) and gpar.func is attr_node:
-                cs, ce = _node_byte_span(gpar, offsets, source)
-                if gpar.args or gpar.keywords:
-                    ext_reps.append((cs, pe + 1, f'{mt.new_name}({recv_expr_src}, '))
-                else:
-                    ext_reps.append((cs, ce, f'{mt.new_name}({recv_expr_src})'))
-                return True
-        return False
+        fn_scopes: list[ast.AST] = [n for n in ast.walk(t_mod) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and id(n) not in excl_ids]
+        box_vars_by_scope: dict[int, set[str]] = {}
+        if mod_const_boxes:
+            box_vars_by_scope[id(t_mod)] = mod_const_boxes
 
-    scopes: list[ast.AST] = [mod, *(n for n in ast.walk(mod) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and id(n) not in inside_cls)]
-    box_vars_by_scope: dict[int, set[str]] = {}
-    for sc in scopes:
-        bvars: set[str] = set()
-        if isinstance(sc, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        for sc in fn_scopes:
+            assert isinstance(sc, (ast.FunctionDef, ast.AsyncFunctionDef))
+            bvars: set[str] = set()
             for a in (*sc.args.posonlyargs, *sc.args.args, *sc.args.kwonlyargs):
                 if isinstance(a.annotation, ast.Name) and a.annotation.id == cname:
                     bvars.add(a.arg)
@@ -836,116 +1324,188 @@ def _try_plan_single_field_scalar_box(
             if sc.returns is not None and not (isinstance(sc.returns, ast.Name) and sc.returns.id == cname):
                 if any(isinstance(x, ast.Name) and x.id == cname for x in ast.walk(sc.returns)):
                     return None
-        body_stmts = sc.body if isinstance(sc, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef)) else ()
-        for st in ast.walk(sc) if not isinstance(sc, ast.Module) else body_stmts:
-            if id(st) in inside_cls:
-                continue
-            if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name):
-                if _is_box_producing_expr(st.value):
-                    bvars.add(st.targets[0].id)
-                elif st.targets[0].id in bvars:
-                    return None
-            elif isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name):
-                if isinstance(st.annotation, ast.Name) and st.annotation.id == cname:
-                    bvars.add(st.target.id)
-                elif any(isinstance(x, ast.Name) and x.id == cname for x in ast.walk(st.annotation)):
-                    return None
-        if bvars:
-            if isinstance(sc, ast.Module):
-                return None
-            for sub in ast.iter_child_nodes(sc):
-                for d in ast.walk(sub):
-                    if isinstance(d, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        if any(isinstance(x, ast.Name) and x.id in bvars for x in ast.walk(d)):
-                            return None
-            box_vars_by_scope[id(sc)] = bvars
+            for st in ast.walk(sc):
+                if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name):
+                    if _is_box_producing_expr(st.value) or (isinstance(st.value, ast.Name) and st.value.id in mod_const_boxes):
+                        bvars.add(st.targets[0].id)
+                    elif st.targets[0].id in bvars:
+                        return None
+                elif isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name):
+                    if isinstance(st.annotation, ast.Name) and st.annotation.id == cname:
+                        bvars.add(st.target.id)
+                    elif any(isinstance(x, ast.Name) and x.id == cname for x in ast.walk(st.annotation)):
+                        return None
+            if bvars:
+                for sub in ast.iter_child_nodes(sc):
+                    for d in ast.walk(sub):
+                        if isinstance(d, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            if any(isinstance(x, ast.Name) and x.id in bvars for x in ast.walk(d)):
+                                return None
+                box_vars_by_scope[id(sc)] = bvars
 
-    for sc in scopes:
-        if id(sc) not in box_vars_by_scope:
-            continue
-        bvars = box_vars_by_scope[id(sc)]
-        assert isinstance(sc, (ast.FunctionDef, ast.AsyncFunctionDef))
-        sc_returns_box = isinstance(sc.returns, ast.Name) and sc.returns.id == cname
-        for n in ast.walk(sc):
-            if not isinstance(n, ast.Name) or n.id not in bvars or isinstance(n.ctx, ast.Store):
-                continue
-            if isinstance(n.ctx, ast.Del):
+        # Verify module-level box constants are never imported externally and only used safely in t_mod
+        if mod_const_boxes:
+            if consumer_fps and t_mod is mod:
+                for cfp in consumer_fps:
+                    if any(mc in parsed_by_fp[cfp].source for mc in mod_const_boxes):
+                        return None
+            for n in ast.walk(t_mod):
+                if id(n) in excl_ids or not isinstance(n, ast.Name) or n.id not in mod_const_boxes or isinstance(n.ctx, ast.Store):
+                    continue
+                if isinstance(n.ctx, ast.Del):
+                    return None
+                par = t_parents.get(id(n))
+                if isinstance(par, ast.arg) and par in [d for st in t_mod.body if isinstance(st, ast.FunctionDef) for d in st.args.defaults]:
+                    continue
+                # Allow as default value of parameter annotated `: Box`!
+                if isinstance(par, (ast.FunctionDef, ast.AsyncFunctionDef)) and (n in par.args.defaults or n in par.args.kw_defaults):
+                    continue
+                if isinstance(par, ast.AnnAssign) and par.value is n and isinstance(par.annotation, ast.Name) and par.annotation.id == cname:
+                    continue
+                if isinstance(par, ast.Attribute) and par.value is n and isinstance(par.ctx, ast.Load):
+                    if _rewrite_box_attr_use(n.id, par):
+                        continue
                 return None
-            par = parents.get(id(n))
-            if isinstance(par, ast.Return) and par.value is n and sc_returns_box:
+
+        for sc in fn_scopes:
+            if id(sc) not in box_vars_by_scope:
                 continue
-            if isinstance(par, ast.Call) and isinstance(par.func, ast.Name):
-                fn_nm = par.func.id
-                if n in par.args and par.args.index(n) in func_box_param_positions.get(fn_nm, set()):
+            bvars = box_vars_by_scope[id(sc)]
+            assert isinstance(sc, (ast.FunctionDef, ast.AsyncFunctionDef))
+            sc_returns_box = isinstance(sc.returns, ast.Name) and sc.returns.id == cname
+            for n in ast.walk(sc):
+                if not isinstance(n, ast.Name) or n.id not in bvars or isinstance(n.ctx, ast.Store):
                     continue
-            if isinstance(par, ast.keyword) and par.value is n:
-                gpar = parents.get(id(par))
-                if isinstance(gpar, ast.Call) and isinstance(gpar.func, ast.Name) and par.arg in func_box_param_names.get(gpar.func.id, set()):
+                if isinstance(n.ctx, ast.Del):
+                    return None
+                par = t_parents.get(id(n))
+                if isinstance(par, ast.Return) and par.value is n and sc_returns_box:
                     continue
-            if isinstance(par, ast.Attribute) and par.value is n and isinstance(par.ctx, ast.Load):
-                if _rewrite_box_attr_use(n.id, par):
+                if isinstance(par, ast.Call) and isinstance(par.func, ast.Name):
+                    fn_nm = par.func.id
+                    if n in par.args and par.args.index(n) in func_box_param_positions.get(fn_nm, set()):
+                        continue
+                if isinstance(par, ast.keyword) and par.value is n:
+                    gpar = t_parents.get(id(par))
+                    if isinstance(gpar, ast.Call) and isinstance(gpar.func, ast.Name) and par.arg in func_box_param_names.get(gpar.func.id, set()):
+                        continue
+                if isinstance(par, ast.Attribute) and par.value is n and isinstance(par.ctx, ast.Load):
+                    if _rewrite_box_attr_use(n.id, par):
+                        continue
+                return None
+
+        for n in ast.walk(t_mod):
+            if id(n) in excl_ids:
+                continue
+            if isinstance(n, ast.Constant) and n.value == cname:
+                return None
+            if not isinstance(n, ast.Name) or n.id != cname:
+                continue
+            if _is_in_annotation(n, t_parents):
+                par = t_parents.get(id(n))
+                if not isinstance(par, (ast.arg, ast.FunctionDef, ast.AsyncFunctionDef, ast.AnnAssign)):
+                    return None
+                s, e = _node_byte_span(n, t_offs, t_src)
+                ext_reps.append((s, e, inner_type_src))
+                wrote_ann = True
+                continue
+            par = t_parents.get(id(n))
+            if isinstance(par, ast.Call) and par.func is n:
+                arg_s = _extract_ctor_arg_src(par, t_offs, t_src)
+                if arg_s is None:
+                    return None
+                gpar = t_parents.get(id(par))
+                if isinstance(gpar, ast.Attribute) and gpar.value is par and isinstance(gpar.ctx, ast.Load):
+                    if not _rewrite_box_attr_use(f'({arg_s})', gpar):
+                        return None
                     continue
+                if isinstance(gpar, (ast.Assign, ast.AnnAssign, ast.Return)) and gpar.value is par:
+                    cs, ce = _node_byte_span(par, t_offs, t_src)
+                    ext_reps.append((cs, ce, f'({arg_s})'))
+                    continue
+                return None
+            if isinstance(par, ast.Attribute) and par.value is n and par.attr in methods and methods[par.attr].kind in ('classmethod', 'staticmethod'):
+                mt = methods[par.attr]
+                gpar = t_parents.get(id(par))
+                if not (isinstance(gpar, ast.Call) and gpar.func is par):
+                    return None
+                ggpar = t_parents.get(id(gpar))
+                used_syms.add(mt.new_name)
+                if par.attr in classmethod_returns_box and isinstance(ggpar, ast.Attribute) and ggpar.value is gpar:
+                    ps, pe = _node_byte_span(par, t_offs, t_src)
+                    _, ce = _node_byte_span(gpar, t_offs, t_src)
+                    call_rest = t_src[pe:ce]
+                    if not _rewrite_box_attr_use(f'{mt.new_name}{call_rest}', ggpar):
+                        return None
+                    continue
+                ps, pe = _node_byte_span(par, t_offs, t_src)
+                ext_reps.append((ps, pe, mt.new_name))
+                continue
             return None
 
-    for n in ast.walk(mod):
-        if id(n) in inside_cls or not isinstance(n, ast.Name) or n.id != cname:
-            continue
-        if _is_in_annotation(n, parents):
-            par = parents.get(id(n))
-            if not isinstance(par, (ast.arg, ast.FunctionDef, ast.AsyncFunctionDef, ast.AnnAssign)):
-                return None
-            s, e = _node_byte_span(n, offsets, source)
-            ext_reps.append((s, e, inner_type_src))
-            continue
-        par = parents.get(id(n))
-        if isinstance(par, ast.Call) and par.func is n:
-            arg_s = _extract_ctor_arg_src(par)
-            if arg_s is None:
-                return None
-            gpar = parents.get(id(par))
-            if isinstance(gpar, ast.Attribute) and gpar.value is par and isinstance(gpar.ctx, ast.Load):
-                if not _rewrite_box_attr_use(f'({arg_s})', gpar):
-                    return None
-                continue
-            if isinstance(gpar, (ast.Assign, ast.AnnAssign, ast.Return)) and gpar.value is par:
-                cs, ce = _node_byte_span(par, offsets, source)
-                ext_reps.append((cs, ce, f'({arg_s})'))
-                continue
-            return None
-        if isinstance(par, ast.Attribute) and par.value is n and par.attr in methods and methods[par.attr].kind in ('classmethod', 'staticmethod'):
-            mt = methods[par.attr]
-            gpar = parents.get(id(par))
-            if not (isinstance(gpar, ast.Call) and gpar.func is par):
-                return None
-            ggpar = parents.get(id(gpar))
-            if par.attr in classmethod_returns_box and isinstance(ggpar, ast.Attribute) and ggpar.value is gpar:
-                ps, pe = _node_byte_span(par, offsets, source)
-                _, ce = _node_byte_span(gpar, offsets, source)
-                call_rest = source[pe:ce]
-                if not _rewrite_box_attr_use(f'{mt.new_name}{call_rest}', ggpar):
-                    return None
-                continue
-            ps, pe = _node_byte_span(par, offsets, source)
-            ext_reps.append((ps, pe, mt.new_name))
-            continue
+        return (ext_reps, used_syms, wrote_ann)
+
+    inside_owner = {id(n) for n in ast.walk(cls_node)} | set(all_excl)
+    owner_res = _plan_box_in_module(mod, source, offsets, parents, inside_owner)
+    if owner_res is None:
         return None
+    owner_reps, _, _ = owner_res
+    cls_s = offsets[statement_start_line(cls_node) - 1]
+    cls_e = offsets[cls_node.end_lineno or cls_node.lineno]
+    out: dict[str, list[tuple[int, int, str]]] = {
+        file_path: [*all_reps, *owner_reps, (cls_s, cls_e, '\n'.join(emitted_funcs))]
+    }
 
-    cls_s_ln = statement_start_line(cls_node)
-    cls_e_ln = cls_node.end_lineno or cls_node.lineno
-    ext_reps.append((offsets[cls_s_ln - 1], offsets[cls_e_ln], '\n'.join(emitted_funcs)))
-    return ext_reps
+    for cfp in consumer_fps:
+        pm = parsed_by_fp[cfp]
+        assert isinstance(pm.module, ast.Module)
+        c_offs = _line_offsets(pm.source)
+        c_par = _parent_map(pm.module)
+        b = _bindings_for_parsed_module(pm, pm.module_name, cfp)
+        b.collect_module(pm.module)
+        ok_pre, _, imp_excl = _rewrite_consumer_import_stmt(pm.module, pm.source, c_offs, owner_module_name, b, cname, ())
+        if not ok_pre:
+            return None
+        c_res = _plan_box_in_module(pm.module, pm.source, c_offs, c_par, imp_excl)
+        if c_res is None:
+            return None
+        c_reps, c_used, c_wrote_ann = c_res
+        extra_owner_type_imps: list[str] = []
+        if c_wrote_ann:
+            for tnm in sorted(inner_type_names):
+                if tnm in b.all_bound:
+                    continue
+                # Can only import from owner_mod if tnm is locally defined in owner_mod!
+                if tnm in owner_bindings.local_defs:
+                    extra_owner_type_imps.append(tnm)
+                else:
+                    return None
+        needed_imps = sorted(c_used | set(extra_owner_type_imps))
+        ok_imp, imp_rep, _ = _rewrite_consumer_import_stmt(pm.module, pm.source, c_offs, owner_module_name, b, cname, needed_imps)
+        if not ok_imp or imp_rep is None:
+            return None
+        out[cfp] = [imp_rep, *c_reps]
+    return out
 
 
 def _try_plan_non_escaping_procedure(
+    snapshot: CodemodSourceSnapshot,
+    file_path: str,
+    owner_module_name: str,
     cls_node: ast.ClassDef,
     mod: ast.Module,
     source: str,
     offsets: list[int],
-    parents: dict[int, ast.AST],
-) -> list[tuple[int, int, str]] | None:
+    parents: Mapping[int, ast.AST],
+    consumer_fps: Sequence[str],
+    all_reps: Sequence[tuple[int, int, str]],
+    all_excl: set[int],
+) -> dict[str, list[tuple[int, int, str]]] | None:
+    if len(consumer_fps) > 1:
+        return None
     for b in cls_node.bases:
         bname = b.id if isinstance(b, ast.Name) else (b.attr if isinstance(b, ast.Attribute) else '')
-        if bname not in _PASSIVE_MARKER_BASES:
+        if bname not in _PASSIVE_BASES:
             return None
     is_dc = False
     for dec in cls_node.decorator_list:
@@ -955,13 +1515,19 @@ def _try_plan_non_escaping_procedure(
             return None
 
     cname = cls_node.name
-    prefix = _snake_prefix(cname)
+    prefix = _snake_prefix(cname, private=not bool(consumer_fps))
     used_names = _module_used_top_names(mod)
+    parsed_by_fp = {pm.file_path: pm for pm in snapshot.parsed_modules}
+    for cfp in consumer_fps:
+        cpm = parsed_by_fp[cfp]
+        if isinstance(cpm.module, ast.Module):
+            used_names |= _module_used_top_names(cpm.module)
 
     fields: list[tuple[str, str, str | None]] = []
     methods: dict[str, _MethodInfo] = {}
     method_order: list[str] = []
     init_node: ast.FunctionDef | None = None
+    has_cached_prop = False
 
     for idx, st in enumerate(cls_node.body):
         if _is_docstring_expr(st, idx) or isinstance(st, ast.Pass):
@@ -970,11 +1536,11 @@ def _try_plan_non_escaping_procedure(
             ann_u = ast.unparse(st.annotation)
             if ann_u.startswith('ClassVar'):
                 return None
-            if st.value is not None and isinstance(st.value, ast.Call):
+            ok_def, d_src = _extract_dataclass_default_expr(st.value, offsets, source)
+            if not ok_def:
                 return None
-            t_src = _node_src(st.annotation, offsets, source)
-            d_src = _node_src(st.value, offsets, source) if st.value is not None else None
-            if '\n' in t_src or (d_src is not None and '\n' in d_src):
+            t_src = _clean_one_line_expr(st.annotation, offsets, source)
+            if t_src is None or cname in set(_IDENT_TOKEN_RE.findall(t_src)):
                 return None
             fields.append((st.target.id, t_src, d_src))
             continue
@@ -988,6 +1554,8 @@ def _try_plan_non_escaping_procedure(
             if any(d not in _ALLOWED_METHOD_DECS for d in decs) or len(decs) > 1:
                 return None
             kind = decs[0] if decs else 'instance'
+            if kind == 'cached_property':
+                has_cached_prop = True
             if kind != 'staticmethod' and (not st.args.args or st.args.posonlyargs):
                 return None
             for sub in ast.walk(st):
@@ -1010,16 +1578,16 @@ def _try_plan_non_escaping_procedure(
         param_meta: dict[str, tuple[str, str | None]] = {}
         param_seq: list[str] = []
         for i, a in enumerate(pos_init):
-            ann_s = _node_src(a.annotation, offsets, source) if a.annotation is not None else 'object'
-            d_s = _node_src(init_node.args.defaults[i - def_s], offsets, source) if i >= def_s else None
-            if '\n' in ann_s or (d_s is not None and '\n' in d_s):
+            ann_s = _clean_one_line_expr(a.annotation, offsets, source) if a.annotation is not None else 'object'
+            d_s = _clean_one_line_expr(init_node.args.defaults[i - def_s], offsets, source) if i >= def_s else None
+            if ann_s is None or (i >= def_s and d_s is None):
                 return None
             param_meta[a.arg] = (ann_s, d_s)
             param_seq.append(a.arg)
         for a, kd in zip(init_node.args.kwonlyargs, init_node.args.kw_defaults, strict=True):
-            ann_s = _node_src(a.annotation, offsets, source) if a.annotation is not None else 'object'
-            d_s = _node_src(kd, offsets, source) if kd is not None else None
-            if '\n' in ann_s or (d_s is not None and '\n' in d_s):
+            ann_s = _clean_one_line_expr(a.annotation, offsets, source) if a.annotation is not None else 'object'
+            d_s = _clean_one_line_expr(kd, offsets, source) if kd is not None else None
+            if ann_s is None or (kd is not None and d_s is None):
                 return None
             param_meta[a.arg] = (ann_s, d_s)
             param_seq.append(a.arg)
@@ -1044,26 +1612,32 @@ def _try_plan_non_escaping_procedure(
     else:
         field_attr_to_param = {fnm: fnm for fnm, _, _ in fields}
 
-    if not fields or not methods:
+    if not fields or not methods or len(fields) > 10:
         return None
 
     field_param_names = [fnm for fnm, _, _ in fields]
     field_defaults = {fnm: d for fnm, _, d in fields if d is not None}
     kw_param_for_field = {fnm: f'_f_{fnm.lstrip("_")}' for fnm in field_param_names}
 
-    def _bind_ctor_call_kwargs(call: ast.Call) -> dict[str, str] | None:
+    def _bind_ctor_call_kwargs(call: ast.Call, c_offs: list[int], c_src: str) -> dict[str, str] | None:
         if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
             return None
         if len(call.args) > len(field_param_names):
             return None
         bound: dict[str, str] = {}
-        for idx, a in enumerate(call.args):
-            bound[field_param_names[idx]] = _node_src(a, offsets, source)
+        for idx_a, a in enumerate(call.args):
+            ac = _clean_one_line_expr(a, c_offs, c_src)
+            if ac is None:
+                return None
+            bound[field_param_names[idx_a]] = ac
         for kw in call.keywords:
             assert kw.arg is not None
             if kw.arg not in kw_param_for_field or kw.arg in bound:
                 return None
-            bound[kw.arg] = _node_src(kw.value, offsets, source)
+            kc = _clean_one_line_expr(kw.value, c_offs, c_src)
+            if kc is None:
+                return None
+            bound[kw.arg] = kc
         for fnm in field_param_names:
             if fnm not in bound:
                 if fnm in field_defaults:
@@ -1072,7 +1646,7 @@ def _try_plan_non_escaping_procedure(
                     return None
         return bound
 
-    def _format_bound_field_kwargs(bound: dict[str, str]) -> str:
+    def _format_bound_field_kwargs(bound: Mapping[str, str]) -> str:
         return ', '.join(f'{kw_param_for_field[fnm]}={bound[fnm]}' for fnm in field_param_names)
 
     factories: dict[str, ast.FunctionDef] = {}
@@ -1091,10 +1665,12 @@ def _try_plan_non_escaping_procedure(
                     continue
                 if isinstance(sub, ast.Name) and sub.id in (recv, cname) and not _is_in_annotation(sub, fn_p):
                     return None
-            if _bind_ctor_call_kwargs(rcall) is None:
+            if _bind_ctor_call_kwargs(rcall, offsets, source) is None:
                 return None
             factories[mname] = fn
 
+    # Check internal method accesses (also refuse cached_property accessed > 1 time inside methods)
+    internal_cached_reads = 0
     for mname, minfo in methods.items():
         if minfo.kind == 'classmethod':
             continue
@@ -1122,16 +1698,18 @@ def _try_plan_non_escaping_procedure(
                 if par.attr in methods and par.attr not in factories:
                     mt = methods[par.attr]
                     gpar = fn_p.get(id(par))
-                    if mt.kind == 'property':
+                    if mt.kind in ('property', 'cached_property'):
+                        if mt.kind == 'cached_property':
+                            internal_cached_reads += 1
                         if isinstance(gpar, ast.Call) and gpar.func is par:
                             return None
                         continue
                     if isinstance(gpar, ast.Call) and gpar.func is par:
                         continue
                 return None
+    if has_cached_prop and internal_cached_reads > 0:
+        return None
 
-    inside_cls = {id(n) for n in ast.walk(cls_node)}
-    ext_reps: list[tuple[int, int, str]] = []
     needed_factory_combos: dict[tuple[str, str], str] = {}
 
     def _get_factory_combo_name(fac_name: str, target_mname: str) -> str:
@@ -1140,180 +1718,314 @@ def _try_plan_non_escaping_procedure(
             needed_factory_combos[key] = _fresh_name(f'{prefix}_{fac_name.lstrip("_")}_{target_mname.lstrip("_")}', used_names)
         return needed_factory_combos[key]
 
-    def _enclosing_fn(node: ast.AST) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
-        cur = node
-        while id(cur) in parents:
-            cur = parents[id(cur)]
-            if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                return cur
-        return None
+    def _plan_proc_in_module(
+        t_mod: ast.Module,
+        t_src: str,
+        t_offs: list[int],
+        t_parents: Mapping[int, ast.AST],
+        excl_ids: set[int],
+    ) -> tuple[list[tuple[int, int, str]], set[str]] | None:
+        ext_reps: list[tuple[int, int, str]] = []
+        used_syms: set[str] = set()
 
-    handled_ctor_calls: set[int] = set()
-    handled_ann_names: set[int] = set()
+        def _enclosing_fn(node: ast.AST) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+            cur = node
+            while id(cur) in t_parents:
+                cur = t_parents[id(cur)]
+                if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    return cur
+            return None
 
-    for fn_scope in (n for n in ast.walk(mod) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and id(n) not in inside_cls):
-        for st in ast.walk(fn_scope):
-            if not isinstance(st, (ast.Assign, ast.AnnAssign)) or not isinstance(st.value, ast.Call):
-                continue
-            call = st.value
-            if not (isinstance(call.func, ast.Name) and call.func.id == cname):
-                continue
-            if _enclosing_fn(st) is not fn_scope:
-                return None
-            if isinstance(st, ast.Assign):
-                if len(st.targets) != 1 or not isinstance(st.targets[0], ast.Name):
+        handled_ctor_calls: set[int] = set()
+        handled_ann_names: set[int] = set()
+
+        for fn_scope in (n for n in ast.walk(t_mod) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and id(n) not in excl_ids):
+            fn_local_names = {x.id for x in ast.walk(fn_scope) if isinstance(x, ast.Name)}
+            for st in ast.walk(fn_scope):
+                if not isinstance(st, (ast.Assign, ast.AnnAssign)) or not isinstance(st.value, ast.Call):
+                    continue
+                call = st.value
+                is_direct_ctor = isinstance(call.func, ast.Name) and call.func.id == cname
+                is_factory_ctor = (
+                    isinstance(call.func, ast.Attribute)
+                    and isinstance(call.func.value, ast.Name)
+                    and call.func.value.id == cname
+                    and call.func.attr in factories
+                )
+                if not (is_direct_ctor or is_factory_ctor):
+                    continue
+                if _enclosing_fn(st) is not fn_scope:
                     return None
-                vname = st.targets[0].id
-            else:
-                if not isinstance(st.target, ast.Name) or not (isinstance(st.annotation, ast.Name) and st.annotation.id == cname):
+                if isinstance(st, ast.Assign):
+                    if len(st.targets) != 1 or not isinstance(st.targets[0], ast.Name):
+                        return None
+                    vname = st.targets[0].id
+                    store_target = st.targets[0]
+                else:
+                    if not isinstance(st.target, ast.Name) or not (isinstance(st.annotation, ast.Name) and st.annotation.id == cname):
+                        return None
+                    vname = st.target.id
+                    store_target = st.target
+                    handled_ann_names.add(id(st.annotation))
+
+                v_uses = [x for x in ast.walk(fn_scope) if isinstance(x, ast.Name) and x.id == vname and x is not store_target]
+                if not v_uses or any(isinstance(x.ctx, (ast.Store, ast.Del)) for x in v_uses):
                     return None
-                vname = st.target.id
-                handled_ann_names.add(id(st.annotation))
-            bound = _bind_ctor_call_kwargs(call)
-            if bound is None:
-                return None
-            store_target = st.targets[0] if isinstance(st, ast.Assign) else st.target
-            v_uses = [x for x in ast.walk(fn_scope) if isinstance(x, ast.Name) and x.id == vname and x is not store_target]
-            if not v_uses or any(isinstance(x.ctx, (ast.Store, ast.Del)) for x in v_uses):
-                return None
-            if len(v_uses) > 1:
+                if has_cached_prop and len(v_uses) > 1:
+                    return None
+                for sub in ast.iter_child_nodes(fn_scope):
+                    for d in ast.walk(sub):
+                        if isinstance(d, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            if any(isinstance(x, ast.Name) and x.id == vname for x in ast.walk(d)):
+                                return None
+
+                if is_factory_ctor:
+                    # Handle `v = Cls.factory(...); ... v.m()` when len(v_uses) == 1
+                    if len(v_uses) != 1:
+                        return None
+                    assert isinstance(call.func, ast.Attribute)
+                    fac_nm = call.func.attr
+                    vu = v_uses[0]
+                    par = t_parents.get(id(vu))
+                    if not (isinstance(par, ast.Attribute) and par.value is vu and isinstance(par.ctx, ast.Load)):
+                        return None
+                    t_attr = par.attr
+                    if t_attr not in methods or t_attr in factories or methods[t_attr].kind == 'staticmethod':
+                        return None
+                    t_mt = methods[t_attr]
+                    gpar = t_parents.get(id(par))
+                    _, fe = _node_byte_span(call.func, t_offs, t_src)
+                    _, ce_fac = _node_byte_span(call, t_offs, t_src)
+                    fac_call_args_inner = t_src[fe + 1 : ce_fac - 1].strip()
+                    if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
+                        return None
+                    if t_mt.kind in ('property', 'cached_property'):
+                        combo_nm = _get_factory_combo_name(fac_nm, t_attr)
+                        used_syms.add(combo_nm)
+                        ps, pe = _node_byte_span(par, t_offs, t_src)
+                        ext_reps.append((ps, pe, f'{combo_nm}({fac_call_args_inner})'))
+                    elif (
+                        t_mt.kind == 'instance'
+                        and isinstance(gpar, ast.Call)
+                        and gpar.func is par
+                        and not gpar.args
+                        and not gpar.keywords
+                        and len(t_mt.node.args.args) == 1
+                        and not t_mt.node.args.kwonlyargs
+                        and t_mt.node.args.vararg is None
+                        and t_mt.node.args.kwarg is None
+                    ):
+                        combo_nm = _get_factory_combo_name(fac_nm, t_attr)
+                        used_syms.add(combo_nm)
+                        cs, ce = _node_byte_span(gpar, t_offs, t_src)
+                        ext_reps.append((cs, ce, f'{combo_nm}({fac_call_args_inner})'))
+                    else:
+                        return None
+                    handled_ctor_calls.add(id(call.func.value))
+                    s_ln = statement_start_line(st)
+                    e_ln = st.end_lineno or st.lineno
+                    ext_reps.append((t_offs[s_ln - 1], t_offs[e_ln], ''))
+                    continue
+
+                bound = _bind_ctor_call_kwargs(call, t_offs, t_src)
+                if bound is None:
+                    return None
+                s_ln = statement_start_line(st)
+                e_ln = st.end_lineno or st.lineno
+                stmt_indent = ' ' * st.col_offset
+
+                # If used > 1 time or args may have side effects, bind once into local temporaries at `st`!
                 rebound_in_fn = {
-                    x.id
-                    for x in ast.walk(fn_scope)
-                    if isinstance(x, ast.Name) and isinstance(x.ctx, (ast.Store, ast.Del))
+                    x.id for x in ast.walk(fn_scope) if isinstance(x, ast.Name) and isinstance(x.ctx, (ast.Store, ast.Del))
                 }
-                for arg_expr_s in bound.values():
-                    arg_ast = ast.parse(arg_expr_s, mode='eval').body
-                    if isinstance(arg_ast, ast.Constant):
+                all_simple_immut = all(
+                    isinstance((ea := ast.parse(es, mode='eval').body), ast.Constant)
+                    or (isinstance(ea, ast.Name) and ea.id not in rebound_in_fn)
+                    for es in bound.values()
+                )
+                if len(v_uses) == 1 and all_simple_immut:
+                    use_bound = bound
+                    stmt_rep = ''
+                else:
+                    # Emit `_v_f1 = ...` at `st` in exact field order (only if call has no out-of-order kw side effects)
+                    if call.keywords and len(call.keywords) > 1:
+                        kw_order = [k.arg for k in call.keywords if k.arg is not None]
+                        expected_sub = [f for f in field_param_names if f in kw_order]
+                        if kw_order != expected_sub:
+                            return None
+                    tmp_bound: dict[str, str] = {}
+                    lhs_list: list[str] = []
+                    rhs_list: list[str] = []
+                    for fnm in field_param_names:
+                        es = bound[fnm]
+                        ea = ast.parse(es, mode='eval').body
+                        if isinstance(ea, ast.Constant):
+                            tmp_bound[fnm] = es
+                        else:
+                            t_var = _fresh_name(f'_{vname.lstrip("_")}_{fnm.lstrip("_")}', fn_local_names)
+                            tmp_bound[fnm] = t_var
+                            lhs_list.append(t_var)
+                            rhs_list.append(es)
+                    use_bound = tmp_bound
+                    if not lhs_list:
+                        stmt_rep = ''
+                    elif len(lhs_list) == 1:
+                        stmt_rep = f'{stmt_indent}{lhs_list[0]} = {rhs_list[0]}\n'
+                    else:
+                        stmt_rep = f"{stmt_indent}{', '.join(lhs_list)} = {', '.join(rhs_list)}\n"
+
+                kw_str = _format_bound_field_kwargs(use_bound)
+                for vu in v_uses:
+                    par = t_parents.get(id(vu))
+                    if not (isinstance(par, ast.Attribute) and par.value is vu and isinstance(par.ctx, ast.Load)):
+                        return None
+                    ps, pe = _node_byte_span(par, t_offs, t_src)
+                    if par.attr in field_attr_to_param:
+                        ext_reps.append((ps, pe, f'({use_bound[field_attr_to_param[par.attr]]})'))
                         continue
-                    if isinstance(arg_ast, ast.Name) and arg_ast.id not in rebound_in_fn:
+                    if par.attr in methods and par.attr not in factories:
+                        mt = methods[par.attr]
+                        gpar = t_parents.get(id(par))
+                        if mt.kind in ('property', 'cached_property'):
+                            ext_reps.append((ps, pe, f'{mt.new_name}({kw_str})'))
+                            used_syms.add(mt.new_name)
+                            continue
+                        if mt.kind == 'staticmethod' and isinstance(gpar, ast.Call) and gpar.func is par:
+                            ext_reps.append((ps, pe, mt.new_name))
+                            used_syms.add(mt.new_name)
+                            continue
+                        if mt.kind == 'instance' and isinstance(gpar, ast.Call) and gpar.func is par:
+                            if any(isinstance(k, ast.keyword) and k.arg is None for k in gpar.keywords):
+                                return None
+                            cs, ce = _node_byte_span(gpar, t_offs, t_src)
+                            used_syms.add(mt.new_name)
+                            if gpar.args or gpar.keywords:
+                                call_inner = t_src[pe + 1 : ce - 1]
+                                ext_reps.append((cs, ce, f'{mt.new_name}({call_inner}, {kw_str})'))
+                            else:
+                                ext_reps.append((cs, ce, f'{mt.new_name}({kw_str})'))
+                            continue
+                    return None
+                handled_ctor_calls.add(id(call))
+                ext_reps.append((t_offs[s_ln - 1], t_offs[e_ln], stmt_rep))
+
+        for n in ast.walk(t_mod):
+            if id(n) in excl_ids or id(n) in handled_ann_names or id(n) in handled_ctor_calls:
+                continue
+            if isinstance(n, ast.Constant) and n.value == cname:
+                return None
+            if not isinstance(n, ast.Name) or n.id != cname:
+                continue
+            par = t_parents.get(id(n))
+            if isinstance(par, ast.Call) and par.func is n:
+                if id(par) in handled_ctor_calls:
+                    continue
+                bound = _bind_ctor_call_kwargs(par, t_offs, t_src)
+                if bound is None:
+                    return None
+                kw_str = _format_bound_field_kwargs(bound)
+                gpar = t_parents.get(id(par))
+                if not (isinstance(gpar, ast.Attribute) and gpar.value is par and isinstance(gpar.ctx, ast.Load)):
+                    return None
+                if gpar.attr not in methods or gpar.attr in factories:
+                    return None
+                mt = methods[gpar.attr]
+                ggpar = t_parents.get(id(gpar))
+                if mt.kind in ('property', 'cached_property'):
+                    gs, ge = _node_byte_span(gpar, t_offs, t_src)
+                    ext_reps.append((gs, ge, f'{mt.new_name}({kw_str})'))
+                    used_syms.add(mt.new_name)
+                    continue
+                if mt.kind == 'instance' and isinstance(ggpar, ast.Call) and ggpar.func is gpar:
+                    if any(isinstance(k, ast.keyword) and k.arg is None for k in ggpar.keywords):
+                        return None
+                    cs, ce = _node_byte_span(ggpar, t_offs, t_src)
+                    _, ge = _node_byte_span(gpar, t_offs, t_src)
+                    used_syms.add(mt.new_name)
+                    if ggpar.args or ggpar.keywords:
+                        call_inner = t_src[ge + 1 : ce - 1]
+                        ext_reps.append((cs, ce, f'{mt.new_name}({call_inner}, {kw_str})'))
+                    else:
+                        ext_reps.append((cs, ce, f'{mt.new_name}({kw_str})'))
+                    continue
+                return None
+            if isinstance(par, ast.Attribute) and par.value is n and isinstance(par.ctx, ast.Load):
+                if par.attr in methods and methods[par.attr].kind == 'staticmethod':
+                    gpar = t_parents.get(id(par))
+                    if isinstance(gpar, ast.Call) and gpar.func is par:
+                        ps, pe = _node_byte_span(par, t_offs, t_src)
+                        ext_reps.append((ps, pe, methods[par.attr].new_name))
+                        used_syms.add(methods[par.attr].new_name)
+                        continue
+                    return None
+                if par.attr in factories:
+                    gpar = t_parents.get(id(par))
+                    if not (isinstance(gpar, ast.Call) and gpar.func is par):
+                        return None
+                    ggpar = t_parents.get(id(gpar))
+                    if not (isinstance(ggpar, ast.Attribute) and ggpar.value is gpar and isinstance(ggpar.ctx, ast.Load)):
+                        return None
+                    t_attr = ggpar.attr
+                    if t_attr not in methods or t_attr in factories or methods[t_attr].kind == 'staticmethod':
+                        return None
+                    t_mt = methods[t_attr]
+                    gggpar = t_parents.get(id(ggpar))
+                    if t_mt.kind in ('property', 'cached_property'):
+                        combo_nm = _get_factory_combo_name(par.attr, t_attr)
+                        used_syms.add(combo_nm)
+                        ps, pe = _node_byte_span(par, t_offs, t_src)
+                        _, ge = _node_byte_span(gpar, t_offs, t_src)
+                        _, gge = _node_byte_span(ggpar, t_offs, t_src)
+                        ext_reps.append((ps, gge, f'{combo_nm}{t_src[pe:ge]}'))
                         continue
                     if (
-                        isinstance(arg_ast, ast.Attribute)
-                        and isinstance(arg_ast.value, ast.Name)
-                        and arg_ast.value.id not in rebound_in_fn
+                        t_mt.kind == 'instance'
+                        and isinstance(gggpar, ast.Call)
+                        and gggpar.func is ggpar
+                        and not gggpar.args
+                        and not gggpar.keywords
+                        and len(t_mt.node.args.args) == 1
+                        and not t_mt.node.args.kwonlyargs
+                        and t_mt.node.args.vararg is None
+                        and t_mt.node.args.kwarg is None
                     ):
+                        combo_nm = _get_factory_combo_name(par.attr, t_attr)
+                        used_syms.add(combo_nm)
+                        ps, pe = _node_byte_span(par, t_offs, t_src)
+                        _, ge = _node_byte_span(gpar, t_offs, t_src)
+                        _, ce = _node_byte_span(gggpar, t_offs, t_src)
+                        ext_reps.append((ps, ce, f'{combo_nm}{t_src[pe:ge]}'))
                         continue
                     return None
-            for sub in ast.iter_child_nodes(fn_scope):
-                for d in ast.walk(sub):
-                    if isinstance(d, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        if any(isinstance(x, ast.Name) and x.id == vname for x in ast.walk(d)):
-                            return None
-            kw_str = _format_bound_field_kwargs(bound)
-            for vu in v_uses:
-                par = parents.get(id(vu))
-                if not (isinstance(par, ast.Attribute) and par.value is vu and isinstance(par.ctx, ast.Load)):
-                    return None
-                ps, pe = _node_byte_span(par, offsets, source)
-                if par.attr in field_attr_to_param:
-                    ext_reps.append((ps, pe, f'({bound[field_attr_to_param[par.attr]]})'))
-                    continue
-                if par.attr in methods and par.attr not in factories:
-                    mt = methods[par.attr]
-                    gpar = parents.get(id(par))
-                    if mt.kind == 'property':
-                        ext_reps.append((ps, pe, f'{mt.new_name}({kw_str})'))
-                        continue
-                    if mt.kind == 'staticmethod' and isinstance(gpar, ast.Call) and gpar.func is par:
-                        ext_reps.append((ps, pe, mt.new_name))
-                        continue
-                    if mt.kind == 'instance' and isinstance(gpar, ast.Call) and gpar.func is par:
-                        if any(isinstance(k, ast.keyword) and k.arg is None for k in gpar.keywords):
-                            return None
-                        cs, ce = _node_byte_span(gpar, offsets, source)
-                        if gpar.args or gpar.keywords:
-                            ext_reps.append((cs, pe, mt.new_name))
-                            ext_reps.append((ce - 1, ce, f', {kw_str})'))
-                        else:
-                            ext_reps.append((cs, ce, f'{mt.new_name}({kw_str})'))
-                        continue
-                return None
-            handled_ctor_calls.add(id(call))
-            s_ln = statement_start_line(st)
-            e_ln = st.end_lineno or st.lineno
-            ext_reps.append((offsets[s_ln - 1], offsets[e_ln], ''))
-
-    for n in ast.walk(mod):
-        if id(n) in inside_cls or id(n) in handled_ann_names or not isinstance(n, ast.Name) or n.id != cname:
-            continue
-        par = parents.get(id(n))
-        if isinstance(par, ast.Call) and par.func is n:
-            if id(par) in handled_ctor_calls:
-                continue
-            bound = _bind_ctor_call_kwargs(par)
-            if bound is None:
-                return None
-            kw_str = _format_bound_field_kwargs(bound)
-            gpar = parents.get(id(par))
-            if not (isinstance(gpar, ast.Attribute) and gpar.value is par and isinstance(gpar.ctx, ast.Load)):
-                return None
-            if gpar.attr not in methods or gpar.attr in factories:
-                return None
-            mt = methods[gpar.attr]
-            ggpar = parents.get(id(gpar))
-            if mt.kind == 'property':
-                gs, ge = _node_byte_span(gpar, offsets, source)
-                ext_reps.append((gs, ge, f'{mt.new_name}({kw_str})'))
-                continue
-            if mt.kind == 'instance' and isinstance(ggpar, ast.Call) and ggpar.func is gpar:
-                if any(isinstance(k, ast.keyword) and k.arg is None for k in ggpar.keywords):
-                    return None
-                cs, ce = _node_byte_span(ggpar, offsets, source)
-                _, ge = _node_byte_span(gpar, offsets, source)
-                if ggpar.args or ggpar.keywords:
-                    call_inner = source[ge + 1 : ce - 1]
-                    ext_reps.append((cs, ce, f'{mt.new_name}({call_inner}, {kw_str})'))
-                else:
-                    ext_reps.append((cs, ce, f'{mt.new_name}({kw_str})'))
-                continue
             return None
-        if isinstance(par, ast.Attribute) and par.value is n and isinstance(par.ctx, ast.Load):
-            if par.attr in methods and methods[par.attr].kind == 'staticmethod':
-                gpar = parents.get(id(par))
-                if isinstance(gpar, ast.Call) and gpar.func is par:
-                    ps, pe = _node_byte_span(par, offsets, source)
-                    ext_reps.append((ps, pe, methods[par.attr].new_name))
-                    continue
-                return None
-            if par.attr in factories:
-                gpar = parents.get(id(par))
-                if not (isinstance(gpar, ast.Call) and gpar.func is par):
-                    return None
-                ggpar = parents.get(id(gpar))
-                if not (isinstance(ggpar, ast.Attribute) and ggpar.value is gpar and isinstance(ggpar.ctx, ast.Load)):
-                    return None
-                t_attr = ggpar.attr
-                if t_attr not in methods or t_attr in factories or methods[t_attr].kind == 'staticmethod':
-                    return None
-                t_mt = methods[t_attr]
-                gggpar = parents.get(id(ggpar))
-                if t_mt.kind == 'property':
-                    combo_nm = _get_factory_combo_name(par.attr, t_attr)
-                    ps, pe = _node_byte_span(par, offsets, source)
-                    _, ge = _node_byte_span(gpar, offsets, source)
-                    _, gge = _node_byte_span(ggpar, offsets, source)
-                    ext_reps.append((ps, gge, f'{combo_nm}{source[pe:ge]}'))
-                    continue
-                if (
-                    t_mt.kind == 'instance'
-                    and isinstance(gggpar, ast.Call)
-                    and gggpar.func is ggpar
-                    and not gggpar.args
-                    and not gggpar.keywords
-                    and len(t_mt.node.args.args) == 1
-                    and not t_mt.node.args.kwonlyargs
-                    and t_mt.node.args.vararg is None
-                    and t_mt.node.args.kwarg is None
-                ):
-                    combo_nm = _get_factory_combo_name(par.attr, t_attr)
-                    ps, pe = _node_byte_span(par, offsets, source)
-                    _, ge = _node_byte_span(gpar, offsets, source)
-                    _, ce = _node_byte_span(gggpar, offsets, source)
-                    ext_reps.append((ps, ce, f'{combo_nm}{source[pe:ge]}'))
-                    continue
-                return None
+
+        return (ext_reps, used_syms)
+
+    inside_owner = {id(n) for n in ast.walk(cls_node)} | set(all_excl)
+    owner_plan = _plan_proc_in_module(mod, source, offsets, parents, inside_owner)
+    if owner_plan is None:
         return None
+    owner_reps, _ = owner_plan
+
+    consumer_plans: dict[str, tuple[tuple[int, int, str], list[tuple[int, int, str]]]] = {}
+    for cfp in consumer_fps:
+        pm = parsed_by_fp[cfp]
+        assert isinstance(pm.module, ast.Module)
+        c_offs = _line_offsets(pm.source)
+        c_par = _parent_map(pm.module)
+        b = _bindings_for_parsed_module(pm, pm.module_name, cfp)
+        b.collect_module(pm.module)
+        ok_pre, _, imp_excl = _rewrite_consumer_import_stmt(pm.module, pm.source, c_offs, owner_module_name, b, cname, ())
+        if not ok_pre:
+            return None
+        c_plan = _plan_proc_in_module(pm.module, pm.source, c_offs, c_par, imp_excl)
+        if c_plan is None:
+            return None
+        c_reps, c_used = c_plan
+        ok_imp, imp_rep, _ = _rewrite_consumer_import_stmt(pm.module, pm.source, c_offs, owner_module_name, b, cname, sorted(c_used))
+        if not ok_imp or imp_rep is None:
+            return None
+        consumer_plans[cfp] = (imp_rep, c_reps)
 
     field_kw_sig = ', '.join(f'{kw_param_for_field[fnm]}: {ft_s}' for fnm, ft_s, _ in fields)
     forward_field_kwargs = ', '.join(f'{kw_param_for_field[fnm]}={kw_param_for_field[fnm]}' for fnm in field_param_names)
@@ -1341,9 +2053,6 @@ def _try_plan_non_escaping_procedure(
                 return None
             full_sig = f'{extra_p}, *, {field_kw_sig}'
 
-        ret_src = f' -> {_node_src(fn.returns, offsets, source)}' if fn.returns is not None else ''
-        if '\n' in ret_src:
-            return None
         fn_p = _parent_map(fn)
         inner_reps: list[tuple[int, int, str]] = []
         for sub in ast.walk(fn):
@@ -1361,7 +2070,7 @@ def _try_plan_non_escaping_procedure(
                 if par.attr in methods:
                     mt = methods[par.attr]
                     gpar = fn_p.get(id(par))
-                    if mt.kind == 'property':
+                    if mt.kind in ('property', 'cached_property'):
                         inner_reps.append((ps, pe, f'{mt.new_name}({forward_field_kwargs})'))
                     elif mt.kind == 'staticmethod':
                         inner_reps.append((ps, pe, mt.new_name))
@@ -1375,24 +2084,10 @@ def _try_plan_non_escaping_procedure(
                         else:
                             inner_reps.append((cs, ce, f'{mt.new_name}({forward_field_kwargs})'))
 
-        b_start_ln = statement_start_line(fn.body[0])
-        b_end_ln = fn.end_lineno or fn.lineno
-        if b_start_ln == fn.lineno:
-            b0_s, b0_e = _node_byte_span(fn.body[0], offsets, source)
-            sh0 = [(s - b0_s, e - b0_s, r) for s, e, r in inner_reps if b0_s <= s and e <= b0_e]
-            one_stmt = _apply_byte_replacements(source[b0_s:b0_e], sh0)
-            emitted_blocks.append(f'def {minfo.new_name}({full_sig}){ret_src}:\n    {one_stmt}\n')
-        else:
-            b_s = offsets[b_start_ln - 1]
-            b_e = offsets[b_end_ln]
-            sh = [(s - b_s, e - b_s, r) for s, e, r in inner_reps if b_s <= s and e <= b_e]
-            raw_b = _apply_byte_replacements(source[b_s:b_e], sh)
-            ded: list[str] = []
-            for ln in raw_b.splitlines(keepends=True):
-                ded.append(ln[4:] if ln.startswith('    ') else ('\n' if not ln.strip() else ln))
-            if ded and not ded[-1].endswith('\n'):
-                ded[-1] += '\n'
-            emitted_blocks.append(f'def {minfo.new_name}({full_sig}){ret_src}:\n' + ''.join(ded))
+        blk = _emit_function_block(fn, minfo.new_name, full_sig, inner_reps, offsets, source)
+        if blk is None:
+            return None
+        emitted_blocks.append(blk)
 
     for (fac_name, t_mname), combo_nm in needed_factory_combos.items():
         fac_fn = factories[fac_name]
@@ -1400,32 +2095,40 @@ def _try_plan_non_escaping_procedure(
         fac_params = _format_extra_params(fac_fn, offsets, source, skip_first=True)
         if fac_params is None:
             return None
-        ret_src = f' -> {_node_src(t_mt.node.returns, offsets, source)}' if t_mt.node.returns is not None else ''
-        if '\n' in ret_src:
-            return None
         rcall = fac_fn.body[-1].value
         assert isinstance(rcall, ast.Call)
-        bound = _bind_ctor_call_kwargs(rcall)
+        bound = _bind_ctor_call_kwargs(rcall, offsets, source)
         assert bound is not None
         kw_str = _format_bound_field_kwargs(bound)
         rs, re_off = _node_byte_span(rcall, offsets, source)
-        b_start_ln = statement_start_line(fac_fn.body[0])
-        b_end_ln = fac_fn.end_lineno or fac_fn.lineno
-        if b_start_ln == fac_fn.lineno:
-            emitted_blocks.append(f'def {combo_nm}({fac_params}){ret_src}:\n    return {t_mt.new_name}({kw_str})\n')
-        else:
-            b_s = offsets[b_start_ln - 1]
-            b_e = offsets[b_end_ln]
-            raw_b = _apply_byte_replacements(source[b_s:b_e], [(rs - b_s, re_off - b_s, f'{t_mt.new_name}({kw_str})')])
-            ded = [ln[4:] if ln.startswith('    ') else ('\n' if not ln.strip() else ln) for ln in raw_b.splitlines(keepends=True)]
-            if ded and not ded[-1].endswith('\n'):
-                ded[-1] += '\n'
-            emitted_blocks.append(f'def {combo_nm}({fac_params}){ret_src}:\n' + ''.join(ded))
+        # Clone fac_fn returns annotation from target method t_mt.node
+        fac_clone = ast.FunctionDef(
+            name=fac_fn.name,
+            args=fac_fn.args,
+            body=fac_fn.body,
+            decorator_list=[],
+            returns=t_mt.node.returns,
+            lineno=fac_fn.lineno,
+            col_offset=fac_fn.col_offset,
+            end_lineno=fac_fn.end_lineno,
+            end_col_offset=fac_fn.end_col_offset,
+        )
+        blk = _emit_function_block(fac_clone, combo_nm, fac_params, [(rs, re_off, f'{t_mt.new_name}({kw_str})')], offsets, source)
+        if blk is None:
+            return None
+        emitted_blocks.append(blk)
 
-    cls_s_ln = statement_start_line(cls_node)
-    cls_e_ln = cls_node.end_lineno or cls_node.lineno
-    ext_reps.append((offsets[cls_s_ln - 1], offsets[cls_e_ln], '\n'.join(emitted_blocks)))
-    return ext_reps
+    if not _passes_receiver_cluster_guard(mod, emitted_blocks):
+        return None
+
+    cls_s = offsets[statement_start_line(cls_node) - 1]
+    cls_e = offsets[cls_node.end_lineno or cls_node.lineno]
+    out: dict[str, list[tuple[int, int, str]]] = {
+        file_path: [*all_reps, *owner_reps, (cls_s, cls_e, '\n'.join(emitted_blocks))]
+    }
+    for cfp, (imp_rep, c_reps) in consumer_plans.items():
+        out[cfp] = [imp_rep, *c_reps]
+    return out
 
 
 def is_dissolvable_procedure_class_ast(cls_node: ast.ClassDef) -> bool:
@@ -1439,27 +2142,25 @@ def is_dissolvable_procedure_class_ast(cls_node: ast.ClassDef) -> bool:
             return len(cls_node.body) <= 3 and not cls_node.decorator_list
     for b in cls_node.bases:
         bn = b.id if isinstance(b, ast.Name) else (b.attr if isinstance(b, ast.Attribute) else '')
-        if bn not in _STATELESS_PASSIVE_BASES:
+        if bn not in _PASSIVE_BASES:
             return False
     for dec in cls_node.decorator_list:
         if not _is_dataclass_dec(dec):
             return False
-    has_fn_or_field = False
     for idx, st in enumerate(cls_node.body):
         if _is_docstring_expr(st, idx) or isinstance(st, ast.Pass):
             continue
         if isinstance(st, (ast.FunctionDef, ast.AnnAssign, ast.Assign)):
             if isinstance(st, ast.FunctionDef) and st.name != '__init__' and st.name.startswith('__') and st.name.endswith('__'):
                 return False
-            has_fn_or_field = True
             continue
         return False
-    return has_fn_or_field
+    return True
 
 
 @dataclass(frozen=True, kw_only=True)
 class DissolveProcedureClassOperation(RepositorySourceReprovedOperation):
-    """Dissolve a file-local stateless singleton, non-escaping procedure class, 1-field scalar wrapper, or 1-member enum into module functions."""
+    """Dissolve a 0-subclass stateless singleton, non-escaping procedure class, 1-field scalar wrapper, 1-member enum, or dead internal class."""
 
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         file_path = self.target.file_path
@@ -1476,51 +2177,79 @@ class DissolveProcedureClassOperation(RepositorySourceReprovedOperation):
         NeedsInput.fail_if(cls_node is None, f'Top-level class `{qualname}` not found in `{file_path}`.', NeededInput.OPERATION)
         assert cls_node is not None
 
-        if refusal := _is_strictly_file_local_class(snapshot, file_path, mod, cls_node):
+        refusal, consumer_fps = _check_global_non_polymorphic_class(
+            snapshot, file_path, parsed.module_name, mod, cls_node, max_other_files=5
+        )
+        if refusal:
             raise NeedsInput(refusal, NeededInput.PROOF)
 
         source = snapshot.sources_by_file_path[file_path]
         offsets = _line_offsets(source)
         parents = _parent_map(mod)
+        ok_all, all_reps, all_excl = _plan_owner_all_prune(mod, qualname, offsets, source)
+        NeedsInput.fail_if(not ok_all, f'`{qualname}` is exported via dynamic `__all__` in `{file_path}`.', NeededInput.PROOF)
 
-        replacements = (
-            _try_plan_single_member_enum(cls_node, mod, source, offsets, parents)
-            or _try_plan_stateless_singleton(snapshot, file_path, cls_node, mod, source, offsets, parents)
-            or _try_plan_single_field_scalar_box(cls_node, mod, source, offsets, parents)
-            or _try_plan_non_escaping_procedure(cls_node, mod, source, offsets, parents)
-        )
+        dead_plan = _try_plan_dead_unreferenced_class(cls_node, mod, source, offsets, consumer_fps, all_reps, all_excl)
+        if dead_plan is not None:
+            reps_by_fp: dict[str, list[tuple[int, int, str]]] | None = {file_path: dead_plan['__owner__']}
+        else:
+            reps_by_fp = (
+                _try_plan_single_member_enum(
+                    snapshot, file_path, parsed.module_name, cls_node, mod, source, offsets, parents, consumer_fps, all_reps, all_excl
+                )
+                or _try_plan_zero_field_class(
+                    snapshot, file_path, parsed.module_name, cls_node, mod, source, offsets, parents, consumer_fps, all_reps, all_excl
+                )
+                or _try_plan_single_field_scalar_box(
+                    snapshot, file_path, parsed.module_name, cls_node, mod, source, offsets, parents, consumer_fps, all_reps, all_excl
+                )
+                or _try_plan_non_escaping_procedure(
+                    snapshot, file_path, parsed.module_name, cls_node, mod, source, offsets, parents, consumer_fps, all_reps, all_excl
+                )
+            )
+
         NeedsInput.fail_if(
-            replacements is None,
+            reps_by_fp is None,
             f'`{qualname}` has escaping instances, polymorphic contracts, or unsupported body statements; preserving nominal class.',
             NeededInput.PROOF,
         )
-        assert replacements is not None
-        new_source = _apply_byte_replacements(source, replacements)
-        new_source = re.sub(r'\n{4,}', '\n\n\n', new_source)
-        try:
-            ast.parse(new_source, filename=file_path)
-        except SyntaxError as exc:
-            raise NeedsInput(f'Dissolving `{qualname}` produced invalid syntax ({exc}).', NeededInput.PROOF) from exc
+        assert reps_by_fp is not None
 
-        old_lines = source.splitlines(keepends=True)
-        new_lines = new_source.splitlines(keepends=True)
+        rationale = self.rationale_text(
+            f'Dissolves 0-subclass wrapper/procedure class `{qualname}` into typed module functions (strictly nominal, zero tuple/dict bags).'
+        )
+        edits: list[NominalSourceEdit] = []
+        total_old_lines = 0
+        total_new_lines = 0
+        for fp, freps in sorted(reps_by_fp.items()):
+            f_src = snapshot.sources_by_file_path[fp]
+            new_f_src = _apply_byte_replacements(f_src, freps)
+            new_f_src = re.sub(r'\n{4,}', '\n\n\n', new_f_src)
+            try:
+                ast.parse(new_f_src, filename=fp)
+            except SyntaxError as exc:
+                raise NeedsInput(f'Dissolving `{qualname}` produced invalid syntax in `{fp}` ({exc}).', NeededInput.PROOF) from exc
+            old_lns = f_src.splitlines(keepends=True)
+            new_lns = new_f_src.splitlines(keepends=True)
+            total_old_lines += len(old_lns)
+            total_new_lines += len(new_lns)
+            if new_f_src != f_src:
+                edits.append(
+                    SourceSpanEdit.from_replacement_lines(
+                        file_path=fp,
+                        start_line=1,
+                        end_line=max(len(old_lns), 1),
+                        replacement_lines=tuple(new_lns),
+                        rationale=rationale,
+                    )
+                )
+
         NeedsInput.fail_if(
-            len(new_lines) > len(old_lines),
-            f'Dissolving `{qualname}` increases line count ({len(old_lines)} -> {len(new_lines)}).',
+            total_new_lines > total_old_lines + 4,
+            f'Dissolving `{qualname}` increases line count too much ({total_old_lines} -> {total_new_lines}).',
             NeededInput.PROOF,
         )
-        rationale = self.rationale_text(
-            f'Dissolves file-local 0-subclass wrapper/procedure class `{qualname}` into plain module functions (strictly nominal, zero tuple/dict bags).'
-        )
-        return (
-            SourceSpanEdit.from_replacement_lines(
-                file_path=file_path,
-                start_line=1,
-                end_line=max(len(old_lines), 1),
-                replacement_lines=tuple(new_lines),
-                rationale=rationale,
-            ),
-        )
+        return tuple(edits)
 
 
 __all__ = (
