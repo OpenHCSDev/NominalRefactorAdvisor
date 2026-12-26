@@ -10,7 +10,7 @@ import csv
 import hashlib
 import importlib
 import inspect
-import json
+import ast
 import os
 import sys
 from abc import ABC, abstractmethod
@@ -32,9 +32,9 @@ class ImportedModuleSource:
     source: str
     sha256: str
     calls: tuple[str, ...] = ()
-    def argument(self) -> str: return json.dumps(asdict(self))
+    def argument(self) -> str: return repr(asdict(self))
     @classmethod
-    def from_argument(cls, argument: str) -> ImportedModuleSource: return cls(**json.loads(argument))
+    def from_argument(cls, argument: str) -> ImportedModuleSource: return cls(**ast.literal_eval(argument))
     def load(self) -> None:
         module = importlib.import_module(self.module_name)
         require_source(module, self.source, self.sha256)

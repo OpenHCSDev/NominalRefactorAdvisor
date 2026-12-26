@@ -21,7 +21,7 @@ is not counted as a difference.
 from __future__ import annotations
 import argparse
 import difflib
-import json
+import ast
 import os
 import shlex
 import shutil
@@ -38,7 +38,7 @@ _BUILD_ARTIFACT_GLOBS = ('*.so', '*.pyd')
 'Compiled extensions a source checkout cannot import without, and git does not track.'
 
 def _git(root: Path, *args: str) -> str: return subprocess.run(('git', '-C', str(root), *args), capture_output=True, text=True, check=True).stdout.strip()
-_ORIGIN_HOOK_SOURCE = 'import atexit, json, os, sys\nfrom pathlib import Path\n\ndef _record_origins() -> None:\n    out_path = os.environ.get("NRA_VERIFY_ORIGINS_FILE", "")\n    tracked_raw = os.environ.get("NRA_VERIFY_TRACKED_MODULES", "")\n    if not out_path or not tracked_raw:\n        return\n    tracked = set(json.loads(tracked_raw))\n    origins: dict[str, str] = {}\n    for name, module in list(sys.modules.items()):\n        if name not in tracked or module is None:\n            continue\n        mod_file = module.__dict__.get("__file__")\n        if mod_file and str(mod_file):\n            origins[name] = str(Path(str(mod_file)).resolve())\n    Path(out_path).write_text(json.dumps(origins), encoding="utf-8")\n\natexit.register(_record_origins)\n'
+_ORIGIN_HOOK_SOURCE = 'import ast, atexit, os, sys\nfrom pathlib import Path\n\ndef _record_origins() -> None:\n    out_path = os.environ.get("NRA_VERIFY_ORIGINS_FILE", "")\n    tracked_raw = os.environ.get("NRA_VERIFY_TRACKED_MODULES", "")\n    if not out_path or not tracked_raw:\n        return\n    tracked = set(ast.literal_eval(tracked_raw))\n    origins: dict[str, str] = {}\n    for name, module in list(sys.modules.items()):\n        if name not in tracked or module is None:\n            continue\n        mod_file = module.__dict__.get("__file__")\n        if mod_file and str(mod_file):\n            origins[name] = str(Path(str(mod_file)).resolve())\n    Path(out_path).write_text(repr(origins), encoding="utf-8")\n\natexit.register(_record_origins)\n'
 @dataclass(frozen=True)
 class ImportedModuleOrigin:
     module_name: str
@@ -71,14 +71,14 @@ class ProbeRun:
             with tempfile.TemporaryDirectory(prefix='nra-verify-origins-') as hook_dir:
                 hook_root = Path(hook_dir)
                 (hook_root / 'sitecustomize.py').write_text(_ORIGIN_HOOK_SOURCE, encoding='utf-8')
-                origins_file = hook_root / 'origins.json'
+                origins_file = hook_root / 'origins.pyrepr'
                 existing_py_path = environment.get('PYTHONPATH', '')
                 environment['PYTHONPATH'] = f'{hook_root}{os.pathsep}{existing_py_path}' if existing_py_path else str(hook_root)
                 environment['NRA_VERIFY_ORIGINS_FILE'] = str(origins_file)
-                environment['NRA_VERIFY_TRACKED_MODULES'] = json.dumps(sorted(tracked_modules))
+                environment['NRA_VERIFY_TRACKED_MODULES'] = repr(sorted(tracked_modules))
                 completed = subprocess.run(command, cwd=tree, env=environment, capture_output=True, text=True, check=False)
                 recorded: tuple[ImportedModuleOrigin, ...] = ()
-                if origins_file.is_file(): recorded = tuple((ImportedModuleOrigin(name, Path(origin_str)) for name, origin_str in sorted(json.loads(origins_file.read_text(encoding='utf-8')).items())))
+                if origins_file.is_file(): recorded = tuple((ImportedModuleOrigin(name, Path(origin_str)) for name, origin_str in sorted(ast.literal_eval(origins_file.read_text(encoding='utf-8')).items())))
                 return cls(tree, completed.returncode, completed.stdout, completed.stderr, recorded)
         return cls(tree, (completed := subprocess.run(command, cwd=tree, env=environment, capture_output=True, text=True, check=False)).returncode, completed.stdout, completed.stderr)
     def outside_tree_origins(self, expected_root: Path) -> tuple[ImportedModuleOrigin, ...]:

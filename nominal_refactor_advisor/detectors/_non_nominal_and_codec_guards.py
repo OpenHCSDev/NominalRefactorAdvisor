@@ -347,11 +347,11 @@ class NonNominalRecordDeclarationDetector(_NonNominalAndCodecDetector):
                     ))
             if not proj.uses_numba:
                 for nt in proj.tuple_records:
-                    if is_non_nominal_exception_allowed(proj.file_path, proj.module_name, nt.symbol):
+                    if is_non_nominal_exception_allowed(proj.file_path, proj.module_name, nt.class_name):
                         continue
                     matches.append((
-                        f'`{proj.module_name}.{nt.symbol}` declares a `{nt.field_count}`-field `{nt.flavor}` positional tuple record; replace with a nominal `@dataclass(frozen=True, slots=True)` so positional field indexing cannot silently permute.',
-                        (SourceLocation(proj.file_path, nt.line, nt.symbol),),
+                        f'`{proj.module_name}.{nt.class_name}` declares a `{nt.field_count}`-field `NamedTuple` positional tuple record; replace with a nominal `@dataclass(frozen=True, slots=True)` so positional field indexing cannot silently permute.',
+                        (SourceLocation(proj.file_path, nt.line, nt.class_name),),
                     ))
             for sym, line, msg in proj.non_nominal_variants:
                 if is_non_nominal_exception_allowed(proj.file_path, proj.module_name, sym):

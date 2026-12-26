@@ -3,7 +3,6 @@ from nominal_refactor_advisor.ast_tools import FunctionDefinitionNode
 import argparse
 import ast
 import builtins
-import json
 import re
 import shlex
 import sys
@@ -2745,7 +2744,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             )
             payload = dict(plan_obj.to_payload())
             payload['denominator_ledger'] = ClassDenominatorLedger.build(ctx, subtrees, plan_obj.steps).to_payload()
-            return QueryResult.from_lines([json.dumps(payload, indent=2)], payload)
+            return QueryResult.from_lines([repr(payload)], payload)
         timings: list[tuple[str, float]] = []
         def _run(phase: str, fn: Callable[[], _PhaseT]) -> _PhaseT:
             QueryProgress.phase(f'Resolving leverage: {phase}')

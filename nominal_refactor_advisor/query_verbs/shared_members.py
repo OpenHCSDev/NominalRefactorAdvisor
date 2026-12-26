@@ -1,6 +1,5 @@
 from __future__ import annotations
 import argparse
-import json
 import keyword
 import os
 import re
@@ -430,5 +429,5 @@ class SharedMembersQueryVerb(PlanEmittingQueryMixin, MergedSiblingsQueryVerbMixi
         if args.emit_plan:
             steps = grid.chain_steps(blocks, limit=args.limit)
             plan_payload: dict[str, object] = {'root': str(index.root), 'kind': args.kind.label, 'in_subtrees': list(cls.scoped_subtrees(args)), 'suppressed_classitis_blocks': grid.suppressed_classitis_blocks, 'steps': steps, 'chain_command': f'nra codemod chain --root {index.root} --skip-unproved --plan -'}
-            return QueryResult.from_lines([json.dumps({'steps': steps}, indent=2)], plan_payload)
+            return QueryResult.from_lines([repr({'steps': steps})], plan_payload)
         return QueryResult.from_lines([cls.heading(index, args), f"  summary: kind={args.kind.label} classes={len(classes)} shared declarations={len(grid.columns)} blocks={len(blocks)} copies={sum((block.copies for block in blocks))}{(f' suppressed_2_leaf_classitis={grid.suppressed_classitis_blocks}' if grid.suppressed_classitis_blocks else '')}", *([f'  stopped after {grid.max_extents} class sets: blocks below are incomplete'] if grid.truncated else []), *(line for block in args.limit.take(blocks) for line in block.lines()), *args.limit.more(len(blocks), '  ')], {'root': str(index.root), 'kind': args.kind.label, 'in_subtrees': list(cls.scoped_subtrees(args)), 'suppressed_classitis_blocks': grid.suppressed_classitis_blocks, 'blocks': [block.to_payload() for block in blocks]})

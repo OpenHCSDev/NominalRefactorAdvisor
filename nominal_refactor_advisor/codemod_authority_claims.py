@@ -2,19 +2,20 @@ from __future__ import annotations
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from dataclasses import dataclass
 from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
-from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.semantic_descent import AuthorityClaim, AuthorityClaimResolution, AuthorityProofEdge, AuthorityProofEdgeKind, SemanticAuthorityKind
 from nominal_refactor_advisor.source_index import AstTargetDigest, SourceIndex
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CertificationLevel, ConfidenceLevel
+
 class AuthorityClaimPayload:
     field_name = 'authority_claims'
 file_path: str = '<codemod-plan>'
 line: int = 0
 
-def authority_claim(recipe_id: str, claimed_symbol: str) -> SourceLocation: return SourceLocation(file_path, line, f'{recipe_id}:{claimed_symbol}')
+def authority_claim(recipe_id: str, claimed_symbol: str) -> SourceLocation:
+    return SourceLocation(file_path, line, f'{recipe_id}:{claimed_symbol}')
 authority_claim_preflight_finding_detector_id: str = 'unresolved_authority_claim'
 
 def unresolved_resolution(recipe_id: str, resolution: AuthorityClaimResolution) -> RefactorFinding:
@@ -23,29 +24,35 @@ def unresolved_resolution(recipe_id: str, resolution: AuthorityClaimResolution) 
 
 def _finding(*, recipe_id: str, claimed_symbol: str, summary: str, evidence_symbol: str) -> RefactorFinding:
     return RefactorFinding(pattern_id=PatternId.AUTHORITATIVE_SCHEMA, title='Unresolved authority claim', why='Authority-routing refactor plans must prove the named authority against the source graph or explicitly declare the new boundary.', capability_gap='proof-carrying authority claim resolved by source-index target or declare_authority operation', relation_context='codemod plan asserts an authority boundary without an actionable source proof edge', confidence=ConfidenceLevel.HIGH, certification=CertificationLevel.CERTIFIED, detector_id=authority_claim_preflight_finding_detector_id, summary=summary, evidence=(authority_claim(recipe_id, evidence_symbol),))
+
 @dataclass(frozen=True)
 class SourceCreationConflictPreflightDetail(CodemodPayloadRecord):
     duplicate_source_paths: tuple[str, ...]
     existing_source_paths: tuple[str, ...]
+
 @dataclass(frozen=True)
 class AuthorityClaimContextPreflightDetail(CodemodPayloadRecord):
     recipe_id: str
+
 @dataclass(frozen=True)
-class AuthorityClaimDeclarationPreflightDetail(DataclassJsonReport):
+class AuthorityClaimDeclarationPreflightDetail:
     recipe_id: str
     declaration_preflight: CodemodOperationPreflightReport
+
 @dataclass(frozen=True)
-class AuthorityClaimResolutionPreflightDetail(DataclassJsonReport):
+class AuthorityClaimResolutionPreflightDetail:
     recipe_id: str
     resolutions: tuple[AuthorityClaimResolution, ...]
     findings: tuple[RefactorFinding, ...]
 
-def ast_target_authority_claim_from_target(target: AstTargetDigest, *, authority_kind: SemanticAuthorityKind | None=None) -> AuthorityClaim: return AuthorityClaim(claimed_symbol=target.name, authority_kind=authority_kind, file_path=target.file_path, qualname=target.qualname, authority_id=target.target_id)
+def ast_target_authority_claim_from_target(target: AstTargetDigest, *, authority_kind: SemanticAuthorityKind | None=None) -> AuthorityClaim:
+    return AuthorityClaim(claimed_symbol=target.name, authority_kind=authority_kind, file_path=target.file_path, qualname=target.qualname, authority_id=target.target_id)
 
 @dataclass(frozen=True)
 class AuthorityClaimSourceIndexResolver:
     source_index: SourceIndex
     declared_claims: tuple[AuthorityClaim, ...] = ()
+
     def resolve(self, claim: AuthorityClaim) -> AuthorityClaimResolution:
         candidates = (() if (_target := self.source_index.target_by_id.get(claim.authority_id)) is None else (_target,) if claim.matches_source_identity(authority_id=_target.target_id, name=_target.name, file_path=_target.file_path, qualname=_target.qualname) else ()) if claim.authority_id else tuple((_target for _target in {_target.target_id: _target for symbol in claim.searched_symbols for _target in self.source_index.targets_matching_symbol(symbol)}.values() if not _target.node_kind.is_module and claim.matches_source_identity(authority_id=_target.target_id, name=_target.name, file_path=_target.file_path, qualname=_target.qualname)))
         searched_symbols = claim.searched_symbols

@@ -1,7 +1,6 @@
 from __future__ import annotations
 import ast
 import hashlib
-import json
 import pickle
 from collections import defaultdict
 from collections.abc import Sequence
@@ -61,7 +60,7 @@ class StatementRegionMatch:
     live_outs: tuple[str, ...] = ()
     divergent_branches: tuple[str, ...] = ()
     def __bool__(self): return self.matched_statements > 0 and self.shared_loc > 0
-    def to_payload(self): return json.loads(json.dumps(asdict(self)))
+    def to_payload(self): return asdict(self)
 NO_STATEMENT_REGION_MATCH = StatementRegionMatch()
 
 def _record_call_op(node: ast.AST, out: list[str]) -> None:

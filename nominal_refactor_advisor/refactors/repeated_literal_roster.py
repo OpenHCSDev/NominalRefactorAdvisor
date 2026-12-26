@@ -2,7 +2,6 @@ from __future__ import annotations
 import ast
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
 import hashlib
-import json
 import re
 import weakref
 from abc import ABC, abstractmethod
@@ -164,7 +163,7 @@ def _builtin_name_is_shadowed(module_node: ast.Module, occurrences: Sequence[ast
 def _is_read_only_set_compare_operand(occ: ast.Set, parents: dict[int, ast.AST]) -> bool: return False if not isinstance((parent := parents.get(id(occ))), ast.Compare) or not all((isinstance(op, _READ_ONLY_SET_COMPARE_OPS) for op in parent.ops)) else parent.left is occ or any((comp is occ for comp in parent.comparators))
 
 def _base_roster_constant_name(container_kind: str, literals: tuple[str, ...]) -> tuple[str, str]:
-    digest = hashlib.sha256(json.dumps([container_kind, list(literals)]).encode('utf-8')).hexdigest()[:6].upper()
+    digest = hashlib.sha256(repr((container_kind, tuple(literals))).encode('utf-8')).hexdigest()[:6].upper()
     tokens: list[str] = ['_'.join(parts) for item in dict.fromkeys(literals) if (parts := [part.upper() for part in _TOKEN_SPLIT_RE.split(item) if part])]
     if (joined := '_'.join(tokens)) and len(joined) <= 36:
         preferred = f'_{joined}_ROSTER'
@@ -201,7 +200,7 @@ def _module_preamble_end_line(module_node: ast.Module) -> int:
     return end_line
 
 def _parse_literals_json(literals_json: str) -> tuple[str, ...]:
-    try: loaded = json.loads(literals_json)
+    try: loaded = ast.literal_eval(literals_json)
     except ValueError as error: raise NeedsInput(f'invalid repeated-literal-roster payload {literals_json!r}', NeededInput.PROOF) from error
     NeedsInput.fail_if(not isinstance(loaded, list) or len(loaded) < 3 or (not all((isinstance(item, str) for item in loaded))), 'repeated literal roster requires at least 3 string literals', NeededInput.PROOF)
     NeedsInput.fail_if(len(set((literals := tuple(loaded)))) < 2, 'repeated literal roster requires at least 2 distinct string literals', NeededInput.PROOF)
@@ -413,7 +412,7 @@ class RepeatedLiteralRosterFindingRecipeSynthesizer(FindingEvidenceActionKeysMix
         if (resolved := _resolve_finding_roster(finding, module_node)) is None:
             return self.rejected_evaluation(f'repeated literal roster at {site_file_path} could not be matched uniquely in AST', (NeededInput.SOURCE_CHANGE,))
         container_kind, literals, occurrences = resolved
-        literals_json = json.dumps(list(literals))
+        literals_json = repr(list(literals))
         if container_kind == 'Set':
             key_set = frozenset(literals)
             class_index = snapshot.overlap_class_index

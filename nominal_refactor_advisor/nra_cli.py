@@ -9,7 +9,7 @@ from nominal_refactor_advisor.heavy_run_lifetime import CoordinatorDraining
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeRef
 
 _HELP_FLAGS = frozenset({'-h', '--help'})
-_QUERY_GLOBAL_FLAGS = frozenset({'--json', '--no-cache', '--include-tests', '--timing'})
+_QUERY_GLOBAL_FLAGS = frozenset({'--no-cache', '--include-tests', '--timing'})
 _NO_DELEGATE_SUBCOMMANDS = frozenset({'install', 'bootstrap', 'publish-skills'})
 _LAUNCHER_REFRESH_ENV = 'NRA_LAUNCHER_REFRESH_COUNT'
 _MAX_LAUNCHER_REFRESHES = 2
@@ -22,8 +22,8 @@ def _run_query_shortcut(verb: str, argv: Sequence[str]) -> int:
     return _run_module_entry('query', 'run_query_argv', (*[a for a in argv if a in _QUERY_GLOBAL_FLAGS], verb, *[a for a in argv if a not in _QUERY_GLOBAL_FLAGS]))
 
 def _run_runtime(argv: Sequence[str]) -> int:
-    if argv and tuple(argv) != ('--json',): raise SystemExit('usage: nra runtime [--json]')
-    print(RuntimeRef.running().manifest.to_json())
+    if argv: raise SystemExit('usage: nra runtime')
+    print(repr(RuntimeRef.running().manifest))
     return 0
 
 def _run_from_checkout(argv: Sequence[str]) -> int:

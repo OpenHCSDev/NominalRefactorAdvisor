@@ -200,7 +200,7 @@ _DESCRIPTOR_FACTORY_NAMES: frozenset[str] = frozenset({
     'property', 'cached_property', 'classmethod', 'staticmethod',
     'ConstantProperty', 'AliasProperty', 'ClassAliasProperty',
     'CollectionAttributeProjection',
-    'JsonReportProperty', 'JsonReportCachedProperty', 'JsonReportAliasProperty',
+    'property', 'cached_property', 'AliasProperty',
     'attrgetter', 'itemgetter',
 })
 

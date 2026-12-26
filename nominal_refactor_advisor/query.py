@@ -1,7 +1,6 @@
 from __future__ import annotations
 import argparse
 import importlib
-import json
 import re
 import shlex
 import sys
@@ -130,8 +129,7 @@ def run_query_argv(argv: Sequence[str], *, use_heavy_run: bool=False) -> int:
                     record_ghost_hit(f'nra:query:{verb_cls.verb_name}', repo='NominalRefactorAdvisor')
                     if not verb_cls.suppresses_read_footer(args): fast_result = fast_result.extended(['', f"READ: {coverage} (add --with ROOT to count a consumer repository's uses)"], read_roots=[coverage])
                     if args.timing: print(f'[nra query] modules=0 cached=0 parsed=0 load={time.perf_counter() - fast_t0:.3f}s', file=sys.stderr)
-                    if args.json: print(json.dumps(fast_result.json_payload, indent=2, sort_keys=True))
-                    else: print(fast_result.text)
+                    print(fast_result.text)
                     return fast_result.exit_code
             cache_dir_override = ExecutionWorkingDirectory.resolve(args.cache_dir) if args.cache_dir else None
             try:
@@ -143,8 +141,7 @@ def run_query_argv(argv: Sequence[str], *, use_heavy_run: bool=False) -> int:
             QueryProgress.phase(f'Resolving {args.verb} query')
             result = execute_query_with_index(index, verb_cls, args, siblings)
             if args.timing: print(f'[nra query] modules={len(index.modules)} cached={index.cache_hit_count} parsed={index.parsed_count} load={index.load_seconds:.3f}s', file=sys.stderr)
-            if args.json: print(json.dumps(result.json_payload, indent=2, sort_keys=True))
-            else: print(result.text)
+            print(result.text)
             return result.exit_code
     return _run_query_through_heavy_server(tuple(argv), root_path, resolved_with_roots, _run_local) if use_heavy_run else _run_local()
 

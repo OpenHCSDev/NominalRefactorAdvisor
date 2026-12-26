@@ -1,7 +1,7 @@
 """Render a retained receipt under its recorded runtime and source declarations."""
 from __future__ import annotations
 import argparse
-import json
+import ast
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -18,10 +18,10 @@ def main(argv: Sequence[str] | None=None) -> int:
     if (journal := ReceiptJournal((args := parser.parse_args(argv)).receipt_home)).owner(args.operation) != RuntimeRef.running(): raise RuntimeError('Receipt rendering requires its recorded interpreter')
     if journal.source(args.operation) != ChildSearchPath.package_directory(): raise RuntimeError('Receipt rendering requires its recorded source declarations')
     receipt = journal.read(args.operation)
-    if (observed := json.load(sys.stdin)) is not None:
+    if (observed := ast.literal_eval(sys.stdin.read() or 'None')) is not None:
         if (record := ExecutionRecord.from_dict(observed)).subject_id != args.operation.hex: raise ValueError('The observed result belongs to another operation')
         if not ExecutionStatus(record.status).is_terminal: raise ValueError('The observed result is not terminal')
         receipt = receipt.completed(record)
-    sys.stdout.write(json.dumps(receipt.summary(), sort_keys=True))
+    sys.stdout.write(repr(receipt.summary()))
     return 0
 if __name__ == '__main__': raise SystemExit(main())

@@ -1,5 +1,5 @@
 from __future__ import annotations
-import json
+import pickle
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -35,9 +35,9 @@ class LocalOperationCancellation:
         socket: zmq.Socket = zmq.Context.instance().socket(zmq.DEALER)
         try:
             socket.connect(self.address)
-            socket.send_json(CancelRequest(execution_id=self.operation.hex).to_dict())
+            socket.send(pickle.dumps(CancelRequest(execution_id=self.operation.hex).to_dict()))
             if not socket.poll(deadline.remaining_milliseconds(), zmq.POLLIN): return False
-            if not isinstance((payload := socket.recv_json()), Mapping): raise TypeError('Local cancellation response is not a mapping')
+            if not isinstance((payload := pickle.loads(socket.recv())), Mapping): raise TypeError('Local cancellation response is not a mapping')
             if (response := CancelResponse.from_dict(payload)).status is not ResponseType.OK: raise RuntimeError(f'Local cancellation failed: {response.error}')
             return True
         finally: socket.close(linger=0)
@@ -55,14 +55,14 @@ class LocalOperationCancelEvent(Event):
         if current_thread() is not self.receiving_thread: return super().is_set()
         try: peer, payload = self.socket.recv_multipart(flags=zmq.NOBLOCK)
         except zmq.Again: return super().is_set()
-        if not isinstance((value := json.loads(payload)), Mapping): raise TypeError('Local cancellation request is not a mapping')
+        if not isinstance((value := pickle.loads(payload)), Mapping): raise TypeError('Local cancellation request is not a mapping')
         if CancelRequest.from_dict(value).execution_id != self.operation.hex:
-            self.socket.send_multipart([peer, json.dumps(CancelResponse(status=ResponseType.ERROR, workers_killed=0, error='The cancellation request belongs to another operation').to_dict()).encode()])
+            self.socket.send_multipart([peer, pickle.dumps(CancelResponse(status=ResponseType.ERROR, workers_killed=0, error='The cancellation request belongs to another operation').to_dict())])
             return super().is_set()
         self.waiters.append(peer)
         self.set()
         return True
     def confirm_finished(self) -> None:
         self.is_set()
-        payload = json.dumps(CancelResponse(status=ResponseType.OK, workers_killed=0, message=f'Local operation {self.operation.hex} finished; caller process retained').to_dict()).encode()
+        payload = pickle.dumps(CancelResponse(status=ResponseType.OK, workers_killed=0, message=f'Local operation {self.operation.hex} finished; caller process retained').to_dict())
         for peer in self.waiters: self.socket.send_multipart([peer, payload])

@@ -1,7 +1,8 @@
 from __future__ import annotations
+def _dq(text: str) -> str:
+    return '"' + text.replace('\\', '\\\\').replace('"', '\\"') + '"'
 from nominal_refactor_advisor.ast_projection import iter_ast_preorder, StatementValues, single_name_targets
 import ast
-import json
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -133,7 +134,7 @@ def _resolve_public_names_from_objects_call(module: ast.Module, value: ast.expr)
 def format_export_string_sequence(names: tuple[str, ...], *, is_tuple: bool, multiline: bool, indent: str='', double_quotes: bool=False) -> str:
     open_ch, close_ch = ('(', ')') if is_tuple else ('[', ']')
     if not names: return f'{open_ch}{close_ch}'
-    render_name = json.dumps if double_quotes else repr
+    render_name = _dq if double_quotes else repr
     if multiline:
         item_indent = f'{indent}    '
         return f"{open_ch}\n{'\n'.join((f'{item_indent}{render_name(name)},' for name in names))}\n{indent}{close_ch}"
@@ -241,7 +242,7 @@ def _lazyexporttableinsertdestinationrewrite_span_replacements(self, source: str
     src_multiline = '\n' in source[val_start:val_end]
     double_quotes = key_start < len(source) and source[key_start] == '"'
     line_indent, key_on_own_line = _line_indent_at(source, key_start)
-    dest_key_src = (json.dumps if double_quotes else repr)(destination_module_name)
+    dest_key_src = (_dq if double_quotes else repr)(destination_module_name)
     dest_val_src = format_export_string_sequence(self.relocated_names, is_tuple=self.source_entry.is_tuple, multiline=src_multiline, indent=line_indent, double_quotes=double_quotes)
     return ((key_start, val_end, f'{dest_key_src}: {dest_val_src}'),) if not self.remaining_source_names else ((val_start, val_end, f"{format_export_string_sequence(self.remaining_source_names, is_tuple=self.source_entry.is_tuple, multiline=src_multiline, indent=line_indent, double_quotes=double_quotes)}{(f',\n{line_indent}' if key_on_own_line else ', ')}{dest_key_src}: {dest_val_src}"),)
 LazyExportTableInsertDestinationRewrite = partial(LazyExportTableRewrite, _fn_span_replacements=_lazyexporttableinsertdestinationrewrite_span_replacements)

@@ -1,7 +1,6 @@
 from __future__ import annotations
 import argparse
 import hashlib
-import json
 import math
 import pickle
 import re
@@ -589,7 +588,7 @@ class ParallelPathsQueryVerb(PlanEmittingQueryMixin, MergedSiblingsQueryVerbMixi
         if bool(args.emit_plan):
             steps_list = [list(step) for _verb, step in cls.emit_chain_steps(index, method_clusters, dto_overlaps, converter_chains, limit=limit)]
             payload = {'root': str(index.root), 'in_subtrees': list(subtrees), 'step_count': len(steps_list), 'steps': steps_list, 'chain_command': f'nra codemod chain --root {index.root} --skip-unproved --fixpoint --plan -'}
-            return QueryResult.from_lines([json.dumps(payload, indent=2)], payload)
+            return QueryResult.from_lines([repr(payload)], payload)
         new_keys: frozenset[str] = frozenset()
         if args.diff_base:
             with index.at_revision(args.diff_base) as base_index: base_a, base_b, base_c = cls._findings(base_index, args, target_filter, subtrees)

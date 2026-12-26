@@ -5,7 +5,6 @@ from nominal_refactor_advisor.query_records import QueryModuleRecord
 from nominal_refactor_advisor.query_records import ReferenceSiteTuple
 import ast
 import hashlib
-import json
 import pickle
 import sys
 from abc import ABC, abstractmethod
@@ -47,7 +46,7 @@ class SummaryInput(PythonImportNamespace, ModuleCompilationStamp, QuerySyntaxInp
     def repo_roots(self) -> frozenset[str]: return frozenset(self.repository_roots)
     def _cache_key_values(self) -> tuple[object, ...]: return (self.source_digest, self.producer_revision, self.interpreter, self.import_name, self.relative_import_package, self.repository_roots)
     @cached_property
-    def cache_key(self) -> str: return hashlib.sha256(json.dumps(self._cache_key_values(), ensure_ascii=True, separators=(',', ':')).encode('ascii')).hexdigest()
+    def cache_key(self) -> str: return hashlib.sha256(repr(self._cache_key_values(), ensure_ascii=True, separators=(',', ':')).encode('ascii')).hexdigest()
     @classmethod
     def bind_source(cls, identity: PythonImportNamespace, repo_roots: frozenset[str], *, source_digest: str, producer_revision: str) -> partial[Self]:
         return partial(cls, import_name=identity.import_name, relative_import_package=identity.package_name, repository_roots=tuple(sorted(repo_roots)), source_digest=source_digest, producer_revision=producer_revision, interpreter=query_runtime_identity())

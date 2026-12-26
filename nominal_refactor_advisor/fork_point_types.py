@@ -86,7 +86,7 @@ class ForkPointKey(ForkPointIdentity):
             packages = sorted(((re.sub('[-_.]+', '-', str(entry['metadata']['name'])).lower(), str(entry['metadata']['version'])) for entry in raw['installed'] if re.sub('[-_.]+', '-', str(entry['metadata']['name'])).lower() != own_package))
             env_values = [env.get(key) for key in ForkPointKey._SEMANTIC_ENV_KEYS]
         except (OSError, ValueError, TypeError, KeyError, AttributeError): return fallback_sha256
-        return hashlib.sha256(json.dumps({'environment': env_values, 'packages': packages}, sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest()
+        return hashlib.sha256(repr({'environment': env_values, 'packages': packages}).encode('utf-8')).hexdigest()
     @staticmethod
     def _normalized_mypy_options_snapshot() -> dict[str, object]:
         options = dict(TypeErrors.options().snapshot())

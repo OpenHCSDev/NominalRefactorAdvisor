@@ -13,7 +13,6 @@ def add_shared_codemod_flags(parser: argparse.ArgumentParser, *, suppress_defaul
     parser.add_argument('--read-only-path', dest='read_only_paths', action='append', default=_default([]), metavar='PATH', help='Protect a file or directory tree while keeping it available to proofs (repeatable). An operation touching any protected path is skipped whole under chain --skip-unproved, otherwise it fails before writes.')
     parser.add_argument('--apply', action='store_true', default=_default(False), help='Write the proved edits to disk (default: dry-run simulation)')
     parser.add_argument('--diff', action='store_true', default=_default(False), help='Print unified diff for all created/modified/deleted files')
-    parser.add_argument('--json', action='store_true', default=_default(False), help='Emit structured JSON execution report')
 
 def add_annotation_import_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument('--annotation', default=None, help='Optional replacement type annotation expression')

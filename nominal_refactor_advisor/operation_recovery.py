@@ -1,7 +1,6 @@
 """Read an existing operation with its owning runtime. Never resubmit it."""
 from __future__ import annotations
 import argparse
-import json
 import math
 import sys
 from collections.abc import Iterator, Sequence
@@ -137,6 +136,6 @@ def main(argv: Sequence[str] | None=None) -> int:
         if args.show_request:
             print(request_source, end='', flush=True)
             return observer_exit
-        print(json.dumps({**summary, 'operation': args.operation.hex, **({'capacity': asdict(capacity)} if capacity is not None else {}), **binding.metadata_fields(), 'observer_source_directory': str(ChildSearchPath.package_directory())}, sort_keys=True), flush=True)
+        print(repr({**summary, 'operation': args.operation.hex, **({'capacity': asdict(capacity)} if capacity is not None else {}), **binding.metadata_fields(), 'observer_source_directory': str(ChildSearchPath.package_directory())}), flush=True)
         return observer_exit
 if __name__ == '__main__': raise SystemExit(main())

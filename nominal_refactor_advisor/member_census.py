@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.case_root import SemanticRecord
 from nominal_refactor_advisor.amortization import IntrospectionAmortization
 from nominal_refactor_advisor.observation_shapes import TypeTestShape
 from nominal_refactor_advisor.amortization import InheritanceAmortization, InheritanceAmortizationCache, IntrospectionSource, MethodCall, NoTrace, _inheritance_amortization_incremental, inheritance_amortization_for_calls
@@ -22,18 +23,19 @@ from nominal_refactor_advisor.detectors._systemic import declared_cases, recover
 from nominal_refactor_advisor.declared_family import ForeignAdapter
 from nominal_refactor_advisor.foreign_family import ForeignFamily
 from nominal_refactor_advisor.installed_source import InstalledModule
-from nominal_refactor_advisor.json_reports import SemanticRecord, json_report_property
 from nominal_refactor_advisor.observation_shapes import DeclaredClassScope
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.type_checker_session import SourceTexts, TypeCheckerSession
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from dataclasses import KW_ONLY
 CensusFamilyKind = StrEnum('CensusFamilyKind', {'FOREIGN_MODULE': 'foreign_module', 'ENUM': 'enum', 'CLASS': 'class'}, module=__name__)
+
 @dataclass(frozen=True)
 class CensusConsumer(SemanticRecord):
     file_path: str
     qualname: str
     owners_called: tuple[str, ...]
+
 @dataclass(frozen=True)
 class MemberSetGroup(SemanticRecord):
     kind: CensusFamilyKind
@@ -42,9 +44,10 @@ class MemberSetGroup(SemanticRecord):
     covering_owners: tuple[str, ...]
     owner_using: tuple[CensusConsumer, ...]
     bypassing: tuple[CensusConsumer, ...]
-    consumer_count = json_report_property()(lambda self: len(self.owner_using) + len(self.bypassing))
-    owner_using_count = json_report_property()(lambda self: len(self.owner_using))
-    bypassing_count = json_report_property()(lambda self: len(self.bypassing))
+    consumer_count = property(lambda self: len(self.owner_using) + len(self.bypassing))
+    owner_using_count = property(lambda self: len(self.owner_using))
+    bypassing_count = property(lambda self: len(self.bypassing))
+
 @dataclass(frozen=True)
 class OwnerCensus(SemanticRecord):
     kind: CensusFamilyKind
@@ -52,13 +55,15 @@ class OwnerCensus(SemanticRecord):
     covered_members: tuple[str, ...]
     consumers: int
     owner_using: int
-    bypassing = json_report_property()(lambda self: self.consumers - self.owner_using)
+    bypassing = property(lambda self: self.consumers - self.owner_using)
+
 @dataclass(frozen=True)
 class FamilyAddCost(SemanticRecord):
     kind: CensusFamilyKind
     family: str
     consumers: tuple[CensusConsumer, ...]
-    edits = json_report_property()(lambda self: len(self.consumers))
+    edits = property(lambda self: len(self.consumers))
+
 @dataclass(frozen=True)
 class MemberAwarenessCensus(SemanticRecord):
     scanned_module_count: int
@@ -68,10 +73,11 @@ class MemberAwarenessCensus(SemanticRecord):
     add_member_costs: tuple[FamilyAddCost, ...]
     inherited: InheritanceAmortization
     introspected: IntrospectionAmortization
-    derived_total = json_report_property()(lambda self: self.inherited.derived_pairs + self.introspected.derived_field_uses)
-    add_member_edits = json_report_property()(lambda self: sum((cost.edits for cost in self.add_member_costs)))
-    branching_consumers = json_report_property()(lambda self: sum((group.consumer_count for group in self.groups)))
-    distinct_member_sets = json_report_property()(lambda self: len({(group.kind, group.members) for group in self.groups}))
+    derived_total = property(lambda self: self.inherited.derived_pairs + self.introspected.derived_field_uses)
+    add_member_edits = property(lambda self: sum((cost.edits for cost in self.add_member_costs)))
+    branching_consumers = property(lambda self: sum((group.consumer_count for group in self.groups)))
+    distinct_member_sets = property(lambda self: len({(group.kind, group.members) for group in self.groups}))
+
 @dataclass(frozen=True)
 class CalledMethod:
     receiver_chain: tuple[str, ...]
@@ -88,12 +94,25 @@ class MemberOwner(ABC):
     _: KW_ONLY
     _state: tuple[object, ...] = ()
     _fn_called_by: object = None
-    def defines(self, module_name: str, symbol: str) -> bool: return any((module_name == owner_module and (symbol == qualname or symbol.startswith(f'{qualname}.')) for owner_module, qualname in self.definitions))
-    def covers(self, members: frozenset[str]) -> bool: return members <= self.covered
-    def names_any(self, members: frozenset[str]) -> bool: return bool(members & self.covered)
-    def called_by(self, call: CalledMethod) -> bool: return self._fn_called_by(self, call)
-def ClassOwner(kind, name, covered, method_names, definitions, aliases: frozenset[str]) -> MemberOwner: return MemberOwner(kind=kind, name=name, covered=covered, method_names=method_names, definitions=definitions, _state=(aliases,), _fn_called_by=lambda self, call: call.method_name in self.method_names and call.receiver_qualified_name in self._state[0])
-def EnumOwner(kind, name, covered, method_names, definitions, simple_name: str) -> MemberOwner: return MemberOwner(kind=kind, name=name, covered=covered, method_names=method_names, definitions=definitions, _state=(simple_name,), _fn_called_by=lambda self, call: call.method_name in self.method_names and self._state[0] in call.receiver_chain)
+
+    def defines(self, module_name: str, symbol: str) -> bool:
+        return any((module_name == owner_module and (symbol == qualname or symbol.startswith(f'{qualname}.')) for owner_module, qualname in self.definitions))
+
+    def covers(self, members: frozenset[str]) -> bool:
+        return members <= self.covered
+
+    def names_any(self, members: frozenset[str]) -> bool:
+        return bool(members & self.covered)
+
+    def called_by(self, call: CalledMethod) -> bool:
+        return self._fn_called_by(self, call)
+
+def ClassOwner(kind, name, covered, method_names, definitions, aliases: frozenset[str]) -> MemberOwner:
+    return MemberOwner(kind=kind, name=name, covered=covered, method_names=method_names, definitions=definitions, _state=(aliases,), _fn_called_by=lambda self, call: call.method_name in self.method_names and call.receiver_qualified_name in self._state[0])
+
+def EnumOwner(kind, name, covered, method_names, definitions, simple_name: str) -> MemberOwner:
+    return MemberOwner(kind=kind, name=name, covered=covered, method_names=method_names, definitions=definitions, _state=(simple_name,), _fn_called_by=lambda self, call: call.method_name in self.method_names and self._state[0] in call.receiver_chain)
+
 @dataclass(frozen=True)
 class MemberObservation:
     kind: CensusFamilyKind
@@ -102,11 +121,14 @@ class MemberObservation:
     symbol: str
     subject: str
     members: frozenset[str]
+
 def _module_type_argument_resolver_fact_fact(parsed_module) -> TypeArgumentResolver:
     return TypeArgumentResolver(parsed_module)
 
 @ScanCache.cached
-def _cached_module_calls() -> dict[tuple[int, frozenset[str]], ModuleCalls]: return {}
+def _cached_module_calls() -> dict[tuple[int, frozenset[str]], ModuleCalls]:
+    return {}
+
 @dataclass(frozen=True)
 class _CensusBaseline:
     config: DetectorConfig
@@ -126,7 +148,8 @@ class _CensusBaseline:
     own_tested_symbols_by_file: dict[str, frozenset[str]]
 
 @ScanCache.cached
-def _base_census_slot() -> list[_CensusBaseline | None]: return [None]
+def _base_census_slot() -> list[_CensusBaseline | None]:
+    return [None]
 
 def _file_reexports(corpus: CensusCorpus, module: ParsedModule) -> tuple[tuple[str, str], ...]:
     prefix = f'{module.module_name}.'
@@ -139,25 +162,40 @@ class CensusCorpus:
     precomputed_projections: tuple | None = None
     precomputed_class_index: CompactClassFamilyIndex | None = None
     amortization_cache_dir: Path | None = None
+
     @cached_property
-    def projections(self) -> tuple: return self.precomputed_projections if self.precomputed_projections is not None else CompactModuleClassProjectionFamily.collect_modules(self.modules)
+    def projections(self) -> tuple:
+        return self.precomputed_projections if self.precomputed_projections is not None else CompactModuleClassProjectionFamily.collect_modules(self.modules)
+
     @cached_property
-    def class_index(self) -> CompactClassFamilyIndex: return self.precomputed_class_index if self.precomputed_class_index is not None else CompactClassRepositoryContext.from_projections(self.projections, self.config).class_index
+    def class_index(self) -> CompactClassFamilyIndex:
+        return self.precomputed_class_index if self.precomputed_class_index is not None else CompactClassRepositoryContext.from_projections(self.projections, self.config).class_index
+
     @cached_property
-    def module_names(self) -> tuple[str, ...]: return tuple((module.module_name for module in self.modules))
+    def module_names(self) -> tuple[str, ...]:
+        return tuple((module.module_name for module in self.modules))
+
     @cached_property
-    def declared_class_scope(self) -> DeclaredClassScope: return DeclaredClassScope(self.module_names)
+    def declared_class_scope(self) -> DeclaredClassScope:
+        return DeclaredClassScope(self.module_names)
+
     @cached_property
-    def module_name_by_file(self) -> dict[str, str]: return {module.file_path: module.module_name for module in self.modules}
+    def module_name_by_file(self) -> dict[str, str]:
+        return {module.file_path: module.module_name for module in self.modules}
+
     @cached_property
-    def resolvers(self) -> dict[str, TypeArgumentResolver]: return {module.file_path: module.fact(_module_type_argument_resolver_fact_fact) for module in self.modules}
+    def resolvers(self) -> dict[str, TypeArgumentResolver]:
+        return {module.file_path: module.fact(_module_type_argument_resolver_fact_fact) for module in self.modules}
+
     @cached_property
     def _reexports_by_target(self) -> dict[str, tuple[str, ...]]:
         reexports: dict[str, set[str]] = defaultdict(set)
         for module in self.modules:
             prefix = f'{module.module_name}.'
-            for name, binding in self.resolvers[module.file_path].snapshot.bindings_by_name.items(): reexports[binding.qualified_name].add(f'{prefix}{name}')
+            for name, binding in self.resolvers[module.file_path].snapshot.bindings_by_name.items():
+                reexports[binding.qualified_name].add(f'{prefix}{name}')
         return {target: tuple(aliases) for target, aliases in reexports.items()}
+
     def aliases_of(self, import_path: str) -> frozenset[str]:
         aliases = {import_path}
         frontier = [import_path]
@@ -170,24 +208,35 @@ class CensusCorpus:
         return frozenset(aliases)
 
 class MemberCensusSource(ABC):
-    def __init__(self, corpus: CensusCorpus) -> None: self.corpus = corpus
+
+    def __init__(self, corpus: CensusCorpus) -> None:
+        self.corpus = corpus
+
     @abstractmethod
-    def owners(self) -> tuple[MemberOwner, ...]: raise NotImplementedError
+    def owners(self) -> tuple[MemberOwner, ...]:
+        raise NotImplementedError
+
     @abstractmethod
-    def observations(self) -> Iterator[MemberObservation]: raise NotImplementedError
+    def observations(self) -> Iterator[MemberObservation]:
+        raise NotImplementedError
 
 def _own_definitions(owner: type) -> frozenset[tuple[str, str]]:
+
     def below(klass: type) -> Iterator[type]:
         yield klass
-        for child in klass.__subclasses__(): yield from below(child)
+        for child in klass.__subclasses__():
+            yield from below(child)
     return frozenset(((klass.__module__, klass.__qualname__) for klass in below(owner)))
+
 def _module_type_test_shapes_fact_fact(parsed_module) -> tuple[TypeTestShape, ...]:
     return tuple(type_test_shapes(parsed_module))
 
 class ForeignModuleSource(MemberCensusSource):
+
     def owners(self) -> tuple[MemberOwner, ...]:
         scanned_modules = frozenset((module.module_name for module in self.corpus.modules))
         return tuple((ClassOwner(kind=CensusFamilyKind.FOREIGN_MODULE, name=family.import_path(), covered=family.member_names(), method_names=frozenset((name for klass in family.__mro__ for name, value in vars(klass).items() if not name.startswith('_') if isinstance(value, (classmethod, staticmethod, property)) or callable(value))), aliases=self.corpus.aliases_of(family.import_path()), definitions=_own_definitions(family)) for root in (ForeignFamily, ForeignAdapter) for family in root.concrete_families() if family.__module__ in scanned_modules))
+
     def observations(self) -> Iterator[MemberObservation]:
         scope = self.corpus.declared_class_scope
         for module in self.corpus.modules:
@@ -198,9 +247,14 @@ class ForeignModuleSource(MemberCensusSource):
 
 class EnumSource(MemberCensusSource):
     class_index = AliasProperty[CompactClassFamilyIndex]('corpus.class_index')
+
     @cached_property
-    def enum_classes(self) -> dict[str, CompactIndexedClass]: return unique_direct_enum_classes(self.class_index)
-    def owners(self) -> tuple[MemberOwner, ...]: return tuple((EnumOwner(kind=CensusFamilyKind.ENUM, name=enum_class.symbol, covered=frozenset(declared_cases(enum_class)), method_names=frozenset(enum_class.method_names), simple_name=enum_class.simple_name, definitions=frozenset()) for enum_class in self.enum_classes.values()))
+    def enum_classes(self) -> dict[str, CompactIndexedClass]:
+        return unique_direct_enum_classes(self.class_index)
+
+    def owners(self) -> tuple[MemberOwner, ...]:
+        return tuple((EnumOwner(kind=CensusFamilyKind.ENUM, name=enum_class.symbol, covered=frozenset(declared_cases(enum_class)), method_names=frozenset(enum_class.method_names), simple_name=enum_class.simple_name, definitions=frozenset()) for enum_class in self.enum_classes.values()))
+
     def observations(self) -> Iterator[MemberObservation]:
         for projection in self.corpus.projections:
             for function in projection.closed_axis_branch_functions:
@@ -211,27 +265,36 @@ class EnumSource(MemberCensusSource):
 
 class OwnClassSource(MemberCensusSource):
     class_index = AliasProperty[CompactClassFamilyIndex]('corpus.class_index')
-    def lineage(self, symbol: str) -> tuple[str, ...]: return (symbol, *self.class_index.ancestor_symbols(symbol))
+
+    def lineage(self, symbol: str) -> tuple[str, ...]:
+        return (symbol, *self.class_index.ancestor_symbols(symbol))
+
     def family_of(self, members: frozenset[str]) -> str:
-        if len(members) < 2: return ''
+        if len(members) < 2:
+            return ''
         first, *rest = sorted(members)
         shared = set.intersection(*(set(self.lineage(member)) for member in rest))
         return next((symbol for symbol in self.lineage(first) if symbol in shared), '')
+
     def owners(self) -> tuple[MemberOwner, ...]:
         return tuple((ClassOwner(kind=CensusFamilyKind.CLASS, name=symbol, covered=frozenset((symbol, *descendants)), method_names=frozenset(self.class_index.classes_by_symbol[symbol].method_names), aliases=self.corpus.aliases_of(symbol), definitions=frozenset(((self.corpus.module_name_by_file[declared.file_path], declared.qualname) for declared in map(self.class_index.classes_by_symbol.__getitem__, (symbol, *descendants))))) for symbol, descendants in self.class_index.descendants_by_symbol.items() if len(descendants) >= 2 and symbol in self.class_index.classes_by_symbol))
+
     def observations(self) -> Iterator[MemberObservation]:
         tested: dict[tuple[str, str, str], set[str]] = defaultdict(set)
         for module in self.corpus.modules:
             for shape in module.fact(_module_type_test_shapes_fact_fact):
-                if set(shape.type_names) <= self.class_index.classes_by_symbol.keys(): tested[shape.file_path, shape.symbol, shape.subject].update(shape.type_names)
+                if set(shape.type_names) <= self.class_index.classes_by_symbol.keys():
+                    tested[shape.file_path, shape.symbol, shape.subject].update(shape.type_names)
         for (file_path, symbol, subject), names in sorted(tested.items()):
-            if (family := self.family_of((members := frozenset(names)))): yield MemberObservation(kind=CensusFamilyKind.CLASS, family=family, file_path=file_path, symbol=symbol, subject=subject, members=members)
+            if (family := self.family_of((members := frozenset(names)))):
+                yield MemberObservation(kind=CensusFamilyKind.CLASS, family=family, file_path=file_path, symbol=symbol, subject=subject, members=members)
 
 @dataclass(frozen=True)
 class ModuleCalls:
     module: ParsedModule
     resolver: TypeArgumentResolver
     method_names: frozenset[str]
+
     @cached_property
     def by_symbol(self) -> Mapping[str, tuple[CalledMethod, ...]]:
         index = self.module.syntax_index
@@ -242,17 +305,23 @@ class ModuleCalls:
                     if (receiver_chain := ExpressionReference.decoded(receiver).attribute_chain) is not None:
                         calls[index.lexical_symbol(node_index)].append(CalledMethod(receiver_chain=receiver_chain, receiver_qualified_name=self.resolver.qualified_class_at(receiver, index.ancestor_nodes(node_index)), method_name=method_name))
         return {symbol: tuple(found) for symbol, found in calls.items()}
+
 @dataclass(frozen=True)
 class Consumer(MemberObservation):
+
     @property
-    def function(self): return (self.kind, self.family, self.file_path, self.symbol)
-    def record(self, owners_called): return CensusConsumer(file_path=self.file_path, qualname=self.symbol, owners_called=tuple(sorted(set(owners_called))))
+    def function(self):
+        return (self.kind, self.family, self.file_path, self.symbol)
+
+    def record(self, owners_called):
+        return CensusConsumer(file_path=self.file_path, qualname=self.symbol, owners_called=tuple(sorted(set(owners_called))))
 
 @dataclass(frozen=True)
 class MemberAwarenessCensusBuilder:
     corpus: CensusCorpus
     owners: tuple[MemberOwner, ...]
     observations: tuple[MemberObservation, ...]
+
     @classmethod
     def from_sources(cls, corpus: CensusCorpus) -> Self:
         source_types = tuple(MemberCensusSource.__subclasses__())
@@ -276,23 +345,29 @@ class MemberAwarenessCensusBuilder:
                     updated_reexports: dict[str, set[str]] = {}
                     for target, alias in removed_reexport_pairs:
                         changed_reexport_targets.add(target)
-                        if target not in updated_reexports: updated_reexports[target] = set(base.reexports_by_target.get(target, ()))
+                        if target not in updated_reexports:
+                            updated_reexports[target] = set(base.reexports_by_target.get(target, ()))
                         updated_reexports[target].discard(alias)
                     for target, alias in added_reexport_pairs:
                         changed_reexport_targets.add(target)
-                        if target not in updated_reexports: updated_reexports[target] = set(base.reexports_by_target.get(target, ()))
+                        if target not in updated_reexports:
+                            updated_reexports[target] = set(base.reexports_by_target.get(target, ()))
                         updated_reexports[target].add(alias)
                     reexports_by_target = dict(base.reexports_by_target)
                     for target, aliases_set in updated_reexports.items():
-                        if aliases_set: reexports_by_target[target] = tuple(aliases_set)
-                        else: reexports_by_target.pop(target, None)
+                        if aliases_set:
+                            reexports_by_target[target] = tuple(aliases_set)
+                        else:
+                            reexports_by_target.pop(target, None)
                     corpus.__dict__['_reexports_by_target'] = reexports_by_target
                 alias_affected_symbols: set[str] = set(changed_reexport_targets)
                 if changed_reexport_targets:
                     reverse_edges: defaultdict[str, list[str]] = defaultdict(list)
                     for target, aliases_t in base.reexports_by_target.items():
-                        for alias in aliases_t: reverse_edges[alias].append(target)
-                    for target, alias in added_reexport_pairs: reverse_edges[alias].append(target)
+                        for alias in aliases_t:
+                            reverse_edges[alias].append(target)
+                    for target, alias in added_reexport_pairs:
+                        reverse_edges[alias].append(target)
                     frontier_a = list(changed_reexport_targets)
                     while frontier_a:
                         for pred in reverse_edges.get(frontier_a.pop(), ()):
@@ -316,9 +391,12 @@ class MemberAwarenessCensusBuilder:
                 direct_meta_changed: set[str] = set(added_or_removed)
                 direct_ann_changed: set[str] = set(added_or_removed)
                 for sym in base_classes.keys() & cur_classes.keys():
-                    if (bc := base_classes[sym]).resolved_base_symbols != (cc := cur_classes[sym]).resolved_base_symbols: direct_base_changed.add(sym)
-                    if bc.method_names != cc.method_names or bc.file_path != cc.file_path or bc.qualname != cc.qualname: direct_meta_changed.add(sym)
-                    if bc.direct_annotation_writes_by_name != cc.direct_annotation_writes_by_name: direct_ann_changed.add(sym)
+                    if (bc := base_classes[sym]).resolved_base_symbols != (cc := cur_classes[sym]).resolved_base_symbols:
+                        direct_base_changed.add(sym)
+                    if bc.method_names != cc.method_names or bc.file_path != cc.file_path or bc.qualname != cc.qualname:
+                        direct_meta_changed.add(sym)
+                    if bc.direct_annotation_writes_by_name != cc.direct_annotation_writes_by_name:
+                        direct_ann_changed.add(sym)
                 dirty_owners: set[str] = set(direct_base_changed | direct_meta_changed) | alias_affected_symbols & (base_classes.keys() | cur_classes.keys())
                 for sym in tuple(direct_base_changed | direct_meta_changed):
                     dirty_owners.update(base_index.ancestor_symbols(sym))
@@ -332,13 +410,15 @@ class MemberAwarenessCensusBuilder:
                     scope = corpus.declared_class_scope
                     foreign_obs: list[MemberObservation] = []
                     for mod in corpus.modules:
-                        if mod.file_path not in changed_paths: foreign_obs.extend(base.foreign_obs_by_file.get(mod.file_path, ()))
+                        if mod.file_path not in changed_paths:
+                            foreign_obs.extend(base.foreign_obs_by_file.get(mod.file_path, ()))
                         else:
                             for shape in mod.fact(_module_type_test_shapes_fact_fact):
                                 match tuple(shape.owners):
                                     case [owner] if owner and shape.is_foreign_to(scope):
                                         foreign_obs.append(MemberObservation(kind=CensusFamilyKind.FOREIGN_MODULE, family=owner, file_path=shape.file_path, symbol=shape.symbol, subject=shape.subject, members=frozenset(shape.type_names)))
-                else: foreign_obs = list(foreign_src.observations())
+                else:
+                    foreign_obs = list(foreign_src.observations())
                 ancestry_changed: set[str] = set(direct_base_changed)
                 for sym in direct_base_changed:
                     ancestry_changed.update(base_index.descendant_symbols(sym))
@@ -348,13 +428,16 @@ class MemberAwarenessCensusBuilder:
                 own_obs: list[MemberObservation] = []
                 recompute_own_modules: list[ParsedModule] = []
                 for mod in corpus.modules:
-                    if mod.file_path not in changed_paths and base.own_tested_symbols_by_file.get(mod.file_path, frozenset()).isdisjoint(dirty_own_symbols): own_obs.extend(base.own_obs_by_file.get(mod.file_path, ()))
-                    else: recompute_own_modules.append(mod)
+                    if mod.file_path not in changed_paths and base.own_tested_symbols_by_file.get(mod.file_path, frozenset()).isdisjoint(dirty_own_symbols):
+                        own_obs.extend(base.own_obs_by_file.get(mod.file_path, ()))
+                    else:
+                        recompute_own_modules.append(mod)
                 if recompute_own_modules:
                     tested: dict[tuple[str, str, str], set[str]] = defaultdict(set)
                     for mod in recompute_own_modules:
                         for shape in mod.fact(_module_type_test_shapes_fact_fact):
-                            if set(shape.type_names) <= cur_classes.keys(): tested[shape.file_path, shape.symbol, shape.subject].update(shape.type_names)
+                            if set(shape.type_names) <= cur_classes.keys():
+                                tested[shape.file_path, shape.symbol, shape.subject].update(shape.type_names)
                     own_obs.extend((MemberObservation(kind=CensusFamilyKind.CLASS, family=family, file_path=file_path, symbol=symbol, subject=subject, members=members) for (file_path, symbol, subject), names in sorted(tested.items()) if (family := own_src.family_of((members := frozenset(names))))))
                 if same_enums:
                     dirty_enum_owners: set[str] = set(ancestry_changed | direct_ann_changed)
@@ -371,7 +454,8 @@ class MemberAwarenessCensusBuilder:
                                     enum_class = cur_enum_classes[enum_name]
                                     if site.case_names and (not (function.file_path == enum_class.file_path and function.qualname.startswith(f'{enum_class.qualname}.'))):
                                         enum_obs.append(MemberObservation(kind=CensusFamilyKind.ENUM, family=enum_class.symbol, file_path=function.file_path, symbol=function.qualname, subject='', members=frozenset(site.case_names)))
-                else: enum_obs = list(enum_src.observations())
+                else:
+                    enum_obs = list(enum_src.observations())
                 return cls(corpus=corpus, owners=(*foreign_owners, *enum_owners, *tuple(own_owner_list)), observations=(*foreign_obs, *enum_obs, *own_obs))
         sources = tuple((source_cls(corpus) for source_cls in source_types))
         owners_by_type = {type(source): source.owners() for source in sources}
@@ -379,39 +463,56 @@ class MemberAwarenessCensusBuilder:
         builder = cls(corpus=corpus, owners=tuple(chain.from_iterable(owners_by_type.values())), observations=tuple(chain.from_iterable(obs_by_type.values())))
         if standard_sources and ScanCache.active() is not None and (len(corpus.modules) >= 20) and (_base_census_slot()[0] is None):
             foreign_obs_by_file: dict[str, list[MemberObservation]] = defaultdict(list)
-            for obs in obs_by_type[ForeignModuleSource]: foreign_obs_by_file[obs.file_path].append(obs)
+            for obs in obs_by_type[ForeignModuleSource]:
+                foreign_obs_by_file[obs.file_path].append(obs)
             enum_obs_by_file: dict[str, list[MemberObservation]] = defaultdict(list)
-            for obs in obs_by_type[EnumSource]: enum_obs_by_file[obs.file_path].append(obs)
+            for obs in obs_by_type[EnumSource]:
+                enum_obs_by_file[obs.file_path].append(obs)
             enum_receiver_owners_by_file: dict[str, frozenset[str]] = {}
             for projection in corpus.projections:
                 owners_in_file: set[str] = set()
                 for function in projection.closed_axis_branch_functions:
-                    if not function.receiver_field_reads: continue
+                    if not function.receiver_field_reads:
+                        continue
                     owner_qualname, _dot, _method = function.qualname.rpartition('.')
-                    if (owner := corpus.class_index.symbol_for(file_path=function.file_path, qualname=owner_qualname)) is not None: owners_in_file.add(owner)
-                if owners_in_file: enum_receiver_owners_by_file[projection.file_path] = frozenset(owners_in_file)
+                    if (owner := corpus.class_index.symbol_for(file_path=function.file_path, qualname=owner_qualname)) is not None:
+                        owners_in_file.add(owner)
+                if owners_in_file:
+                    enum_receiver_owners_by_file[projection.file_path] = frozenset(owners_in_file)
             own_obs_by_file: dict[str, list[MemberObservation]] = defaultdict(list)
-            for obs in obs_by_type[OwnClassSource]: own_obs_by_file[obs.file_path].append(obs)
+            for obs in obs_by_type[OwnClassSource]:
+                own_obs_by_file[obs.file_path].append(obs)
             own_tested_by_file: dict[str, frozenset[str]] = {mod.file_path: frozenset(syms) for mod in corpus.modules if (syms := {_item for shape in mod.fact(_module_type_test_shapes_fact_fact) for _item in shape.type_names})}
             _base_census_slot()[0] = _CensusBaseline(config=corpus.config, modules_by_path={m.file_path: m for m in corpus.modules}, module_names=frozenset(corpus.module_names), class_index=corpus.class_index, reexports_by_file={m.file_path: _file_reexports(corpus, m) for m in corpus.modules}, reexports_by_target=dict(corpus._reexports_by_target), foreign_owners=owners_by_type[ForeignModuleSource], enum_classes=unique_direct_enum_classes(corpus.class_index), enum_owners=owners_by_type[EnumSource], own_owners_by_symbol={owner.name: owner for owner in owners_by_type[OwnClassSource]}, foreign_obs_by_file={path: tuple(items) for path, items in foreign_obs_by_file.items()}, enum_obs_by_file={path: tuple(items) for path, items in enum_obs_by_file.items()}, enum_receiver_owners_by_file=enum_receiver_owners_by_file, own_obs_by_file={path: tuple(items) for path, items in own_obs_by_file.items()}, own_tested_symbols_by_file=own_tested_by_file)
         return builder
+
     @cached_property
     def consumers(self) -> tuple[Consumer, ...]:
         members: dict[tuple[CensusFamilyKind, str, str, str, str], set[str]] = defaultdict(set)
-        for observation in self.observations: members[observation.kind, observation.family, observation.file_path, observation.symbol, observation.subject] |= observation.members
+        for observation in self.observations:
+            members[observation.kind, observation.family, observation.file_path, observation.symbol, observation.subject] |= observation.members
         return tuple((Consumer(kind, family, file_path, symbol, subject, frozenset(found)) for (kind, family, file_path, symbol, subject), found in sorted(members.items())))
+
     @cached_property
-    def _owner_method_names(self) -> frozenset[str]: return frozenset().union(*(owner.method_names for owner in self.owners))
+    def _owner_method_names(self) -> frozenset[str]:
+        return frozenset().union(*(owner.method_names for owner in self.owners))
+
     @cached_property
-    def _modules_by_file_path(self) -> dict[str, ParsedModule]: return {module.file_path: module for module in self.corpus.modules}
+    def _modules_by_file_path(self) -> dict[str, ParsedModule]:
+        return {module.file_path: module for module in self.corpus.modules}
+
     @cached_property
-    def _calls_by_file_path(self) -> dict[str, ModuleCalls]: return {}
+    def _calls_by_file_path(self) -> dict[str, ModuleCalls]:
+        return {}
+
     @cached_property
     def calls(self) -> dict[str, ModuleCalls]:
         method_names = self._owner_method_names
         for module in self.corpus.modules:
-            if module.file_path not in self._calls_by_file_path: self._calls_by_file_path[module.file_path] = ModuleCalls(module, self.corpus.resolvers[module.file_path], method_names)
+            if module.file_path not in self._calls_by_file_path:
+                self._calls_by_file_path[module.file_path] = ModuleCalls(module, self.corpus.resolvers[module.file_path], method_names)
         return self._calls_by_file_path
+
     def _module_calls(self, file_path: str) -> ModuleCalls:
         if (cached := self._calls_by_file_path.get(file_path)) is None:
             module = self._modules_by_file_path[file_path]
@@ -420,46 +521,62 @@ class MemberAwarenessCensusBuilder:
                 if (cached := (shared_cache := _cached_module_calls()).get((key := (id(module), method_names)))) is None:
                     cached = ModuleCalls(module, self.corpus.resolvers[file_path], method_names)
                     shared_cache[key] = cached
-            else: cached = ModuleCalls(module, self.corpus.resolvers[file_path], method_names)
+            else:
+                cached = ModuleCalls(module, self.corpus.resolvers[file_path], method_names)
             self._calls_by_file_path[file_path] = cached
         return cached
+
     def owners_called(self, consumer: Consumer, owners: Iterable[MemberOwner]) -> tuple[str, ...]:
         calls = self._module_calls(consumer.file_path).by_symbol.get(consumer.symbol, ())
         return tuple((owner.name for owner in owners if any((owner.called_by(call) for call in calls))))
-    def defined_by(self, consumer: Consumer, owner: MemberOwner) -> bool: return owner.defines(self.corpus.module_name_by_file[consumer.file_path], consumer.symbol)
-    def covering(self, consumer: Consumer) -> tuple[MemberOwner, ...]: return tuple((owner for owner in self.owners if owner.kind is consumer.kind and owner.covers(consumer.members)))
+
+    def defined_by(self, consumer: Consumer, owner: MemberOwner) -> bool:
+        return owner.defines(self.corpus.module_name_by_file[consumer.file_path], consumer.symbol)
+
+    def covering(self, consumer: Consumer) -> tuple[MemberOwner, ...]:
+        return tuple((owner for owner in self.owners if owner.kind is consumer.kind and owner.covers(consumer.members)))
+
     def groups(self) -> tuple[MemberSetGroup, ...]:
         grouped: dict[tuple[CensusFamilyKind, str, frozenset[str]], list[Consumer]] = defaultdict(list)
         for consumer in self.consumers:
-            if len(consumer.members) >= 2: grouped[consumer.kind, consumer.family, consumer.members].append(consumer)
+            if len(consumer.members) >= 2:
+                grouped[consumer.kind, consumer.family, consumer.members].append(consumer)
         groups: list[MemberSetGroup] = []
         for (kind, family, members), candidates in grouped.items():
             covering = self.covering(candidates[0])
-            if not (consumers := [consumer for consumer in {consumer.function: consumer for consumer in candidates}.values() if not any((self.defined_by(consumer, owner) for owner in covering))]): continue
+            if not (consumers := [consumer for consumer in {consumer.function: consumer for consumer in candidates}.values() if not any((self.defined_by(consumer, owner) for owner in covering))]):
+                continue
             records = [(consumer, self.owners_called(consumer, covering)) for consumer in consumers]
             groups.append(MemberSetGroup(kind=kind, family=family, members=tuple(sorted(members)), covering_owners=tuple((owner.name for owner in covering)), owner_using=tuple((consumer.record(called) for consumer, called in records if called)), bypassing=tuple((consumer.record(called) for consumer, called in records if not called))))
         return tuple(sorted(groups, key=lambda group: (-group.consumer_count, group.kind.value, group.family, group.members)))
+
     def owner_census(self) -> tuple[OwnerCensus, ...]:
         census: list[OwnerCensus] = [OwnerCensus(kind=owner.kind, owner=owner.name, covered_members=tuple(sorted(owner.covered)), consumers=len(naming), owner_using=sum((bool(self.owners_called(consumer, (owner,))) for consumer in naming))) for owner in self.owners if (naming := tuple({consumer.function: consumer for consumer in self.consumers if consumer.kind is owner.kind and owner.names_any(consumer.members) and (not self.defined_by(consumer, owner))}.values()))]
         return tuple(sorted(census, key=lambda item: (-item.consumers, item.owner)))
+
     def add_member_costs(self, groups: tuple[MemberSetGroup, ...]) -> tuple[FamilyAddCost, ...]:
         bypassing: dict[tuple[CensusFamilyKind, str], dict[tuple[str, str], CensusConsumer]] = defaultdict(dict)
         for group in groups:
-            for consumer in group.bypassing: bypassing[group.kind, group.family][consumer.file_path, consumer.qualname] = consumer
+            for consumer in group.bypassing:
+                bypassing[group.kind, group.family][consumer.file_path, consumer.qualname] = consumer
         return tuple(sorted((FamilyAddCost(kind, family, tuple((found[key] for key in sorted(found)))) for (kind, family), found in bypassing.items()), key=lambda cost: (-cost.edits, cost.kind.value, cost.family)))
+
     def report(self, introspection: IntrospectionSource, *, include_owners: bool=True) -> MemberAwarenessCensus:
         groups = self.groups()
         return MemberAwarenessCensus(scanned_module_count=len(self.corpus.modules), single_member_consumers=len({consumer.function for consumer in self.consumers} - {consumer.function for consumer in self.consumers if len(consumer.members) >= 2}), groups=groups, owners=self.owner_census() if include_owners else (), add_member_costs=self.add_member_costs(groups), inherited=self.inherited(), introspected=introspection.amortization())
+
     def inherited(self) -> InheritanceAmortization:
         if TypeCheckerSession.has_active_incremental() and self.corpus.modules:
             with TypeCheckerSession.scoped_session(SourceTexts(self.corpus.modules), ()) as session:
-                if session.file_version(self.corpus.modules[0].file_path) is not None: return _inheritance_amortization_incremental(self.corpus.modules, self.corpus.class_index, session)
+                if session.file_version(self.corpus.modules[0].file_path) is not None:
+                    return _inheritance_amortization_incremental(self.corpus.modules, self.corpus.class_index, session)
         if (disk_cache := (None if self.corpus.amortization_cache_dir is None else InheritanceAmortizationCache(self.corpus.amortization_cache_dir))) is not None and (cached := disk_cache.load(self.corpus.modules)) is not None:
             return cached
         calls = MethodCall.in_modules(self.corpus.modules)
         with TypeCheckerSession.scoped_session(SourceTexts(self.corpus.modules), (call.span for call in calls)) as session:
             result = inheritance_amortization_for_calls(self.corpus.modules, calls, self.corpus.class_index, session)
-        if disk_cache is not None: disk_cache.store(self.corpus.modules, result)
+        if disk_cache is not None:
+            disk_cache.store(self.corpus.modules, result)
         return result
 
 @ScanCache.scope()

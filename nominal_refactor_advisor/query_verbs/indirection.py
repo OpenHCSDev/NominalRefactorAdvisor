@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 from collections.abc import Sequence
 
 from nominal_refactor_advisor.indirection_graph import (
@@ -82,7 +81,7 @@ class IndirectionQueryVerb(PlanEmittingQueryMixin, SubtreeScopedQueryVerb):
                 'estimated_net_loc': sum(c.cost.net_loc for c in chains),
                 'estimated_net_chars': sum(c.cost.net_chars for c in chains),
             }
-            return QueryResult.from_lines([json.dumps(payload, indent=2)], payload)
+            return QueryResult.from_lines([repr(payload)], payload)
 
         lines = cls._render_lines(report, limit=limit, show_protected=bool(args.show_protected))
         return QueryResult.from_lines(lines, report.to_payload())

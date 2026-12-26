@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import ast
+def _to_native_payload(obj):
+    return obj.to_payload() if hasattr(obj, 'to_payload') else asdict(obj)
+
+
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,7 +38,7 @@ from nominal_refactor_advisor.diff_base import (
     _build_next_related_unedited_batch,
 )
 from nominal_refactor_advisor.diff_report_inputs import DiffInputReceipt
-from nominal_refactor_advisor.json_reports import json_report_object
+from dataclasses import asdict
 from nominal_refactor_advisor.models import (
     PatternId,
     RefactorFinding,
@@ -61,7 +66,7 @@ def test_payload_binding_empty_string_error_names_owner_and_field() -> None:
         items=(_SamplePayloadItem(label="ok"), _SamplePayloadItem(label="")),
     )
     with pytest.raises(ValueError) as exc_info:
-        json_report_object(bad_container)
+        _to_native_payload(bad_container)
     msg = str(exc_info.value)
     assert "_SamplePayloadContainer.items" in msg
     assert "[1]" in msg
@@ -99,9 +104,9 @@ def test_resilient_plan_json_preserves_valid_ops_and_reports_bad_step() -> None:
         ),
     )
 
-    payload = plan.resilient_json_payload()
-    dumped = json.dumps(payload)
-    parsed = json.loads(dumped)
+    payload = plan.to_payload()
+    dumped = repr(payload)
+    parsed = ast.literal_eval(dumped)
 
     recipes = parsed["document"]["recipes"]
     assert len(recipes) == 1

@@ -1,7 +1,7 @@
 from __future__ import annotations
 import fcntl
 import hashlib
-import json
+import ast
 import os
 import pickle
 import shutil
@@ -207,11 +207,11 @@ class LiveRecordedRuntime(RecordedRuntime):
         helper = Path(__file__).with_name('operation_receipt_summary.py')
         command = ChildSearchPath((self.source.parent,)).isolated_argv(f'import runpy; runpy.run_path({str(helper)!r}, run_name="__main__")', operation.hex, '--receipt-home', str(journal.home))
         command[0] = str(self.owner.python)
-        if not isinstance((value := json.loads(subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True, input=observed_payload).stdout)), dict):
+        if not isinstance((value := ast.literal_eval(subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True, input=observed_payload).stdout)), dict):
             raise TypeError('The original receipt renderer did not return a summary')
         return value
     def render_summary(self, journal: OperationJournal, operation: OperationIdentity) -> dict[str, object]: return self._invoke_summary_helper(journal, operation, 'null')
-    def render_completed_summary(self, journal: OperationJournal, operation: OperationIdentity, observed: ExecutionRecord) -> dict[str, object]: return self._invoke_summary_helper(journal, operation, json.dumps(observed.to_dict()))
+    def render_completed_summary(self, journal: OperationJournal, operation: OperationIdentity, observed: ExecutionRecord) -> dict[str, object]: return self._invoke_summary_helper(journal, operation, repr(observed.to_dict()))
     def metadata_fields(self) -> dict[str, object]: return {'runtime': str(self.owner.root), 'source_directory': str(self.source)}
 
 @dataclass(frozen=True)
@@ -230,7 +230,7 @@ class OperationJournal:
     RECEIPT_ARTIFACT: ClassVar[str] = 'receipt'
     INPUT_ARTIFACT: ClassVar[str] = 'consumer-inputs'
     RESULT_PREFIX: ClassVar[str] = 'result-'
-    PREVIEW_PATCH_ARTIFACT: ClassVar[str] = 'preview-patch.json'
+    PREVIEW_PATCH_ARTIFACT: ClassVar[str] = 'preview-patch.pyrepr'
     @classmethod
     def default(cls) -> Self: return cls(RuntimeLayout.default().operations)
     def directory(self, operation: OperationIdentity) -> Path: return self.home / operation.hex
@@ -364,10 +364,10 @@ class RetainedPreviewPatch:
     @classmethod
     def from_sources(cls, *, operation_label: str, unified_diff: str, before_sources: Mapping[str, str], after_sources: Mapping[str, str], created_paths: tuple[str, ...], modified_paths: tuple[str, ...], deleted_paths: tuple[str, ...]) -> RetainedPreviewPatch:
         return cls(operation_label=operation_label, unified_diff=unified_diff, created=tuple(((path, after_sources[path]) for path in created_paths)), modified=tuple(((path, _sha256_text(before_sources[path]), after_sources[path]) for path in modified_paths)), deleted=tuple(((path, _sha256_text(before_sources[path])) for path in deleted_paths)))
-    def content_digest(self) -> str: return hashlib.sha256(json.dumps(asdict(self), sort_keys=True).encode('utf-8')).hexdigest()
+    def content_digest(self) -> str: return hashlib.sha256(repr(asdict(self), sort_keys=True).encode('utf-8')).hexdigest()
     def save(self, target: Path) -> Path:
         target.parent.mkdir(parents=True, exist_ok=True)
-        serialized = json.dumps(asdict(self), indent=2, sort_keys=True)
+        serialized = repr(asdict(self), indent=2, sort_keys=True)
         fd, temp_name = tempfile.mkstemp(prefix='.preview-patch-', suffix='.tmp', dir=str(target.parent))
         temp_path = Path(temp_name)
         try:
@@ -381,7 +381,7 @@ class RetainedPreviewPatch:
         return target
     @classmethod
     def load(cls, target: Path) -> RetainedPreviewPatch:
-        raw = json.loads(target.read_text(encoding='utf-8'))
+        raw = ast.literal_eval(target.read_text(encoding='utf-8'))
         return cls(operation_label=raw['operation_label'], unified_diff=raw['unified_diff'], created=tuple(((path, after_source) for path, after_source in raw['created'])), modified=tuple(((path, before_sha256, after_source) for path, before_sha256, after_source in raw['modified'])), deleted=tuple(((path, before_sha256) for path, before_sha256 in raw['deleted'])))
     def drift_errors(self) -> tuple[str, ...]:
         errors: list[str] = []
