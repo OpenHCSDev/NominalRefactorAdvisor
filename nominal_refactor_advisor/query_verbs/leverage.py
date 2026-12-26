@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.ast_tools import FunctionDefinitionNode
 import argparse
 import ast
 import builtins
@@ -8,13 +9,13 @@ import shlex
 import sys
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import wraps
 from pathlib import Path
-from typing import Literal, TypeVar
+from typing import Literal, TypeVar, cast
 from nominal_refactor_advisor.analysis_scope import AnalysisContextRootResolver
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 from nominal_refactor_advisor.ast_projection import visit_children
@@ -23,6 +24,7 @@ from nominal_refactor_advisor.class_index import CompactModuleClassProjection, C
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
 from nominal_refactor_advisor.compound_classitis import find_wrapper_tower_candidates, split_camel_tokens
 from nominal_refactor_advisor.declared_family import DeclaredFamily
+from nominal_refactor_advisor.refactors.member_rename import FamilyMember
 from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.indirection_graph import ContractibleChain, IndirectionGraph, _ParsedModuleContext, _ParsedModuleContext
 from nominal_refactor_advisor.installed_source import InstalledModule
@@ -77,9 +79,9 @@ from nominal_refactor_advisor.refactors.module_collapse import CLASS_MODULE_IDEN
 from nominal_refactor_advisor.refactors.sibling_override_block import MethodBindingKind
 from nominal_refactor_advisor.registration_facets import PackageWalkRoot, _string_constant
 from nominal_refactor_advisor.restated_fact_observations import ModuleReferenceFamily, ProjectEntryPoints, TestCollection
+from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.semantic_match import constant_str, name_id, sequence_elts
 
-_OPEN_COLLAPSE_EXCLUSION_MARKERS = ('Protocol', 'Interface', 'Plugin', 'Hook', 'Extension', 'Contract', 'API')
 _WRAPPER_COLLAPSE_MARKERS = ('Mixin', 'Wrapper', 'Helper', 'Bridge', 'Adapter', 'Shim', 'Facade')
 _BASE_OR_IMPORT_REF_KINDS: frozenset[str] = frozenset({'base', 'import'})
 _ENTRY_POINT_FUNC_NAMES: frozenset[str] = frozenset({'main', 'cli'})
@@ -191,7 +193,10 @@ def _load_class_nodes_by_line(file_path: Path | str, cache: dict[str, tuple[str,
     return result
 
 
-_QUAL_CLASS_CACHE: dict[tuple[str, int], dict[str, ast.ClassDef]] = {}
+@ScanCache.cached
+def _qual_class_defs_for_path(fp_key: str) -> Mapping[str, ast.ClassDef]:
+    parsed = _parse_module_source_safe(fp_key)
+    return dict(iter_class_definitions(list(parsed[1].body))) if parsed else {}
 
 
 def _lookup_class_ast_node(
@@ -199,27 +204,17 @@ def _lookup_class_ast_node(
     rec: QueryClassRecord,
     cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] | None = None,
 ) -> tuple[str, ast.ClassDef | None]:
-    src, by_line = _load_class_nodes_by_line(file_path, cache)
-    if not rec.is_dynamic_factory and rec.start_line in by_line:
+    fp_key = str(file_path)
+    src, by_line = _load_class_nodes_by_line(fp_key, cache)
+    if rec.start_line in by_line and by_line[rec.start_line].name == rec.short_name:
         return (src, by_line[rec.start_line])
-    key = (str(file_path), hash(src))
-    if key in _QUAL_CLASS_CACHE:
-        qmap = _QUAL_CLASS_CACHE[key]
-    else:
-        parsed = _parse_module_source_safe(file_path)
-        qmap = dict(iter_class_definitions(list(parsed[1].body))) if parsed else {}
-        if len(_QUAL_CLASS_CACHE) > 2048:
-            _QUAL_CLASS_CACHE.clear()
-        _QUAL_CLASS_CACHE[key] = qmap
-    return (src, qmap[rec.local_qualname] if rec.local_qualname in qmap else None)
+    qmap = _qual_class_defs_for_path(fp_key)
+    return (src, qmap.get(rec.local_qualname))
 
 
-def _estimate_class_decl_loc(rec: QueryClassRecord) -> int:
-    span = max(rec.stop_line - rec.start_line + 1, 1)
-    if not rec.is_dynamic_factory:
-        return span
-    member_est = max(len(rec.members) + len(rec.dataclass_fields), 1) + 1
-    return min(span, member_est) if span > member_est * 2 else max(span, 2)
+def _estimate_deleted_classes_loc(recs: Sequence[QueryClassRecord]) -> int:
+    spans = {(rec.owner_module, rec.start_line, rec.stop_line) for rec in recs}
+    return sum(max(e_ln - s_ln + 1, 1) + (1 if e_ln > s_ln else 0) for _mod, s_ln, e_ln in spans)
 
 
 def _module_runtime_value_lines(abs_path: str) -> dict[str, frozenset[int]]:
@@ -618,14 +613,13 @@ class _LeverageContext:
         return (sum(per.values()), tuple(sorted(per)))
 
 
-def _is_non_enumerating_init_subclass_rec(index: RepositoryQueryIndex, rec: QueryClassRecord) -> bool:
+def _is_non_enumerating_init_subclass_rec(index: RepositoryQueryIndex, rec: QueryClassRecord, *, allow_cls_key_table: bool = True) -> bool:
     if not any(m[0] == '__init_subclass__' and m[5] for m in rec.members): return False
     if any(m[0] in _REGISTRATION_AUTHORITY_MEMBERS - {'__init_subclass__'} for m in rec.members): return False
     if not (src_path := index.module_source_path(rec.owner_module)): return False
-    _, by_line = _load_class_nodes_by_line(src_path)
-    if (cnode := by_line.get(rec.start_line)) is None: return False
+    if (cnode := _lookup_class_ast_node(src_path, rec)[1]) is None: return False
     fn = next((st for st in cnode.body if isinstance(st, ast.FunctionDef) and st.name == '__init_subclass__'), None)
-    return fn is not None and init_subclass_is_non_enumerating(fn)
+    return fn is not None and init_subclass_is_non_enumerating(fn, allow_cls_key_table=allow_cls_key_table)
 
 
 def _class_is_unregistered_df_intermediate(index: RepositoryQueryIndex, cls_rec: QueryClassRecord) -> bool:
@@ -704,16 +698,8 @@ def _propose_family_design(base_fqn: str, *, subclass_count: int, thin_leaf_coun
     return DesignProposal('route_bypass_leaves_through_base', round(min(0.85, 0.4 + 0.35 * min(1.0, bypass_pair_count / 15.0) + 0.1 * dup_p), 2), f'route {bypass_pair_count} IMPL-13 bypass leaf pairs through {short} template/hooks instead of overriding ancestor methods directly')
 
 
-def _is_class_stmt_line(index: RepositoryQueryIndex, cls_rec: QueryClassRecord) -> bool:
-    if not (src_path := index.module_source_path(cls_rec.owner_module)): return False
-    parsed = _parse_module_source_safe(src_path)
-    lines = parsed[0].splitlines() if parsed is not None else []
-    return 1 <= cls_rec.start_line <= len(lines) and lines[cls_rec.start_line - 1].lstrip().startswith(('class ', '@'))
-
-
 def _single_consumer_preflight_incompatible(ctx: _LeverageContext, cls_rec: QueryClassRecord, sole_child: QueryClassRecord) -> bool:
     index = ctx.index
-    if not _is_class_stmt_line(index, cls_rec) or not _is_class_stmt_line(index, sole_child): return True
     mm, cm = cls_rec.members, sole_child.members
     m_methods, c_methods, c_all = {m[0] for m in mm if m[5]}, {m[0] for m in cm if m[5]}, {m[0] for m in cm}
     other_concrete = {m[0] for b in sole_child.resolved_bases if b != cls_rec.fqn for af in index.c3_mro(b) if (a := index.classes_by_fqn.get(af)) is not None for m in a.members if m[5] and not m[4]}
@@ -756,12 +742,11 @@ def _find_single_consumer_collapses(ctx: _LeverageContext, subtrees: Sequence[st
     rows: list[_CollapseRow] = []
     excluded: list[dict[str, object]] = []
     for cls_rec in index.classes_by_fqn.values():
-        if cls_rec.is_dynamic_factory or _class_has_non_collapsible_ancestor(index, cls_rec, allow_unreg_df=True, allow_protocol=True, allow_exception=True) or any(m[0] in ('__init_subclass__', '__registry__') for m in cls_rec.members) or cls_rec.fqn in ctx.constructed_fqns or any(mk in cls_rec.short_name for mk in _OPEN_COLLAPSE_EXCLUSION_MARKERS) or cls_rec.fqn in ctx.sib_fqns or cls_rec.short_name in ctx.sib_names:
+        if _class_has_non_collapsible_ancestor(index, cls_rec, allow_unreg_df=True, allow_protocol=True, allow_exception=True) or any(m[0] in ('__init_subclass__', '__registry__') for m in cls_rec.members) or cls_rec.fqn in ctx.constructed_fqns or cls_rec.fqn in ctx.sib_fqns or cls_rec.short_name in ctx.sib_names:
             continue
         rel = index.relpath(index.module_source_path(cls_rec.owner_module))
         if subtrees and not matches_subtrees(rel, subtrees) or not (dsubs := index.direct_subclasses.get(cls_rec.fqn, ())) or (len(dsubs) > 1 and sum(cls_rec.fqn in ch.resolved_bases for ch in dsubs) != 1): continue
         sole_child = dsubs[0]
-        if sole_child.is_dynamic_factory: continue
         refs = index.references_to(cls_rec.fqn, short_name='')
         if any(k == 'call' for _, _, _, k, _ in refs): continue
         non_base_paths = {rp for rp, _, _, k, _ in refs if k not in _BASE_OR_IMPORT_REF_KINDS}
@@ -798,10 +783,10 @@ def _find_field_subset_mixin_collapses(ctx: _LeverageContext, subtrees: Sequence
     index = ctx.index
     rows: list[_CollapseRow] = []
     for cls_rec in index.classes_by_fqn.values():
-        if cls_rec.is_dynamic_factory or '.' in cls_rec.local_qualname:
+        if '.' in cls_rec.local_qualname:
             continue
         raw_dsubs = index.direct_subclasses.get(cls_rec.fqn, ())
-        if not (2 <= len(raw_dsubs) <= 8):
+        if len(raw_dsubs) < 2:
             continue
         if any(m[5] for m in cls_rec.members):
             continue
@@ -809,8 +794,8 @@ def _find_field_subset_mixin_collapses(ctx: _LeverageContext, subtrees: Sequence
             continue
         if cls_rec.fqn in ctx.sib_fqns or cls_rec.short_name in ctx.sib_names:
             continue
-        dsubs = tuple(ch for ch in raw_dsubs if cls_rec.fqn in ch.resolved_bases and not ch.is_dynamic_factory)
-        if not (2 <= len(dsubs) <= 8):
+        dsubs = tuple(ch for ch in raw_dsubs if cls_rec.fqn in ch.resolved_bases)
+        if len(dsubs) < 2:
             continue
         abs_path = str(index.module_source_path(cls_rec.owner_module))
         rel = index.relpath(abs_path)
@@ -820,15 +805,15 @@ def _find_field_subset_mixin_collapses(ctx: _LeverageContext, subtrees: Sequence
             continue
         if _class_has_non_collapsible_ancestor(index, cls_rec, allow_unreg_df=True, allow_protocol=False, allow_exception=False):
             continue
-        _, cls_nodes = _load_class_nodes_by_line(abs_path)
-        if cls_rec.start_line not in cls_nodes:
+        _, cnode = _lookup_class_ast_node(abs_path, cls_rec)
+        if not cnode:
             continue
-        cnode = cls_nodes[cls_rec.start_line]
         if not is_field_subset_mixin_ast_candidate(cnode):
             continue
         field_count = sum(1 for m in cls_rec.members if not m[5] and not m[0].startswith('__'))
         deleted_loc = max(cls_rec.stop_line - statement_start_line(cnode) + 1, 1) + 2
-        est_net_loc = len(dsubs) * field_count - deleted_loc
+        one_line_children = sum(1 for ch in dsubs if ch.stop_line <= ch.start_line)
+        est_net_loc = len(dsubs) * field_count + 2 * one_line_children - deleted_loc
         if est_net_loc >= 0:
             continue
         same_file = all(ch.owner_module == cls_rec.owner_module for ch in dsubs)
@@ -856,22 +841,20 @@ def _find_sole_subclass_collapses(ctx: _LeverageContext, subtrees: Sequence[str]
     seen_children: set[str] = set()
     wire_or_reg = frozenset({'WireRecord', 'DeclaredFamily', 'FamilyMember', 'DeclaredChoice', 'TitledChoice', 'AutoRegisterMeta', 'KeyedAutoRegistry', 'AutoRegistry', 'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum', 'NamedTuple', 'TypedDict'})
     for base_rec in index.classes_by_fqn.values():
-        if base_rec.is_dynamic_factory or '.' in base_rec.local_qualname or base_rec.fqn in already_emitted_bases:
+        if '.' in base_rec.local_qualname or base_rec.fqn in already_emitted_bases:
             continue
         dsubs = index.direct_subclasses.get(base_rec.fqn, ())
         if len(dsubs) != 1:
             continue
         child_rec = dsubs[0]
-        if child_rec.is_dynamic_factory or '.' in child_rec.local_qualname or child_rec.fqn in seen_children:
+        if '.' in child_rec.local_qualname or child_rec.fqn in seen_children:
             continue
         if _class_has_non_collapsible_ancestor(index, child_rec, allow_unreg_df=True, allow_protocol=True, allow_exception=True):
             continue
-        if any(m[0] == '__init_subclass__' for m in child_rec.members) or any(mk in child_rec.short_name for mk in _OPEN_COLLAPSE_EXCLUSION_MARKERS):
+        if any(m[0] == '__init_subclass__' for m in child_rec.members):
             continue
         rel = index.relpath(index.module_source_path(child_rec.owner_module))
         if subtrees and not matches_subtrees(rel, subtrees):
-            continue
-        if not _is_class_stmt_line(index, base_rec) or not _is_class_stmt_line(index, child_rec):
             continue
         # Check whether base is directly constructed
         base_refs = index.references_to(base_rec.fqn, short_name='')
@@ -892,7 +875,9 @@ def _find_sole_subclass_collapses(ctx: _LeverageContext, subtrees: Sequence[str]
                 continue
             if c_dc and not b_dc:
                 continue
-            if (child_methods & base_members) or (child_methods & base_anc_methods):
+            child_all_names = {m[0] for m in child_rec.members} | {fn for fn, _, _ in child_rec.dataclass_fields}
+            base_mro_all = base_members | {m[0] for af in index.c3_mro(base_rec.fqn)[1:] if (a := index.classes_by_fqn.get(af)) is not None for m in a.members} | {fn for af in index.c3_mro(base_rec.fqn) if (a := index.classes_by_fqn.get(af)) is not None for fn, _, _ in a.dataclass_fields}
+            if child_all_names & base_mro_all:
                 continue
             if child_other_attrs:
                 child_attr_names = {m[0] for m in child_other_attrs}
@@ -1034,7 +1019,7 @@ def _find_dead_functions(ctx: _LeverageContext, subtrees: Sequence[str], *, dead
             if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load): mod_name_counts[n.id] += 1
             elif isinstance(n, ast.Attribute): mod_name_counts[n.attr] += 1
         for st in tree.body:
-            if not isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)): continue
+            if not isinstance(st, FunctionDefinitionNode): continue
             fname = st.name
             if fname.startswith('__') and fname.endswith('__'): continue
             if fname in _ENTRY_POINT_FUNC_NAMES or fname in exports or f'{abs_path}:{fname}' in excluded_specs: continue
@@ -1116,7 +1101,7 @@ def _find_dead_private_methods(ctx: _LeverageContext, subtrees: Sequence[str], *
     _trivial_bases = frozenset({'object', 'ABC', 'Generic', 'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'NamedTuple', 'TypedDict', 'Exception', 'BaseException'})
     cands: list[tuple[QueryClassRecord, str, str, int]] = []
     for c in index.classes_by_fqn.values():
-        if c.is_dynamic_factory or c.owner_module in dead_module_names: continue
+        if c.owner_module in dead_module_names: continue
         abs_path = str(index.module_source_path(c.owner_module))
         if f'{abs_path}:{c.local_qualname}' in excluded_specs: continue
         rel = index.relpath(abs_path)
@@ -1141,7 +1126,7 @@ def _find_dead_private_methods(ctx: _LeverageContext, subtrees: Sequence[str], *
     for c, rel, mn, ml in cands:
         if mn in str_refs: continue
         abs_path = str(index.module_source_path(c.owner_module))
-        if (cls_node := _load_class_nodes_by_line(abs_path, ast_cache)[1].get(c.start_line)) is None: continue
+        if not (cls_node := _lookup_class_ast_node(abs_path, c, ast_cache)[1]): continue
         fn = next((f for f in ast_within(cls_node.body, FunctionDefinition) if f.name == mn), None)
         if fn is None or any(len((ns := tuple(ast_within((d,), ast.Name)))) != 1 or ns[0].id not in _METHOD_DECORATORS for d in fn.decorator_list): continue
         mloc = max((fn.end_lineno or fn.lineno) - fn.lineno + 1, 1)
@@ -1190,8 +1175,8 @@ def _find_phantom_abc_collapses(ctx: _LeverageContext, subtrees: Sequence[str]) 
         if not (is_proto or is_abc) or _class_has_non_collapsible_ancestor(index, rec, allow_protocol=True) or any(m[0] in ('__init_subclass__', '__registry__', '__subclasshook__') for m in rec.members) or any(t in MODULE_IDENTITY_BOUND_BASES for t in tails):
             res: tuple[bool, bool, frozenset[str], frozenset[str]] = (False, is_proto, frozenset(), frozenset())
         else:
-            cn = _load_class_nodes_by_line(str(index.module_source_path(rec.owner_module)), ast_cache)[1].get(rec.start_line)
-            if cn is None or _has_dataclass_decorator(cn): res = (False, is_proto, frozenset(), frozenset())
+            cn = _lookup_class_ast_node(str(index.module_source_path(rec.owner_module)), rec, ast_cache)[1]
+            if not cn or _has_dataclass_decorator(cn): res = (False, is_proto, frozenset(), frozenset())
             else:
                 insp = _ContractBodyInspector.inspect(cn)
                 allow_empty = bool(index.all_subclasses(rec.fqn))
@@ -1229,7 +1214,7 @@ def _find_phantom_abc_collapses(ctx: _LeverageContext, subtrees: Sequence[str]) 
         return False
     rows: list[_CollapseRow] = []
     for c in index.classes_by_fqn.values():
-        if c.is_dynamic_factory or '.' in c.local_qualname: continue
+        if '.' in c.local_qualname: continue
         abs_path = str(index.module_source_path(c.owner_module))
         rel = index.relpath(abs_path)
         if subtrees and not matches_subtrees(rel, subtrees) or entry_points.protects(c.owner_module) or c.fqn in ctx.sib_fqns or c.short_name in ctx.sib_names or c.fqn in ctx.constructed_fqns or c.short_name in called_cls or c.fqn in aliased_fqns: continue
@@ -1241,7 +1226,7 @@ def _find_phantom_abc_collapses(ctx: _LeverageContext, subtrees: Sequence[str]) 
         if (all_subs := index.all_subclasses(c.fqn)):
             sub_fqns = frozenset(s.fqn for s in all_subs)
             roots = [s for s in all_subs if not any(a in sub_fqns for a in index.c3_mro(s.fqn)[1:])]
-            if len(roots) == 1 and not roots[0].is_dynamic_factory and not all(_inspect_contract(s)[0] for s in (roots[0], *index.all_subclasses(roots[0].fqn))) and not _owner_blocked(c, roots[0], is_proto=is_proto, force_contract_mod=False):
+            if len(roots) == 1 and not all(_inspect_contract(s)[0] for s in (roots[0], *index.all_subclasses(roots[0].fqn))) and not _owner_blocked(c, roots[0], is_proto=is_proto, force_contract_mod=False):
                 _add('single_owner', roots[0].fqn, roots[0].owner_module == c.owner_module)
             continue
         if 'base' in rks: continue
@@ -1252,7 +1237,7 @@ def _find_phantom_abc_collapses(ctx: _LeverageContext, subtrees: Sequence[str]) 
             sat = [cand for cand in index.classes_by_fqn.values() if cand.fqn != c.fqn and not any(_base_tail(rb) == 'Protocol' for rb in cand.raw_bases) and (mm := _mro_members(cand.fqn)) and req_all.issubset(mm[0]) and req_m.issubset(mm[1])]
             sat_fqns = frozenset(r.fqn for r in sat)
             sroots = [r for r in sat if not any(a in sat_fqns for a in index.c3_mro(r.fqn)[1:])]
-            if len(sroots) == 1 and not sroots[0].is_dynamic_factory and not _owner_blocked(c, sroots[0], is_proto=is_proto, force_contract_mod=True):
+            if len(sroots) == 1 and not _owner_blocked(c, sroots[0], is_proto=is_proto, force_contract_mod=True):
                 _add('single_owner', sroots[0].fqn, sroots[0].owner_module == c.owner_module)
     rows.sort(key=lambda r: (0 if r.extra['resolution_kind'] == 'dead' else 1, r.estimated_net_loc, r.cls_fqn))
     return rows
@@ -1272,12 +1257,13 @@ def _find_namespace_class_collapses(ctx: _LeverageContext, subtrees: Sequence[st
         return res
     rows: list[_CollapseRow] = []
     for c in index.classes_by_fqn.values():
-        if c.is_dynamic_factory or '.' in c.local_qualname or c.resolved_bases or any(b != 'object' for b in c.raw_bases) or index.all_subclasses(c.fqn) or c.fqn in ctx.sib_fqns or c.short_name in ctx.sib_names or _class_has_non_collapsible_ancestor(index, c) or (c.is_dataclass_class and c.dataclass_fields) or any(d.rsplit('.', 1)[-1] != 'dataclass' for d in c.decorator_names) or not any(m[5] for m in c.members) or any(m[0].startswith('__') and m[0].endswith('__') and m[5] for m in c.members): continue
+        if '.' in c.local_qualname or c.resolved_bases or any(b != 'object' for b in c.raw_bases) or index.all_subclasses(c.fqn) or c.fqn in ctx.sib_fqns or c.short_name in ctx.sib_names or _class_has_non_collapsible_ancestor(index, c) or (c.is_dataclass_class and c.dataclass_fields) or any(d.rsplit('.', 1)[-1] != 'dataclass' for d in c.decorator_names) or not any(m[5] for m in c.members) or any(m[0].startswith('__') and m[0].endswith('__') and m[5] for m in c.members): continue
         abs_path = str(index.module_source_path(c.owner_module))
         rel = index.relpath(abs_path)
         if subtrees and not matches_subtrees(rel, subtrees) or (loaded := _load_top(abs_path)) is None: continue
         src, tree, by_line = loaded
-        if (cn := by_line.get(c.start_line)) is None or not (insp := inspect_namespace_class_node(cn)).ok: continue
+        cn = by_line.get(c.start_line) or _lookup_class_ast_node(abs_path, c)[1]
+        if not cn or not (insp := inspect_namespace_class_node(cn)).ok: continue
         own = frozenset(m.name for m in insp.members)
         if not namespace_class_refs_are_safe(tree, src, class_name=c.short_name, local_names=frozenset({c.short_name}), module_aliases=frozenset(), own_member_names=own, excluded_node_ids=frozenset({id(cn)})): continue
         cand_imps = (set(ctx.importers_by_fqn.get(c.fqn, ())) | set(importers_by_mod.get(c.owner_module, ()))) - {c.owner_module}
@@ -1297,18 +1283,24 @@ def _find_namespace_class_collapses(ctx: _LeverageContext, subtrees: Sequence[st
 
 
 def _inspect_enum_collapse_base_mro(ctx: _LeverageContext, base_mro: Sequence[str], *, check_anc_subclasses: bool) -> tuple[bool, bool]:
-    uses_df = False
-    df_names = frozenset({DeclaredFamily.__name__, 'FamilyMember'})
+    df_names = frozenset({DeclaredFamily.__name__, FamilyMember.__name__})
+    uses_df = any(
+        af.rsplit('.', 1)[-1] in df_names
+        or (
+            (anc_df := ctx.index.classes_by_fqn.get(af)) is not None
+            and (anc_df.short_name in df_names or any(rb.rsplit('.', 1)[-1] in df_names for rb in anc_df.raw_bases))
+        )
+        for af in base_mro
+    )
     for af in base_mro:
-        if (leaf := af.rsplit('.', 1)[-1]) in df_names: uses_df = True; continue
+        if (leaf := af.rsplit('.', 1)[-1]) in df_names: continue
         if leaf in _HOLLOW_ENUM_EXCLUDED_BASES: return (uses_df, True)
         if (anc := ctx.index.classes_by_fqn.get(af)) is not None:
-            if anc.short_name in df_names or any(rb.rsplit('.', 1)[-1] in df_names for rb in anc.raw_bases): uses_df = True
-            elif any(m[0] in ('__init_subclass__', *_REGISTRATION_AUTHORITY_MEMBERS) and m[5] for m in anc.members) and not _is_non_enumerating_init_subclass_rec(ctx.index, anc): return (uses_df, True)
+            if anc.short_name in df_names or any(rb.rsplit('.', 1)[-1] in df_names for rb in anc.raw_bases): continue
+            if any(m[0] in ('__init_subclass__', *_REGISTRATION_AUTHORITY_MEMBERS) and m[5] for m in anc.members) and not _is_non_enumerating_init_subclass_rec(ctx.index, anc): return (uses_df, True)
             if check_anc_subclasses and (anc.short_name in ctx.subclasses_dunder_receivers or anc.fqn in ctx.subclasses_dunder_receivers): return (uses_df, True)
             for rb in anc.raw_bases:
-                if (rl := rb.rsplit('.', 1)[-1]) in df_names: uses_df = True
-                elif rl in _HOLLOW_ENUM_EXCLUDED_BASES: return (uses_df, True)
+                if (rl := rb.rsplit('.', 1)[-1]) not in df_names and rl in _HOLLOW_ENUM_EXCLUDED_BASES: return (uses_df, True)
     return (uses_df, False)
 
 
@@ -1319,7 +1311,6 @@ def _find_hollow_subclass_collapses(ctx: _LeverageContext, subtrees: Sequence[st
     ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
     rows: list[_CollapseRow] = []
     for base in index.classes_by_fqn.values():
-        if base.is_dynamic_factory: continue
         bmro = index.c3_mro(base.fqn)
         uses_df, blocked = _inspect_enum_collapse_base_mro(ctx, bmro, check_anc_subclasses=True)
         if blocked or (not uses_df and _class_has_non_collapsible_ancestor(index, base)) or (not base.is_dataclass_class and any(m[0] == '__init__' and m[5] for m in base.members)) or any(m[0] == '__init_subclass__' and m[5] for m in base.members) or (not uses_df and not base.is_dataclass_class and (bc := [m for m in base.members if m[5]]) and all(m[1] in ('classmethod', 'staticmethod') for m in bc)): continue
@@ -1330,7 +1321,7 @@ def _find_hollow_subclass_collapses(ctx: _LeverageContext, subtrees: Sequence[st
         if subtrees and not matches_subtrees(base_rel, subtrees): continue
         by_sig: dict[tuple[str, ...], list[QueryClassRecord]] = {}
         for sub in index.all_subclasses(base.fqn):
-            if sub.is_dynamic_factory or len(sub.raw_bases) != 1 or len(sub.resolved_bases) != 1 or sub.resolved_bases[0] != base.fqn or index.all_subclasses(sub.fqn) or sub.fqn in ctx.sib_fqns or sub.short_name in ctx.sib_names or _class_has_non_collapsible_ancestor(index, sub, allow_unreg_df=uses_df) or sub.fqn in non_call_refs or (sub.fqn not in direct_ctors and sub.short_name not in ctx.direct_called_names): continue
+            if len(sub.raw_bases) != 1 or len(sub.resolved_bases) != 1 or sub.resolved_bases[0] != base.fqn or index.all_subclasses(sub.fqn) or sub.fqn in ctx.sib_fqns or sub.short_name in ctx.sib_names or _class_has_non_collapsible_ancestor(index, sub, allow_unreg_df=uses_df) or sub.fqn in non_call_refs or (sub.fqn not in direct_ctors and sub.short_name not in ctx.direct_called_names): continue
             if sub.is_abstract or (sub.decorator_names and not all(d.rsplit('.', 1)[-1] == 'dataclass' for d in sub.decorator_names)): continue
             if not sub.members and not sub.dataclass_fields: continue
             keys: list[str] = []
@@ -1349,16 +1340,16 @@ def _find_hollow_subclass_collapses(ctx: _LeverageContext, subtrees: Sequence[st
                 elif mk not in ('attr', 'classvar', 'field') or '=' not in dtext: ok = False; break
                 else: keys.append(mn)
             if not ok or not keys: continue
-            src, by_line = _load_class_nodes_by_line(index.module_source_path(sub.owner_module), ast_cache)
-            if (cn := by_line.get(sub.start_line)) is None or not is_hollow_subclass_ast_compatible(cn, src, allow_declared_name_kw=uses_df, allow_dataclass=True): continue
+            src, cn = _lookup_class_ast_node(index.module_source_path(sub.owner_module), sub, ast_cache)
+            if not cn or not is_hollow_subclass_ast_compatible(cn, src, allow_declared_name_kw=uses_df, allow_dataclass=True): continue
             by_sig.setdefault(tuple(sorted(keys)), []).append(sub)
         if not any(len(s) >= 2 for s in by_sig.values()): continue
-        if any((a := index.classes_by_fqn.get(af)) is not None and (acn := _load_class_nodes_by_line(index.module_source_path(a.owner_module), ast_cache)[1].get(a.start_line)) is not None and _node_accesses_subclasses_dunder(acn) for af in bmro): continue
+        if any((a := index.classes_by_fqn.get(af)) is not None and (acn := _lookup_class_ast_node(index.module_source_path(a.owner_module), a, ast_cache)[1]) is not None and _node_accesses_subclasses_dunder(acn) for af in bmro): continue
         for hsubs in by_sig.values():
             if len(hsubs) < 2: continue
             hsubs.sort(key=lambda r: r.fqn)
             tspecs = tuple(f'{index.module_source_path(s.owner_module)}:{s.local_qualname}' for s in hsubs)
-            est = sum(max(s.stop_line - s.start_line + 1, 2) for s in hsubs)
+            est = _estimate_deleted_classes_loc(hsubs)
             rel_t = ' '.join(f'{index.relpath(index.module_source_path(s.owner_module))}:{s.local_qualname}' for s in hsubs[:4])
             rows.append(_CollapseRow(f'{base_rel}:{base.start_line}', -max(est - 3, 2), -len(hsubs), base_abs, f'nra codemod collapse-hollow-subclasses --root {index.root} {base_rel} {base.local_qualname} --targets {rel_t}', ('collapse-hollow-subclasses', base_abs, base.local_qualname, '--targets', *tspecs), base.fqn, base.local_qualname, extra={'target_specs': tspecs, 'subclass_count': len(hsubs)}))
     rows.sort(key=lambda r: (r.net_classes, r.estimated_net_loc, r.cls_fqn))
@@ -1380,12 +1371,12 @@ def _find_enum_leaf_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *,
             uses_df, blocked = _inspect_enum_collapse_base_mro(ctx, index.c3_mro(base.fqn), check_anc_subclasses=True)
             if blocked or (base.is_nominal_family and not uses_df) or base.short_name in ctx.subclasses_dunder_receivers or base.fqn in ctx.subclasses_dunder_receivers: continue
             if any((s.is_dataclass_class and bool(s.dataclass_fields)) or index.direct_subclasses.get(s.fqn) or s.fqn in ctx.sib_fqns or s.short_name in ctx.sib_names for s in dsubs): continue
-            bsrc, bnodes = _load_class_nodes_by_line(base_abs, ast_cache)
-            if (bnode := bnodes.get(base.start_line)) is None: continue
-            lpairs = [(sn, ssrc) for s in dsubs for ssrc, snodes in (_load_class_nodes_by_line(str(index.module_source_path(s.owner_module)), ast_cache),) if (sn := snodes.get(s.start_line)) is not None]
+            bsrc, bnode = _lookup_class_ast_node(base_abs, base, ast_cache)
+            if not bnode: continue
+            lpairs = [(sn, ssrc) for s in dsubs for ssrc, sn in (_lookup_class_ast_node(str(index.module_source_path(s.owner_module)), s, ast_cache),) if sn]
             if len(lpairs) != len(dsubs) or not is_stateless_hollow_enum_candidate_ast(bnode, bsrc, lpairs): continue
             tspecs = tuple(f'{index.module_source_path(s.owner_module)}:{s.local_qualname}' for s in dsubs)
-            del_lines = sum(max(s.stop_line - s.start_line + 1, 1) for s in dsubs)
+            del_lines = _estimate_deleted_classes_loc(dsubs)
             leaf_attrs = {m[0] for s in dsubs for m in s.members if not m[5] and m[0] != '__slots__'}
             leaf_meths = {m[0] for s in dsubs for m in s.members if m[5]}
             added_est = len(dsubs) + (2 if leaf_attrs else 0) + len(leaf_attrs) + len(leaf_meths) + (6 if uses_df else 1)
@@ -1402,16 +1393,16 @@ def _find_enum_leaf_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *,
             base_rel = index.relpath(base_abs)
             if subtrees and not matches_subtrees(base_rel, subtrees): continue
             uses_df, blocked = _inspect_enum_collapse_base_mro(ctx, index.c3_mro(base.fqn), check_anc_subclasses=False)
-            if blocked or base.fqn in ctx.subclasses_dunder_receivers or base.short_name in ctx.subclasses_dunder_receivers: continue
+            if blocked or uses_df or base.fqn in ctx.subclasses_dunder_receivers or base.short_name in ctx.subclasses_dunder_receivers: continue
             cands = [s for s in dsubs if not index.direct_subclasses.get(s.fqn) and s.fqn not in ctx.sib_fqns]
             if len(cands) < 2: continue
-            bsrc, bnodes = _load_class_nodes_by_line(base_abs, ast_cache)
-            if (bnode := bnodes.get(base.start_line)) is None: continue
+            bsrc, bnode = _lookup_class_ast_node(base_abs, base, ast_cache)
+            if not bnode: continue
             anc_def_attrs: set[str] = set()
             for af in index.c3_mro(base.fqn)[1:]:
                 if (ar := index.classes_by_fqn.get(af)) is not None:
                     anc_def_attrs.update(m[0] for m in ar.members if m[1] in ('attr', 'classvar') and '=' in m[3])
-            loaded = [(s, sn, ssrc) for s in cands for ssrc, snodes in (_load_class_nodes_by_line(str(index.module_source_path(s.owner_module)), ast_cache),) if (sn := snodes.get(s.start_line)) is not None]
+            loaded = [(s, sn, ssrc) for s in cands for ssrc, sn in (_lookup_class_ast_node(str(index.module_source_path(s.owner_module)), s, ast_cache),) if sn]
             groups = partition_all_stateful_thin_leaf_groups_ast(bnode, bsrc, [(sn, ssrc) for _, sn, ssrc in loaded], ancestor_default_attrs=frozenset(anc_def_attrs), uses_df=uses_df)
             if not groups: continue
             exec_ok = True
@@ -1420,7 +1411,7 @@ def _find_enum_leaf_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *,
                 full = len(lrecs) == len(dsubs) and all(len(loaded[i][1].bases) == 1 for i in q_idx)
                 if not full and len(lrecs) < 3: continue
                 net_cls = -(len(lrecs) - (1 if full else 2))
-                del_lines = sum(max(s.stop_line - s.start_line + 1, 1) for s in lrecs)
+                del_lines = _estimate_deleted_classes_loc(lrecs)
                 l_attrs = {m[0] for s in lrecs for m in s.members if not m[5] and m[0] not in ('__slots__', 'declared_name')}
                 l_meths = {m[0] for s in lrecs for m in s.members if m[5] and m[0] not in _DATACLASS_GENERATED_DUNDERS}
                 overhead = (len(lrecs) + 4 + 2 * len(l_attrs) + 2 * len(l_meths)) + (0 if full else 4)
@@ -1451,19 +1442,18 @@ def _find_visitor_to_match_collapses(ctx: _LeverageContext, subtrees: Sequence[s
         rel = index.relpath(sp_abs)
         if subtrees and not matches_subtrees(rel, subtrees):
             continue
-        src, cmap = _load_class_nodes_by_line(sp_abs, ast_cache)
-        cnode = cmap.get(cls_rec.start_line)
-        if cnode is None or not is_visitor_to_match_compatible(cnode, src):
+        src, cnode = _lookup_class_ast_node(sp_abs, cls_rec, ast_cache)
+        if not cnode or not is_visitor_to_match_compatible(cnode, src):
             continue
         vcount = sum(1 for st in cnode.body if isinstance(st, ast.FunctionDef) and st.name.startswith('visit_'))
         cls_loc = max(1, (cnode.end_lineno or cnode.lineno) - cnode.lineno + 1)
         est_net = -max(3, cls_loc // 3)
-        step = ('collapse-visitor-to-match', rel, cls_rec.local_qualname)
+        step = ('collapse-visitor-to-match', sp_abs, cls_rec.local_qualname)
         rows.append(VisitorToMatchCandidate(
             location=f'{rel}:{cls_rec.start_line}',
             estimated_net_loc=est_net,
             net_classes=-1,
-            file_path=rel,
+            file_path=sp_abs,
             class_qualname=cls_rec.local_qualname,
             visit_method_count=vcount,
             command=f'nra codemod collapse-visitor-to-match {rel} {cls_rec.local_qualname}',
@@ -1503,12 +1493,12 @@ def _find_singledispatch_to_match_collapses(ctx: _LeverageContext, subtrees: Seq
             if compat is None:
                 continue
             arm_count, est_saved = compat
-            step = ('collapse-singledispatch-to-match', rel, st.name)
+            step = ('collapse-singledispatch-to-match', str(mod.source_path), st.name)
             rows.append(SingleDispatchToMatchCandidate(
                 location=f'{rel}:{st.lineno}',
                 estimated_net_loc=-est_saved,
                 net_classes=0,
-                file_path=rel,
+                file_path=str(mod.source_path),
                 dispatcher_name=st.name,
                 arm_count=arm_count,
                 command=f'nra codemod collapse-singledispatch-to-match {rel} {st.name}',
@@ -1587,7 +1577,7 @@ def _find_cartesian_family_factors_impl(
     candidates: list[CartesianFactorCandidate] = []
     # Fast prefilter via direct_subclasses & descendant count BEFORE MRO/AST work (cuts 24s -> <1.5s!)
     for base in index.classes_by_fqn.values():
-        if '.' in base.local_qualname:
+        if '.' in base.local_qualname or base.short_name in _FACTORY_DIRECT_ONLY_EXCLUDED:
             continue
         if base.fqn in excluded_base_fqns:
             continue
@@ -1640,8 +1630,7 @@ def _find_cartesian_family_factors_impl(
                 break
             if any(m[0] == '__init__' and m[5] for m in a.members):
                 ap_i = str(index.module_source_path(a.owner_module))
-                _, an_i = _load_class_nodes_by_line(ap_i, ast_cache)
-                anode_i = an_i.get(a.start_line)
+                _, anode_i = _lookup_class_ast_node(ap_i, a, ast_cache)
                 init_fn = next((st for st in anode_i.body if isinstance(st, ast.FunctionDef) and st.name == '__init__'), None) if anode_i is not None else None
                 if init_fn is None or not _is_cooperative_noop_init(init_fn):
                     has_blocking_init = True
@@ -1910,10 +1899,10 @@ def _find_cartesian_family_factors_impl(
 
         if chosen_mode is None or len(chosen_leaves) < min_leaves:
             continue
-        del_lines = sum(_estimate_class_decl_loc(r) for _, r in chosen_leaves)
-        if del_lines < 12:
+        del_lines = _estimate_deleted_classes_loc([r for _, r in chosen_leaves])
+        est_net_loc = 2 * len(chosen_leaves) + 8 - del_lines
+        if est_net_loc > 0:
             continue
-        est_net_loc = min(-3, len(chosen_leaves) + 10 - del_lines)
         tspecs = tuple(f'{fp}:{r.local_qualname}' for fp, r in chosen_leaves)
         rel_t = tuple(f'{index.relpath(fp)}:{r.local_qualname}' for fp, r in chosen_leaves[:4])
         is_full = from_lattice or len(chosen_leaves) == len(dsubs)
@@ -1946,7 +1935,7 @@ def _find_cartesian_family_factors_impl(
     return deduped
 
 
-def _find_spec_table_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *, excluded_base_fqns: frozenset[str] = frozenset(), min_leaves: int = 3) -> list[SpecTableCandidate]:
+def _find_spec_table_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *, excluded_base_fqns: frozenset[str] = frozenset(), min_leaves: int = 2) -> list[SpecTableCandidate]:
     index = ctx.index
     ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
     mixin_pure_cache: dict[str, bool] = {}
@@ -1957,7 +1946,7 @@ def _find_spec_table_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *
         if mfqn in mixin_pure_cache:
             return mixin_pure_cache[mfqn]
         for anc_fqn in index.c3_mro(mfqn):
-            if anc_fqn in base_mro_set or anc_fqn.rsplit('.', 1)[-1] in (DeclaredFamily.__name__, 'FamilyMember', 'ABC', 'object'):
+            if anc_fqn in base_mro_set or anc_fqn.rsplit('.', 1)[-1] in (DeclaredFamily.__name__, FamilyMember.__name__, 'ABC', 'object'):
                 continue
             if anc_fqn not in index.classes_by_fqn:
                 mixin_pure_cache[mfqn] = False
@@ -1976,17 +1965,17 @@ def _find_spec_table_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *
 
     candidates: list[SpecTableCandidate] = []
     for base in index.classes_by_fqn.values():
+        if base.short_name in _FACTORY_DIRECT_ONLY_EXCLUDED:
+            continue
         if '.' in base.local_qualname or base.fqn in excluded_base_fqns: continue
         if not index.direct_subclasses.get(base.fqn): continue
         bmro = index.c3_mro(base.fqn)
         bmro_set = frozenset(bmro)
         has_vf = any(af.rsplit('.', 1)[-1] == 'ValueFamily' for af in bmro) or any(_base_tail(rb) == 'ValueFamily' for rb in base.raw_bases)
         has_ar = any((a := index.classes_by_fqn.get(af)) is not None and any(m[0] == '__registry_key__' for m in a.members) for af in bmro)
-        uses_df, blocked = _inspect_enum_collapse_base_mro(ctx, bmro, check_anc_subclasses=False)
-        if blocked and (has_vf or has_ar or uses_df):
-            excl = _HOLLOW_ENUM_EXCLUDED_BASES - ({'ValueFamily', 'WireValue'} if (has_vf or uses_df) else set()) - ({'AutoRegisterMeta', 'KeyedAutoRegistry', 'AutoRegistry'} if has_ar else set())
-            blocked = any(af.rsplit('.', 1)[-1] in excl for af in bmro)
-        if blocked: continue
+        uses_df, _ = _inspect_enum_collapse_base_mro(ctx, bmro, check_anc_subclasses=False)
+        spec_hard_excl = _FACTORY_HARD_MRO_EXCLUDED - ({'AutoRegisterMeta'} if has_ar else set())
+        if any(af.rsplit('.', 1)[-1] in spec_hard_excl for af in bmro) or any(_base_tail(rb) in spec_hard_excl for rb in base.raw_bases): continue
         if base.short_name in ('WireRecord', 'CoercedWireRecord', 'NullDefaultingWireRecord'): continue
         if not has_vf and not has_ar and (base.fqn in ctx.subclasses_dunder_receivers or base.short_name in ctx.subclasses_dunder_receivers): continue
         if any((a := index.classes_by_fqn.get(af)) is not None and not a.is_dataclass_class and any(m[0] in ('__init__', '__new__') and m[5] for m in a.members) for af in bmro): continue
@@ -2075,15 +2064,15 @@ def _find_spec_table_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *
         if groups_to_emit:
             has_unsafe_anc = False
             for af in (base.fqn, *bmro):
-                if af.rsplit('.', 1)[-1] in (DeclaredFamily.__name__, 'FamilyMember', 'ValueFamily', 'AutoRegisterMeta', 'KeyedAutoRegistry', 'AutoRegistry', 'ABC', 'object'):
+                if af.rsplit('.', 1)[-1] in (DeclaredFamily.__name__, FamilyMember.__name__, 'ValueFamily', 'AutoRegisterMeta', 'KeyedAutoRegistry', 'AutoRegistry', 'ABC', 'object'):
                     continue
                 if af in (base.fqn, *pure_interm_fqns) and (af in ctx.subclasses_dunder_receivers or af.rsplit('.', 1)[-1] in ctx.subclasses_dunder_receivers):
                     has_unsafe_anc = True
                     break
                 if (arec := index.classes_by_fqn.get(af)) is not None and any(m[0] == '__init_subclass__' and m[5] for m in arec.members):
                     ap = str(index.module_source_path(arec.owner_module))
-                    asrc, anodes = _load_class_nodes_by_line(ap, ast_cache)
-                    if (anode := anodes.get(arec.start_line)) is not None:
+                    asrc, anode = _lookup_class_ast_node(ap, arec, ast_cache)
+                    if anode is not None:
                         init_sub_fn = next((st for st in anode.body if isinstance(st, ast.FunctionDef) and st.name == '__init_subclass__'), None)
                         if init_sub_fn is not None and not init_subclass_is_non_enumerating(init_sub_fn, allow_cls_key_table=True) and not is_replayable_init_subclass_ast(init_sub_fn):
                             has_unsafe_anc = True
@@ -2091,16 +2080,18 @@ def _find_spec_table_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *
             if has_unsafe_anc:
                 continue
 
+        raw_meths_by_fqn = {s_c.fqn: frozenset(rm_c) for _, s_c, rm_c in all_compat}
+        base_mro_member_names = {m[0] for af in bmro if (a := index.classes_by_fqn.get(af)) is not None for m in a.members} | base_dc_fields
         for group in groups_to_emit:
-            del_lines = sum(_estimate_class_decl_loc(s) for _, s in group)
-            base_m_names = {m[0] for m in base.members} | base_dc_fields
-            cand_attrs = {m[0] for _, s in group for m in s.members if not m[5] and m[0] not in ('__slots__', 'declared_name') and m[0] not in base_dc_fields}
-            cand_meths = {m[0] for _, s in group for m in s.members if m[5] and m[0] not in _DATACLASS_GENERATED_DUNDERS}
-            base_oh = (1 if not base.is_dataclass_class else 0) + len(cand_attrs - base_m_names) + 2 * len(cand_meths) + (3 if uses_df and not has_vf else 0)
+            del_lines = _estimate_deleted_classes_loc([s for _, s in group])
+            cand_attrs = {m[0] for _, s in group for m in s.members if not m[5] and m[0] not in ('__slots__', 'declared_name')} - base_mro_member_names
+            cand_meths = {mn for _, s in group for mn in raw_meths_by_fqn.get(s.fqn, ())}
+            base_oh = (1 if not base.is_dataclass_class else 0) + len(cand_attrs) + 2 * len(cand_meths) + (3 if uses_df and not has_vf else 0)
             packed_rows = max(1, (len(group) + 3) // 4) if (not cand_attrs and not cand_meths) else max(1, (len(group) + 1) // 2)
             table_oh = packed_rows + (3 if has_ar and not uses_df else 2)
             est_net_loc = base_oh + table_oh - del_lines
-            if est_net_loc >= 0 and del_lines < 6: continue
+            if len(group) <= 2 and del_lines <= 2: continue
+            if est_net_loc > 0: continue
             tspecs = tuple(f'{fp}:{s.local_qualname}' for fp, s in group)
             rel_t = tuple(f'{index.relpath(fp)}:{s.local_qualname}' for fp, s in group[:4])
             is_full = len(group) == len(sub_candidates) and all(not index.direct_subclasses.get(s.fqn) or s.fqn in pure_interm_fqns for s in dsubs)
@@ -2130,22 +2121,28 @@ def _find_family_to_instance_collapses(ctx: _LeverageContext, subtrees: Sequence
     ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
     rows: list[_CollapseRow] = []
     for base in index.classes_by_fqn.values():
-        if base.fqn in excluded_base_fqns: continue
+        if base.fqn in excluded_base_fqns or base.short_name in _FACTORY_DIRECT_ONLY_EXCLUDED: continue
         if not index.direct_subclasses.get(base.fqn): continue
         bmro = index.c3_mro(base.fqn)
         has_vf = any(af.rsplit('.', 1)[-1] == 'ValueFamily' for af in bmro) or any(_base_tail(rb) == 'ValueFamily' for rb in base.raw_bases)
         has_reg_kind = any((a := index.classes_by_fqn.get(af)) is not None and any(m[0] == 'register_kind' and m[5] for m in a.members) for af in bmro)
-        uses_df, blocked = _inspect_enum_collapse_base_mro(ctx, bmro, check_anc_subclasses=False)
+        uses_df, _ = _inspect_enum_collapse_base_mro(ctx, bmro, check_anc_subclasses=False)
         has_ar = any((a := index.classes_by_fqn.get(af)) is not None and any(m[0] == '__registry_key__' for m in a.members) for af in bmro)
         has_reg_src = any((a := index.classes_by_fqn.get(af)) is not None and any(m[0] == 'registered_sources' for m in a.members) for af in bmro)
-        if blocked and (has_vf or has_ar or uses_df):
-            excl = _HOLLOW_ENUM_EXCLUDED_BASES - ({'ValueFamily', 'WireValue'} if has_vf else set()) - ({'AutoRegisterMeta', 'KeyedAutoRegistry', 'AutoRegistry'} if has_ar else set())
-            blocked = any(af.rsplit('.', 1)[-1] in excl for af in bmro)
+        inst_hard_excl = _FACTORY_HARD_MRO_EXCLUDED - ({'AutoRegisterMeta'} if has_ar else set())
+        blocked = any(af.rsplit('.', 1)[-1] in inst_hard_excl for af in bmro) or any(
+            (anc_i := index.classes_by_fqn.get(af)) is not None
+            and anc_i.short_name not in (DeclaredFamily.__name__, FamilyMember.__name__, 'ValueFamily')
+            and not any(rb.rsplit('.', 1)[-1] in (DeclaredFamily.__name__, FamilyMember.__name__, 'ValueFamily') for rb in anc_i.raw_bases)
+            and any(m[0] in ('__init_subclass__', *_REGISTRATION_AUTHORITY_MEMBERS) and m[5] for m in anc_i.members)
+            and not _is_non_enumerating_init_subclass_rec(index, anc_i, allow_cls_key_table=False)
+            for af in bmro
+        )
         if blocked or (not has_reg_kind and not has_reg_src and (base.fqn in ctx.subclasses_dunder_receivers or base.short_name in ctx.subclasses_dunder_receivers)): continue
         if any((a := index.classes_by_fqn.get(af)) is not None and (not a.is_dataclass_class and any(m[0] in ('__init__', '__new__') and m[5] for m in a.members)) for af in bmro): continue
         if any((a := index.classes_by_fqn.get(af)) is not None and a.is_dataclass_class and any(not dt for _, _, dt in a.dataclass_fields) for af in bmro): continue
         has_ex_reg = has_reg_kind or has_vf or any((a := index.classes_by_fqn.get(af)) is not None and any(m[0] in ('register', 'register_instance') for m in a.members) for af in bmro)
-        df_names = frozenset({DeclaredFamily.__name__, 'FamilyMember'})
+        df_names = frozenset({DeclaredFamily.__name__, FamilyMember.__name__})
         df_root_rec = next((a for af in reversed(bmro[1:]) if af.rsplit('.', 1)[-1] not in df_names and (a := index.classes_by_fqn.get(af)) is not None and (any(_base_tail(rb) in df_names for rb in a.raw_bases) or a.is_nominal_family)), None)
         if uses_df and not has_ex_reg:
             reg_owner_rec = df_root_rec if df_root_rec is not None else base
@@ -2171,8 +2168,7 @@ def _find_family_to_instance_collapses(ctx: _LeverageContext, subtrees: Sequence
                     if ebr is None or (ebr.is_dataclass_class and any(not dt for _, _, dt in ebr.dataclass_fields)):
                         bad_extra = True
                         break
-                    eb_meths = [m[0] for m in ebr.members if m[5] and not (m[0].startswith('__') and m[0].endswith('__'))]
-                    if len(eb_meths) > 8 or any(m[0] in ('__init__', '__new__', '__post_init__', '__call__') and m[5] for m in ebr.members):
+                    if any(m[0] in ('__init__', '__new__', '__post_init__', '__call__') and m[5] for m in ebr.members):
                         bad_extra = True
                         break
                 if bad_extra: break
@@ -2180,21 +2176,19 @@ def _find_family_to_instance_collapses(ctx: _LeverageContext, subtrees: Sequence
             ssrc, sn_opt = _lookup_class_ast_node(str(index.module_source_path(s.owner_module)), s, ast_cache)
             if not sn_opt: continue
             sn = sn_opt
+            if any(st_m.name not in _DATACLASS_GENERATED_DUNDERS for st_m in ast_within(sn.body, FunctionDefinition)): continue
             if is_family_instance_leaf_ast_compatible(sn, ssrc, base.short_name, uses_df=uses_df or has_ex_reg or has_reg_src, allow_extra_caps=allow_extra_caps):
                 cands.append(s)
         if not cands: continue
-        del_lines = sum(_estimate_class_decl_loc(s) for s in cands)
-        base_m_names = {m[0] for m in base.members} | {fn for fn, _, _ in base.dataclass_fields}
+        del_lines = _estimate_deleted_classes_loc(cands)
+        base_m_names = {m[0] for af in bmro if (a := index.classes_by_fqn.get(af)) is not None for m in a.members} | {fn for af in bmro if (a := index.classes_by_fqn.get(af)) is not None for fn, _, _ in a.dataclass_fields}
         cand_attrs = {m[0] for s in cands for m in s.members if not m[5] and m[0] not in ('__slots__', 'declared_name')}
-        cand_meths = {m[0] for s in cands for m in s.members if m[5] and m[0] not in _DATACLASS_GENERATED_DUNDERS}
         new_attrs = len(cand_attrs - base_m_names)
-        meth_overhead = sum(1 if mn in base_m_names else 2 for mn in cand_meths)
-        extra_body_lines = sum(max(len(s.members) - 1, 0) for s in cands if any(m[5] and m[0] not in _DATACLASS_GENERATED_DUNDERS for m in s.members) and (s.stop_line - s.start_line + 1) >= 6)
         has_call_m = has_vf or any((a := index.classes_by_fqn.get(af)) is not None and any(m[0] == '__call__' and m[5] for m in a.members) for af in bmro)
-        base_oh = (2 if not base.is_dataclass_class else 0) + new_attrs + meth_overhead + (0 if has_call_m else 1) + (4 if uses_df and not has_ex_reg else 0)
-        overhead = len(cands) + base_oh + extra_body_lines
+        base_oh = (2 if not base.is_dataclass_class else 0) + new_attrs + (0 if has_call_m else 1) + (4 if uses_df and not has_ex_reg else 0)
+        overhead = len(cands) + base_oh
         est_net_loc = overhead - del_lines
-        max_allowed_net = 1 if len(cands) == 1 else (4 if len(cands) == 2 else min(14, 3 * len(cands)))
+        max_allowed_net = 2 if len(cands) >= 2 else 0
         if est_net_loc > max_allowed_net: continue
         if est_net_loc >= 0: est_net_loc = -1
         tspecs = tuple(f'{index.module_source_path(s.owner_module)}:{s.local_qualname}' for s in cands)
@@ -2211,11 +2205,11 @@ _FACTORY_HARD_MRO_EXCLUDED = frozenset({
     'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum',
     'Exception', 'BaseException', 'Protocol', 'NamedTuple', 'TypedDict',
     'AutoRegisterMeta', 'FieldCodec',
-    'WireRecord', 'CoercedWireRecord', 'NullDefaultingWireRecord',
     'CodemodPayloadRecord', 'DataclassPayloadProjection', 'DataclassJsonReport', 'DataclassJsonRow',
 })
 _FACTORY_DIRECT_ONLY_EXCLUDED = frozenset({
-    'WireValue', 'ValueFamily',
+    'WireValue', 'ValueFamily', DeclaredFamily.__name__, FamilyMember.__name__,
+    'WireRecord', 'CoercedWireRecord', 'NullDefaultingWireRecord',
 })
 
 
@@ -2233,14 +2227,16 @@ def _find_dataclass_factory_collapses(ctx: _LeverageContext, subtrees: Sequence[
         if any((a := index.classes_by_fqn.get(af)) is not None and not a.is_dataclass_class and any(m[0] == '__new__' and m[5] for m in a.members) for af in bmro): continue
         base_has_custom_init = (not any((a := index.classes_by_fqn.get(af)) is not None and a.is_dataclass_class for af in bmro)) and any((a := index.classes_by_fqn.get(af)) is not None and any(m[0] == '__init__' and m[5] for m in a.members) for af in bmro)
         uses_df, blocked = _inspect_enum_collapse_base_mro(ctx, bmro, check_anc_subclasses=False)
+        if uses_df:
+            continue
         if blocked:
             # Allow concrete domain bases inheriting WireValue/DeclaredChoice/LifecycleState/WireRecord; only block hard exclusions or enumerating __init_subclass__
             hard_block = any(af.rsplit('.', 1)[-1] in _FACTORY_HARD_MRO_EXCLUDED for af in bmro) or any(
                 (anc := index.classes_by_fqn.get(af)) is not None
-                and anc.short_name not in (DeclaredFamily.__name__, 'FamilyMember')
-                and not any(rb.rsplit('.', 1)[-1] in (DeclaredFamily.__name__, 'FamilyMember') for rb in anc.raw_bases)
+                and anc.short_name not in (DeclaredFamily.__name__, FamilyMember.__name__)
+                and not any(rb.rsplit('.', 1)[-1] in (DeclaredFamily.__name__, FamilyMember.__name__) for rb in anc.raw_bases)
                 and any(m[0] in ('__init_subclass__', *_REGISTRATION_AUTHORITY_MEMBERS) and m[5] for m in anc.members)
-                and not _is_non_enumerating_init_subclass_rec(index, anc)
+                and not _is_non_enumerating_init_subclass_rec(index, anc, allow_cls_key_table=False)
                 for af in bmro
             )
             if hard_block: continue
@@ -2251,10 +2247,12 @@ def _find_dataclass_factory_collapses(ctx: _LeverageContext, subtrees: Sequence[
         if subtrees and not matches_subtrees(base_rel, subtrees): continue
         bmro_set = frozenset(bmro)
         cands: list[QueryClassRecord] = []
+        base_known_fields = {m[0] for af in bmro if (a := index.classes_by_fqn.get(af)) is not None for m in a.members} | {fn for af in bmro if (a := index.classes_by_fqn.get(af)) is not None for fn, _, _ in a.dataclass_fields}
         for s in dsubs:
             if s.is_abstract or index.direct_subclasses.get(s.fqn): continue
             if s.fqn in ctx.sib_fqns or s.short_name in ctx.sib_names: continue
             if base_has_custom_init and (s.is_dataclass_class or s.dataclass_fields): continue
+            if any(fn not in base_known_fields for fn, _, _ in s.dataclass_fields): continue
             if len(s.raw_bases) > 1:
                 bad_extra = False
                 for eb in s.resolved_bases:
@@ -2262,36 +2260,33 @@ def _find_dataclass_factory_collapses(ctx: _LeverageContext, subtrees: Sequence[
                     for anc_eb in index.c3_mro(eb):
                         if anc_eb in bmro_set or anc_eb.rsplit('.', 1)[-1] in ('object', 'ABC', 'Generic'): continue
                         ebr = index.classes_by_fqn.get(anc_eb)
-                        if ebr is None or ebr.fqn in type_tested_fqns or ebr.short_name in _FACTORY_HARD_MRO_EXCLUDED or ebr.short_name in (DeclaredFamily.__name__, 'FamilyMember'):
+                        if ebr is None or ebr.fqn in type_tested_fqns or ebr.short_name in _FACTORY_HARD_MRO_EXCLUDED or ebr.short_name in (DeclaredFamily.__name__, FamilyMember.__name__):
                             bad_extra = True
                             break
-                        eb_meths = [m[0] for m in ebr.members if m[5] and not (m[0].startswith('__') and m[0].endswith('__'))]
-                        if len(eb_meths) > 8 or any(m[0] in ('__init__', '__new__', '__post_init__', '__call__') and m[5] for m in ebr.members):
+                        if any(fn not in base_known_fields for fn, _, _ in ebr.dataclass_fields):
+                            bad_extra = True
+                            break
+                        if any(m[0] in ('__init__', '__new__', '__post_init__', '__call__') and m[5] for m in ebr.members):
                             bad_extra = True
                             break
                     if bad_extra: break
                 if bad_extra: continue
             sp_abs = str(index.module_source_path(s.owner_module))
             if f'{sp_abs}:{s.local_qualname}' in excluded_leaf_specs: continue
-            # Fast O(1) skip if leaf is runtime type-tested (isinstance/issubclass/match)
             if s.fqn in type_tested_fqns: continue
-            non_dunder_meths = [m[0] for m in s.members if m[5] and not (m[0].startswith('__') and m[0].endswith('__'))]
-            if len(non_dunder_meths) > 6: continue
             ssrc, sn_opt = _lookup_class_ast_node(sp_abs, s, ast_cache)
             if not sn_opt: continue
             sn = sn_opt
-            if is_dataclass_factory_leaf_ast_compatible(sn, ssrc, base.short_name, uses_df=uses_df, allow_extra_fields=True, allow_extra_bases=True):
+            if any(st_m.name not in _DATACLASS_GENERATED_DUNDERS for st_m in ast_within(sn.body, FunctionDefinition)): continue
+            if is_dataclass_factory_leaf_ast_compatible(sn, ssrc, base.short_name, uses_df=uses_df, allow_extra_fields=False, allow_extra_bases=True):
                 cands.append(s)
         if not cands: continue
-        del_lines = sum(max(s.stop_line - s.start_line + 1, 1) for s in cands)
-        base_m_names = {m[0] for m in base.members} | {fn for fn, _, _ in base.dataclass_fields}
+        del_lines = _estimate_deleted_classes_loc(cands)
         cand_attrs = {m[0] for s in cands for m in s.members if not m[5] and m[0] not in ('__slots__', 'declared_name') and m[0] not in {fn for fn, _, _ in s.dataclass_fields}}
-        cand_meths = {m[0] for s in cands for m in s.members if m[5] and not (m[0].startswith('__') and m[0].endswith('__'))}
-        cand_extra_f = {fn for s in cands for fn, _, _ in s.dataclass_fields} - base_m_names
-        base_oh = (1 if not base.is_dataclass_class else 0) + min(len(cand_extra_f), 1 + len(cand_extra_f)) + len(cand_attrs - base_m_names) + sum(1 if mn in base_m_names else 2 for mn in cand_meths)
+        base_oh = (1 if not base.is_dataclass_class else 0) + len(cand_attrs - base_known_fields)
         leaf_oh = len(cands)
         est_net_loc = base_oh + leaf_oh - del_lines
-        max_allowed_net = 1 if len(cands) == 1 else (4 if len(cands) == 2 else min(14, 3 * len(cands)))
+        max_allowed_net = 2 if len(cands) >= 2 else 0
         if est_net_loc > max_allowed_net: continue
         if est_net_loc >= 0: est_net_loc = -1
         tspecs = tuple(f'{index.module_source_path(s.owner_module)}:{s.local_qualname}' for s in cands)
@@ -2316,23 +2311,20 @@ def _find_method_to_classvar_collapses(ctx: _LeverageContext, subtrees: Sequence
         v = body[0].value
         return isinstance(v, ast.Constant) or (isinstance(v, (ast.Tuple, ast.List, ast.Set)) and all(isinstance(e, ast.Constant) for e in v.elts))
     for base in index.classes_by_fqn.values():
-        if base.is_dynamic_factory: continue
         base_abs = str(index.module_source_path(base.owner_module))
         base_rel = index.relpath(base_abs)
         if subtrees and not matches_subtrees(base_rel, subtrees): continue
         subs = index.all_subclasses(base.fqn)
-        if len(subs) < 2 or any(s.is_dynamic_factory for s in subs): continue
+        if len(subs) < 2: continue
         cand_methods = [m[0] for m in base.members if m[5] and m[1] in ('method', 'classmethod') and not m[0].startswith('__')]
         if not cand_methods: continue
-        _, bnodes = _load_class_nodes_by_line(base_abs, ast_cache)
-        if (bnode := bnodes.get(base.start_line)) is None: continue
+        if not (bnode := _lookup_class_ast_node(base_abs, base, ast_cache)[1]): continue
         for mname in cand_methods:
             sub_fns = []
             ok = True
             for s in subs:
                 if not any(m[0] == mname and m[5] for m in s.members): continue
-                _, snodes = _load_class_nodes_by_line(str(index.module_source_path(s.owner_module)), ast_cache)
-                if (snode := snodes.get(s.start_line)) is None: ok = False; break
+                if not (snode := _lookup_class_ast_node(str(index.module_source_path(s.owner_module)), s, ast_cache)[1]): ok = False; break
                 fn = next((st for st in snode.body if isinstance(st, ast.FunctionDef) and st.name == mname), None)
                 if fn is None or not _returns_const(fn): ok = False; break
                 sub_fns.append(fn)
@@ -2403,7 +2395,7 @@ def _find_parallel_class_merges(ctx: _LeverageContext, subtrees: Sequence[str], 
     rows: list[_CollapseRow] = []
     claimed: set[str] = set()
     for jac, gfqns in groups:
-        recs = [r for f in gfqns if (r := index.classes_by_fqn.get(f)) is not None and not r.is_dynamic_factory]
+        recs = [r for f in gfqns if (r := index.classes_by_fqn.get(f)) is not None]
         if len(recs) < 2: continue
         fmaps = {r.fqn: _mro_dc_fields(index, r.fqn) for r in recs}
         recs.sort(key=lambda r: (-len(fmaps[r.fqn]), -ref_counts.get(r.short_name, 0), r.fqn))
@@ -2514,7 +2506,7 @@ def _find_pure_forwarders(ctx: _LeverageContext, subtrees: Sequence[str]) -> lis
         tree = parsed[1]
         exports = _module_all_exported_names(tree)
         for st in tree.body:
-            if not isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)): continue
+            if not isinstance(st, FunctionDefinitionNode): continue
             fname = st.name
             if fname.startswith('__') and fname.endswith('__'): continue
             if fname in _ENTRY_POINT_FUNC_NAMES or fname in exports: continue
@@ -2552,12 +2544,12 @@ def _find_pure_forwarders(ctx: _LeverageContext, subtrees: Sequence[str]) -> lis
     # 2. Class pass-through methods, @classmethod, @staticmethod, attribute aliases, and @property aliases
     ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
     for cr in index.classes_by_fqn.values():
-        if cr.is_dynamic_factory or '.' in cr.local_qualname or _class_has_opaque_external_base(index, cr): continue
+        if '.' in cr.local_qualname or _class_has_opaque_external_base(index, cr): continue
         if any(_base_tail(rb) == 'Protocol' for rb in cr.raw_bases): continue
         ap = str(index.module_source_path(cr.owner_module))
         rel = index.relpath(ap)
         if subtrees and not matches_subtrees(rel, subtrees): continue
-        if (cn := _load_class_nodes_by_line(ap, ast_cache)[1].get(cr.start_line)) is None: continue
+        if not (cn := _lookup_class_ast_node(ap, cr, ast_cache)[1]): continue
         subs = index.all_subclasses(cr.fqn)
         sub_mro_members: set[str] = set()
         for s in subs:
@@ -2565,7 +2557,7 @@ def _find_pure_forwarders(ctx: _LeverageContext, subtrees: Sequence[str]) -> lis
                 if af != cr.fqn and (ar := index.classes_by_fqn.get(af)) is not None:
                     for m in ar.members: sub_mro_members.add(m[0])
         for st in cn.body:
-            if not isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)): continue
+            if not isinstance(st, FunctionDefinitionNode): continue
             mname = st.name
             if mname.startswith('__') or mname in sub_mro_members: continue
             if (cr.fqn, mname) in sib_over: continue
@@ -2899,14 +2891,14 @@ def _find_dead_and_thin_modules(ctx: _LeverageContext, subtrees: Sequence[str], 
 
 
 def _has_wrapper_tower_seed(index: RepositoryQueryIndex) -> bool:
-    tokens_by_fqn = {fqn: toks for fqn, cls in index.classes_by_fqn.items() if not cls.is_dynamic_factory and (toks := split_camel_tokens(cls.short_name))}
+    tokens_by_fqn = {fqn: toks for fqn, cls in index.classes_by_fqn.items() if (toks := split_camel_tokens(cls.short_name))}
     by_norm: dict[tuple[str, ...], set[str]] = defaultdict(set)
     for fqn, toks in tokens_by_fqn.items(): by_norm[tuple(t.lower() for t in toks)].add(fqn)
     children_by_fqn: dict[str, set[str]] = defaultdict(set)
     for fqn, cls in index.classes_by_fqn.items():
         for bfqn in cls.resolved_bases: children_by_fqn[bfqn].add(fqn)
     for fqn, cls in index.classes_by_fqn.items():
-        if cls.is_dynamic_factory or len(cls.raw_bases) != 1 or len(cls.resolved_bases) != 1: continue
+        if len(cls.raw_bases) != 1 or len(cls.resolved_bases) != 1: continue
         ctoks = tokens_by_fqn.get(fqn)
         if not ctoks: continue
         curr_fqn, curr_cls, curr_toks = fqn, cls, ctoks
@@ -2915,7 +2907,7 @@ def _has_wrapper_tower_seed(index: RepositoryQueryIndex) -> bool:
         spans: list[tuple[str, ...]] = []
         while len(curr_cls.raw_bases) == 1 and len(curr_cls.resolved_bases) == 1:
             pfqn = curr_cls.resolved_bases[0]
-            if pfqn in visited or (pcls := index.classes_by_fqn.get(pfqn)) is None or pcls.is_dynamic_factory or (ptoks := tokens_by_fqn.get(pfqn)) is None: break
+            if pfqn in visited or (pcls := index.classes_by_fqn.get(pfqn)) is None or (ptoks := tokens_by_fqn.get(pfqn)) is None: break
             p_len, c_len = len(ptoks), len(curr_toks)
             if c_len <= p_len: break
             p_norm, c_norm = tuple(t.lower() for t in ptoks), tuple(t.lower() for t in curr_toks)
@@ -2981,7 +2973,7 @@ def _find_single_caller_wrapper_collapses(ctx: _LeverageContext, subtrees: Seque
         return res
     rows: list[_CollapseRow] = []
     for c in index.classes_by_fqn.values():
-        if c.is_dynamic_factory or _class_has_non_collapsible_ancestor(index, c) or c.is_abstract or index.all_subclasses(c.fqn) or any(_base_tail(b) not in ('object', 'Generic') for b in c.raw_bases) or c.fqn in ctx.sib_fqns or c.short_name in ctx.sib_names or any(mk in c.short_name for mk in _OPEN_COLLAPSE_EXCLUSION_MARKERS): continue
+        if _class_has_non_collapsible_ancestor(index, c) or c.is_abstract or index.all_subclasses(c.fqn) or any(_base_tail(b) not in ('object', 'Generic') for b in c.raw_bases) or c.fqn in ctx.sib_fqns or c.short_name in ctx.sib_names: continue
         wpath = str(index.module_source_path(c.owner_module))
         rel = index.relpath(wpath)
         if subtrees and not matches_subtrees(rel, subtrees) or not any(m[5] and m[0] not in ('__init__', '__post_init__', '__repr__', '__eq__', '__hash__') for m in c.members): continue
@@ -2993,7 +2985,7 @@ def _find_single_caller_wrapper_collapses(ctx: _LeverageContext, subtrees: Seque
         if any(im != cmod for im in imps): continue
         cpath = str(index.module_source_path(cmod))
         ext_refs = [r for r in refs_by_fqn.get(c.fqn, ()) if r[2] != c.fqn and not r[2].startswith(f'{c.fqn}.')]
-        if any(r[0] != cpath for r in ext_refs) or (wp := _pfile(wpath)) is None or (cp := _pfile(cpath)) is None or (wn := wp[1].get(c.start_line)) is None: continue
+        if any(r[0] != cpath for r in ext_refs) or (wp := _pfile(wpath)) is None or (cp := _pfile(cpath)) is None or not (wn := wp[1].get(c.start_line) or _lookup_class_ast_node(wpath, c)[1]): continue
         clines = tuple(sorted({ln for _, _, ln in ctors}))
         if (screened := screen_single_caller_wrapper_candidate(wrapper_node=wn, wrapper_module_tree=wp[0], caller_tree=cp[0], caller_lines_of_calls=clines, wrapper_simple=c.short_name)) is None: continue
         if (needle_attr := screened.external_attr_needle()):
@@ -3020,18 +3012,17 @@ def _find_shadow_enum_strategy_collapses(index: RepositoryQueryIndex, subtrees: 
     cands: list[tuple[_CollapseRow, frozenset[str], int]] = []
     for bfqn, dlist in descs.items():
         base = index.classes_by_fqn[bfqn]
-        if base.is_dynamic_factory or any(d.is_dynamic_factory for d in dlist) or '.' in base.local_qualname or not (menums := enums_by_mod.get(base.owner_module)) or base.local_qualname in menums: continue
+        if '.' in base.local_qualname or not (menums := enums_by_mod.get(base.owner_module)) or base.local_qualname in menums: continue
         sp = str(index.module_source_path(base.owner_module))
         rel = index.relpath(sp)
         if subtrees and not matches_subtrees(rel, subtrees) or any(_base_tail(rb) not in _SHADOW_ENUM_ALLOWED_ROOT_BASES for rb in base.raw_bases) or any(d.owner_module != base.owner_module for d in dlist): continue
         leaves = [d for d in dlist if not descs.get(d.fqn) and not d.is_abstract]
         if len(leaves) < 2 or any(r.dataclass_fields or any(m[0] in ('__init__', '__new__', '__post_init__') for m in r.members) for r in (base, *dlist)): continue
         if (pp := _parse_module_source_safe(sp)) is None or ((ea := _module_all_exported_names(pp[1])) and any(r.local_qualname in ea for r in (base, *dlist))): continue
-        nodes = _load_class_nodes_by_line(sp)[1]
         elookup = {q: q for q in menums}
         bindings: dict[tuple[str, str], set[str]] = {}
         for lf in leaves:
-            if (ln := nodes.get(lf.start_line)) is not None:
+            if (ln := _lookup_class_ast_node(sp, lf)[1]):
                 for an, eq, mn in extract_enum_key_bindings_from_class_node(ln, elookup):
                     if mn in menums[eq][1]: bindings.setdefault((an, eq), set()).add(mn)
         lf_set = frozenset(l.fqn for l in leaves)
@@ -3269,7 +3260,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             parsed_modules=parsed_modules,
             indirection_module_cache=indirection_module_cache,
         )
-        min_loc, allowed = max(int(min_net_loc), 0), verbs if verbs is not None else _ALL_CHAIN_VERBS
+        min_loc, allowed = int(min_net_loc), verbs if verbs is not None else _ALL_CHAIN_VERBS
         dead_mods, thin_mods = _find_dead_and_thin_modules(ctx, norm_sub, want_dead=bool({'delete-dead-module', 'dissolve'} & allowed), want_thin='inline-thin-module' in allowed, max_thin_lines=max_thin_lines, max_thin_symbols=max_thin_symbols, allow_internal=allow_internal)
         zero_callers: tuple[ZeroCallerCapabilityMethod, ...] = ()
         if 'delete-member' in allowed:
@@ -3320,21 +3311,20 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             _add(1, he.step, 'collapse-hollow-to-enum', he.estimated_net_loc, he.net_classes, 14); dropped.add(f'{he.file_path}:{he.local_qualname}'); dropped.update(he.extra['target_specs'])  # type: ignore[arg-type]
         hollow_base_fqns = frozenset(he.cls_fqn for he in hollow_enums)
         cart_excl = hollow_base_fqns if 'collapse-hollow-to-enum' in allowed else frozenset()
-        cart_base_fqns: set[str] = set()
+        cart_dropped: set[str] = set()
         for cf in (_find_cartesian_family_factors(ctx, norm_sub, excluded_base_fqns=cart_excl) if 'factor-cartesian-family' in allowed else ()):
             base_spec = f'{cf.base_file_path}:{cf.base_local_qualname}'
             if base_spec in dropped or any(ts in dropped for ts in cf.target_specs): continue
             _add(1, cf.step, 'factor-cartesian-family', cf.estimated_net_loc, cf.net_classes, 17)
-            if cf.is_full: dropped.add(base_spec)
-            dropped.update(cf.target_specs)
-            cart_base_fqns.add(cf.base_fqn)
-        spec_excl = cart_excl | frozenset(cart_base_fqns)
-        for stc in (_find_spec_table_collapses(ctx, norm_sub, excluded_base_fqns=spec_excl) if 'collapse-family-to-spec-table' in allowed else ()):
+            if cf.is_full: cart_dropped.add(base_spec)
+            cart_dropped.update(cf.target_specs)
+        for stc in (_find_spec_table_collapses(ctx, norm_sub, excluded_base_fqns=cart_excl) if 'collapse-family-to-spec-table' in allowed else ()):
             base_spec = f'{stc.base_file_path}:{stc.base_local_qualname}'
             if base_spec in dropped or any(ts in dropped for ts in stc.target_specs): continue
             _add(1, stc.step, 'collapse-family-to-spec-table', stc.estimated_net_loc, stc.net_classes, 16)
             if stc.is_full: dropped.add(base_spec)
             dropped.update(stc.target_specs)
+        dropped.update(cart_dropped)
         for vtm in (_find_visitor_to_match_collapses(ctx, norm_sub) if 'collapse-visitor-to-match' in allowed else ()):
             vspec = f'{vtm.file_path}:{vtm.class_qualname}'
             if vspec in dropped: continue
@@ -3345,20 +3335,6 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             if sdspec in dropped: continue
             _add(1, sdm.step, 'collapse-singledispatch-to-match', sdm.estimated_net_loc, sdm.net_classes, 18)
             dropped.add(sdspec)
-        for fi in (_find_family_to_instance_collapses(ctx, norm_sub, excluded_base_fqns=hollow_base_fqns) if 'collapse-family-to-instances' in allowed else ()):
-            base_spec = f'{fi.file_path}:{fi.local_qualname}'
-            t_specs = fi.extra['target_specs']
-            if base_spec in dropped or any(ts in dropped for ts in t_specs): continue  # type: ignore[union-attr]
-            _add(1, fi.step, 'collapse-family-to-instances', fi.estimated_net_loc, fi.net_classes, 14)
-            if fi.extra.get('is_full', True): dropped.add(base_spec)
-            dropped.update(t_specs)  # type: ignore[arg-type]
-        for dfc in (_find_dataclass_factory_collapses(ctx, norm_sub, excluded_base_fqns=hollow_base_fqns, excluded_leaf_specs=frozenset(dropped)) if 'collapse-dataclass-leaves-to-factory' in allowed else ()):
-            base_spec = f'{dfc.file_path}:{dfc.local_qualname}'
-            t_specs = dfc.extra['target_specs']
-            if base_spec in dropped or any(ts in dropped for ts in t_specs): continue  # type: ignore[union-attr]
-            _add(1, dfc.step, 'collapse-dataclass-leaves-to-factory', dfc.estimated_net_loc, dfc.net_classes, 14)
-            if dfc.extra.get('is_full', True): dropped.add(base_spec)
-            dropped.update(t_specs)  # type: ignore[arg-type]
         for sl in stateful_enums:
             base_spec = f'{sl.file_path}:{sl.local_qualname}'
             if not sl.extra['executable'] or base_spec in dropped or not sl.step: continue
@@ -3395,6 +3371,20 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             _add(1, wt.step, 'collapse-wrapper-tower', wt.estimated_net_loc, wt.net_classes, 15); dropped.update(wt.extra['deleted_class_specs'])  # type: ignore[arg-type]
         for se in (_find_shadow_enum_strategy_collapses(index, norm_sub) if 'collapse-shadow-enum-strategy' in allowed else ()):
             _add(1, se.step, 'collapse-shadow-enum-strategy', se.estimated_net_loc, se.net_classes, 15); dropped.update(se.extra['deleted_class_specs'])  # type: ignore[arg-type]
+        for fi in (_find_family_to_instance_collapses(ctx, norm_sub, excluded_base_fqns=hollow_base_fqns) if 'collapse-family-to-instances' in allowed else ()):
+            base_spec = f'{fi.file_path}:{fi.local_qualname}'
+            t_specs = cast(tuple[str, ...], fi.extra['target_specs'])
+            if base_spec in dropped or any(ts in dropped for ts in t_specs): continue
+            _add(1, fi.step, 'collapse-family-to-instances', fi.estimated_net_loc, fi.net_classes, 14)
+            if fi.extra.get('is_full', True): dropped.add(base_spec)
+            dropped.update(t_specs)
+        for dfc in (_find_dataclass_factory_collapses(ctx, norm_sub, excluded_base_fqns=hollow_base_fqns, excluded_leaf_specs=frozenset(dropped)) if 'collapse-dataclass-leaves-to-factory' in allowed else ()):
+            base_spec = f'{dfc.file_path}:{dfc.local_qualname}'
+            t_specs = cast(tuple[str, ...], dfc.extra['target_specs'])
+            if base_spec in dropped or any(ts in dropped for ts in t_specs): continue
+            _add(1, dfc.step, 'collapse-dataclass-leaves-to-factory', dfc.estimated_net_loc, dfc.net_classes, 14)
+            if dfc.extra.get('is_full', True): dropped.add(base_spec)
+            dropped.update(t_specs)
         for mc in (_find_method_to_classvar_collapses(ctx, norm_sub) if 'method-to-classvar' in allowed else ()):
             _add(1, mc.step, 'method-to-classvar', mc.estimated_net_loc, 0, 11)
         for esp in (_find_enum_switch_pushes(index, norm_sub) if 'push-enum-switch' in allowed else ()): _add(1, esp.step, 'push-enum-switch', esp.estimated_net_loc, 0, 10)
@@ -3427,7 +3417,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         for dm in (_find_dead_private_methods(ctx, norm_sub, dead_module_names=frozenset(d.module_name for d in dead_mods), excluded_specs=frozenset()) if 'delete-member' in allowed else ()):
             if f'{dm.file_path}:{dm.local_qualname}' not in dropped: _add(3, dm.step, 'delete-member', dm.estimated_net_loc, 0, 8)
         for zr in zero_callers:
-            if not zr.unresolved_external_bases and (cr := index.classes_by_fqn.get(zr.capability_fqn)) is not None and not cr.is_dynamic_factory:
+            if not zr.unresolved_external_bases and (cr := index.classes_by_fqn.get(zr.capability_fqn)) is not None:
                 _add(3, ('delete-member', str(index.module_source_path(cr.owner_module)), cr.local_qualname, zr.method), 'delete-member', -8, 0)
         indirection_covered: frozenset[str] = frozenset()
         if 'collapse-indirection' in allowed:
@@ -3440,8 +3430,38 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         for fw in (_find_pure_forwarders(ctx, norm_sub) if 'inline-forwarder' in allowed else ()):
             if _forwarder_target_spec(fw) not in indirection_covered:
                 _add(4, fw.step, 'inline-forwarder', fw.estimated_net_loc, 0)
+        verb_order = {
+            'collapse-phantom-abc': 0,
+            'collapse-hollow-to-enum': 1,
+            'collapse-field-subset-mixin': 2,
+            'collapse-family-to-spec-table': 3,
+            'factor-cartesian-family': 4,
+            'collapse-family-to-instances': 5,
+            'collapse-hollow-subclasses': 6,
+            'delete-unused-declaration': 7,
+            'collapse-sole-subclass': 8,
+            'collapse-mixin': 9,
+            'collapse-singledispatch-to-match': 10,
+            'collapse-dataclass-leaves-to-factory': 11,
+            'collapse-single-caller-wrapper': 12,
+            'collapse-wrapper-tower': 13,
+            'collapse-shadow-enum-strategy': 14,
+            'collapse-namespace-class': 15,
+            'collapse-stateful-leaves-to-enum': 16,
+        }
         cands.sort(key=lambda it: (it[2], it[3], -it[1], it[0], it[5]))
-        sel = sorted(limit.take(cands), key=lambda it: (it[0], it[3], -it[1], it[5]))
+        sel = sorted(
+            limit.take(cands),
+            key=lambda it: (
+                it[0],
+                verb_order.get(it[4], 16 if it[3] < 0 else 17),
+                1 if abs(it[3]) > 25 else 0,
+                it[2],
+                it[3],
+                -it[1],
+                it[5],
+            ),
+        )
         breakdown = dict.fromkeys((*_ALL_CHAIN_VERBS, 'push-type-switch', 'collapse-converter-chain'), 0)
         steps: list[tuple[str, ...]] = []
         net_loc_tot = net_cls_tot = 0
@@ -3466,7 +3486,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         auto_bounded = not explicit_fast and not explicit_full and not bool(args.emit_plan) and len(index.modules) > _DEFAULT_FULL_MAX_MODULES
         fast_only = explicit_fast or auto_bounded
         if auto_bounded: print(f'[nra query leverage] {len(index.modules)} modules (> {_DEFAULT_FULL_MAX_MODULES}); running bounded first-contact map (pass --full for deep cross-module analyses, --timing for ranked phase timings)', file=sys.stderr)
-        min_lines, min_motif, min_net = max(int(args.min_lines), 100), max(int(args.min_motif_loc), 0), max(int(args.min_net_loc), 0)
+        min_lines, min_motif, min_net = max(int(args.min_lines), 100), max(int(args.min_motif_loc), 0), int(args.min_net_loc)
         max_tl, max_ts, allow_int = max(int(args.max_thin_lines), 0), max(int(args.max_thin_symbols), 0), bool(args.allow_internal)
         limit: ResultLimit = args.limit if args.limit is not None else FirstRows(60 if args.emit_plan else 40 if fast_only else 8)
         if args.emit_plan:

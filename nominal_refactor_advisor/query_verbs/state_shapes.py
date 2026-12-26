@@ -832,9 +832,7 @@ def dto_overlap_hoist_steps(index: RepositoryQueryIndex, dto_overlaps: Sequence[
             results.append((dto, 'adopt-mixin', ('adopt-mixin', '--base', f'{index.module_source_path(owner_rec.owner_module)}:{owner_rec.local_qualname}', '--targets', *tuple((f'{index.module_source_path(index.classes_by_fqn[f].owner_module)}:{index.classes_by_fqn[f].local_qualname}' for f in group_tuple if f != pure_owner)), '--drop-member', ','.join(shared_names))))
             claimed_classes.update(group_tuple)
             continue
-        if any(index.classes_by_fqn[f].is_dynamic_factory for f in group_tuple):
-            if len((regular := tuple((f for f in group_tuple if not index.classes_by_fqn[f].is_dynamic_factory)))) < 2: continue
-            group_tuple = regular
+        if len(group_tuple) < 2: continue
         stem = ''.join((_pascal_token(n) for n in shared_names[:2])) or 'SharedDto'
         base_name = stem if stem.endswith('Fields') else f'{stem}Fields'
         candidate = base_name

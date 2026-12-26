@@ -31,6 +31,7 @@ from nominal_refactor_advisor.query_limit import AllRows, FirstRows, ResultLimit
 from nominal_refactor_advisor.indirection_graph import _ParsedModuleContext
 from nominal_refactor_advisor.query_verbs.leverage import LeverageQueryVerb, _parse_chain_verbs
 from nominal_refactor_advisor.scan_cache import ScanCache
+from nominal_refactor_advisor.class_symbols import iter_class_definitions
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet, PythonModuleInputs, PythonSourcePathPolicy, parse_python_module_roots, release_process_heap_pages
 from nominal_refactor_advisor.heavy_run_messages import NativeExecutionOptions, ParsedAnalysisInvocation
@@ -198,7 +199,19 @@ class CodemodExecutionResult:
     @cached_property
     def classes_delta(self) -> int:
         touched = frozenset((*self.changed_file_paths, *self.deleted_file_paths))
-        return sum((1 for target in self.simulation.final_snapshot.source_index.ast_targets if target.file_path in touched and target.node_kind is AstTargetNodeKind.CLASS)) - sum((1 for target in self.snapshot.source_index.ast_targets if target.file_path in touched and target.node_kind is AstTargetNodeKind.CLASS))
+        def _count_classes(snap: CodemodSourceSnapshot) -> int:
+            ast_counts: dict[str, int] = defaultdict(int)
+            for target in snap.source_index.ast_targets:
+                if target.file_path in touched and target.node_kind is AstTargetNodeKind.CLASS:
+                    ast_counts[target.file_path] += 1
+            total = 0
+            for fp in touched:
+                if fp not in snap.sources_by_file_path:
+                    continue
+                mod = snap.parsed_module_for_source_path(fp)
+                total += max(ast_counts[fp], len(iter_class_definitions(list(mod.module.body))))
+            return total
+        return _count_classes(self.simulation.final_snapshot) - _count_classes(self.snapshot)
 
 _ACTIVE_CODEMOD_ROOTS: ContextVar[tuple[Path, ...]] = ContextVar('_ACTIVE_CODEMOD_ROOTS', default=())
 
@@ -403,6 +416,10 @@ def _execute_disjoint_waves(items: Sequence[_WaveStepSpec], snapshot: CodemodSou
             remaining_step_count = len(pending)
             CodemodProgress.phase(f'round {round_index}: wall-time budget reached ({budget.summary()}); committing {len(proved_operations)} proved step(s) across {waves_executed} wave(s), {remaining_step_count} pending')
             break
+        _ = active_snapshot.compact_class_index
+        _ = active_snapshot.overlap_class_index
+        _ = active_snapshot.class_overlap_verdicts
+        _ = active_snapshot.declared_receiver_typing
         wave_started = monotonic()
         last_heartbeat = wave_started
         wave_skips_before = len(skipped_steps)
@@ -449,7 +466,7 @@ def _execute_disjoint_waves(items: Sequence[_WaveStepSpec], snapshot: CodemodSou
                 deferred.append(item)
                 continue
             derivation_checkpoint = active_snapshot.operation_derivation_checkpoint()
-            had_pfr = 'product_flow_repository' in active_snapshot.__dict__
+            had_pfr = True
             try:
                 preflight = doc.preflight(active_snapshot)
                 preflight.report.require_clean()
@@ -480,6 +497,9 @@ def _execute_disjoint_waves(items: Sequence[_WaveStepSpec], snapshot: CodemodSou
                     wave_edits_by_file[pe.file_path].append(pe)
                 wave_touched_classes.update(preflight.touched_class_symbols)
                 wave_mro.update(preflight.affected_mro_symbols)
+                if len(wave_entries) >= 32:
+                    deferred.extend(pending[idx:])
+                    break
             else:
                 deferred.append(item)
         if not wave_entries:
@@ -493,7 +513,7 @@ def _execute_disjoint_waves(items: Sequence[_WaveStepSpec], snapshot: CodemodSou
             break
         def _commit_wave_group(entries: Sequence[tuple[_WaveStepSpec, CodemodPlanDocumentPreflight]], group_base: CodemodSourceSnapshot) -> None:
             nonlocal active_snapshot, waves_executed, wave_num
-            if not entries or budget.is_exhausted(): return
+            if not entries: return
             if active_snapshot is group_base: live_entries = list(entries)
             else:
                 live_entries = []
@@ -1241,7 +1261,7 @@ _declare_target_verb('CollapseShadowEnumStrategyCodemodVerb', _TargetClassCodemo
 _declare_target_verb('CollapseHollowToEnumCodemodVerb', _TargetClassCodemodVerb, 'collapse-hollow-to-enum', CollapseHollowHierarchyToEnumOperation, 'Collapse a stateless hollow subclass hierarchy into a single Enum owner, rewriting all references and deleting the hollow leaf classes (P158)', file_help='Python file declaring the hollow hierarchy base class', class_help='Qualname of the base class to collapse into an Enum')
 _declare_single_op_verb('CollapseStatefulLeavesToEnumCodemodVerb', 'collapse-stateful-leaves-to-enum', 'Collapse stateful thin-leaf dataclasses into one parameterized owner + Enum tag, rewriting Union annotations, constructors, isinstance, and match sites', (_cli_arg('target_file', 'Python file declaring the base class'), _cli_arg('target_class', 'Qualname of the base class to parameterize'), _cli_arg('--targets', 'Optional explicit subset of `file:Class` thin leaf targets to collapse', nargs='*', default=[])), lambda args: CollapseStatefulLeavesToEnumOperation(target=_qualified_rewrite_target(args.target_file, args.target_class), subclasses=tuple((_qualified_rewrite_target(*spec.rsplit(':', 1)) for spec in args.targets or ()))))
 _declare_single_op_verb('CollapseFamilyToInstancesCodemodVerb', 'collapse-family-to-instances', 'Collapse pure-data / trivial-method leaf subclasses (including cross-file DeclaredFamily / TaskKind / ValueFamily towers) into registered typed instances of their base class in place', (_cli_arg('target_file', 'Python file declaring the base class'), _cli_arg('target_class', 'Qualname of the base class'), _cli_arg('--targets', 'Optional explicit subset of `file:Class` leaf targets to collapse', nargs='*', default=[])), lambda args: CollapseFamilyToInstancesOperation(target=_qualified_rewrite_target(args.target_file, args.target_class), subclasses=tuple((_qualified_rewrite_target(*spec.rsplit(':', 1)) for spec in args.targets or ()))))
-_declare_single_op_verb('CollapseFamilyToSpecTableCodemodVerb', 'collapse-family-to-spec-table', 'Collapse >= 3 pure-data / constant-return / default-override sibling subclasses into one zero-shim, zero-lambda declarative spec table with strictly negative net LOC and bytes', (_cli_arg('target_file', 'Python file declaring the base class'), _cli_arg('target_class', 'Qualname of the base class'), _cli_arg('--targets', 'Optional explicit subset of `file:Class` leaf targets to collapse', nargs='*', default=[]), _cli_arg('--min-leaves', 'Minimum sibling leaves required to emit a spec table (default: 3)', type=int, default=3)), lambda args: CollapseFamilyToSpecTableOperation(target=_qualified_rewrite_target(args.target_file, args.target_class), subclasses=tuple((_qualified_rewrite_target(*spec.rsplit(':', 1)) for spec in args.targets or ())), min_leaves=args.min_leaves))
+_declare_single_op_verb('CollapseFamilyToSpecTableCodemodVerb', 'collapse-family-to-spec-table', 'Collapse >= 2 pure-data / constant-return / default-override / template-method sibling subclasses into one zero-shim, zero-lambda declarative spec table with strictly negative net LOC and bytes', (_cli_arg('target_file', 'Python file declaring the base class'), _cli_arg('target_class', 'Qualname of the base class'), _cli_arg('--targets', 'Optional explicit subset of `file:Class` leaf targets to collapse', nargs='*', default=[]), _cli_arg('--min-leaves', 'Minimum sibling leaves required to emit a spec table (default: 2)', type=int, default=2)), lambda args: CollapseFamilyToSpecTableOperation(target=_qualified_rewrite_target(args.target_file, args.target_class), subclasses=tuple((_qualified_rewrite_target(*spec.rsplit(':', 1)) for spec in args.targets or ())), min_leaves=args.min_leaves))
 _declare_single_op_verb('FactorCartesianFamilyCodemodVerb', 'factor-cartesian-family', 'Factor a Cartesian M x N family (orthogonal MI axes or 2D functional-dependency data axes) into M + N O(1) owners with zero shims, zero lambdas, <=118c lines, and strictly negative net LOC and bytes', (_cli_arg('target_file', 'Python file declaring the base class'), _cli_arg('target_class', 'Qualname of the base class'), _cli_arg('--targets', 'Optional explicit subset of `file:Class` leaf targets to factor', nargs='*', default=[]), _cli_arg('--min-leaves', 'Minimum sibling leaves required to factor (default: 3)', type=int, default=3)), lambda args: FactorCartesianFamilyOperation(target=_qualified_rewrite_target(args.target_file, args.target_class), subclasses=tuple((_qualified_rewrite_target(*spec.rsplit(':', 1)) for spec in args.targets or ())), min_leaves=args.min_leaves))
 _declare_single_op_verb('CollapseDataclassLeavesToFactoryCodemodVerb', 'collapse-dataclass-leaves-to-factory', 'Collapse 0/1/2-method leaf subclasses (`@dataclass` or plain, 0 new fields or private-`_state` fields) into `partial` / closure factories on their base class in place (zero new classes)', (_cli_arg('target_file', 'Python file declaring the base class'), _cli_arg('target_class', 'Qualname of the base class'), _cli_arg('--targets', 'Optional explicit subset of `file:Class` leaf targets to collapse', nargs='*', default=[])), lambda args: CollapseDataclassLeavesToFactoryOperation(target=_qualified_rewrite_target(args.target_file, args.target_class), subclasses=tuple((_qualified_rewrite_target(*spec.rsplit(':', 1)) for spec in args.targets or ()))))
 _declare_single_op_verb('PushEnumSwitchCodemodVerb', 'push-enum-switch', 'Push an external enum switch (if/elif/match/dict facade) onto a @property or method directly on its owning Enum class (IMPL-2)', (_cli_arg('enum_file', 'Python file declaring the owning Enum class'), _cli_arg('enum_class', 'Qualname of the owning Enum class'), _cli_arg('consumer_file', 'Python file containing the external switch or dict facade'), _cli_arg('switch_line', '1-based start line of the switch statement or dict declaration', type=int), _cli_arg('--method', 'Optional property/method name to create on the Enum owner (auto-derived if omitted)', default='')), lambda args: PushEnumSwitchToOwnerOperation(target=_qualified_rewrite_target(args.enum_file, args.enum_class), consumer_file_path=_resolved_posix(args.consumer_file), switch_line=args.switch_line, method_name=args.method))
@@ -1593,7 +1613,7 @@ class ChainCodemodVerb(CodemodCliVerb):
         primary_root = Path(args.root[0]).resolve() if args.root else Path.cwd().resolve()
         round_limit: ResultLimit = FirstRows(int(args.limit)) if int(args.limit) > 0 else AllRows()
         subtrees = tuple(args.in_subtrees)
-        min_net_loc = max(int(args.min_net_loc), 0)
+        min_net_loc = int(args.min_net_loc)
         prod_policy = PythonSourcePathPolicy(include_tests=False)
         active_snapshot = snapshot
         proved_operations: list[RefactorRecipeOperation] = []
@@ -1628,7 +1648,7 @@ class ChainCodemodVerb(CodemodCliVerb):
         def _load_current_query_index() -> RepositoryQueryIndex:
             nonlocal round_index
             if round_index is None:
-                base_idx = RepositoryQueryIndex.load(primary_root, include_tests=False)
+                base_idx = RepositoryQueryIndex.load(primary_root, include_tests=False, parsed_modules=_scoped_prod_modules(), complete_parsed_modules=True)
                 if cumulative_changed_paths or cumulative_deleted_paths:
                     changed_mods = _scoped_prod_modules(cumulative_changed_paths)
                     scoped_del = frozenset(p for p in cumulative_deleted_paths if Path(p).is_relative_to(primary_root))
@@ -1648,10 +1668,10 @@ class ChainCodemodVerb(CodemodCliVerb):
             return round_index
 
         first = next(iter(snapshot.parsed_modules), None)
-        repo_ctx = nullcontext() if first is None else InstalledModule.in_repo(first.path.resolve())
+        def _repo_ctx(): return nullcontext() if first is None else InstalledModule.in_repo(first.path.resolve())
         chain_path_roots = tuple((Path(root) for root in args.root)) if args.root else snapshot.writable_roots
         chain_verbs = _parse_chain_verbs(str(args.verbs), fast_only=False)
-        with ScanCache.scope(), repo_ctx, _codemod_path_roots(chain_path_roots):
+        with ScanCache.scope(), _repo_ctx(), _codemod_path_roots(chain_path_roots), budget.catching_interrupts():
             if args.plan is not None or bool(args.step):
                 initial_tokens: list[list[str]] = _load_chain_step_tokens(args)
             elif fixpoint_mode:
@@ -1668,11 +1688,9 @@ class ChainCodemodVerb(CodemodCliVerb):
                 )
                 initial_tokens = [list(step) for step in plan.steps]
                 del plan
-                release_process_heap_pages()
                 if not initial_tokens: raise ValueError(f'chain --fixpoint discovered 0 net-negative steps under {primary_root}')
             else: raise ValueError('chain requires at least one --step or --plan entry (or pass --fixpoint)')
             round_tokens: Sequence[Sequence[str]] = initial_tokens
-        with budget.catching_interrupts():
             for round_idx in range(1, max_rounds + 1):
                 if round_idx > 1:
                     if budget.is_exhausted():

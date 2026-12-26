@@ -13,7 +13,10 @@ Handles two structural forms of quadratic classitis under one canonical `Cartesi
 from __future__ import annotations
 
 import ast
+import builtins
+import io
 import re
+import tokenize
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -105,15 +108,10 @@ from nominal_refactor_advisor.refactors.spec_table_hooks import (
     render_init_subclass_hook_edits,
     safe_super_methods_for_mro,
 )
-from nominal_refactor_advisor.semantic_match import base_simple_name, is_load_context, name_id
+from nominal_refactor_advisor.semantic_match import as_ast, base_simple_name, is_load_context, name_id
 
 _MAX_EMITTED_LINE_LEN = 118
-_CARTESIAN_IMPLICIT_BUILTINS: frozenset[str] = _IMPLICIT_BUILTINS | frozenset({
-    'sorted', 'min', 'max', 'sum', 'abs', 'round', 'zip', 'enumerate', 'reversed',
-    'range', 'chr', 'ord', 'repr', 'map', 'filter', 'isinstance', 'issubclass',
-    'hasattr', 'getattr', 'slice', 'callable', 'hash', 'id', 'iter', 'next',
-    'pow', 'divmod', 'hex', 'oct', 'bin', 'format', 'complex', 'bytearray', 'memoryview',
-})
+_CARTESIAN_IMPLICIT_BUILTINS: frozenset[str] = _IMPLICIT_BUILTINS | frozenset(dir(builtins))
 _SKIP_AXIS_ANCESTORS: frozenset[str] = frozenset({
     'ABC',
     'object',
@@ -400,7 +398,7 @@ def _find_delimiter_splits(raw: str, start_at: int = 0) -> tuple[int, int, tuple
                 in_str = None
             i += 1
             continue
-        if raw[i:i + 3] in ('"""', "'''"):
+        if raw[i:i + 3] in _TRIPLE_QUOTE_TOKENS:
             in_str = raw[i:i + 3]
             i += 3
             continue
@@ -663,6 +661,100 @@ def _wrap_call_line(indent: str, text: str, *, max_width: int = _MAX_EMITTED_LIN
         out_lines.append(f'{cur}\n')
     out_lines.append(f'{actual_indent}{tail}\n')
     return tuple(out_lines)
+
+
+_TRIPLE_QUOTE_TOKENS = ('"""', "'''")
+
+
+def _is_unparenthesized_from_import(stripped: str) -> bool:
+    return stripped.startswith('from ') and ' import ' in stripped and '(' not in stripped
+
+
+def _split_long_string_tokens_in_line(raw: str, *, max_width: int = 180) -> tuple[str, ...]:
+    if len(raw) <= max_width:
+        return (f'{raw}\n',)
+    indent = raw[: len(raw) - len(raw.lstrip(' '))]
+    cont_indent = f'{indent}    '
+    try:
+        toks = list(tokenize.generate_tokens(io.StringIO(raw).readline))
+    except tokenize.TokenError:
+        return (f'{raw}\n',)
+    str_toks = [
+        t for t in toks
+        if t.type == tokenize.STRING
+        and t.start[0] == 1
+        and t.end[0] == 1
+        and (t.end[1] - t.start[1]) >= 80
+        and not t.string.lstrip('rRbBuUfF').startswith(_TRIPLE_QUOTE_TOKENS)
+        and not any(ch in t.string[:3].lower() for ch in ('f', 'b'))
+    ]
+    if not str_toks:
+        return (f'{raw}\n',)
+    tok = max(str_toks, key=lambda t: t.end[1] - t.start[1])
+    try:
+        val = str(ast.literal_eval(tok.string))
+    except (SyntaxError, ValueError):
+        return (f'{raw}\n',)
+    if len(val) < 60:
+        return (f'{raw}\n',)
+    chunk_len = max(40, max_width - len(cont_indent) - 16)
+    chunks = [repr(val[i : i + chunk_len]) for i in range(0, len(val), chunk_len)]
+    if len(chunks) <= 1:
+        return (f'{raw}\n',)
+    prefix = raw[: tok.start[1]]
+    suffix = raw[tok.end[1] :]
+    need_parens = not (prefix.rstrip().endswith('(') and suffix.lstrip().startswith(')'))
+    open_p = '(' if need_parens else ''
+    close_p = ')' if need_parens else ''
+    out = [f'{prefix}{open_p}{chunks[0]}\n']
+    for ch in chunks[1:-1]:
+        out.append(f'{cont_indent}{ch}\n')
+    out.append(f'{cont_indent}{chunks[-1]}{close_p}{suffix}\n')
+    return tuple(out)
+
+
+def _wrap_overlong_generated_line(line: str, *, HardLimit: int = 200, target_width: int = 180) -> tuple[str, ...]:
+    raw = line.rstrip('\n')
+    if len(raw) <= HardLimit:
+        return (f'{raw}\n',)
+    indent = raw[: len(raw) - len(raw.lstrip(' '))]
+    if _is_unparenthesized_from_import(raw.lstrip()):
+        mod_part, names_part = raw.lstrip().split(' import ', 1)
+        return _wrap_call_line(indent, f'{indent}{mod_part} import ({names_part})\n', max_width=target_width)
+    if raw.lstrip().startswith(('def ', 'async def ')) and ': return ' in raw:
+        head_part, ret_part = raw.split(': return ', 1)
+        wrapped_h = _wrap_call_line(indent, f'{head_part}:\n', max_width=target_width)
+        wrapped_r = _wrap_call_line(f'{indent}    ', f'{indent}    return {ret_part}\n', max_width=target_width)
+        cand_lines = (*wrapped_h, *wrapped_r)
+    else:
+        cand_lines = _wrap_call_line(indent, f'{raw}\n', max_width=target_width)
+    final_lines: list[str] = []
+    for cl in cand_lines:
+        craw = cl.rstrip('\n')
+        if len(craw) > HardLimit:
+            final_lines.extend(_split_long_string_tokens_in_line(craw, max_width=target_width))
+        else:
+            final_lines.append(cl)
+    return tuple(final_lines)
+
+
+def _wrap_overlong_generated_edits(edits: list[NominalSourceEdit], count: int, *, max_width: int = 200) -> None:
+    phys_list = cast(list[PhysicalSourceEdit], edits)
+    for idx in range(min(count, len(phys_list))):
+        ed = phys_list[idx]
+        if ed.start_line <= ed.end_line and any(len(ln.rstrip('\n')) > max_width for ln in ed.replacement_lines):
+            wrapped_lines = tuple(
+                wl
+                for ln in ed.replacement_lines
+                for wl in (_wrap_overlong_generated_line(ln, HardLimit=max_width) if len(ln.rstrip('\n')) > max_width else (ln,))
+            )
+            edits[idx] = SourceSpanEdit.from_replacement_lines(
+                file_path=ed.file_path,
+                start_line=ed.start_line,
+                end_line=ed.end_line,
+                replacement_lines=wrapped_lines,
+                rationale=ed.rationale,
+            )
 
 
 def _assert_line_lengths(edits: Sequence[PhysicalSourceEdit], *, max_width: int = 200) -> None:
@@ -5189,6 +5281,41 @@ def plan_cartesian_family_factor(
         if c_k.owner_cls_symbol and c_k.owner_cls_name:
             cap_sym_by_name[c_k.owner_cls_name] = c_k.owner_cls_symbol
 
+    leaf_symbol_origins: dict[str, str] = {}
+    ambiguous_leaf_symbols: set[str] = set()
+    source_origin_fps = sorted(
+        {base.file_path}
+        | {c_k.leaf.cls_obj.file_path for c_k in cells}
+        | {ic.file_path for ic in foldable_interms_by_sym.values()}
+    )
+    for l_fp in source_origin_fps:
+        l_parsed = parsed_by_path[l_fp]
+        l_b = _bindings_for_parsed_module(l_parsed, l_parsed.module_name, l_fp)
+        l_b.collect_module(l_parsed.syntax_index.module)
+        imported_here: set[str] = set()
+        for imp_n in l_b.import_nodes:
+            if (imp_f := as_ast(imp_n, ast.ImportFrom)):
+                res_m = l_b._resolve_import_from_module(imp_f)
+                if res_m:
+                    for al in imp_f.names:
+                        if al.name != '*' and not al.asname:
+                            imported_here.add(al.name)
+                            prev_o = leaf_symbol_origins.get(al.name)
+                            if prev_o and prev_o != res_m:
+                                ambiguous_leaf_symbols.add(al.name)
+                            else:
+                                leaf_symbol_origins[al.name] = res_m
+        for b_nm in l_b.all_bound:
+            if b_nm in imported_here or b_nm in deleted_leaf_names:
+                continue
+            prev_o = leaf_symbol_origins.get(b_nm)
+            if prev_o and prev_o != l_parsed.module_name:
+                ambiguous_leaf_symbols.add(b_nm)
+            else:
+                leaf_symbol_origins[b_nm] = l_parsed.module_name
+    for amb_nm in ambiguous_leaf_symbols:
+        leaf_symbol_origins.pop(amb_nm, None)
+
     for p_fp, p_indices in placement_groups:
         p_parsed = parsed_by_path[p_fp]
         p_bindings = _bindings_for_parsed_module(p_parsed, p_parsed.module_name, p_fp)
@@ -5257,11 +5384,27 @@ def plan_cartesian_family_factor(
                             NeededInput.PROOF,
                         )
                     if n.id not in p_bound:
-                        # Auto-import capability/axis class folded from another module (only if acyclic!)
+                        # Auto-import capability/axis class or leaf-module binding folded from another module (only if acyclic!)
                         if (cap_sym := cap_sym_by_name.get(n.id)) is not None and cap_sym in index.classes_by_symbol:
                             cap_mod = index.classes_by_symbol[cap_sym].module_name
                             if cap_mod != p_parsed.module_name and not _module_transitively_imports(parsed_by_mod, cap_mod, p_parsed.module_name):
                                 imp_l = f'from {cap_mod} import {n.id}'
+                                if imp_l not in p_extra_imps:
+                                    p_extra_imps.append(imp_l)
+                                p_bound.add(n.id)
+                                continue
+                        if (orig_mod := leaf_symbol_origins.get(n.id)) and orig_mod != p_parsed.module_name:
+                            if orig_mod not in parsed_by_mod or not _module_transitively_imports(parsed_by_mod, orig_mod, p_parsed.module_name):
+                                imp_l = f'from {orig_mod} import {n.id}'
+                                if imp_l not in p_extra_imps:
+                                    p_extra_imps.append(imp_l)
+                                p_bound.add(n.id)
+                                continue
+                        unique_syms = index.symbols_by_simple_name.get(n.id, ())
+                        if len(unique_syms) == 1 and unique_syms[0] in index.classes_by_symbol:
+                            u_mod = index.classes_by_symbol[unique_syms[0]].module_name
+                            if u_mod != p_parsed.module_name and not _module_transitively_imports(parsed_by_mod, u_mod, p_parsed.module_name):
+                                imp_l = f'from {u_mod} import {n.id}'
                                 if imp_l not in p_extra_imps:
                                     p_extra_imps.append(imp_l)
                                 p_bound.add(n.id)
@@ -6834,7 +6977,7 @@ def render_cartesian_family_edits(
                     wrapped_p: list[str] = []
                     for l in p_ed.replacement_lines:
                         raw_l = l.rstrip('\n')
-                        if len(raw_l) > _MAX_EMITTED_LINE_LEN and raw_l.lstrip().startswith('from ') and ' import ' in raw_l and '(' not in raw_l:
+                        if len(raw_l) > _MAX_EMITTED_LINE_LEN and _is_unparenthesized_from_import(raw_l.lstrip()):
                             ind_l = raw_l[: len(raw_l) - len(raw_l.lstrip(' '))]
                             mod_part, names_part = raw_l.lstrip().split(' import ', 1)
                             wrapped_p.extend(_wrap_call_line(ind_l, f'{ind_l}{mod_part} import ({names_part})\n'))
@@ -6873,6 +7016,7 @@ def render_cartesian_family_edits(
                 edits.extend(_merge_or_append_import_lines_edits(fp, pm.source, pm.syntax_index.module, cb.import_nodes, tuple(dict.fromkeys(add_imps)), frozenset(skip_lns), use_rationale))
 
     # 4. Hard gates: zero laundering, strictly negative net LOC & net chars, and 0 >200c generated lines
+    _wrap_overlong_generated_edits(edits, len(edits))
     phys_edits = cast(Sequence[PhysicalSourceEdit], edits)
     _assert_line_lengths(phys_edits[:generated_edits_count])
     _check_zero_laundering_and_compression(

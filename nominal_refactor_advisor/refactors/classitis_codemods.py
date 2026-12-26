@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from nominal_refactor_advisor.ast_field_decoders import PositionedAstNode, declared_annotations, end_column_offsets, end_line_numbers, optional_values, variadic_parameters
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
-from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
+from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import SubclassTargetedDynamicLoweringOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
@@ -661,8 +661,7 @@ def _render_owner_forwarding_lines(*, body_indent: str, kind_field_name: str, ki
     return out
 
 @dataclass(frozen=True, kw_only=True)
-class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
-    subclasses: tuple[SourceRewriteTarget, ...] = ()
+class CollapseStatefulLeavesToEnumOperation(SubclassTargetedDynamicLoweringOperation):
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         base = OverlapClass.require(snapshot, self.target)
         parsed_by_path = {m.file_path: m for m in snapshot.parsed_modules}

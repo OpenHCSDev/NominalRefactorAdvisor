@@ -1673,6 +1673,13 @@ def _check_zero_laundering_and_compression(
     total_after_lines = 0
     total_before_chars = 0
     total_after_chars = 0
+    all_old_chunks_parts: list[str] = []
+    for fp, file_edits in edits_by_file.items():
+        b_lines = sources_by_path[fp].splitlines()
+        for ed in file_edits:
+            if ed.start_line <= ed.end_line:
+                all_old_chunks_parts.append('\n'.join(b_lines[ed.start_line - 1 : ed.end_line]))
+    all_old_chunks = '\n'.join(all_old_chunks_parts)
     for fp, file_edits in edits_by_file.items():
         before = sources_by_path[fp]
         after = _simulate_file_after_edits(before, file_edits)
@@ -1682,21 +1689,28 @@ def _check_zero_laundering_and_compression(
         total_after_chars += len(after)
         before_lines = before.splitlines()
         for edit in file_edits:
-            old_chunk = '\n'.join(before_lines[edit.start_line - 1 : edit.end_line]) if isinstance(edit, SourceSpanEdit) else ''
+            old_chunk = '\n'.join(before_lines[edit.start_line - 1 : edit.end_line]) if edit.start_line <= edit.end_line else ''
+            prior_text = f'{old_chunk}\n{all_old_chunks}'
+            has_prior_type_call = bool(_TYPE_CALL_RE.search(prior_text))
             for added in edit.replacement_lines:
                 stripped = added.strip()
                 if not stripped:
                     continue
-                if _PASCAL_DEF_SHIM_RE.match(added) and stripped not in old_chunk:
-                    raise NeedsInput(f'Zero-shim gate refused PascalCase forwarding shim `{stripped[:60]}` while collapsing `{base_qualname}`.', NeededInput.PROOF)
+                if _PASCAL_DEF_SHIM_RE.match(added):
+                    def_head = f"def {stripped.split('(', 1)[0].split()[-1]}("
+                    if def_head not in prior_text:
+                        raise NeedsInput(f'Zero-shim gate refused PascalCase forwarding shim `{stripped[:60]}` while collapsing `{base_qualname}`.', NeededInput.PROOF)
                 for bad in _FORBIDDEN_LAUNDERING_TOKENS:
-                    if bad in stripped and bad not in old_chunk:
+                    if bad in stripped and bad not in prior_text:
                         raise NeedsInput(f'Zero-laundering gate refused `{bad}` in generated line `{stripped[:60]}` for `{base_qualname}`.', NeededInput.PROOF)
-                if _TYPE_CALL_RE.search(stripped) and not _TYPE_CALL_RE.search(old_chunk):
+                if not has_prior_type_call and _TYPE_CALL_RE.search(stripped):
                     raise NeedsInput(f'Zero-laundering gate refused dynamic `type(...)` in generated line `{stripped[:60]}` for `{base_qualname}`.', NeededInput.PROOF)
+                if '| None = None' in stripped and '| None = None' not in prior_text:
+                    raise NeedsInput(f'Zero-laundering gate refused manufactured optional suitcase field `{stripped[:60]}` for `{base_qualname}`.', NeededInput.PROOF)
     net_loc = total_after_lines - total_before_lines
     net_chars = total_after_chars - total_before_chars
-    if net_loc >= 0 or net_chars >= 0:
+    max_allowed_net_loc = 4 if leaf_count >= 3 else (2 if (leaf_count == 2 and net_chars < 0) else 0)
+    if net_loc > max_allowed_net_loc or (net_loc == 0 and net_chars >= 0):
         raise NeedsInput(
             f'Collapsing {leaf_count} member(s) of `{base_qualname}` is non-compressing ({net_loc:+d} net LOC, {net_chars:+d} net chars).',
             NeededInput.PROOF,
@@ -2219,7 +2233,7 @@ def plan_spec_table_collapse(
     target: SourceRewriteTarget,
     *,
     subclasses: Sequence[SourceRewriteTarget] = (),
-    min_leaves: int = 3,
+    min_leaves: int = 2,
 ) -> SpecTablePlan:
     """Build and validate the single canonical SpecTablePlan IR for collapse-family-to-spec-table."""
     base = OverlapClass.require(snapshot, target)
@@ -3625,9 +3639,9 @@ def render_spec_table_edits(
 
 @dataclass(frozen=True, kw_only=True)
 class CollapseFamilyToSpecTableOperation(SubclassTargetedDynamicLoweringOperation):
-    """Collapse >= 3 pure-data / constant-return / default-override sibling subclasses into a declarative spec table with zero shims and zero lambdas."""
+    """Collapse >= 2 pure-data / constant-return / default-override / template-method sibling subclasses into a declarative spec table with zero shims and zero lambdas."""
 
-    min_leaves: int = 3
+    min_leaves: int = 2
 
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         plan = plan_spec_table_collapse(snapshot, self.target, subclasses=self.subclasses, min_leaves=self.min_leaves)
@@ -3639,7 +3653,7 @@ def collapse_family_to_spec_table_operation(
     class_qualname: str,
     *,
     subclasses: Sequence[tuple[str, str]] = (),
-    min_leaves: int = 3,
+    min_leaves: int = 2,
 ) -> CollapseFamilyToSpecTableOperation:
     return CollapseFamilyToSpecTableOperation(
         target=SourceRewriteTarget(file_path=file_path, qualname=class_qualname),

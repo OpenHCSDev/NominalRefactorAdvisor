@@ -6,18 +6,18 @@ import re
 from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, astuple, dataclass, fields
+from dataclasses import KW_ONLY, asdict, astuple, dataclass, field, fields
+from functools import cached_property
 from inspect import signature
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import AstFreeCollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, collect_family_items
+from nominal_refactor_advisor.ast_tools import AstFreeCollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleFact, ParsedModuleSet, collect_family_items
 from nominal_refactor_advisor.class_identity_observations import NameBindings
 from nominal_refactor_advisor.class_index import module_import_aliases, native_identity
 from nominal_refactor_advisor.declared_receivers import DeclaredReceiverTyping, ReceiverPathBuilder
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.scan_cache import ScanCache
-from dataclasses import KW_ONLY
 _SCHEMA_FUNCTIONS = frozenset((native_identity(function) for function in (asdict, astuple, fields, vars, repr, type)))
 _STRICT_SCHEMA_FUNCTIONS = frozenset((native_identity(function) for function in (asdict, astuple, fields, vars, type)))
 _WIRE_CODEC_NAMES = frozenset({'FieldCodec', 'TypedTable', 'LockedStore'})
@@ -43,6 +43,7 @@ class RecordContractObservation(ABC):
     _fn_carried_symbols: object = None
     def carried_symbols(self, typing): return self._fn_carried_symbols(self, typing) if self._fn_carried_symbols is not None else frozenset((symbol for value in self.values for path in value.carried_paths() for symbol in path.declared(typing).carried_class_symbols()))
     def constructor_symbols(self, typing): return ()
+    def as_call_observation(self) -> RecordCallObservation | None: return None
     def unprojected_symbols(self, typing): return frozenset((symbol for value in self.values for branch in value.branch_paths_with() if not branch.declared(typing).declared_items() for component in branch.root.carried_parts() for path in component.carried_paths() for symbol in path.declared(typing).carried_class_symbols()))
     def require_boundary_preserved(self, typing):
         if self._fn_require_boundary_preserved is not None: return self._fn_require_boundary_preserved(self, typing)
@@ -59,6 +60,7 @@ def ImportedRecordCallable(*args, **kwargs) -> RecordCallable: return RecordCall
 class RecordCallObservation(RecordContractObservation):
     callee: RecordCallable
     is_type_name_only: bool = False
+    def as_call_observation(self) -> RecordCallObservation: return self
     def constructor_symbols(self, typing: DeclaredReceiverTyping) -> tuple[str, ...]: return self.callee.path.declared(typing).class_symbols()
     def is_schema_or_wire_call(self, typing: DeclaredReceiverTyping) -> bool:
         if (qualified := self.callee.qualified_native(typing)) == native_identity(isinstance): return False
@@ -91,9 +93,7 @@ _SCHEMA_SOURCE_RE = re.compile(
     r'|\b__(?:dict|class|dataclass_fields|dataclass_params|match_args|slots)__\b'
 )
 _IDENT_TOKEN_RE = re.compile(r'[A-Za-z_]\w*')
-_FAST_SCHEMA_OBSERVATIONS_CACHE: dict[tuple[str, str], tuple[RecordContractObservation, ...]] = {}
-_FAST_DECL_OBSERVATIONS_CACHE: dict[tuple[str, str], tuple[RecordContractObservation, ...]] = {}
-_FAST_MODULE_OBSERVATIONS_LIMIT = 4096
+_CALL_IDENT_RE = re.compile(r'\b([A-Za-z_][A-Za-z0-9_]*)\s*\(')
 
 
 class RecordSyntaxCollector(ReceiverPathBuilder):
@@ -199,19 +199,75 @@ class RecordContractObservationFamily(AstFreeCollectedFamily[RecordContractObser
     def collect(cls, parsed_module: ParsedModule) -> list[RecordContractObservation]:
         return RecordSyntaxCollector(parsed_module).collect_all()
 
+
+@dataclass(frozen=True)
+class _ModuleRecordContractFact(ParsedModuleFact):
+    module: ParsedModule
+    has_schema: bool
+    has_wildcard: bool
+    schema_tokens: tuple[str, ...]
+    call_tokens: frozenset[str]
+
+    @classmethod
+    def derive(cls, module: ParsedModule) -> _ModuleRecordContractFact:
+        src = module.source
+        has_schema = bool(_SCHEMA_SOURCE_RE.search(src))
+        has_wildcard = 'import *' in src if has_schema else False
+        schema_tokens = tuple(set(_IDENT_TOKEN_RE.findall(src))) if has_schema else ()
+        call_tokens = frozenset(_CALL_IDENT_RE.findall(src))
+        return cls(
+            module=module,
+            has_schema=has_schema,
+            has_wildcard=has_wildcard,
+            schema_tokens=schema_tokens,
+            call_tokens=call_tokens,
+        )
+
+    @cached_property
+    def decl_observations(self) -> tuple[RecordContractObservation, ...]:
+        return tuple(RecordSyntaxCollector(self.module, include_formatting=False, decorators_only=True).collect_all())
+
+    @cached_property
+    def schema_observations(self) -> tuple[RecordContractObservation, ...]:
+        return tuple(RecordSyntaxCollector(self.module, include_formatting=False, schema_only=True).collect_all())
+
+    @cached_property
+    def call_observations(self) -> tuple[RecordCallObservation, ...]:
+        return tuple(
+            call_obs
+            for obs in RecordSyntaxCollector(self.module, include_formatting=False).collect_all()
+            if (call_obs := obs.as_call_observation()) is not None
+        )
+
+
+@ScanCache.cached
+def _build_schema_token_maps(
+    schema_modules: tuple[ParsedModule, ...],
+) -> tuple[Mapping[str, tuple[ParsedModule, ...]], tuple[ParsedModule, ...]]:
+    by_tok: dict[str, list[ParsedModule]] = defaultdict(list)
+    wildcard_mods: list[ParsedModule] = []
+    for m in schema_modules:
+        tf = m.fact(_ModuleRecordContractFact)
+        if tf.has_wildcard:
+            wildcard_mods.append(m)
+        for tok in tf.schema_tokens:
+            by_tok[tok].append(m)
+    return ({k: tuple(v) for k, v in by_tok.items()}, tuple(wildcard_mods))
+
+
 @dataclass(frozen=True)
 class RecordContractIndex:
     typing: DeclaredReceiverTyping
-    by_class: Mapping[str, tuple[RecordContractObservation, ...]]
+    by_class: Mapping[str, Sequence[RecordContractObservation]]
     constructors_by_class: Mapping[str, tuple[RecordContractObservation, ...]]
     _lazy_modules: tuple[ParsedModule, ...] = ()
-    _lazy_modules_by_path: Mapping[str, ParsedModule] = ()  # type: ignore[assignment]
-    _lazy_schema_modules_by_token: Mapping[str, tuple[ParsedModule, ...]] = ()  # type: ignore[assignment]
+    _lazy_modules_by_path: Mapping[str, ParsedModule] = field(default_factory=dict)
+    _lazy_schema_modules_by_token: Mapping[str, tuple[ParsedModule, ...]] = field(default_factory=dict)
     _lazy_schema_wildcard_modules: tuple[ParsedModule, ...] = ()
-    _lazy_schema_scanned: set[str] = None  # type: ignore[assignment]
-    _lazy_decl_scanned: set[str] = None  # type: ignore[assignment]
-    _lazy_ctor_cache: dict[str, tuple[RecordContractObservation, ...]] = None  # type: ignore[assignment]
-    _lazy_by_class_mut: dict[str, list[RecordContractObservation]] = None  # type: ignore[assignment]
+    _lazy_schema_scanned: set[str] | None = None
+    _lazy_decl_scanned: set[str] | None = None
+    _lazy_ctor_cache: dict[str, tuple[RecordContractObservation, ...]] | None = None
+    _lazy_by_class_mut: dict[str, list[RecordContractObservation]] | None = None
     @classmethod
     def from_modules(cls, modules: ParsedModuleSet, *, declared_typing: DeclaredReceiverTyping | None = None, include_formatting: bool = True) -> RecordContractIndex:
         base_typing = declared_typing if declared_typing is not None else DeclaredReceiverTyping.from_modules(modules)
@@ -220,23 +276,16 @@ class RecordContractIndex:
         constructors: dict[str, list[RecordContractObservation]] = defaultdict(list)
         if not include_formatting:
             mod_tuple = tuple(modules)
-            by_tok: dict[str, list[ParsedModule]] = defaultdict(list)
-            wildcard_mods: list[ParsedModule] = []
-            for m in mod_tuple:
-                if _SCHEMA_SOURCE_RE.search(m.source) is None:
-                    continue
-                if 'import *' in m.source:
-                    wildcard_mods.append(m)
-                for tok in set(_IDENT_TOKEN_RE.findall(m.source)):
-                    by_tok[tok].append(m)
+            schema_mods = tuple(m for m in mod_tuple if m.fact(_ModuleRecordContractFact).has_schema)
+            by_tok_map, wildcard_tuple = _build_schema_token_maps(schema_mods)
             return cls(
                 typing,
-                by_class,  # type: ignore[arg-type]
+                by_class,
                 {},
                 _lazy_modules=mod_tuple,
                 _lazy_modules_by_path={m.file_path: m for m in mod_tuple},
-                _lazy_schema_modules_by_token={k: tuple(v) for k, v in by_tok.items()},
-                _lazy_schema_wildcard_modules=tuple(wildcard_mods),
+                _lazy_schema_modules_by_token=by_tok_map,
+                _lazy_schema_wildcard_modules=wildcard_tuple,
                 _lazy_schema_scanned=set(),
                 _lazy_decl_scanned=set(),
                 _lazy_ctor_cache={},
@@ -251,7 +300,7 @@ class RecordContractIndex:
                 for symbol in observation.carried_symbols(typing): by_class[symbol].append(observation)
         return cls(typing, {symbol: tuple(items) for symbol, items in by_class.items()}, {symbol: tuple(items) for symbol, items in constructors.items()})
     def _ensure_decl_scanned(self, symbol: str) -> None:
-        if self._lazy_decl_scanned is None:
+        if self._lazy_decl_scanned is None or self._lazy_by_class_mut is None:
             return
         cls_rec = self.typing.class_index.classes_by_symbol.get(symbol)
         if cls_rec is None:
@@ -263,14 +312,7 @@ class RecordContractIndex:
         module = self._lazy_modules_by_path.get(fp)
         if module is None:
             return
-        ck = (module.file_path, module.source_signature)
-        obs_tuple = _FAST_DECL_OBSERVATIONS_CACHE.get(ck)
-        if obs_tuple is None:
-            obs_tuple = tuple(RecordSyntaxCollector(module, include_formatting=False, decorators_only=True).collect_all())
-            if len(_FAST_DECL_OBSERVATIONS_CACHE) >= _FAST_MODULE_OBSERVATIONS_LIMIT:
-                _FAST_DECL_OBSERVATIONS_CACHE.clear()
-            _FAST_DECL_OBSERVATIONS_CACHE[ck] = obs_tuple
-        for obs in obs_tuple:
+        for obs in module.fact(_ModuleRecordContractFact).decl_observations:
             for sym in obs.carried_symbols(self.typing):
                 self._lazy_by_class_mut[sym].append(obs)
     def constructors_for_class(self, symbol: str) -> tuple[RecordContractObservation, ...]:
@@ -279,13 +321,13 @@ class RecordContractIndex:
         if (cached := self._lazy_ctor_cache.get(symbol)) is not None:
             return cached
         simple = symbol.rsplit('.', 1)[-1]
-        needle = f'{simple}('
         found: list[RecordContractObservation] = []
         for module in self._lazy_modules:
-            if needle not in module.source:
+            tf = module.fact(_ModuleRecordContractFact)
+            if simple not in tf.call_tokens and ' as ' not in module.source:
                 continue
-            for obs in RecordSyntaxCollector(module, include_formatting=False, known_class_names=frozenset({simple})).collect_all():
-                if isinstance(obs, RecordCallObservation) and symbol in obs.constructor_symbols(self.typing):
+            for obs in tf.call_observations:
+                if symbol in obs.constructor_symbols(self.typing):
                     found.append(obs)
         res = tuple(found)
         self._lazy_ctor_cache[symbol] = res
@@ -294,12 +336,12 @@ class RecordContractIndex:
         for site in self.constructors_for_class(symbol):
             raise NeedsInput(f'`{site.file_path}:{site.line}` calls the existing base constructor; a required tag changes that public signature. Keep the base or supply the complete constructor mapping proof.', NeededInput.PROOF)
     def _ensure_schema_scanned(self, symbol: str) -> None:
-        if self._lazy_schema_scanned is None:
+        if self._lazy_schema_scanned is None or self._lazy_by_class_mut is None:
             return
         simple = symbol.rsplit('.', 1)[-1]
         cls_rec = self.typing.class_index.classes_by_symbol.get(symbol)
         cand_mods: list[ParsedModule] = []
-        if cls_rec is not None and (owner_m := self._lazy_modules_by_path.get(cls_rec.file_path)) is not None and _SCHEMA_SOURCE_RE.search(owner_m.source) is not None:
+        if cls_rec is not None and (owner_m := self._lazy_modules_by_path.get(cls_rec.file_path)) is not None and owner_m.fact(_ModuleRecordContractFact).has_schema:
             cand_mods.append(owner_m)
         cand_mods.extend(self._lazy_schema_modules_by_token.get(simple, ()))
         cand_mods.extend(self._lazy_schema_wildcard_modules)
@@ -308,15 +350,8 @@ class RecordContractIndex:
             if fp in self._lazy_schema_scanned:
                 continue
             self._lazy_schema_scanned.add(fp)
-            ck = (fp, module.source_signature)
-            obs_tuple = _FAST_SCHEMA_OBSERVATIONS_CACHE.get(ck)
-            if obs_tuple is None:
-                obs_tuple = tuple(RecordSyntaxCollector(module, include_formatting=False, schema_only=True).collect_all())
-                if len(_FAST_SCHEMA_OBSERVATIONS_CACHE) >= _FAST_MODULE_OBSERVATIONS_LIMIT:
-                    _FAST_SCHEMA_OBSERVATIONS_CACHE.clear()
-                _FAST_SCHEMA_OBSERVATIONS_CACHE[ck] = obs_tuple
-            for observation in obs_tuple:
-                if isinstance(observation, RecordCallObservation) and not observation.is_schema_or_wire_call(self.typing):
+            for observation in module.fact(_ModuleRecordContractFact).schema_observations:
+                if (call_obs := observation.as_call_observation()) is not None and not call_obs.is_schema_or_wire_call(self.typing):
                     continue
                 for sym in observation.carried_symbols(self.typing):
                     self._lazy_by_class_mut[sym].append(observation)

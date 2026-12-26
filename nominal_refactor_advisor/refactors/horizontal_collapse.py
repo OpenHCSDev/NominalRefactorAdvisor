@@ -11,6 +11,7 @@ from nominal_refactor_advisor.ast_projection import iter_ast_preorder, visit_chi
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
+from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import SubclassTargetedDynamicLoweringOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
@@ -725,8 +726,7 @@ def _hollow_family_discovery_refusal_reason(snapshot: CodemodSourceSnapshot, bas
 
 
 @dataclass(frozen=True, kw_only=True)
-class CollapseHollowSubclassesOperation(RepositorySourceReprovedOperation):
-    subclasses: tuple[SourceRewriteTarget, ...] = ()
+class CollapseHollowSubclassesOperation(SubclassTargetedDynamicLoweringOperation):
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         base = OverlapClass.require(snapshot, self.target)
         parsed_by_path = {m.file_path: m for m in snapshot.parsed_modules}

@@ -469,8 +469,29 @@ class ParsedModule(ModulePathRecord):
     @cached_property
     def source_segments(self) -> SourceLineSegmentAuthority: return SourceLineSegmentAuthority(self.source)
     def with_source(self, source: str, *, persist_cache: bool=True) -> ParsedModule:
-        source_module = SourceModule.from_path_identity(self.module_path_identity, source, family_cache_dir=self.family_cache_dir if persist_cache else None)
-        return source_module.parse_in(ParseCacheDirectory.from_collected_family_cache_dir(self.family_cache_dir)) if persist_cache and self.family_cache_dir is not None else source_module.parse()
+        if persist_cache and (cache_dir := self.family_cache_dir) is not None:
+            return _parsed_module_with_persisted_source(self.module_path_identity, source, cache_dir)
+        return _parsed_module_with_ephemeral_source(self.module_path_identity, source)
+
+
+@ScanCache.cached
+def _parsed_module_with_persisted_source(
+    identity: PythonModulePathIdentity,
+    source: str,
+    family_cache_dir: Path,
+) -> ParsedModule:
+    return SourceModule.from_path_identity(identity, source, family_cache_dir=family_cache_dir).parse_in(
+        ParseCacheDirectory.from_collected_family_cache_dir(family_cache_dir)
+    )
+
+
+@ScanCache.cached
+def _parsed_module_with_ephemeral_source(
+    identity: PythonModulePathIdentity,
+    source: str,
+) -> ParsedModule:
+    return SourceModule.from_path_identity(identity, source, family_cache_dir=None).parse()
+
 
 class ParsedModuleSetFact(ABC):
     @classmethod

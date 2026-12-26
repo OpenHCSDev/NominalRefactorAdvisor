@@ -13,6 +13,7 @@ from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_foreign_family_source import RewrittenLineFit
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation, SourceReprovedOperation
+from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import DynamicTargetLoweringOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewritePlanItem, SourceRewriteTarget
@@ -67,7 +68,7 @@ class ScopeBranchFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMixin, Source
         return self.rejected_evaluation(f'`{evidence.symbol}` is not one function, method or module', (NeededInput.PROOF,)) if len((target_ids := (SourceIndexTargetSelector(node_kinds=(AstTargetNodeKind.MODULE,), file_paths=(evidence.file_path,)) if evidence.symbol == '<module>' else SourceIndexTargetSelector.for_function_or_method(evidence.file_path, evidence.symbol)).target_ids(context))) != 1 else self.prove_operation_for_finding(finding, context, (operation := self.operation_type(target=SourceRewriteTarget(target_id=target_ids[0]), line=evidence.line)), self.recipe_reason, recipe_id=f'{finding.stable_id}-{operation.operation_key()}')
 
 @dataclass(frozen=True, kw_only=True)
-class ClassRedirectOperationABC(RepositorySourceReprovedOperation):
+class ClassRedirectOperationABC(DynamicTargetLoweringOperation):
     @staticmethod
     def test_refusals(tests: SiblingTestModules, name: str) -> Iterator[str]:
         for test in tests.modules:

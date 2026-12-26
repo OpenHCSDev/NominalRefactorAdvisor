@@ -20,6 +20,7 @@ from nominal_refactor_advisor.codemod_foreign_family_source import ForeignFamily
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation, SourceReprovedOperation
+from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import DynamicTargetLoweringOperation
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
@@ -627,8 +628,13 @@ class _MethodAttributeAliasBody(_SelfExpressionForwarder):
         return self._substitute_self(receiver)
 
 @dataclass(frozen=True, kw_only=True)
-class InlineForwarderOperation(RepositorySourceReprovedOperation):
+class InlineForwarderOperation(DynamicTargetLoweringOperation):
     preflight_passed_message = 'Every use of the forwarder is a call that inlines'
+    def dynamic_base_target(self) -> SourceRewriteTarget | None:
+        qualname = self.target.qualname or ''
+        if '.' not in qualname or not self.target.file_path:
+            return None
+        return SourceRewriteTarget.for_symbol(self.target.file_path, qualname.rsplit('.', 1)[0])
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         source_path = self.required_source_path(snapshot, self.operation_key())
         NeedsInput.fail_if((qualname := self.target.qualname) is None or not qualname, 'inline_forwarder requires a Class.method or top-level function target_qualname', NeededInput.OPERATION)
@@ -701,7 +707,7 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
         edits.extend(imports_only_read_by(snapshot.module_nodes_by_file_path[source_path], source_path, method))
         return tuple(edits)
     def _enrich_override_refusal(self, snapshot: CodemodSourceSnapshot, answered: AnsweredMethod, reason: str) -> str:
-        if len((family_symbols := tuple(dict.fromkeys((*(compact := snapshot.compact_class_index).ancestor_symbols(answered.symbol), answered.symbol, *compact.descendant_symbols(answered.symbol)))))) < 2: return reason
+        if len((family_symbols := tuple(dict.fromkeys((*(compact := snapshot.overlap_class_index).ancestor_symbols(answered.symbol), answered.symbol, *compact.descendant_symbols(answered.symbol)))))) < 2: return reason
         family_params: list[tuple[str, tuple[str, ...], list[tuple[str, tuple[str, ...]]]]] = []
         for sym in family_symbols:
             if (decl := compact.classes_by_symbol.get(sym)) is None or decl.file_path not in snapshot.sources_by_file_path or (class_node := _named_class_finder(snapshot.parsed_module_for_source_path(decl.file_path).module, decl.qualname)) is None:

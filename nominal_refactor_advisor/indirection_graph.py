@@ -28,6 +28,7 @@ from nominal_refactor_advisor.ast_tools import (
     rewrite_ast,
     statements_without_docstring,
 )
+from nominal_refactor_advisor.class_symbols import _synthetic_dynamic_class_defs
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import (
@@ -1703,12 +1704,16 @@ class IndirectionGraph:
                 case ast.ClassDef(name=cname):
                     top_names.add(cname)
                     class_nodes[f'{mod.import_name}.{cname}'] = stmt
-                case ast.Assign(targets=targets):
-                    for t in targets:
-                        if isinstance(t, ast.Name):
-                            top_names.add(t.id)
-                case ast.AnnAssign(target=ast.Name(id=tname)):
-                    top_names.add(tname)
+                case _:
+                    if isinstance(stmt, ast.Assign):
+                        for t in stmt.targets:
+                            if isinstance(t, ast.Name):
+                                top_names.add(t.id)
+                    elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+                        top_names.add(stmt.target.id)
+                    for syn in _synthetic_dynamic_class_defs(stmt):
+                        top_names.add(syn.name)
+                        class_nodes[f'{mod.import_name}.{syn.name}'] = syn
 
         all_exports = _extract_module_all_exports(tree)
         is_init = Path(src_path).name == '__init__.py' or Path(src_path).stem == 'codemod'
@@ -2060,7 +2065,7 @@ class IndirectionGraph:
                 cfqn = f'{pmod.module_name}.{cls_name}'
                 crec = index.classes_by_fqn.get(cfqn)
                 cnode = pmod.class_nodes.get(cfqn)
-                if crec is None or crec.is_dynamic_factory:
+                if crec is None:
                     continue
                 if cnode is None:
                     continue
@@ -2311,7 +2316,7 @@ class IndirectionGraph:
                         case ast.ClassDef(name=cname, body=cbody):
                             cfqn = f'{mod_name}.{cname}'
                             crec = index.classes_by_fqn.get(cfqn)
-                            if crec is None or crec.is_dynamic_factory:
+                            if crec is None:
                                 continue
                             for cstmt in cbody:
                                 match cstmt:
@@ -3229,7 +3234,7 @@ class IndirectionGraph:
     ) -> _ParsedModuleContext | None:
         if is_df or is_wire:
             return None
-        if sole_child.is_dynamic_factory or '.' in sole_child.local_qualname:
+        if '.' in sole_child.local_qualname:
             return None
         if sole_child.fqn in identity_referenced_classes or sole_child.fqn in sib_fqns:
             return None
@@ -3292,7 +3297,7 @@ class IndirectionGraph:
                 if tail:
                     referenced_names.add(tail)
         for cr in index.classes_by_fqn.values():
-            if cr.is_dynamic_factory or '.' in cr.local_qualname:
+            if '.' in cr.local_qualname:
                 continue
             if cr.owner_module not in parsed_mods:
                 continue
