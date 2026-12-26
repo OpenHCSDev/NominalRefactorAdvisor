@@ -223,6 +223,8 @@ class ModuleImportMutation(KeyedSourceEditCoalescence):
     bound_name_removals: tuple[ImportBoundNameRemoval, ...] = ()
     deferred_expression_prunes: tuple[DeferredExpressionImportPrune, ...] = ()
     coalescence_key = AliasProperty[str]('file_path')
+    @property
+    def affected_file_paths(self) -> tuple[str, ...]: return (self.file_path,)
     @classmethod
     def from_source(cls, *, file_path: str, import_source: str, scope: ModuleImportScope=ModuleImportScope.RUNTIME, rationale: str='') -> ModuleImportMutation:
         if not (requested := RequestedImportStatement.from_source(import_source, scope=scope)): raise ValueError('Module import mutations require import statements')

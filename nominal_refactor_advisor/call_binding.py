@@ -64,7 +64,12 @@ class AnnotatedParameter(CompactFunctionParameter, ABC):
 @dataclass(frozen=True)
 class DefaultedAnnotatedParameter(DefaultedFunctionParameter, AnnotatedParameter): pass
 @dataclass(frozen=True, slots=True)
-class DefaultedUnannotatedParameter(DefaultedFunctionParameter): pass
+class DefaultedUnannotatedParameter(DefaultedFunctionParameter):
+    plain_undefaulted_names = AliasProperty[frozenset[str]]('undefaulted_names')
+    def defaulted(self): return DefaultedUnannotatedParameter(self.name, self.kind)
+    def undefaulted(self): return UndefaultedUnannotatedParameter(self.name, self.kind)
+    @property
+    def annotations_by_name(self): return {}
 @dataclass(frozen=True, slots=True)
 class UndefaultedAnnotatedParameter(AnnotatedParameter):
     @property

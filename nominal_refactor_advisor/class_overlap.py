@@ -26,9 +26,7 @@ from nominal_refactor_advisor.owner_candidates import COMPATIBLE_BASE_REGIME, MI
 from nominal_refactor_advisor.models import FindingMetrics, ImpactDelta, RefactorFinding
 from nominal_refactor_advisor.source_location import SourceLocation
 from dataclasses import KW_ONLY
-class _DualMethod:
-    def __init__(self, fn): self._fn = fn
-    def __get__(self, obj, owner=None): return self._fn.__get__(owner if obj is None else obj)
+from nominal_refactor_advisor.descriptor_algebra import DualMethod as _DualMethod
 @dataclass(frozen=True)
 class ClassReceiverBound:
     dataclass_only: bool = False

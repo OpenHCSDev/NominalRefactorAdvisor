@@ -28,7 +28,7 @@ from enum import Enum, StrEnum
 from functools import cache, cached_property
 from pathlib import Path, PurePath
 from types import EllipsisType
-from typing import BinaryIO, Callable, ClassVar, Generic, Self, TypeAlias, TypeVar, cast, Any
+from typing import overload, BinaryIO, Callable, ClassVar, Generic, Self, TypeAlias, TypeVar, cast, Any
 from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.ast_field_decoders import ParameterAnnotations, declared_annotations, declared_type_expressions
 from nominal_refactor_advisor.builtin_calls import BuiltinCall, BuiltinCallName
@@ -410,6 +410,7 @@ class ParsedModuleFact(ABC):
     @abstractmethod
     def derive(cls, parsed_module: ParsedModule) -> Self: raise NotImplementedError
 
+_FactResultT = TypeVar('_FactResultT')
 ParsedModuleFactT = TypeVar('ParsedModuleFactT', bound=ParsedModuleFact)
 _SOURCE_SEGMENT_LINE_RE = re.compile('(.*?(?:\\r\\n|\\n|\\r|$))')
 
@@ -468,9 +469,17 @@ class ParsedModule(ModulePathRecord):
     def has_star_import(self) -> bool: return False if '*' not in self.source or 'import' not in self.source else any((isinstance(statement, ast.ImportFrom) and any((alias.name == '*' for alias in statement.names)) for statement in ast.walk(self.module)))
     @cached_property
     def _facts(self) -> dict[object, object]: return {}
+    @overload
+    def fact(self, kind: type[ParsedModuleFactT]) -> ParsedModuleFactT: ...
+    @overload
+    def fact(self, kind: Callable[[ParsedModule], _FactResultT]) -> _FactResultT: ...
     def fact(self, kind: type[ParsedModuleFactT] | Callable[[ParsedModule], Any]) -> Any:
         if kind not in (facts := self._facts): facts[kind] = kind.derive(self) if isinstance(kind, type) else kind(self)
         return facts[kind]
+    @overload
+    def existing_fact(self, kind: type[ParsedModuleFactT]) -> ParsedModuleFactT | None: ...
+    @overload
+    def existing_fact(self, kind: Callable[[ParsedModule], _FactResultT]) -> _FactResultT | None: ...
     def existing_fact(self, kind: type[ParsedModuleFactT] | Callable[[ParsedModule], Any]) -> Any | None: return self._facts.get(kind)
     _TRANSIENT_AST_CACHE_ATTRS: ClassVar[tuple[str, ...]] = ('module', 'syntax_index', 'scoped_observations', 'source_segments', '_source_lines_no_ff_utf8', 'native_compilation', '_facts')
     def release_transient_ast_caches(self) -> None:
@@ -572,10 +581,18 @@ class ParsedModuleSet(Sequence[ParsedModule]):
     def __iter__(self) -> Iterator[ParsedModule]: return iter(self.modules)
     @cached_property
     def _facts(self) -> dict[object, object]: return {}
+    @overload
+    def fact(self, kind: type[ParsedModuleSetFactT]) -> ParsedModuleSetFactT: ...
+    @overload
+    def fact(self, kind: Callable[[ParsedModuleSet], _FactResultT]) -> _FactResultT: ...
     @ScanCache.scope()
     def fact(self, kind: type[ParsedModuleSetFactT] | Callable[[ParsedModuleSet], Any]) -> Any:
         if kind not in (facts := self._facts): facts[kind] = kind.derive(self) if isinstance(kind, type) else kind(self)
         return facts[kind]
+    @overload
+    def existing_fact(self, kind: type[ParsedModuleSetFactT]) -> ParsedModuleSetFactT | None: ...
+    @overload
+    def existing_fact(self, kind: Callable[[ParsedModuleSet], _FactResultT]) -> _FactResultT | None: ...
     def existing_fact(self, kind: type[ParsedModuleSetFactT] | Callable[[ParsedModuleSet], Any]) -> Any | None: return self._facts.get(kind)
     def with_fact(self, fact: ParsedModuleSetFact) -> None:
         if type(fact) in self._facts: raise ValueError(f'this set already holds its {type(fact).__name__}')

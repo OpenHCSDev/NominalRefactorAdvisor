@@ -153,6 +153,9 @@ class PreparedRun(RunReceipt):
 @dataclass(frozen=True)
 class LocalWaitingRun(LocalProcessRun):
 
+    def local_interrupted(self, interruption): return self.local_cancelled()
+    def local_cancelled(self): return CancelledBeforeAdmission(self.request, self.inputs)
+
     def local_started(self, owner=None):
         return LocalRunningRun(self.request, self.inputs, owner=owner if owner is not None else self.owner)
 

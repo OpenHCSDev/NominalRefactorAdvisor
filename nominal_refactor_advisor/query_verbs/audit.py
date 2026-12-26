@@ -206,6 +206,8 @@ class CapabilityRestatements:
 
 class AdoptionMatrixQueryVerb(UnscopedQueryVerb):
     verb_name = 'adoption-matrix'
+    @classmethod
+    def build_mcp_argv(cls, *, targets: Sequence[str], root: str) -> list[str]: return [cls.verb_name, root]
     help_text = 'Capability x Consumer adoption skew matrix and 0-caller suitcase capability methods'
     unscoped_because = 'Its consumers are chosen with `--consumer-subtree`, which says what each prefix means for this report.'
     @classmethod

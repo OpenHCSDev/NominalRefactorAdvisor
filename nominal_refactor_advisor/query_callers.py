@@ -8,9 +8,7 @@ from typing import ClassVar, Self, cast
 from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import CallableDecl, LabelledKind, UseAccess
-class _DualMethod:
-    def __init__(self, fn): self._fn = fn
-    def __get__(self, obj, owner=None): return self._fn.__get__(owner if obj is None else obj)
+from nominal_refactor_advisor.descriptor_algebra import DualMethod as _DualMethod
 EdgeSite = tuple[str, str, str, int, str]
 '(callee scope, caller scope, source path, line, expression) of one edge an edge kind finds.'
 class ReportedKind(LabelledKind):

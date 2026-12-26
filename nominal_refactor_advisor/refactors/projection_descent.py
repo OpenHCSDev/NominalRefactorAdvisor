@@ -292,3 +292,4 @@ class TypedMirror(Descent):
     def family_root(self, snapshot: CodemodSourceSnapshot) -> FamilyRoot: return FamilyRoot((root := self.required_derivation(snapshot).component.target_root).file_path, root.qualname)
 
     def claims(self, snapshot: CodemodSourceSnapshot) -> tuple[AuthorityClaim, ...]: return (AuthorityClaim(claimed_symbol=(root := self.family_root(snapshot)).qualname, authority_kind=SemanticAuthorityKind.CLASS_FAMILY, file_path=root.file_path, qualname=root.qualname),)
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]: return self.required_derivation(snapshot).source_edits()

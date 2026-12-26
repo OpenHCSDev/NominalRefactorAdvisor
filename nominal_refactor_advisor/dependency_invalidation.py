@@ -12,9 +12,7 @@ from nominal_refactor_advisor.cache_checkout import checkout_relative_path, chec
 from nominal_refactor_advisor.case_root import Case
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.semantic_algebra import DirectedGraph
-class _DualMethod:
-    def __init__(self, fn): self._fn = fn
-    def __get__(self, obj, owner=None): return self._fn.__get__(owner if obj is None else obj)
+from nominal_refactor_advisor.descriptor_algebra import DualMethod as _DualMethod
 
 def _terminal_name(expr: ast.expr) -> str | None: return ExpressionReference.decoded(expr).terminal_name
 

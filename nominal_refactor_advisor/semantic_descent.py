@@ -48,13 +48,7 @@ from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
-class _DualMethod:
-
-    def __init__(self, fn):
-        self._fn = fn
-
-    def __get__(self, obj, owner=None):
-        return self._fn.__get__(owner if obj is None else obj)
+from nominal_refactor_advisor.descriptor_algebra import DualMethod as _DualMethod
 _SEMANTIC_STRING_LITERAL_PATTERN = re.compile('^[A-Za-z_][A-Za-z0-9_.:-]*$')
 _CLASS_SUFFIXES = ('Detector', 'Candidate', 'Handler', 'Adapter', 'Renderer', 'Operation', 'Strategy', 'Authority', 'Report', 'Config', 'Payload', 'Record', 'Spec')
 SemanticClassFamilyIndex: TypeAlias = ClassFamilyIndex | CompactClassFamilyIndex

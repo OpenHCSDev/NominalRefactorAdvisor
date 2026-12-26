@@ -1208,9 +1208,13 @@ class SourceFunctionReturn(SourceEventReturnABC, SourceNativeExpressionABC):
 
 
 @dataclass(frozen=True, eq=False)
-class SourceItemStoreReturn(SourceStackEffectReturnABC):
+class SourceItemStoreReturn(SourceStackEffectReturnABC, SourceNativeExpressionABC):
     execution: SourceExecutionABC
     binding: CompactEvaluatedAssignment
+    @property
+    def source_read(self): return CompactFlowValue(self.native_frame_context, self.binding.value_use)
+    @property
+    def source_value(self): return self.execution.kernel.assignment_value(self.native_frame_context, self.binding)
     event = AliasProperty[CompactEvaluatedAssignment]('binding')
     native_effect_type: ClassVar[type[NativeStackEffectABC]] = NativeItemStoreValue
     def native_completion_offset(self, prefix: AdmittedExecutionPrefixABC) -> int:

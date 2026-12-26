@@ -39,7 +39,38 @@ _PASSIVE_BASES: frozenset[str] = frozenset(
     }
 )
 _ENUM_BASES: frozenset[str] = frozenset({'Enum', 'StrEnum', 'IntEnum'})
+_PARSED_FACT_BASES: frozenset[str] = frozenset({'ParsedModuleFact', 'ParsedModuleSetFact'})
 _ALLOWED_METHOD_DECS: frozenset[str] = frozenset({'staticmethod', 'classmethod', 'property', 'cached_property'})
+_PRESERVED_FN_CACHE_DECS: frozenset[str] = frozenset({'cached', 'lru_cache', 'cache'})
+
+
+def _is_passive_or_generic_base(b: ast.expr) -> bool:
+    if isinstance(b, ast.Name):
+        return b.id in _PASSIVE_BASES
+    if isinstance(b, ast.Attribute):
+        return b.attr in _PASSIVE_BASES
+    if isinstance(b, ast.Subscript):
+        v = b.value
+        vn = v.id if isinstance(v, ast.Name) else (v.attr if isinstance(v, ast.Attribute) else '')
+        if vn == 'Generic':
+            elts = b.slice.elts if isinstance(b.slice, ast.Tuple) else [b.slice]
+            return bool(elts) and all(isinstance(e, ast.Name) for e in elts)
+    return False
+
+
+def _declared_box_type_params(cls_node: ast.ClassDef) -> tuple[str, ...]:
+    tps = [getattr(tp, 'name', '') for tp in getattr(cls_node, 'type_params', ()) if isinstance(tp, ast.TypeVar)]
+    if tps:
+        return tuple(tps)
+    for b in cls_node.bases:
+        if isinstance(b, ast.Subscript):
+            v = b.value
+            vn = v.id if isinstance(v, ast.Name) else (v.attr if isinstance(v, ast.Attribute) else '')
+            if vn == 'Generic':
+                elts = b.slice.elts if isinstance(b.slice, ast.Tuple) else [b.slice]
+                if all(isinstance(e, ast.Name) for e in elts):
+                    return tuple(e.id for e in elts if isinstance(e, ast.Name))
+    return ()
 
 
 def _snake_prefix(class_name: str, *, private: bool) -> str:
@@ -84,8 +115,8 @@ def _node_byte_span(node: ast.AST, offsets: list[int], source: str) -> tuple[int
     s_col = getattr(node, 'col_offset')
     e_line = getattr(node, 'end_lineno')
     e_col = getattr(node, 'end_col_offset')
-    s_line_text = source[offsets[s_line - 1] :].splitlines(keepends=True)[0]
-    e_line_text = source[offsets[e_line - 1] :].splitlines(keepends=True)[0]
+    s_line_text = source[offsets[s_line - 1] : offsets[s_line]]
+    e_line_text = source[offsets[e_line - 1] : offsets[e_line]]
     start = offsets[s_line - 1] + len(s_line_text.encode('utf-8')[:s_col].decode('utf-8'))
     end = offsets[e_line - 1] + len(e_line_text.encode('utf-8')[:e_col].decode('utf-8'))
     return (start, end)
@@ -161,6 +192,20 @@ def _is_in_annotation(node: ast.AST, parents: Mapping[int, ast.AST]) -> bool:
             return True
         if isinstance(par, ast.AnnAssign) and par.annotation is cur:
             return True
+        if (
+            isinstance(par, ast.AnnAssign)
+            and par.value is cur
+            and (
+                (isinstance(par.annotation, ast.Name) and par.annotation.id == 'TypeAlias')
+                or (isinstance(par.annotation, ast.Attribute) and par.annotation.attr == 'TypeAlias')
+            )
+        ):
+            return True
+        if isinstance(par, ast.Call):
+            fn = par.func
+            fn_nm = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else '')
+            if fn_nm == 'cast' and len(par.args) == 2 and par.args[0] is cur and not par.keywords:
+                return True
         if isinstance(par, ast.TypeAlias) and par.value is cur:
             return True
         cur = par
@@ -210,6 +255,65 @@ def _snapshot_parsed_by_fp(snapshot: CodemodSourceSnapshot) -> dict[str, object]
         ('procedure_dissolve_parsed_by_fp_v1',),
         lambda: {pm.file_path: pm for pm in snapshot.parsed_modules},
     )
+
+
+def _snapshot_module_ast_meta(
+    snapshot: CodemodSourceSnapshot,
+    fp: str,
+) -> tuple[list[int], dict[int, ast.AST], frozenset[str], object]:
+    def _build():
+        pm = _snapshot_parsed_by_fp(snapshot)[fp]
+        offs = _line_offsets(pm.source)
+        pars = _parent_map(pm.module)
+        used = frozenset(_module_used_top_names(pm.module)) if isinstance(pm.module, ast.Module) else frozenset()
+        b = _bindings_for_parsed_module(pm, pm.module_name, fp)
+        if isinstance(pm.module, ast.Module):
+            b.collect_module(pm.module)
+        return (offs, pars, used, b)
+
+    return snapshot.retained_operation_derivation(('procedure_dissolve_mod_meta_v1', fp), _build)
+
+
+def _snapshot_module_guard_sets(
+    snapshot: CodemodSourceSnapshot,
+    fp: str,
+) -> tuple[frozenset[str], frozenset[str], frozenset[str], frozenset[str], dict[str, int]]:
+    """Return ``(base_names, reflected_names, attr_names, all_exports, token_counts)`` cached once per module."""
+    def _build():
+        pm = _snapshot_parsed_by_fp(snapshot)[fp]
+        t = pm.module
+        if not isinstance(t, ast.Module):
+            return (frozenset(), frozenset(), frozenset(), frozenset(), {})
+        base_names: set[str] = set()
+        reflected_names: set[str] = set()
+        attr_names: set[str] = set()
+        all_exports: set[str] = set()
+        tok_counts: dict[str, int] = {}
+        for st in t.body:
+            if isinstance(st, ast.Assign) and any(isinstance(tg, ast.Name) and tg.id == '__all__' for tg in st.targets):
+                for c in ast.walk(st):
+                    if isinstance(c, ast.Constant) and isinstance(c.value, str):
+                        all_exports.add(c.value)
+        for node in ast.walk(t):
+            if isinstance(node, ast.Name):
+                tok_counts[node.id] = tok_counts.get(node.id, 0) + 1
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                tok_counts[node.value] = tok_counts.get(node.value, 0) + 1
+            elif isinstance(node, ast.Attribute):
+                attr_names.add(node.attr)
+            elif isinstance(node, ast.ClassDef):
+                for bnode in node.bases:
+                    for sub in ast.walk(bnode):
+                        if isinstance(sub, ast.Name) and sub.id != node.name:
+                            base_names.add(sub.id)
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ('isinstance', 'issubclass', 'getattr', 'hasattr', 'setattr'):
+                for a in node.args:
+                    for sub in ast.walk(a):
+                        if isinstance(sub, ast.Name):
+                            reflected_names.add(sub.id)
+        return (frozenset(base_names), frozenset(reflected_names), frozenset(attr_names), frozenset(all_exports), tok_counts)
+
+    return snapshot.retained_operation_derivation(('procedure_dissolve_mod_guards_v1', fp), _build)
 
 
 def _snapshot_subclassed_symbols(snapshot: CodemodSourceSnapshot) -> frozenset[str]:
@@ -282,10 +386,12 @@ def _check_global_non_polymorphic_class(
     mod: ast.Module,
     cls_node: ast.ClassDef,
     *,
-    max_other_files: int = 5,
+    max_other_files: int = 8,
 ) -> tuple[str | None, tuple[str, ...]]:
     """Verify ``cls_node`` has 0 subclasses, 0 test refs, 0 dynamic reflection, and <= max_other_files consumer modules."""
     cname = cls_node.name
+    if not is_dissolvable_procedure_class_ast(cls_node):
+        return (f'`{cname}` has non-dissolvable bases, decorators, or dunders.', ())
     if Path(file_path).name == '__init__.py':
         return (f'`{cname}` is declared in `__init__.py`.', ())
     if cls_node.keywords:
@@ -304,18 +410,16 @@ def _check_global_non_polymorphic_class(
         return (f'`{cname}` has subclasses.', ())
 
     parsed_by_fp = _snapshot_parsed_by_fp(snapshot)
-    inside_cls = {id(n) for n in ast.walk(cls_node)}
     actual_consumer_fps: list[str] = []
 
     for fp in (file_path, *other_fps):
         pm = parsed_by_fp.get(fp)
         if pm is None or not isinstance(pm.module, ast.Module):
             continue
-        t = pm.module
+        base_names, reflected_names, attr_names, all_exports, _ = _snapshot_module_guard_sets(snapshot, fp)
         if fp != file_path:
             # Check if fp actually imports cname from owner_module_name
-            b = _bindings_for_parsed_module(pm, pm.module_name, fp)
-            b.collect_module(t)
+            _, _, _, b = _snapshot_module_ast_meta(snapshot, fp)
             matching_imps = [
                 im
                 for im in b.import_nodes
@@ -325,29 +429,20 @@ def _check_global_non_polymorphic_class(
             ]
             if not matching_imps:
                 short_mod = owner_module_name.rsplit('.', 1)[-1]
-                if short_mod in pm.source and any(isinstance(n, ast.Attribute) and n.attr == cname for n in ast.walk(t)):
+                if cname in attr_names and short_mod in pm.source:
                     return (f'`{cname}` may be accessed via module attribute on `{short_mod}` in `{fp}`.', ())
                 # Unrelated homonym or comment/docstring token in fp
                 continue
             if any(a.name == cname and a.asname and a.asname != cname for a in matching_imps[0].names) or len(matching_imps) > 1:
                 return (f'`{cname}` has aliased or duplicate import in `{fp}`.', ())
-            # Refuse if consumer module re-exports cname in __all__
-            for st in t.body:
-                if isinstance(st, ast.Assign) and any(isinstance(tg, ast.Name) and tg.id == '__all__' for tg in st.targets):
-                    if any(isinstance(c, ast.Constant) and c.value == cname for c in ast.walk(st)):
-                        return (f'`{cname}` is re-exported in `__all__` of `{fp}`.', ())
+            if cname in all_exports:
+                return (f'`{cname}` is re-exported in `__all__` of `{fp}`.', ())
             actual_consumer_fps.append(fp)
 
-        for other in ast.walk(t):
-            if fp == file_path and id(other) in inside_cls:
-                continue
-            if isinstance(other, ast.ClassDef) and other is not cls_node:
-                for bnode in other.bases:
-                    if cname in {n.id for n in ast.walk(bnode) if isinstance(n, ast.Name)}:
-                        return (f'`{cname}` is subclassed by `{other.name}`.', ())
-            if isinstance(other, ast.Call) and isinstance(other.func, ast.Name) and other.func.id in ('isinstance', 'issubclass', 'getattr', 'hasattr', 'setattr'):
-                if any(isinstance(n, ast.Name) and n.id == cname for a in other.args for n in ast.walk(a)):
-                    return (f'`{cname}` is used in `{other.func.id}(...)`.', ())
+        if cname in base_names:
+            return (f'`{cname}` is subclassed.', ())
+        if cname in reflected_names:
+            return (f'`{cname}` is used in dynamic reflection or isinstance.', ())
 
     return (None, tuple(actual_consumer_fps))
 
@@ -357,6 +452,39 @@ class _MethodInfo:
     node: ast.FunctionDef
     kind: str  # 'instance' | 'classmethod' | 'staticmethod' | 'property' | 'cached_property'
     new_name: str
+    extra_dec_line: str = ''
+
+
+def _classify_method_decorators(
+    fn: ast.FunctionDef,
+    offsets: list[int],
+    source: str,
+    *,
+    allowed_kinds: frozenset[str] = _ALLOWED_METHOD_DECS,
+    allow_cache_on_static_or_cls: bool = True,
+) -> tuple[str, str] | None:
+    kind_decs: list[str] = []
+    cache_dec_src = ''
+    for d in fn.decorator_list:
+        dn = _dec_name(d)
+        if dn == 'override':
+            continue
+        if dn in allowed_kinds:
+            kind_decs.append(dn)
+            continue
+        if allow_cache_on_static_or_cls and dn in _PRESERVED_FN_CACHE_DECS and not cache_dec_src:
+            ds = _clean_one_line_expr(d, offsets, source)
+            if ds is None:
+                return None
+            cache_dec_src = f'@{ds}\n'
+            continue
+        return None
+    if len(kind_decs) > 1:
+        return None
+    kind = kind_decs[0] if kind_decs else 'instance'
+    if cache_dec_src and kind not in ('staticmethod', 'classmethod'):
+        return None
+    return (kind, cache_dec_src)
 
 
 def _format_extra_params(fn: ast.FunctionDef, offsets: list[int], source: str, *, skip_first: bool) -> str | None:
@@ -425,9 +553,14 @@ def _emit_function_block(
     inner_reps: list[tuple[int, int, str]],
     offsets: list[int],
     source: str,
+    *,
+    extra_dec_line: str = '',
+    override_ret_src: str | None = None,
 ) -> str | None:
     ret_src = ''
-    if fn.returns is not None:
+    if override_ret_src is not None:
+        ret_src = f' -> {override_ret_src}' if override_ret_src else ''
+    elif fn.returns is not None:
         r_s, r_e = _node_byte_span(fn.returns, offsets, source)
         r_sub = [(s - r_s, e - r_s, r) for s, e, r in inner_reps if r_s <= s and e <= r_e]
         raw_ret = _apply_byte_replacements(source[r_s:r_e], r_sub)
@@ -447,7 +580,7 @@ def _emit_function_block(
         b0_s, b0_e = _node_byte_span(fn.body[0], offsets, source)
         sh0 = [(s - b0_s, e - b0_s, r) for s, e, r in inner_reps if b0_s <= s and e <= b0_e]
         one_stmt = _apply_byte_replacements(source[b0_s:b0_e], sh0)
-        return f'def {new_name}({full_sig}){ret_src}:\n    {one_stmt}\n'
+        return f'{extra_dec_line}def {new_name}({full_sig}){ret_src}:\n    {one_stmt}\n'
     b_s = offsets[b_start_ln - 1]
     b_e = offsets[b_end_ln]
     sh = [(s - b_s, e - b_s, r) for s, e, r in inner_reps if b_s <= s and e <= b_e]
@@ -457,7 +590,7 @@ def _emit_function_block(
         ded.append(ln[4:] if ln.startswith('    ') else ('\n' if not ln.strip() else ln))
     if ded and not ded[-1].endswith('\n'):
         ded[-1] += '\n'
-    return f'def {new_name}({full_sig}){ret_src}:\n' + ''.join(ded)
+    return f'{extra_dec_line}def {new_name}({full_sig}){ret_src}:\n' + ''.join(ded)
 
 
 def _passes_receiver_cluster_guard(mod: ast.Module, emitted_blocks: Sequence[str]) -> bool:
@@ -548,25 +681,6 @@ def _try_plan_dead_unreferenced_class(
     all_reps: Sequence[tuple[int, int, str]],
     all_excl: set[int],
 ) -> dict[str, list[tuple[int, int, str]]] | None:
-    parsed_by_fp = {pm.file_path: pm for pm in snapshot.parsed_modules}
-    cname_d = cls_node.name
-    consumer_imp_prunes: dict[str, list[tuple[int, int, str]]] = {}
-    for cfp in consumer_fps:
-        pm = parsed_by_fp.get(cfp)
-        if pm is None or not isinstance(pm.module, ast.Module) or Path(cfp).name == '__init__.py':
-            return None
-        c_offs = _line_offsets(pm.source)
-        b = _bindings_for_parsed_module(pm, pm.module_name, cfp)
-        b.collect_module(pm.module)
-        ok_imp, imp_rep, imp_excl = _rewrite_consumer_import_stmt(pm.module, pm.source, c_offs, owner_module_name, b, cname_d, ())
-        if not ok_imp or imp_rep is None:
-            return None
-        for n in ast.walk(pm.module):
-            if id(n) in imp_excl:
-                continue
-            if (isinstance(n, ast.Name) and n.id == cname_d) or (isinstance(n, ast.Constant) and n.value == cname_d):
-                return None
-        consumer_imp_prunes[cfp] = [imp_rep]
     for b in cls_node.bases:
         bn = b.id if isinstance(b, ast.Name) else (b.attr if isinstance(b, ast.Attribute) else '')
         if bn not in (_PASSIVE_BASES | _ENUM_BASES):
@@ -575,14 +689,29 @@ def _try_plan_dead_unreferenced_class(
         if not _is_dataclass_dec(dec):
             return None
     cname = cls_node.name
-    inside = {id(n) for n in ast.walk(cls_node)} | all_excl
-    for n in ast.walk(mod):
-        if id(n) in inside:
-            continue
-        if isinstance(n, ast.Name) and n.id == cname:
+    _, _, _, _, owner_tok_counts = _snapshot_module_guard_sets(snapshot, file_path)
+    inside_tok_count = sum(
+        1
+        for n in ast.walk(cls_node)
+        if (isinstance(n, ast.Name) and n.id == cname) or (isinstance(n, ast.Constant) and n.value == cname)
+    ) + (1 if all_excl else 0)
+    if owner_tok_counts.get(cname, 0) > inside_tok_count:
+        return None
+    parsed_by_fp = _snapshot_parsed_by_fp(snapshot)
+    cname_d = cname
+    consumer_imp_prunes: dict[str, list[tuple[int, int, str]]] = {}
+    for cfp in consumer_fps:
+        pm = parsed_by_fp.get(cfp)
+        if pm is None or not isinstance(pm.module, ast.Module) or Path(cfp).name == '__init__.py':
             return None
-        if isinstance(n, ast.Constant) and n.value == cname:
+        _, _, _, _, c_tok_counts = _snapshot_module_guard_sets(snapshot, cfp)
+        if c_tok_counts.get(cname_d, 0) > 0:
             return None
+        c_offs, _, _, b = _snapshot_module_ast_meta(snapshot, cfp)
+        ok_imp, imp_rep, _ = _rewrite_consumer_import_stmt(pm.module, pm.source, c_offs, owner_module_name, b, cname_d, ())
+        if not ok_imp or imp_rep is None:
+            return None
+        consumer_imp_prunes[cfp] = [imp_rep]
     cls_s = offsets[statement_start_line(cls_node) - 1]
     cls_e = offsets[cls_node.end_lineno or cls_node.lineno]
     return {file_path: [*all_reps, (cls_s, cls_e, '')], **consumer_imp_prunes}
@@ -667,14 +796,11 @@ def _try_plan_single_member_enum(
     cls_e = offsets[cls_node.end_lineno or cls_node.lineno]
     out: dict[str, list[tuple[int, int, str]]] = {file_path: [*all_reps, *owner_reps, (cls_s, cls_e, '')]}
 
-    parsed_by_fp = {pm.file_path: pm for pm in snapshot.parsed_modules}
+    parsed_by_fp = _snapshot_parsed_by_fp(snapshot)
     for cfp in consumer_fps:
         pm = parsed_by_fp[cfp]
         assert isinstance(pm.module, ast.Module)
-        c_offs = _line_offsets(pm.source)
-        c_par = _parent_map(pm.module)
-        b = _bindings_for_parsed_module(pm, pm.module_name, cfp)
-        b.collect_module(pm.module)
+        c_offs, c_par, _, b = _snapshot_module_ast_meta(snapshot, cfp)
         ok_imp, imp_rep, imp_excl = _rewrite_consumer_import_stmt(pm.module, pm.source, c_offs, owner_module_name, b, cname, ())
         if not ok_imp or imp_rep is None:
             return None
@@ -702,17 +828,14 @@ def _try_plan_zero_field_class(
         if not _is_dataclass_dec(dec):
             return None
     for b in cls_node.bases:
-        bname = b.id if isinstance(b, ast.Name) else (b.attr if isinstance(b, ast.Attribute) else '')
-        if bname not in _PASSIVE_BASES:
+        if not _is_passive_or_generic_base(b):
             return None
     cname = cls_node.name
     prefix = _snake_prefix(cname, private=not bool(consumer_fps))
-    used_names = _module_used_top_names(mod)
-    parsed_by_fp = {pm.file_path: pm for pm in snapshot.parsed_modules}
+    used_names = set(_snapshot_module_ast_meta(snapshot, file_path)[2])
+    parsed_by_fp = _snapshot_parsed_by_fp(snapshot)
     for cfp in consumer_fps:
-        cpm = parsed_by_fp[cfp]
-        if isinstance(cpm.module, ast.Module):
-            used_names |= _module_used_top_names(cpm.module)
+        used_names |= _snapshot_module_ast_meta(snapshot, cfp)[2]
 
     consts: dict[str, tuple[ast.stmt, str]] = {}
     methods: dict[str, _MethodInfo] = {}
@@ -749,10 +872,10 @@ def _try_plan_zero_field_class(
                 continue
             if st.name.startswith('__') and st.name.endswith('__'):
                 return None
-            decs = [_dec_name(d) for d in st.decorator_list]
-            if any(d not in _ALLOWED_METHOD_DECS for d in decs) or len(decs) > 1:
+            cls_dec_info = _classify_method_decorators(st, offsets, source)
+            if cls_dec_info is None:
                 return None
-            kind = decs[0] if decs else 'instance'
+            kind, extra_dec_ln = cls_dec_info
             if kind == 'cached_property':
                 has_cached_prop = True
             if kind != 'staticmethod' and (not st.args.args or st.args.posonlyargs):
@@ -762,7 +885,7 @@ def _try_plan_zero_field_class(
                     return None
                 if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == 'super':
                     return None
-            methods[st.name] = _MethodInfo(st, kind, _fresh_name(f'{prefix}_{st.name.lstrip("_")}', used_names))
+            methods[st.name] = _MethodInfo(st, kind, _fresh_name(f'{prefix}_{st.name.lstrip("_")}', used_names), extra_dec_ln)
             body_order.append(('method', st.name))
             continue
         return None
@@ -956,7 +1079,7 @@ def _try_plan_zero_field_class(
                                 inner_reps.append((ps, pe, f'{mt.new_name}()'))
                             else:
                                 inner_reps.append((ps, pe, mt.new_name))
-            blk = _emit_function_block(fn, minfo.new_name, sig, inner_reps, offsets, source)
+            blk = _emit_function_block(fn, minfo.new_name, sig, inner_reps, offsets, source, extra_dec_line=minfo.extra_dec_line)
             if blk is None:
                 return None
             emitted_blocks.append(blk)
@@ -995,10 +1118,7 @@ def _try_plan_zero_field_class(
     for cfp in consumer_fps:
         pm = parsed_by_fp[cfp]
         assert isinstance(pm.module, ast.Module)
-        c_offs = _line_offsets(pm.source)
-        c_par = _parent_map(pm.module)
-        b = _bindings_for_parsed_module(pm, pm.module_name, cfp)
-        b.collect_module(pm.module)
+        c_offs, c_par, _, b = _snapshot_module_ast_meta(snapshot, cfp)
         # Find import nodes first to exclude them during AST walk
         ok_pre, _, imp_excl = _rewrite_consumer_import_stmt(pm.module, pm.source, c_offs, owner_module_name, b, cname, ())
         if not ok_pre:
@@ -1059,6 +1179,40 @@ def _extract_dataclass_default_expr(val: ast.expr | None, offsets: list[int], so
     return (c is not None, c)
 
 
+def _extract_dataclass_local_collection_init(val: ast.expr | None) -> str | None:
+    """If ``val`` is ``field(default_factory=list|dict|set, init=False, ...)``, return ``'[]'``, ``'{}'``, or ``'set()'``."""
+    if not isinstance(val, ast.Call):
+        return None
+    fn = val.func
+    leaf = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else '')
+    if leaf != 'field' or val.args:
+        return None
+    kws = {k.arg: k.value for k in val.keywords if k.arg is not None}
+    if any(k.arg is None for k in val.keywords):
+        return None
+    if not ('init' in kws and isinstance(kws['init'], ast.Constant) and kws['init'].value is False):
+        return None
+    df = kws.get('default_factory')
+    if isinstance(df, ast.Name):
+        if df.id == 'list':
+            return '[]'
+        if df.id == 'dict':
+            return '{}'
+        if df.id == 'set':
+            return 'set()'
+    return None
+
+
+def _extract_empty_collection_literal(val: ast.expr | None) -> str | None:
+    if isinstance(val, ast.List) and not val.elts:
+        return '[]'
+    if isinstance(val, ast.Dict) and not val.keys:
+        return '{}'
+    if isinstance(val, ast.Call) and isinstance(val.func, ast.Name) and val.func.id in ('list', 'dict', 'set') and not val.args and not val.keywords:
+        return '[]' if val.func.id == 'list' else ('{}' if val.func.id == 'dict' else 'set()')
+    return None
+
+
 def _try_plan_single_field_scalar_box(
     snapshot: CodemodSourceSnapshot,
     file_path: str,
@@ -1072,12 +1226,19 @@ def _try_plan_single_field_scalar_box(
     all_reps: Sequence[tuple[int, int, str]],
     all_excl: set[int],
 ) -> dict[str, list[tuple[int, int, str]]] | None:
-    if len(consumer_fps) > 5:
+    if len(consumer_fps) > 8:
         return None
-    for b in cls_node.bases:
-        bname = b.id if isinstance(b, ast.Name) else (b.attr if isinstance(b, ast.Attribute) else '')
-        if bname not in _PASSIVE_BASES:
-            return None
+    is_parsed_fact = False
+    if len(cls_node.bases) == 1:
+        b0_n = cls_node.bases[0]
+        b0_nm = b0_n.id if isinstance(b0_n, ast.Name) else (b0_n.attr if isinstance(b0_n, ast.Attribute) else '')
+        if b0_nm in _PARSED_FACT_BASES:
+            is_parsed_fact = True
+    if not is_parsed_fact:
+        for b in cls_node.bases:
+            if not _is_passive_or_generic_base(b):
+                return None
+    box_tparams = () if is_parsed_fact else _declared_box_type_params(cls_node)
     is_dc = False
     for dec in cls_node.decorator_list:
         if _is_dataclass_dec(dec):
@@ -1087,16 +1248,17 @@ def _try_plan_single_field_scalar_box(
 
     cname = cls_node.name
     prefix = _snake_prefix(cname, private=not bool(consumer_fps))
-    used_names = _module_used_top_names(mod)
-    parsed_by_fp = {pm.file_path: pm for pm in snapshot.parsed_modules}
+    used_names = set(_snapshot_module_ast_meta(snapshot, file_path)[2])
+    parsed_by_fp = _snapshot_parsed_by_fp(snapshot)
     for cfp in consumer_fps:
-        cpm = parsed_by_fp[cfp]
-        if isinstance(cpm.module, ast.Module):
-            used_names |= _module_used_top_names(cpm.module)
+        used_names |= _snapshot_module_ast_meta(snapshot, cfp)[2]
 
-    field_name: str | None = None
+    field_attr: str | None = None
+    ctor_kw_name: str | None = None
     inner_type_src: str | None = None
     default_src: str | None = None
+    consts: dict[str, tuple[ast.stmt, str]] = {}
+    const_order: list[str] = []
     methods: dict[str, _MethodInfo] = {}
     method_order: list[str] = []
     init_node: ast.FunctionDef | None = None
@@ -1104,11 +1266,23 @@ def _try_plan_single_field_scalar_box(
     for idx, st in enumerate(cls_node.body):
         if _is_docstring_expr(st, idx) or isinstance(st, ast.Pass):
             continue
-        if is_dc and isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name):
+        if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name):
+            nm = st.targets[0].id
+            if nm.startswith('__'):
+                return None
+            consts[nm] = (st, _fresh_name(f'{prefix}_{nm}'.upper() if nm.isupper() else f'{prefix}_{nm}', used_names))
+            const_order.append(nm)
+            continue
+        if isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name):
             ann_u = ast.unparse(st.annotation)
             if ann_u.startswith('ClassVar'):
-                return None
-            if field_name is not None:
+                if st.value is None or st.target.id.startswith('__'):
+                    return None
+                nm = st.target.id
+                consts[nm] = (st, _fresh_name(f'{prefix}_{nm}'.upper() if nm.isupper() else f'{prefix}_{nm}', used_names))
+                const_order.append(nm)
+                continue
+            if not is_dc or field_attr is not None:
                 return None
             ok_def, def_s = _extract_dataclass_default_expr(st.value, offsets, source)
             if not ok_def:
@@ -1116,7 +1290,8 @@ def _try_plan_single_field_scalar_box(
             it_c = _clean_one_line_expr(st.annotation, offsets, source)
             if it_c is None or cname in set(_IDENT_TOKEN_RE.findall(it_c)):
                 return None
-            field_name = st.target.id
+            field_attr = st.target.id
+            ctor_kw_name = st.target.id
             inner_type_src = it_c
             default_src = def_s
             continue
@@ -1126,10 +1301,12 @@ def _try_plan_single_field_scalar_box(
                 continue
             if st.name.startswith('__') and st.name.endswith('__'):
                 return None
-            decs = [_dec_name(d) for d in st.decorator_list]
-            if any(d not in ('staticmethod', 'classmethod', 'property') for d in decs) or len(decs) > 1:
+            cls_dec_info = _classify_method_decorators(
+                st, offsets, source, allowed_kinds=frozenset({'staticmethod', 'classmethod', 'property'})
+            )
+            if cls_dec_info is None:
                 return None
-            kind = decs[0] if decs else 'instance'
+            kind, extra_dec_ln = cls_dec_info
             if kind != 'staticmethod' and (not st.args.args or st.args.posonlyargs):
                 return None
             for sub in ast.walk(st):
@@ -1137,7 +1314,7 @@ def _try_plan_single_field_scalar_box(
                     return None
                 if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == 'super':
                     return None
-            methods[st.name] = _MethodInfo(st, kind, _fresh_name(f'{prefix}_{st.name.lstrip("_")}', used_names))
+            methods[st.name] = _MethodInfo(st, kind, _fresh_name(f'{prefix}_{st.name.lstrip("_")}', used_names), extra_dec_ln)
             method_order.append(st.name)
             continue
         return None
@@ -1146,20 +1323,25 @@ def _try_plan_single_field_scalar_box(
         if init_node is None or init_node.decorator_list or len(init_node.args.args) != 2 or init_node.args.posonlyargs or init_node.args.kwonlyargs or init_node.args.vararg or init_node.args.kwarg:
             return None
         recv_a, val_a = init_node.args.args
-        if val_a.annotation is None or len(init_node.body) != 1:
+        init_body = [bs for bi, bs in enumerate(init_node.body) if not _is_docstring_expr(bs, bi)]
+        if val_a.annotation is None or len(init_body) != 1:
             return None
-        b0 = init_node.body[0]
+        b0 = init_body[0]
+        if isinstance(b0, ast.Assign) and len(b0.targets) == 1:
+            tgt0 = b0.targets[0]
+            rhs0 = b0.value
+        elif isinstance(b0, ast.AnnAssign) and b0.value is not None:
+            tgt0 = b0.target
+            rhs0 = b0.value
+        else:
+            return None
         if not (
-            isinstance(b0, ast.Assign)
-            and len(b0.targets) == 1
-            and isinstance(b0.targets[0], ast.Attribute)
-            and isinstance(b0.targets[0].value, ast.Name)
-            and b0.targets[0].value.id == recv_a.arg
-            and isinstance(b0.value, ast.Name)
-            and b0.value.id == val_a.arg
+            isinstance(tgt0, ast.Attribute)
+            and isinstance(tgt0.value, ast.Name)
+            and tgt0.value.id == recv_a.arg
+            and isinstance(rhs0, ast.Name)
+            and rhs0.id == val_a.arg
         ):
-            return None
-        if b0.targets[0].attr != val_a.arg:
             return None
         it_c = _clean_one_line_expr(val_a.annotation, offsets, source)
         if it_c is None or cname in set(_IDENT_TOKEN_RE.findall(it_c)):
@@ -1169,21 +1351,47 @@ def _try_plan_single_field_scalar_box(
             if dc is None:
                 return None
             default_src = dc
-        field_name = val_a.arg
+        field_attr = tgt0.attr
+        ctor_kw_name = val_a.arg
         inner_type_src = it_c
 
-    if field_name is None or inner_type_src is None:
+    if field_attr is None or ctor_kw_name is None or inner_type_src is None:
         return None
-    # FreeFunctionReceiverClusterDetector is enforced accurately for local classes by _passes_receiver_cluster_guard
+    if is_parsed_fact and ('derive' not in methods or methods['derive'].kind != 'classmethod'):
+        return None
+
+    def _project_box_subscript(sub_node: ast.Subscript) -> str | None:
+        if not box_tparams:
+            return None
+        elts = sub_node.slice.elts if isinstance(sub_node.slice, ast.Tuple) else [sub_node.slice]
+        if len(elts) != len(box_tparams):
+            return None
+        arg_txts: list[str] = []
+        for el in elts:
+            ec = _clean_one_line_expr(el, offsets, source) if id(el) in parents else ast.unparse(el)
+            if not ec:
+                return None
+            arg_txts.append(ec)
+        subs = dict(zip(box_tparams, arg_txts, strict=True))
+        pat = re.compile(r'\b(' + '|'.join(re.escape(k) for k in sorted(subs, key=len, reverse=True)) + r')\b')
+        return pat.sub(lambda m: subs[m.group(1)], inner_type_src)
 
     def _extract_ctor_arg_src(call: ast.Call, c_offs: list[int], c_src: str) -> str | None:
         if len(call.args) == 1 and not call.keywords and not isinstance(call.args[0], ast.Starred):
             return _node_src(call.args[0], c_offs, c_src)
-        if not call.args and len(call.keywords) == 1 and call.keywords[0].arg == field_name:
+        if not call.args and len(call.keywords) == 1 and call.keywords[0].arg == ctor_kw_name:
             return _node_src(call.keywords[0].value, c_offs, c_src)
         if not call.args and not call.keywords and default_src is not None:
             return default_src
         return None
+
+    emitted_blocks: list[str] = []
+    for cnm in const_order:
+        cst, new_cnm = consts[cnm]
+        val = cst.value if isinstance(cst, (ast.Assign, ast.AnnAssign)) else None
+        if val is None:
+            return None
+        emitted_blocks.append(f'{new_cnm} = {_node_src(val, offsets, source)}\n')
 
     emitted_funcs: list[str] = []
     classmethod_returns_box: set[str] = set()
@@ -1194,8 +1402,19 @@ def _try_plan_single_field_scalar_box(
         recv = '' if minfo.kind == 'staticmethod' else fn.args.args[0].arg
         fn_parents = _parent_map(fn)
         inner_reps: list[tuple[int, int, str]] = []
+        override_ret: str | None = None
+        if minfo.kind == 'classmethod' and (
+            (isinstance(fn.returns, ast.Name) and fn.returns.id in (cname, 'Self'))
+            or (isinstance(fn.returns, ast.Constant) and fn.returns.value == cname)
+            or (is_parsed_fact and mname == 'derive' and fn.returns is None)
+        ):
+            override_ret = inner_type_src
 
         for sub in ast.walk(fn):
+            if isinstance(sub, ast.Name) and sub.id == 'Self' and _is_in_annotation(sub, fn_parents):
+                s, e = _node_byte_span(sub, offsets, source)
+                inner_reps.append((s, e, inner_type_src))
+                continue
             if isinstance(sub, ast.Name) and sub.id == recv and minfo.kind in ('instance', 'property'):
                 if _is_in_annotation(sub, fn_parents):
                     s, e = _node_byte_span(sub, offsets, source)
@@ -1205,8 +1424,11 @@ def _try_plan_single_field_scalar_box(
                 if isinstance(par, ast.Attribute) and par.value is sub and isinstance(par.ctx, ast.Load):
                     attr = par.attr
                     ps, pe = _node_byte_span(par, offsets, source)
-                    if attr == field_name:
+                    if attr == field_attr:
                         inner_reps.append((ps, pe, recv))
+                        continue
+                    if attr in consts:
+                        inner_reps.append((ps, pe, consts[attr][1]))
                         continue
                     if attr in methods:
                         mt = methods[attr]
@@ -1229,6 +1451,16 @@ def _try_plan_single_field_scalar_box(
                 return None
             if isinstance(sub, ast.Name) and (sub.id == cname or (minfo.kind == 'classmethod' and sub.id == recv)):
                 if _is_in_annotation(sub, fn_parents):
+                    par_a = fn_parents.get(id(sub))
+                    if isinstance(par_a, ast.Subscript) and par_a.value is sub:
+                        proj_s = _project_box_subscript(par_a)
+                        if proj_s is None:
+                            return None
+                        s, e = _node_byte_span(par_a, offsets, source)
+                        inner_reps.append((s, e, proj_s))
+                        continue
+                    if box_tparams and fn.returns is not sub:
+                        return None
                     s, e = _node_byte_span(sub, offsets, source)
                     inner_reps.append((s, e, inner_type_src))
                     continue
@@ -1237,20 +1469,49 @@ def _try_plan_single_field_scalar_box(
                     arg_s = _extract_ctor_arg_src(par, offsets, source)
                     if arg_s is None:
                         return None
+                    gpar = fn_parents.get(id(par))
+                    # Support `cls(x).method(...)` or `cls(x).field` inside a non-box-returning @classmethod too!
+                    if minfo.kind == 'classmethod' and isinstance(gpar, ast.Attribute) and gpar.value is par and isinstance(gpar.ctx, ast.Load):
+                        ps, pe = _node_byte_span(gpar, offsets, source)
+                        if gpar.attr == field_attr:
+                            inner_reps.append((ps, pe, f'({arg_s})'))
+                            continue
+                        if gpar.attr in methods and methods[gpar.attr].kind == 'property':
+                            inner_reps.append((ps, pe, f'{methods[gpar.attr].new_name}({arg_s})'))
+                            continue
+                        if gpar.attr in methods and methods[gpar.attr].kind == 'instance':
+                            ggpar = fn_parents.get(id(gpar))
+                            if isinstance(ggpar, ast.Call) and ggpar.func is gpar:
+                                gcs, gce = _node_byte_span(ggpar, offsets, source)
+                                if ggpar.args or ggpar.keywords:
+                                    inner_reps.append((gcs, pe + 1, f'{methods[gpar.attr].new_name}({arg_s}, '))
+                                else:
+                                    inner_reps.append((gcs, gce, f'{methods[gpar.attr].new_name}({arg_s})'))
+                                continue
+                        return None
                     if minfo.kind == 'classmethod':
-                        if not (isinstance(fn.returns, ast.Name) and fn.returns.id == cname):
+                        if override_ret is None:
                             return None
                         classmethod_returns_box.add(mname)
                     cs, ce = _node_byte_span(par, offsets, source)
                     inner_reps.append((cs, ce, f'({arg_s})'))
                     continue
-                if isinstance(par, ast.Attribute) and par.value is sub and par.attr in methods and methods[par.attr].kind in ('staticmethod', 'classmethod'):
-                    gpar = fn_parents.get(id(par))
-                    if isinstance(gpar, ast.Call) and gpar.func is par:
+                if isinstance(par, ast.Attribute) and par.value is sub:
+                    if par.attr in consts and isinstance(par.ctx, ast.Load):
                         ps, pe = _node_byte_span(par, offsets, source)
-                        inner_reps.append((ps, pe, methods[par.attr].new_name))
+                        inner_reps.append((ps, pe, consts[par.attr][1]))
                         continue
+                    if par.attr in methods and methods[par.attr].kind in ('staticmethod', 'classmethod'):
+                        gpar = fn_parents.get(id(par))
+                        if isinstance(gpar, ast.Call) and gpar.func is par:
+                            ps, pe = _node_byte_span(par, offsets, source)
+                            inner_reps.append((ps, pe, methods[par.attr].new_name))
+                            continue
                 return None
+
+        if minfo.kind == 'classmethod' and override_ret is not None and mname not in classmethod_returns_box:
+            # Returned via helper or variable rather than direct cls(...)? Require explicit box construction to verify soundness.
+            return None
 
         extra_params = _format_extra_params(fn, offsets, source, skip_first=minfo.kind != 'staticmethod')
         if extra_params is None:
@@ -1259,23 +1520,39 @@ def _try_plan_single_field_scalar_box(
             full_params = f'{recv}: {inner_type_src}, {extra_params}' if extra_params else f'{recv}: {inner_type_src}'
         else:
             full_params = extra_params
-        blk = _emit_function_block(fn, minfo.new_name, full_params, inner_reps, offsets, source)
+        blk = _emit_function_block(
+            fn,
+            minfo.new_name,
+            full_params,
+            inner_reps,
+            offsets,
+            source,
+            extra_dec_line=minfo.extra_dec_line,
+            override_ret_src=override_ret,
+        )
         if blk is None:
             return None
         emitted_funcs.append(blk)
 
+    if is_parsed_fact and 'derive' not in classmethod_returns_box:
+        return None
     if not _passes_receiver_cluster_guard(mod, emitted_funcs):
         return None
+    emitted_all = [*emitted_blocks, *emitted_funcs]
 
-    # Identify identifiers inside inner_type_src so cross-file annotations can import them if needed
     inner_type_ast = ast.parse(inner_type_src, mode='eval').body
-    inner_type_names = {n.id for n in ast.walk(inner_type_ast) if isinstance(n, ast.Name)} - _BUILTIN_NAMES
-    owner_bindings = _bindings_for_parsed_module(
-        next(pm for pm in snapshot.parsed_modules if pm.file_path == file_path),
-        owner_module_name,
-        file_path,
-    )
+    inner_type_names = {n.id for n in ast.walk(inner_type_ast) if isinstance(n, ast.Name)} - _BUILTIN_NAMES - set(box_tparams)
+    owner_pm = parsed_by_fp[file_path]
+    owner_bindings = _bindings_for_parsed_module(owner_pm, owner_module_name, file_path)
     owner_bindings.collect_module(mod)
+    derive_fn_name = methods['derive'].new_name if is_parsed_fact else ''
+
+    def _is_box_type_ann(ann: ast.expr | None) -> bool:
+        if isinstance(ann, ast.Name) and ann.id == cname and not box_tparams:
+            return True
+        if box_tparams and isinstance(ann, ast.Subscript) and isinstance(ann.value, ast.Name) and ann.value.id == cname:
+            return _project_box_subscript(ann) is not None
+        return False
 
     def _plan_box_in_module(
         t_mod: ast.Module,
@@ -1287,25 +1564,40 @@ def _try_plan_single_field_scalar_box(
         ext_reps: list[tuple[int, int, str]] = []
         used_syms: set[str] = set()
         wrote_ann = False
+        handled_subscripts: set[int] = set()
 
         funcs_returning_box: set[str] = {
             st.name
             for st in t_mod.body
-            if isinstance(st, ast.FunctionDef) and isinstance(st.returns, ast.Name) and st.returns.id == cname
+            if isinstance(st, ast.FunctionDef) and _is_box_type_ann(st.returns)
         }
         func_box_param_positions: dict[str, set[int]] = {}
         func_box_param_names: dict[str, set[str]] = {}
         for st in t_mod.body:
             if isinstance(st, ast.FunctionDef):
                 for idx_a, a in enumerate(st.args.args):
-                    if isinstance(a.annotation, ast.Name) and a.annotation.id == cname:
+                    if _is_box_type_ann(a.annotation):
                         func_box_param_positions.setdefault(st.name, set()).add(idx_a)
                         func_box_param_names.setdefault(st.name, set()).add(a.arg)
                 for a in st.args.kwonlyargs:
-                    if isinstance(a.annotation, ast.Name) and a.annotation.id == cname:
+                    if _is_box_type_ann(a.annotation):
                         func_box_param_names.setdefault(st.name, set()).add(a.arg)
 
+        def _is_parsed_fact_lookup_call(expr: ast.expr) -> bool:
+            return (
+                is_parsed_fact
+                and isinstance(expr, ast.Call)
+                and isinstance(expr.func, ast.Attribute)
+                and expr.func.attr == 'fact'
+                and len(expr.args) == 1
+                and not expr.keywords
+                and isinstance(expr.args[0], ast.Name)
+                and expr.args[0].id == cname
+            )
+
         def _is_box_producing_expr(expr: ast.expr) -> bool:
+            if _is_parsed_fact_lookup_call(expr):
+                return True
             if isinstance(expr, ast.Call):
                 if isinstance(expr.func, ast.Name) and (expr.func.id == cname or expr.func.id in funcs_returning_box):
                     return True
@@ -1321,8 +1613,12 @@ def _try_plan_single_field_scalar_box(
         def _rewrite_box_attr_use(recv_expr_src: str, attr_node: ast.Attribute) -> bool:
             attr = attr_node.attr
             ps, pe = _node_byte_span(attr_node, t_offs, t_src)
-            if attr == field_name:
+            if attr == field_attr:
                 ext_reps.append((ps, pe, recv_expr_src))
+                return True
+            if attr in consts:
+                ext_reps.append((ps, pe, consts[attr][1]))
+                used_syms.add(consts[attr][1])
                 return True
             if attr in methods:
                 mt = methods[attr]
@@ -1341,14 +1637,13 @@ def _try_plan_single_field_scalar_box(
                     return True
             return False
 
-        # Support module-level `CONST = Box(...)` constants too!
         mod_const_boxes: set[str] = set()
         for st in t_mod.body:
             if id(st) in excl_ids:
                 continue
             if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name) and _is_box_producing_expr(st.value):
                 mod_const_boxes.add(st.targets[0].id)
-            elif isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name) and isinstance(st.annotation, ast.Name) and st.annotation.id == cname and st.value is not None and _is_box_producing_expr(st.value):
+            elif isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name) and _is_box_type_ann(st.annotation) and st.value is not None and _is_box_producing_expr(st.value):
                 mod_const_boxes.add(st.target.id)
 
         fn_scopes: list[ast.AST] = [n for n in ast.walk(t_mod) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and id(n) not in excl_ids]
@@ -1356,15 +1651,21 @@ def _try_plan_single_field_scalar_box(
         if mod_const_boxes:
             box_vars_by_scope[id(t_mod)] = mod_const_boxes
 
+        box_trigger_tokens = (cname, *funcs_returning_box, *mod_const_boxes)
         for sc in fn_scopes:
             assert isinstance(sc, (ast.FunctionDef, ast.AsyncFunctionDef))
+            scs_ln = statement_start_line(sc)
+            sce_ln = sc.end_lineno or sc.lineno
+            sc_slice = t_src[t_offs[scs_ln - 1] : t_offs[sce_ln]]
+            if not any(tok in sc_slice for tok in box_trigger_tokens):
+                continue
             bvars: set[str] = set()
             for a in (*sc.args.posonlyargs, *sc.args.args, *sc.args.kwonlyargs):
-                if isinstance(a.annotation, ast.Name) and a.annotation.id == cname:
+                if _is_box_type_ann(a.annotation):
                     bvars.add(a.arg)
                 elif a.annotation is not None and any(isinstance(x, ast.Name) and x.id == cname for x in ast.walk(a.annotation)):
                     return None
-            if sc.returns is not None and not (isinstance(sc.returns, ast.Name) and sc.returns.id == cname):
+            if sc.returns is not None and not _is_box_type_ann(sc.returns):
                 if any(isinstance(x, ast.Name) and x.id == cname for x in ast.walk(sc.returns)):
                     return None
             for st in ast.walk(sc):
@@ -1373,8 +1674,13 @@ def _try_plan_single_field_scalar_box(
                         bvars.add(st.targets[0].id)
                     elif st.targets[0].id in bvars:
                         return None
+                elif isinstance(st, ast.NamedExpr) and isinstance(st.target, ast.Name):
+                    if _is_box_producing_expr(st.value):
+                        bvars.add(st.target.id)
+                    elif st.target.id in bvars:
+                        return None
                 elif isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name):
-                    if isinstance(st.annotation, ast.Name) and st.annotation.id == cname:
+                    if _is_box_type_ann(st.annotation):
                         bvars.add(st.target.id)
                     elif any(isinstance(x, ast.Name) and x.id == cname for x in ast.walk(st.annotation)):
                         return None
@@ -1386,7 +1692,6 @@ def _try_plan_single_field_scalar_box(
                                 return None
                 box_vars_by_scope[id(sc)] = bvars
 
-        # Verify module-level box constants are never imported externally and only used safely in t_mod
         if mod_const_boxes:
             for mc in mod_const_boxes:
                 if _snapshot_files_by_token(snapshot).get(mc, frozenset()) - {file_path}:
@@ -1397,12 +1702,9 @@ def _try_plan_single_field_scalar_box(
                 if isinstance(n.ctx, ast.Del):
                     return None
                 par = t_parents.get(id(n))
-                if isinstance(par, ast.arg) and par in [d for st in t_mod.body if isinstance(st, ast.FunctionDef) for d in st.args.defaults]:
-                    continue
-                # Allow as default value of parameter annotated `: Box`!
                 if isinstance(par, (ast.FunctionDef, ast.AsyncFunctionDef)) and (n in par.args.defaults or n in par.args.kw_defaults):
                     continue
-                if isinstance(par, ast.AnnAssign) and par.value is n and isinstance(par.annotation, ast.Name) and par.annotation.id == cname:
+                if isinstance(par, ast.AnnAssign) and par.value is n and _is_box_type_ann(par.annotation):
                     continue
                 if isinstance(par, ast.Attribute) and par.value is n and isinstance(par.ctx, ast.Load):
                     if _rewrite_box_attr_use(n.id, par):
@@ -1414,7 +1716,7 @@ def _try_plan_single_field_scalar_box(
                 continue
             bvars = box_vars_by_scope[id(sc)]
             assert isinstance(sc, (ast.FunctionDef, ast.AsyncFunctionDef))
-            sc_returns_box = isinstance(sc.returns, ast.Name) and sc.returns.id == cname
+            sc_returns_box = _is_box_type_ann(sc.returns)
             for n in ast.walk(sc):
                 if not isinstance(n, ast.Name) or n.id not in bvars or isinstance(n.ctx, ast.Store):
                     continue
@@ -1437,7 +1739,7 @@ def _try_plan_single_field_scalar_box(
                 return None
 
         for n in ast.walk(t_mod):
-            if id(n) in excl_ids:
+            if id(n) in excl_ids or id(n) in handled_subscripts:
                 continue
             if isinstance(n, ast.Constant) and n.value == cname:
                 return None
@@ -1445,6 +1747,22 @@ def _try_plan_single_field_scalar_box(
                 continue
             if _is_in_annotation(n, t_parents):
                 par = t_parents.get(id(n))
+                if box_tparams and isinstance(par, ast.Subscript) and par.value is n:
+                    proj_t = _project_box_subscript(par)
+                    if proj_t is None:
+                        return None
+                    gpar = t_parents.get(id(par))
+                    if not isinstance(gpar, (ast.arg, ast.FunctionDef, ast.AsyncFunctionDef, ast.AnnAssign)):
+                        return None
+                    if isinstance(gpar, ast.AnnAssign) and isinstance(t_parents.get(id(gpar)), ast.ClassDef):
+                        return None
+                    s, e = _node_byte_span(par, t_offs, t_src)
+                    ext_reps.append((s, e, proj_t))
+                    handled_subscripts.update(id(x) for x in ast.walk(par))
+                    wrote_ann = True
+                    continue
+                if box_tparams:
+                    return None
                 if not isinstance(par, (ast.arg, ast.FunctionDef, ast.AsyncFunctionDef, ast.AnnAssign)):
                     return None
                 if isinstance(par, ast.AnnAssign) and isinstance(t_parents.get(id(par)), ast.ClassDef):
@@ -1454,6 +1772,33 @@ def _try_plan_single_field_scalar_box(
                 wrote_ann = True
                 continue
             par = t_parents.get(id(n))
+            # Support `pm.fact(FooFact)` and `pm.existing_fact(FooFact)`!
+            if (
+                is_parsed_fact
+                and isinstance(par, ast.Call)
+                and len(par.args) == 1
+                and par.args[0] is n
+                and not par.keywords
+                and isinstance(par.func, ast.Attribute)
+                and par.func.attr in ('fact', 'existing_fact')
+            ):
+                used_syms.add(derive_fn_name)
+                gpar = t_parents.get(id(par))
+                f_s, f_e = _node_byte_span(par.func, t_offs, t_src)
+                new_fact_call = f'{t_src[f_s:f_e]}({derive_fn_name})'
+                if isinstance(gpar, ast.Attribute) and gpar.value is par and isinstance(gpar.ctx, ast.Load) and par.func.attr == 'fact':
+                    if not _rewrite_box_attr_use(new_fact_call, gpar):
+                        return None
+                    continue
+                if par.func.attr == 'fact':
+                    if isinstance(gpar, (ast.Assign, ast.AnnAssign, ast.NamedExpr, ast.Return)) and gpar.value is par:
+                        ns, ne = _node_byte_span(n, t_offs, t_src)
+                        ext_reps.append((ns, ne, derive_fn_name))
+                        continue
+                    return None
+                # `existing_fact`: only allow immediate `.field_attr` unwrap when guarded or direct boolean/None test if inner_type cannot be None, wait:
+                # for `existing_fact`, only allow `(x := pm.existing_fact(Foo)) is not None ... x.field`? Keep it 100% strict: only allow `pm.existing_fact(Foo)` when assigned to `v` and every use of `v` is `v is None` / `v is not None` or `v.<field_attr>` (assuming inner_type is non-None)!
+                return None
             if isinstance(par, ast.Call) and par.func is n:
                 arg_s = _extract_ctor_arg_src(par, t_offs, t_src)
                 if arg_s is None:
@@ -1463,35 +1808,52 @@ def _try_plan_single_field_scalar_box(
                     if not _rewrite_box_attr_use(f'({arg_s})', gpar):
                         return None
                     continue
-                if isinstance(gpar, (ast.Assign, ast.AnnAssign, ast.Return)) and gpar.value is par:
+                if isinstance(gpar, (ast.Assign, ast.AnnAssign, ast.NamedExpr, ast.Return)) and gpar.value is par:
                     cs, ce = _node_byte_span(par, t_offs, t_src)
                     ext_reps.append((cs, ce, f'({arg_s})'))
                     continue
-                return None
-            if isinstance(par, ast.Attribute) and par.value is n and par.attr in methods and methods[par.attr].kind in ('classmethod', 'staticmethod'):
-                mt = methods[par.attr]
-                gpar = t_parents.get(id(par))
-                if not (isinstance(gpar, ast.Call) and gpar.func is par):
-                    return None
-                ggpar = t_parents.get(id(gpar))
-                used_syms.add(mt.new_name)
-                if par.attr in classmethod_returns_box:
-                    if isinstance(ggpar, ast.Attribute) and ggpar.value is gpar:
-                        ps, pe = _node_byte_span(par, t_offs, t_src)
-                        _, ce = _node_byte_span(gpar, t_offs, t_src)
-                        call_rest = t_src[pe:ce]
-                        if not _rewrite_box_attr_use(f'{mt.new_name}{call_rest}', ggpar):
-                            return None
+                if isinstance(gpar, ast.Call) and isinstance(gpar.func, ast.Name) and par in gpar.args and gpar.args.index(par) in func_box_param_positions.get(gpar.func.id, set()):
+                    cs, ce = _node_byte_span(par, t_offs, t_src)
+                    ext_reps.append((cs, ce, f'({arg_s})'))
+                    continue
+                if isinstance(gpar, ast.keyword) and gpar.value is par:
+                    ggpar = t_parents.get(id(gpar))
+                    if isinstance(ggpar, ast.Call) and isinstance(ggpar.func, ast.Name) and gpar.arg in func_box_param_names.get(ggpar.func.id, set()):
+                        cs, ce = _node_byte_span(par, t_offs, t_src)
+                        ext_reps.append((cs, ce, f'({arg_s})'))
                         continue
-                    if not (
-                        (isinstance(ggpar, ast.Assign) and ggpar.value is gpar and len(ggpar.targets) == 1 and isinstance(ggpar.targets[0], ast.Name))
-                        or (isinstance(ggpar, ast.AnnAssign) and ggpar.value is gpar and isinstance(ggpar.target, ast.Name))
-                        or (isinstance(ggpar, ast.Return) and ggpar.value is gpar)
-                    ):
+                return None
+            if isinstance(par, ast.Attribute) and par.value is n and isinstance(par.ctx, ast.Load):
+                if par.attr in consts:
+                    ps, pe = _node_byte_span(par, t_offs, t_src)
+                    ext_reps.append((ps, pe, consts[par.attr][1]))
+                    used_syms.add(consts[par.attr][1])
+                    continue
+                if par.attr in methods and methods[par.attr].kind in ('classmethod', 'staticmethod'):
+                    mt = methods[par.attr]
+                    gpar = t_parents.get(id(par))
+                    if not (isinstance(gpar, ast.Call) and gpar.func is par):
                         return None
-                ps, pe = _node_byte_span(par, t_offs, t_src)
-                ext_reps.append((ps, pe, mt.new_name))
-                continue
+                    ggpar = t_parents.get(id(gpar))
+                    used_syms.add(mt.new_name)
+                    if par.attr in classmethod_returns_box:
+                        if isinstance(ggpar, ast.Attribute) and ggpar.value is gpar:
+                            ps, pe = _node_byte_span(par, t_offs, t_src)
+                            _, ce = _node_byte_span(gpar, t_offs, t_src)
+                            call_rest = t_src[pe:ce]
+                            if not _rewrite_box_attr_use(f'{mt.new_name}{call_rest}', ggpar):
+                                return None
+                            continue
+                        if not (
+                            (isinstance(ggpar, ast.Assign) and ggpar.value is gpar and len(ggpar.targets) == 1 and isinstance(ggpar.targets[0], ast.Name))
+                            or (isinstance(ggpar, ast.AnnAssign) and ggpar.value is gpar and isinstance(ggpar.target, ast.Name))
+                            or (isinstance(ggpar, ast.NamedExpr) and ggpar.value is gpar and isinstance(ggpar.target, ast.Name))
+                            or (isinstance(ggpar, ast.Return) and ggpar.value is gpar)
+                        ):
+                            return None
+                    ps, pe = _node_byte_span(par, t_offs, t_src)
+                    ext_reps.append((ps, pe, mt.new_name))
+                    continue
             return None
 
         return (ext_reps, used_syms, wrote_ann)
@@ -1504,16 +1866,13 @@ def _try_plan_single_field_scalar_box(
     cls_s = offsets[statement_start_line(cls_node) - 1]
     cls_e = offsets[cls_node.end_lineno or cls_node.lineno]
     out: dict[str, list[tuple[int, int, str]]] = {
-        file_path: [*all_reps, *owner_reps, (cls_s, cls_e, '\n'.join(emitted_funcs))]
+        file_path: [*all_reps, *owner_reps, (cls_s, cls_e, '\n'.join(emitted_all))]
     }
 
     for cfp in consumer_fps:
         pm = parsed_by_fp[cfp]
         assert isinstance(pm.module, ast.Module)
-        c_offs = _line_offsets(pm.source)
-        c_par = _parent_map(pm.module)
-        b = _bindings_for_parsed_module(pm, pm.module_name, cfp)
-        b.collect_module(pm.module)
+        c_offs, c_par, _, b = _snapshot_module_ast_meta(snapshot, cfp)
         ok_pre, _, imp_excl = _rewrite_consumer_import_stmt(pm.module, pm.source, c_offs, owner_module_name, b, cname, ())
         if not ok_pre:
             return None
@@ -1526,7 +1885,6 @@ def _try_plan_single_field_scalar_box(
             for tnm in sorted(inner_type_names):
                 if tnm in b.all_bound:
                     continue
-                # Can only import from owner_mod if tnm is locally defined in owner_mod!
                 if tnm in owner_bindings.local_defs:
                     extra_owner_type_imps.append(tnm)
                 else:
@@ -1552,11 +1910,10 @@ def _try_plan_non_escaping_procedure(
     all_reps: Sequence[tuple[int, int, str]],
     all_excl: set[int],
 ) -> dict[str, list[tuple[int, int, str]]] | None:
-    if len(consumer_fps) > 5:
+    if len(consumer_fps) > 8:
         return None
     for b in cls_node.bases:
-        bname = b.id if isinstance(b, ast.Name) else (b.attr if isinstance(b, ast.Attribute) else '')
-        if bname not in _PASSIVE_BASES:
+        if not _is_passive_or_generic_base(b):
             return None
     is_dc = False
     for dec in cls_node.decorator_list:
@@ -1567,14 +1924,15 @@ def _try_plan_non_escaping_procedure(
 
     cname = cls_node.name
     prefix = _snake_prefix(cname, private=not bool(consumer_fps))
-    used_names = _module_used_top_names(mod)
-    parsed_by_fp = {pm.file_path: pm for pm in snapshot.parsed_modules}
+    used_names = set(_snapshot_module_ast_meta(snapshot, file_path)[2])
+    parsed_by_fp = _snapshot_parsed_by_fp(snapshot)
     for cfp in consumer_fps:
-        cpm = parsed_by_fp[cfp]
-        if isinstance(cpm.module, ast.Module):
-            used_names |= _module_used_top_names(cpm.module)
+        used_names |= _snapshot_module_ast_meta(snapshot, cfp)[2]
 
-    fields: list[tuple[str, str, str | None]] = []
+    ctor_fields: list[tuple[str, str, str | None]] = []
+    local_coll_fields: list[tuple[str, str, str]] = []  # (param_key, type_src, init_expr_src)
+    consts: dict[str, tuple[ast.stmt, str]] = {}
+    const_order: list[str] = []
     methods: dict[str, _MethodInfo] = {}
     method_order: list[str] = []
     init_node: ast.FunctionDef | None = None
@@ -1583,17 +1941,34 @@ def _try_plan_non_escaping_procedure(
     for idx, st in enumerate(cls_node.body):
         if _is_docstring_expr(st, idx) or isinstance(st, ast.Pass):
             continue
-        if is_dc and isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name):
+        if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name):
+            nm = st.targets[0].id
+            if nm.startswith('__'):
+                return None
+            consts[nm] = (st, _fresh_name(f'{prefix}_{nm}'.upper() if nm.isupper() else f'{prefix}_{nm}', used_names))
+            const_order.append(nm)
+            continue
+        if isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name):
             ann_u = ast.unparse(st.annotation)
             if ann_u.startswith('ClassVar'):
-                return None
-            ok_def, d_src = _extract_dataclass_default_expr(st.value, offsets, source)
-            if not ok_def:
+                if st.value is None or st.target.id.startswith('__'):
+                    return None
+                nm = st.target.id
+                consts[nm] = (st, _fresh_name(f'{prefix}_{nm}'.upper() if nm.isupper() else f'{prefix}_{nm}', used_names))
+                const_order.append(nm)
+                continue
+            if not is_dc:
                 return None
             t_src = _clean_one_line_expr(st.annotation, offsets, source)
             if t_src is None or cname in set(_IDENT_TOKEN_RE.findall(t_src)):
                 return None
-            fields.append((st.target.id, t_src, d_src))
+            if (coll_init := _extract_dataclass_local_collection_init(st.value)) is not None:
+                local_coll_fields.append((st.target.id, t_src, coll_init))
+                continue
+            ok_def, d_src = _extract_dataclass_default_expr(st.value, offsets, source)
+            if not ok_def:
+                return None
+            ctor_fields.append((st.target.id, t_src, d_src))
             continue
         if isinstance(st, ast.FunctionDef):
             if st.name == '__init__' and not is_dc:
@@ -1601,10 +1976,10 @@ def _try_plan_non_escaping_procedure(
                 continue
             if st.name.startswith('__') and st.name.endswith('__'):
                 return None
-            decs = [_dec_name(d) for d in st.decorator_list]
-            if any(d not in _ALLOWED_METHOD_DECS for d in decs) or len(decs) > 1:
+            cls_dec_info = _classify_method_decorators(st, offsets, source)
+            if cls_dec_info is None:
                 return None
-            kind = decs[0] if decs else 'instance'
+            kind, extra_dec_ln = cls_dec_info
             if kind == 'cached_property':
                 has_cached_prop = True
             if kind != 'staticmethod' and (not st.args.args or st.args.posonlyargs):
@@ -1614,11 +1989,12 @@ def _try_plan_non_escaping_procedure(
                     return None
                 if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == 'super':
                     return None
-            methods[st.name] = _MethodInfo(st, kind, _fresh_name(f'{prefix}_{st.name.lstrip("_")}', used_names))
+            methods[st.name] = _MethodInfo(st, kind, _fresh_name(f'{prefix}_{st.name.lstrip("_")}', used_names), extra_dec_ln)
             method_order.append(st.name)
             continue
         return None
 
+    field_attr_to_param: dict[str, str] = {}
     if not is_dc:
         if init_node is None or init_node.decorator_list or init_node.args.posonlyargs or init_node.args.vararg or init_node.args.kwarg or not init_node.args.args:
             return None
@@ -1631,97 +2007,147 @@ def _try_plan_non_escaping_procedure(
         for i, a in enumerate(pos_init):
             ann_s = _clean_one_line_expr(a.annotation, offsets, source) if a.annotation is not None else 'object'
             d_s = _clean_one_line_expr(init_node.args.defaults[i - def_s], offsets, source) if i >= def_s else None
-            if ann_s is None or (i >= def_s and d_s is None):
+            if ann_s is None or cname in set(_IDENT_TOKEN_RE.findall(ann_s)) or (i >= def_s and d_s is None):
                 return None
             param_meta[a.arg] = (ann_s, d_s)
             param_seq.append(a.arg)
         for a, kd in zip(init_node.args.kwonlyargs, init_node.args.kw_defaults, strict=True):
             ann_s = _clean_one_line_expr(a.annotation, offsets, source) if a.annotation is not None else 'object'
             d_s = _clean_one_line_expr(kd, offsets, source) if kd is not None else None
-            if ann_s is None or (kd is not None and d_s is None):
+            if ann_s is None or cname in set(_IDENT_TOKEN_RE.findall(ann_s)) or (kd is not None and d_s is None):
                 return None
             param_meta[a.arg] = (ann_s, d_s)
             param_seq.append(a.arg)
         attr_by_param: dict[str, str] = {}
-        for ist in init_node.body:
-            if (
-                isinstance(ist, ast.Assign)
-                and len(ist.targets) == 1
-                and isinstance(ist.targets[0], ast.Attribute)
-                and isinstance(ist.targets[0].value, ast.Name)
-                and ist.targets[0].value.id == recv_init
-                and isinstance(ist.value, ast.Name)
-                and ist.value.id in param_meta
-            ):
-                attr_by_param[ist.value.id] = ist.targets[0].attr
+        init_body = [ist for idx_i, ist in enumerate(init_node.body) if not _is_docstring_expr(ist, idx_i) and not isinstance(ist, ast.Pass)]
+        for ist in init_body:
+            if isinstance(ist, ast.Assign) and len(ist.targets) == 1 and isinstance(ist.targets[0], ast.Attribute):
+                tgt_a = ist.targets[0]
+                ann_a = None
+                val_a = ist.value
+            elif isinstance(ist, ast.AnnAssign) and isinstance(ist.target, ast.Attribute) and ist.value is not None:
+                tgt_a = ist.target
+                ann_a = ist.annotation
+                val_a = ist.value
             else:
                 return None
-        if set(attr_by_param) != set(param_seq) or len(set(attr_by_param.values())) != len(param_seq):
+            if not (isinstance(tgt_a.value, ast.Name) and tgt_a.value.id == recv_init):
+                return None
+            if isinstance(val_a, ast.Name) and val_a.id in param_meta:
+                if val_a.id in attr_by_param:
+                    return None
+                attr_by_param[val_a.id] = tgt_a.attr
+            elif (coll_lit := _extract_empty_collection_literal(val_a)) is not None:
+                if ann_a is not None:
+                    c_ann = _clean_one_line_expr(ann_a, offsets, source)
+                    if c_ann is None or cname in set(_IDENT_TOKEN_RE.findall(c_ann)):
+                        return None
+                else:
+                    c_ann = 'list[Any]' if coll_lit == '[]' else ('dict[Any, Any]' if coll_lit == '{}' else 'set[Any]')
+                p_key = f'_coll_{tgt_a.attr.lstrip("_")}'
+                if p_key in param_meta or tgt_a.attr in field_attr_to_param:
+                    return None
+                local_coll_fields.append((p_key, c_ann, coll_lit))
+                field_attr_to_param[tgt_a.attr] = p_key
+            else:
+                return None
+        if set(attr_by_param) != set(param_seq) or len(set(attr_by_param.values()) | set(field_attr_to_param)) != len(param_seq) + len(local_coll_fields):
             return None
-        fields = [(p, param_meta[p][0], param_meta[p][1]) for p in param_seq]
-        field_attr_to_param = {attr_by_param[p]: p for p in param_seq}
+        ctor_fields = [(p, param_meta[p][0], param_meta[p][1]) for p in param_seq]
+        for p in param_seq:
+            field_attr_to_param[attr_by_param[p]] = p
     else:
-        field_attr_to_param = {fnm: fnm for fnm, _, _ in fields}
+        for fnm, _, _ in ctor_fields:
+            field_attr_to_param[fnm] = fnm
+        for fnm, _, _ in local_coll_fields:
+            field_attr_to_param[fnm] = fnm
 
-    if not fields or not methods or len(fields) > 10:
+    all_fields: list[tuple[str, str, str | None]] = [*ctor_fields, *((fnm, ts, init_s) for fnm, ts, init_s in local_coll_fields)]
+    if not all_fields or not methods or len(all_fields) > 10:
         return None
 
-    field_param_names = [fnm for fnm, _, _ in fields]
-    field_defaults = {fnm: d for fnm, _, d in fields if d is not None}
-    kw_param_for_field = {fnm: f'_f_{fnm.lstrip("_")}' for fnm in field_param_names}
+    ctor_param_names = [fnm for fnm, _, _ in ctor_fields]
+    ctor_defaults = {fnm: d for fnm, _, d in ctor_fields if d is not None}
+    local_coll_inits = {fnm: init_s for fnm, _, init_s in local_coll_fields}
+    all_field_param_names = [fnm for fnm, _, _ in all_fields]
+    kw_param_for_field = {fnm: f'_f_{fnm.lstrip("_")}' for fnm in all_field_param_names}
+    if len(set(kw_param_for_field.values())) != len(all_field_param_names):
+        return None
 
     def _bind_ctor_call_kwargs(call: ast.Call, c_offs: list[int], c_src: str) -> dict[str, str] | None:
         if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
             return None
-        if len(call.args) > len(field_param_names):
+        if len(call.args) > len(ctor_param_names):
             return None
         bound: dict[str, str] = {}
         for idx_a, a in enumerate(call.args):
             ac = _clean_one_line_expr(a, c_offs, c_src)
             if ac is None:
                 return None
-            bound[field_param_names[idx_a]] = ac
+            bound[ctor_param_names[idx_a]] = ac
         for kw in call.keywords:
             assert kw.arg is not None
-            if kw.arg not in kw_param_for_field or kw.arg in bound:
+            if kw.arg not in ctor_param_names or kw.arg in bound:
                 return None
             kc = _clean_one_line_expr(kw.value, c_offs, c_src)
             if kc is None:
                 return None
             bound[kw.arg] = kc
-        for fnm in field_param_names:
+        for fnm in ctor_param_names:
             if fnm not in bound:
-                if fnm in field_defaults:
-                    bound[fnm] = field_defaults[fnm]
+                if fnm in ctor_defaults:
+                    bound[fnm] = ctor_defaults[fnm]
                 else:
                     return None
+        for fnm, init_s in local_coll_inits.items():
+            bound[fnm] = init_s
         return bound
 
     def _format_bound_field_kwargs(bound: Mapping[str, str]) -> str:
-        return ', '.join(f'{kw_param_for_field[fnm]}={bound[fnm]}' for fnm in field_param_names)
+        return ', '.join(f'{kw_param_for_field[fnm]}={bound[fnm]}' for fnm in all_field_param_names)
 
     factories: dict[str, ast.FunctionDef] = {}
+    one_stmt_factories: dict[str, ast.FunctionDef] = {}
+    runners: dict[str, ast.FunctionDef] = {}
+
     for mname, minfo in methods.items():
         if minfo.kind == 'classmethod':
             fn = minfo.node
-            if not fn.body or not isinstance(fn.body[-1], ast.Return) or not isinstance(fn.body[-1].value, ast.Call):
-                return None
-            rcall = fn.body[-1].value
             recv = fn.args.args[0].arg
-            if not (isinstance(rcall.func, ast.Name) and rcall.func.id in (recv, cname)):
-                return None
             fn_p = _parent_map(fn)
-            for sub in ast.walk(fn):
-                if sub is rcall.func:
+            ret_mentions_cls = fn.returns is not None and any(
+                (isinstance(x, ast.Name) and x.id in (cname, 'Self')) or (isinstance(x, ast.Constant) and x.value == cname)
+                for x in ast.walk(fn.returns)
+            )
+            # Check if factory (`return cls(...)`)
+            eff_body = [bs for bi, bs in enumerate(fn.body) if not _is_docstring_expr(bs, bi)]
+            if (
+                eff_body
+                and isinstance(eff_body[-1], ast.Return)
+                and isinstance(eff_body[-1].value, ast.Call)
+                and isinstance(eff_body[-1].value.func, ast.Name)
+                and eff_body[-1].value.func.id in (recv, cname)
+            ):
+                rcall = eff_body[-1].value
+                other_cls_refs = any(
+                    sub is not rcall.func
+                    and isinstance(sub, ast.Name)
+                    and sub.id in (recv, cname, 'Self')
+                    and not _is_in_annotation(sub, fn_p)
+                    for sub in ast.walk(fn)
+                )
+                if not other_cls_refs and _bind_ctor_call_kwargs(rcall, offsets, source) is not None:
+                    factories[mname] = fn
+                    if len(eff_body) == 1:
+                        one_stmt_factories[mname] = fn
                     continue
-                if isinstance(sub, ast.Name) and sub.id in (recv, cname) and not _is_in_annotation(sub, fn_p):
-                    return None
-            if _bind_ctor_call_kwargs(rcall, offsets, source) is None:
-                return None
-            factories[mname] = fn
+            # Otherwise check if runner (`@classmethod` whose return type does NOT return Cls/Self)
+            if not ret_mentions_cls and fn.returns is not None:
+                runners[mname] = fn
+                continue
+            return None
 
-    # Check internal method accesses (also refuse cached_property accessed > 1 time inside methods)
-    internal_cached_reads = 0
+    internal_cached_reads: dict[str, int] = defaultdict(int)
     for mname, minfo in methods.items():
         if minfo.kind == 'classmethod':
             continue
@@ -1738,27 +2164,29 @@ def _try_plan_non_escaping_procedure(
                 par = fn_p.get(id(sub))
                 if not (isinstance(par, ast.Attribute) and par.value is sub and isinstance(par.ctx, ast.Load)):
                     return None
+                if par.attr in consts:
+                    continue
                 if sub.id == cname:
-                    if par.attr in methods and methods[par.attr].kind == 'staticmethod':
+                    if par.attr in methods and (methods[par.attr].kind == 'staticmethod' or par.attr in runners):
                         gpar = fn_p.get(id(par))
                         if isinstance(gpar, ast.Call) and gpar.func is par:
                             continue
                     return None
                 if par.attr in field_attr_to_param:
                     continue
-                if par.attr in methods and par.attr not in factories:
+                if par.attr in methods and par.attr not in factories and par.attr not in runners:
                     mt = methods[par.attr]
                     gpar = fn_p.get(id(par))
                     if mt.kind in ('property', 'cached_property'):
                         if mt.kind == 'cached_property':
-                            internal_cached_reads += 1
+                            internal_cached_reads[par.attr] += 1
                         if isinstance(gpar, ast.Call) and gpar.func is par:
                             return None
                         continue
                     if isinstance(gpar, ast.Call) and gpar.func is par:
                         continue
                 return None
-    if has_cached_prop and internal_cached_reads > 0:
+    if has_cached_prop and any(cnt > 1 for cnt in internal_cached_reads.values()):
         return None
 
     needed_factory_combos: dict[tuple[str, str], str] = {}
@@ -1768,6 +2196,68 @@ def _try_plan_non_escaping_procedure(
         if key not in needed_factory_combos:
             needed_factory_combos[key] = _fresh_name(f'{prefix}_{fac_name.lstrip("_")}_{target_mname.lstrip("_")}', used_names)
         return needed_factory_combos[key]
+
+    def _inline_one_stmt_factory_call(fac_name: str, call: ast.Call, c_offs: list[int], c_src: str) -> dict[str, str] | None:
+        if fac_name not in one_stmt_factories:
+            return None
+        fac_fn = one_stmt_factories[fac_name]
+        if fac_fn.args.posonlyargs or fac_fn.args.vararg or fac_fn.args.kwarg:
+            return None
+        if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
+            return None
+        pos_p = fac_fn.args.args[1:]
+        if len(call.args) > len(pos_p):
+            return None
+        n_d = len(fac_fn.args.defaults)
+        d_start = len(pos_p) - n_d
+        f_defs: dict[str, str] = {}
+        for idx_p, pa in enumerate(pos_p):
+            if idx_p >= d_start:
+                ds = _clean_one_line_expr(fac_fn.args.defaults[idx_p - d_start], offsets, source)
+                if ds is None:
+                    return None
+                f_defs[pa.arg] = ds
+        for ka, kd in zip(fac_fn.args.kwonlyargs, fac_fn.args.kw_defaults, strict=True):
+            if kd is not None:
+                ds = _clean_one_line_expr(kd, offsets, source)
+                if ds is None:
+                    return None
+                f_defs[ka.arg] = ds
+        all_p_names = [a.arg for a in (*pos_p, *fac_fn.args.kwonlyargs)]
+        caller_map: dict[str, str] = {}
+        for idx_a, a in enumerate(call.args):
+            ac = _clean_one_line_expr(a, c_offs, c_src)
+            if ac is None:
+                return None
+            caller_map[pos_p[idx_a].arg] = f'({ac})'
+        for kw in call.keywords:
+            assert kw.arg is not None
+            if kw.arg not in all_p_names or kw.arg in caller_map:
+                return None
+            kc = _clean_one_line_expr(kw.value, c_offs, c_src)
+            if kc is None:
+                return None
+            caller_map[kw.arg] = f'({kc})'
+        for pn in all_p_names:
+            if pn not in caller_map:
+                if pn in f_defs:
+                    caller_map[pn] = f'({f_defs[pn]})'
+                else:
+                    return None
+        eff_b = [bs for bi, bs in enumerate(fac_fn.body) if not _is_docstring_expr(bs, bi)]
+        rcall = eff_b[-1].value
+        assert isinstance(rcall, ast.Call)
+        # Only allow each factory param to be referenced at most once in rcall so no duplicate side-effect evaluation occurs
+        rcall_names = [x.id for x in ast.walk(rcall) if isinstance(x, ast.Name)]
+        if any(rcall_names.count(pn) > 1 for pn in all_p_names):
+            return None
+        raw_bound = _bind_ctor_call_kwargs(rcall, offsets, source)
+        if raw_bound is None:
+            return None
+        if not caller_map:
+            return raw_bound
+        pat = re.compile(r'\b(' + '|'.join(re.escape(k) for k in sorted(caller_map, key=len, reverse=True)) + r')\b')
+        return {fnm: (pat.sub(lambda m: caller_map[m.group(1)], expr_s) if fnm not in local_coll_inits else expr_s) for fnm, expr_s in raw_bound.items()}
 
     def _plan_proc_in_module(
         t_mod: ast.Module,
@@ -1791,6 +2281,10 @@ def _try_plan_non_escaping_procedure(
         handled_ann_names: set[int] = set()
 
         for fn_scope in (n for n in ast.walk(t_mod) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and id(n) not in excl_ids):
+            fs_ln = statement_start_line(fn_scope)
+            fe_ln = fn_scope.end_lineno or fn_scope.lineno
+            if cname not in t_src[t_offs[fs_ln - 1] : t_offs[fe_ln]]:
+                continue
             fn_local_names = {x.id for x in ast.walk(fn_scope) if isinstance(x, ast.Name)}
             for st in ast.walk(fn_scope):
                 if not isinstance(st, (ast.Assign, ast.AnnAssign)) or not isinstance(st.value, ast.Call):
@@ -1830,66 +2324,70 @@ def _try_plan_non_escaping_procedure(
                             if any(isinstance(x, ast.Name) and x.id == vname for x in ast.walk(d)):
                                 return None
 
+                bound: dict[str, str] | None = None
                 if is_factory_ctor:
-                    # Handle `v = Cls.factory(...); ... v.m()` when len(v_uses) == 1
-                    if len(v_uses) != 1:
-                        return None
                     assert isinstance(call.func, ast.Attribute)
                     fac_nm = call.func.attr
-                    vu = v_uses[0]
-                    par = t_parents.get(id(vu))
-                    if not (isinstance(par, ast.Attribute) and par.value is vu and isinstance(par.ctx, ast.Load)):
-                        return None
-                    t_attr = par.attr
-                    if t_attr not in methods or t_attr in factories or methods[t_attr].kind == 'staticmethod':
-                        return None
-                    t_mt = methods[t_attr]
-                    gpar = t_parents.get(id(par))
-                    _, fe = _node_byte_span(call.func, t_offs, t_src)
-                    _, ce_fac = _node_byte_span(call, t_offs, t_src)
-                    fac_call_args_inner = t_src[fe + 1 : ce_fac - 1].strip()
-                    if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
-                        return None
-                    if t_mt.kind in ('property', 'cached_property'):
-                        combo_nm = _get_factory_combo_name(fac_nm, t_attr)
-                        used_syms.add(combo_nm)
-                        ps, pe = _node_byte_span(par, t_offs, t_src)
-                        ext_reps.append((ps, pe, f'{combo_nm}({fac_call_args_inner})'))
-                    elif (
-                        t_mt.kind == 'instance'
-                        and isinstance(gpar, ast.Call)
-                        and gpar.func is par
-                        and not gpar.args
-                        and not gpar.keywords
-                        and len(t_mt.node.args.args) == 1
-                        and not t_mt.node.args.kwonlyargs
-                        and t_mt.node.args.vararg is None
-                        and t_mt.node.args.kwarg is None
-                    ):
-                        combo_nm = _get_factory_combo_name(fac_nm, t_attr)
-                        used_syms.add(combo_nm)
-                        cs, ce = _node_byte_span(gpar, t_offs, t_src)
-                        ext_reps.append((cs, ce, f'{combo_nm}({fac_call_args_inner})'))
+                    bound = _inline_one_stmt_factory_call(fac_nm, call, t_offs, t_src)
+                    if bound is not None:
+                        handled_ctor_calls.add(id(call.func.value))
                     else:
-                        return None
-                    handled_ctor_calls.add(id(call.func.value))
-                    s_ln = statement_start_line(st)
-                    e_ln = st.end_lineno or st.lineno
-                    ext_reps.append((t_offs[s_ln - 1], t_offs[e_ln], ''))
-                    continue
+                        if len(v_uses) != 1:
+                            return None
+                        vu = v_uses[0]
+                        par = t_parents.get(id(vu))
+                        if not (isinstance(par, ast.Attribute) and par.value is vu and isinstance(par.ctx, ast.Load)):
+                            return None
+                        t_attr = par.attr
+                        if t_attr not in methods or t_attr in factories or t_attr in runners or methods[t_attr].kind == 'staticmethod':
+                            return None
+                        t_mt = methods[t_attr]
+                        gpar = t_parents.get(id(par))
+                        _, fe = _node_byte_span(call.func, t_offs, t_src)
+                        _, ce_fac = _node_byte_span(call, t_offs, t_src)
+                        fac_call_args_inner = t_src[fe + 1 : ce_fac - 1].strip()
+                        if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
+                            return None
+                        if t_mt.kind in ('property', 'cached_property'):
+                            combo_nm = _get_factory_combo_name(fac_nm, t_attr)
+                            used_syms.add(combo_nm)
+                            ps, pe = _node_byte_span(par, t_offs, t_src)
+                            ext_reps.append((ps, pe, f'{combo_nm}({fac_call_args_inner})'))
+                        elif (
+                            t_mt.kind == 'instance'
+                            and isinstance(gpar, ast.Call)
+                            and gpar.func is par
+                            and not gpar.args
+                            and not gpar.keywords
+                            and len(t_mt.node.args.args) == 1
+                            and not t_mt.node.args.kwonlyargs
+                            and t_mt.node.args.vararg is None
+                            and t_mt.node.args.kwarg is None
+                        ):
+                            combo_nm = _get_factory_combo_name(fac_nm, t_attr)
+                            used_syms.add(combo_nm)
+                            cs, ce = _node_byte_span(gpar, t_offs, t_src)
+                            ext_reps.append((cs, ce, f'{combo_nm}({fac_call_args_inner})'))
+                        else:
+                            return None
+                        handled_ctor_calls.add(id(call.func.value))
+                        s_ln = statement_start_line(st)
+                        e_ln = st.end_lineno or st.lineno
+                        ext_reps.append((t_offs[s_ln - 1], t_offs[e_ln], ''))
+                        continue
+                else:
+                    bound = _bind_ctor_call_kwargs(call, t_offs, t_src)
 
-                bound = _bind_ctor_call_kwargs(call, t_offs, t_src)
                 if bound is None:
                     return None
                 s_ln = statement_start_line(st)
                 e_ln = st.end_lineno or st.lineno
                 stmt_indent = ' ' * st.col_offset
 
-                # If used > 1 time or args may have side effects, bind once into local temporaries at `st`!
                 rebound_in_fn = {
                     x.id for x in ast.walk(fn_scope) if isinstance(x, ast.Name) and isinstance(x.ctx, (ast.Store, ast.Del))
                 }
-                all_simple_immut = all(
+                all_simple_immut = not local_coll_inits and all(
                     isinstance((ea := ast.parse(es, mode='eval').body), ast.Constant)
                     or (isinstance(ea, ast.Name) and ea.id not in rebound_in_fn)
                     for es in bound.values()
@@ -1898,19 +2396,18 @@ def _try_plan_non_escaping_procedure(
                     use_bound = bound
                     stmt_rep = ''
                 else:
-                    # Emit `_v_f1 = ...` at `st` in exact field order (only if call has no out-of-order kw side effects)
-                    if call.keywords and len(call.keywords) > 1:
+                    if is_direct_ctor and call.keywords and len(call.keywords) > 1:
                         kw_order = [k.arg for k in call.keywords if k.arg is not None]
-                        expected_sub = [f for f in field_param_names if f in kw_order]
+                        expected_sub = [f for f in ctor_param_names if f in kw_order]
                         if kw_order != expected_sub:
                             return None
                     tmp_bound: dict[str, str] = {}
                     lhs_list: list[str] = []
                     rhs_list: list[str] = []
-                    for fnm in field_param_names:
+                    for fnm in all_field_param_names:
                         es = bound[fnm]
                         ea = ast.parse(es, mode='eval').body
-                        if isinstance(ea, ast.Constant):
+                        if fnm not in local_coll_inits and isinstance(ea, ast.Constant):
                             tmp_bound[fnm] = es
                         else:
                             t_var = _fresh_name(f'_{vname.lstrip("_")}_{fnm.lstrip("_")}', fn_local_names)
@@ -1931,10 +2428,14 @@ def _try_plan_non_escaping_procedure(
                     if not (isinstance(par, ast.Attribute) and par.value is vu and isinstance(par.ctx, ast.Load)):
                         return None
                     ps, pe = _node_byte_span(par, t_offs, t_src)
+                    if par.attr in consts:
+                        ext_reps.append((ps, pe, consts[par.attr][1]))
+                        used_syms.add(consts[par.attr][1])
+                        continue
                     if par.attr in field_attr_to_param:
                         ext_reps.append((ps, pe, f'({use_bound[field_attr_to_param[par.attr]]})'))
                         continue
-                    if par.attr in methods and par.attr not in factories:
+                    if par.attr in methods and par.attr not in factories and par.attr not in runners:
                         mt = methods[par.attr]
                         gpar = t_parents.get(id(par))
                         if mt.kind in ('property', 'cached_property'):
@@ -1978,7 +2479,11 @@ def _try_plan_non_escaping_procedure(
                 gpar = t_parents.get(id(par))
                 if not (isinstance(gpar, ast.Attribute) and gpar.value is par and isinstance(gpar.ctx, ast.Load)):
                     return None
-                if gpar.attr not in methods or gpar.attr in factories:
+                if gpar.attr in field_attr_to_param:
+                    gs, ge = _node_byte_span(gpar, t_offs, t_src)
+                    ext_reps.append((gs, ge, f'({bound[field_attr_to_param[gpar.attr]]})'))
+                    continue
+                if gpar.attr not in methods or gpar.attr in factories or gpar.attr in runners:
                     return None
                 mt = methods[gpar.attr]
                 ggpar = t_parents.get(id(gpar))
@@ -2001,7 +2506,12 @@ def _try_plan_non_escaping_procedure(
                     continue
                 return None
             if isinstance(par, ast.Attribute) and par.value is n and isinstance(par.ctx, ast.Load):
-                if par.attr in methods and methods[par.attr].kind == 'staticmethod':
+                if par.attr in consts:
+                    ps, pe = _node_byte_span(par, t_offs, t_src)
+                    ext_reps.append((ps, pe, consts[par.attr][1]))
+                    used_syms.add(consts[par.attr][1])
+                    continue
+                if par.attr in methods and (methods[par.attr].kind == 'staticmethod' or par.attr in runners):
                     gpar = t_parents.get(id(par))
                     if isinstance(gpar, ast.Call) and gpar.func is par:
                         ps, pe = _node_byte_span(par, t_offs, t_src)
@@ -2017,7 +2527,36 @@ def _try_plan_non_escaping_procedure(
                     if not (isinstance(ggpar, ast.Attribute) and ggpar.value is gpar and isinstance(ggpar.ctx, ast.Load)):
                         return None
                     t_attr = ggpar.attr
-                    if t_attr not in methods or t_attr in factories or methods[t_attr].kind == 'staticmethod':
+                    # If 1-stmt factory, inline directly for multi-arg methods or field reads too!
+                    if (inlined_b := _inline_one_stmt_factory_call(par.attr, gpar, t_offs, t_src)) is not None:
+                        if t_attr in field_attr_to_param:
+                            _, gge = _node_byte_span(ggpar, t_offs, t_src)
+                            ps, _ = _node_byte_span(par, t_offs, t_src)
+                            ext_reps.append((ps, gge, f'({inlined_b[field_attr_to_param[t_attr]]})'))
+                            continue
+                        if t_attr in methods and t_attr not in factories and t_attr not in runners and methods[t_attr].kind != 'staticmethod':
+                            t_mt = methods[t_attr]
+                            kw_s_in = _format_bound_field_kwargs(inlined_b)
+                            gggpar = t_parents.get(id(ggpar))
+                            ps, _ = _node_byte_span(par, t_offs, t_src)
+                            if t_mt.kind in ('property', 'cached_property'):
+                                _, gge = _node_byte_span(ggpar, t_offs, t_src)
+                                used_syms.add(t_mt.new_name)
+                                ext_reps.append((ps, gge, f'{t_mt.new_name}({kw_s_in})'))
+                                continue
+                            if t_mt.kind == 'instance' and isinstance(gggpar, ast.Call) and gggpar.func is ggpar:
+                                if any(isinstance(k, ast.keyword) and k.arg is None for k in gggpar.keywords):
+                                    return None
+                                _, gge = _node_byte_span(ggpar, t_offs, t_src)
+                                _, ce = _node_byte_span(gggpar, t_offs, t_src)
+                                used_syms.add(t_mt.new_name)
+                                if gggpar.args or gggpar.keywords:
+                                    c_in = t_src[gge + 1 : ce - 1]
+                                    ext_reps.append((ps, ce, f'{t_mt.new_name}({c_in}, {kw_s_in})'))
+                                else:
+                                    ext_reps.append((ps, ce, f'{t_mt.new_name}({kw_s_in})'))
+                                continue
+                    if t_attr not in methods or t_attr in factories or t_attr in runners or methods[t_attr].kind == 'staticmethod':
                         return None
                     t_mt = methods[t_attr]
                     gggpar = t_parents.get(id(ggpar))
@@ -2052,6 +2591,44 @@ def _try_plan_non_escaping_procedure(
 
         return (ext_reps, used_syms)
 
+    # Plan @classmethod runners by rewriting `cls` -> `cname` inside each runner and running `_plan_proc_in_module` on it!
+    runner_blocks: dict[str, str] = {}
+    for rname, rfn in runners.items():
+        minfo_r = methods[rname]
+        recv_r = rfn.args.args[0].arg
+        r_sig = _format_extra_params(rfn, offsets, source, skip_first=True)
+        if r_sig is None:
+            return None
+        r_p = _parent_map(rfn)
+        r_pre_reps: list[tuple[int, int, str]] = []
+        for sub in ast.walk(rfn):
+            if sub is rfn.args.args[0]:
+                continue
+            if isinstance(sub, ast.Name) and sub.id == recv_r:
+                if _is_in_annotation(sub, r_p):
+                    return None
+                s, e = _node_byte_span(sub, offsets, source)
+                r_pre_reps.append((s, e, cname))
+        pre_blk = _emit_function_block(rfn, minfo_r.new_name, r_sig, r_pre_reps, offsets, source, extra_dec_line=minfo_r.extra_dec_line)
+        if pre_blk is None:
+            return None
+        try:
+            r_mod = ast.parse(pre_blk)
+        except SyntaxError:
+            return None
+        r_offs = _line_offsets(pre_blk)
+        r_par = _parent_map(r_mod)
+        r_plan = _plan_proc_in_module(r_mod, pre_blk, r_offs, r_par, set())
+        if r_plan is None:
+            return None
+        r_reps, _ = r_plan
+        final_r_blk = _apply_byte_replacements(pre_blk, r_reps)
+        try:
+            ast.parse(final_r_blk)
+        except SyntaxError:
+            return None
+        runner_blocks[rname] = final_r_blk
+
     inside_owner = {id(n) for n in ast.walk(cls_node)} | set(all_excl)
     owner_plan = _plan_proc_in_module(mod, source, offsets, parents, inside_owner)
     if owner_plan is None:
@@ -2062,10 +2639,7 @@ def _try_plan_non_escaping_procedure(
     for cfp in consumer_fps:
         pm = parsed_by_fp[cfp]
         assert isinstance(pm.module, ast.Module)
-        c_offs = _line_offsets(pm.source)
-        c_par = _parent_map(pm.module)
-        b = _bindings_for_parsed_module(pm, pm.module_name, cfp)
-        b.collect_module(pm.module)
+        c_offs, c_par, _, b = _snapshot_module_ast_meta(snapshot, cfp)
         ok_pre, _, imp_excl = _rewrite_consumer_import_stmt(pm.module, pm.source, c_offs, owner_module_name, b, cname, ())
         if not ok_pre:
             return None
@@ -2078,12 +2652,22 @@ def _try_plan_non_escaping_procedure(
             return None
         consumer_plans[cfp] = (imp_rep, c_reps)
 
-    field_kw_sig = ', '.join(f'{kw_param_for_field[fnm]}: {ft_s}' for fnm, ft_s, _ in fields)
-    forward_field_kwargs = ', '.join(f'{kw_param_for_field[fnm]}={kw_param_for_field[fnm]}' for fnm in field_param_names)
+    field_kw_sig = ', '.join(f'{kw_param_for_field[fnm]}: {ft_s}' for fnm, ft_s, _ in all_fields)
+    forward_field_kwargs = ', '.join(f'{kw_param_for_field[fnm]}={kw_param_for_field[fnm]}' for fnm in all_field_param_names)
 
     emitted_blocks: list[str] = []
+    for cnm in const_order:
+        cst, new_cnm = consts[cnm]
+        val = cst.value if isinstance(cst, (ast.Assign, ast.AnnAssign)) else None
+        if val is None:
+            return None
+        emitted_blocks.append(f'{new_cnm} = {_node_src(val, offsets, source)}\n')
+
     for mname in method_order:
         if mname in factories:
+            continue
+        if mname in runner_blocks:
+            emitted_blocks.append(runner_blocks[mname])
             continue
         minfo = methods[mname]
         fn = minfo.node
@@ -2112,7 +2696,10 @@ def _try_plan_non_escaping_procedure(
                 if not (isinstance(par, ast.Attribute) and par.value is sub):
                     continue
                 ps, pe = _node_byte_span(par, offsets, source)
-                if sub.id == cname and par.attr in methods and methods[par.attr].kind == 'staticmethod':
+                if par.attr in consts:
+                    inner_reps.append((ps, pe, consts[par.attr][1]))
+                    continue
+                if sub.id == cname and par.attr in methods and (methods[par.attr].kind == 'staticmethod' or par.attr in runners):
                     inner_reps.append((ps, pe, methods[par.attr].new_name))
                     continue
                 if par.attr in field_attr_to_param:
@@ -2135,7 +2722,7 @@ def _try_plan_non_escaping_procedure(
                         else:
                             inner_reps.append((cs, ce, f'{mt.new_name}({forward_field_kwargs})'))
 
-        blk = _emit_function_block(fn, minfo.new_name, full_sig, inner_reps, offsets, source)
+        blk = _emit_function_block(fn, minfo.new_name, full_sig, inner_reps, offsets, source, extra_dec_line=minfo.extra_dec_line)
         if blk is None:
             return None
         emitted_blocks.append(blk)
@@ -2146,13 +2733,13 @@ def _try_plan_non_escaping_procedure(
         fac_params = _format_extra_params(fac_fn, offsets, source, skip_first=True)
         if fac_params is None:
             return None
-        rcall = fac_fn.body[-1].value
+        eff_b = [bs for bi, bs in enumerate(fac_fn.body) if not _is_docstring_expr(bs, bi)]
+        rcall = eff_b[-1].value
         assert isinstance(rcall, ast.Call)
         bound = _bind_ctor_call_kwargs(rcall, offsets, source)
         assert bound is not None
         kw_str = _format_bound_field_kwargs(bound)
         rs, re_off = _node_byte_span(rcall, offsets, source)
-        # Clone fac_fn returns annotation from target method t_mt.node
         fac_clone = ast.FunctionDef(
             name=fac_fn.name,
             args=fac_fn.args,
@@ -2164,7 +2751,15 @@ def _try_plan_non_escaping_procedure(
             end_lineno=fac_fn.end_lineno,
             end_col_offset=fac_fn.end_col_offset,
         )
-        blk = _emit_function_block(fac_clone, combo_nm, fac_params, [(rs, re_off, f'{t_mt.new_name}({kw_str})')], offsets, source)
+        blk = _emit_function_block(
+            fac_clone,
+            combo_nm,
+            fac_params,
+            [(rs, re_off, f'{t_mt.new_name}({kw_str})')],
+            offsets,
+            source,
+            extra_dec_line=methods[fac_name].extra_dec_line,
+        )
         if blk is None:
             return None
         emitted_blocks.append(blk)
@@ -2191,9 +2786,10 @@ def is_dissolvable_procedure_class_ast(cls_node: ast.ClassDef) -> bool:
         bn = b0.id if isinstance(b0, ast.Name) else (b0.attr if isinstance(b0, ast.Attribute) else '')
         if bn in _ENUM_BASES:
             return len(cls_node.body) <= 3 and not cls_node.decorator_list
+        if bn in _PARSED_FACT_BASES:
+            return all(_is_dataclass_dec(d) for d in cls_node.decorator_list)
     for b in cls_node.bases:
-        bn = b.id if isinstance(b, ast.Name) else (b.attr if isinstance(b, ast.Attribute) else '')
-        if bn not in _PASSIVE_BASES:
+        if not _is_passive_or_generic_base(b):
             return False
     for dec in cls_node.decorator_list:
         if not _is_dataclass_dec(dec):
@@ -2229,14 +2825,13 @@ class DissolveProcedureClassOperation(RepositorySourceReprovedOperation):
         assert cls_node is not None
 
         refusal, consumer_fps = _check_global_non_polymorphic_class(
-            snapshot, file_path, parsed.module_name, mod, cls_node, max_other_files=5
+            snapshot, file_path, parsed.module_name, mod, cls_node, max_other_files=8
         )
         if refusal:
             raise NeedsInput(refusal, NeededInput.PROOF)
 
         source = snapshot.sources_by_file_path[file_path]
-        offsets = _line_offsets(source)
-        parents = _parent_map(mod)
+        offsets, parents, _, _ = _snapshot_module_ast_meta(snapshot, file_path)
         ok_all, all_reps, all_excl = _plan_owner_all_prune(mod, qualname, offsets, source)
         NeedsInput.fail_if(not ok_all, f'`{qualname}` is exported via dynamic `__all__` in `{file_path}`.', NeededInput.PROOF)
 
@@ -2298,7 +2893,7 @@ class DissolveProcedureClassOperation(RepositorySourceReprovedOperation):
                 )
 
         NeedsInput.fail_if(
-            total_new_lines > total_old_lines + 4,
+            total_new_lines > total_old_lines + 8,
             f'Dissolving `{qualname}` increases line count too much ({total_old_lines} -> {total_new_lines}).',
             NeededInput.PROOF,
         )

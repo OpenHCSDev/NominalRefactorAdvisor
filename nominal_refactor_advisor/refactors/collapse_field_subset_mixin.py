@@ -83,7 +83,7 @@ from nominal_refactor_advisor.refactors.collapse_mixin import (
     _snapshot_modules_by_token,
     _string_import_refusal_reason,
     _subscript_args,
-    _wrap_overlong_single_line,
+    _apply_type_param_substitutions, _wrap_overlong_single_line,
 )
 from nominal_refactor_advisor.refactors.collapse_protocol import _AllExportFinder, _AnyReferenceFinder
 from nominal_refactor_advisor.refactors.module_move_redirects import _SourceModuleObjectReads
@@ -321,7 +321,12 @@ def _ast_byte_span(node: ast.AST, offs: list[int], source: str) -> tuple[int, in
     )
 
 
-def _is_pure_instance_annotation_name(node: ast.Name, parents: Mapping[int, ast.AST]) -> bool:
+_GENERIC_DESCRIPTOR_WRAPPERS: frozenset[str] = frozenset(
+    {'AliasProperty', 'ClassAliasProperty', 'ConstantProperty', 'CollectionAttributeProjection'}
+)
+
+
+def _is_pure_instance_annotation_name(node: ast.AST, parents: Mapping[int, ast.AST]) -> bool:
     cur: ast.AST = node
     in_ann = False
     while id(cur) in parents:
@@ -331,6 +336,14 @@ def _is_pure_instance_annotation_name(node: ast.Name, parents: Mapping[int, ast.
             vname = v.id if isinstance(v, ast.Name) else (v.attr if isinstance(v, ast.Attribute) else '')
             if vname in ('type', 'Type'):
                 return False
+            if vname in _GENERIC_DESCRIPTOR_WRAPPERS and par.slice is cur:
+                gpar = parents.get(id(par))
+                if isinstance(gpar, ast.Call) and gpar.func is par:
+                    in_ann = True
+                    break
+        if isinstance(par, ast.Call) and _ast_leaf_name(par.func) == 'cast' and len(par.args) == 2 and par.args[0] is cur and not par.keywords:
+            in_ann = True
+            break
         if isinstance(par, ast.arg) and par.annotation is cur:
             in_ann = True
             break
@@ -353,6 +366,50 @@ def _is_pure_instance_annotation_name(node: ast.Name, parents: Mapping[int, ast.
                 break
         cur = par
     return in_ann
+
+
+def _project_generic_mixin_union(
+    mixin: OverlapClass,
+    children: Sequence[OverlapClass],
+    sub_node: ast.Subscript,
+) -> str | None:
+    mixin_tps = _declared_type_param_names(mixin.node)
+    if not mixin_tps:
+        return None
+    call_args = [ast.unparse(a) for a in _subscript_args(sub_node)]
+    if len(call_args) != len(mixin_tps):
+        return None
+    mixin_simple = mixin.facts.simple_name
+    arms: list[str] = []
+    for child in children:
+        cname = child.facts.simple_name
+        child_tps = _declared_type_param_names(child.node)
+        mbase = next((b for b in child.node.bases if _base_simple_name(b) == mixin_simple), None)
+        if mbase is None:
+            return None
+        if not isinstance(mbase, ast.Subscript):
+            if child_tps:
+                return None
+            arms.append(cname)
+            continue
+        b_args = _subscript_args(mbase)
+        if len(b_args) != len(mixin_tps):
+            return None
+        b_names = [a.id if isinstance(a, ast.Name) else '' for a in b_args]
+        if not child_tps:
+            # Concrete specialization on child: sound only when caller args match child's base args or are Any/object
+            if all(ca in (ast.unparse(ba), 'Any', 'object') for ca, ba in zip(call_args, b_args, strict=True)):
+                arms.append(cname)
+            else:
+                return None
+        else:
+            proj_c: list[str] = []
+            for ctp in child_tps:
+                if ctp not in b_names:
+                    return None
+                proj_c.append(call_args[b_names.index(ctp)])
+            arms.append(f"{cname}[{', '.join(proj_c)}]")
+    return ' | '.join(arms)
 
 
 def _runtime_type_tuple_redirect_kind(node: ast.Name, parents: Mapping[int, ast.AST], *, require_inside_fn: bool) -> str | None:
@@ -398,12 +455,13 @@ def _plan_non_base_annotation_and_all_redirects(
     for child in children:
         children_by_file[child.file_path].append(child)
     child_names = [c.facts.simple_name for c in children]
+    can_tuple_redirect = 2 <= len(children) <= 6 and len(set(child_names)) == len(child_names)
     can_union_redirect = (
-        2 <= len(children) <= 6
-        and len(set(child_names)) == len(child_names)
+        can_tuple_redirect
         and not _declared_type_param_names(mixin.node)
         and not any(_declared_type_param_names(c.node) for c in children)
     )
+    can_generic_union_redirect = can_tuple_redirect and bool(_declared_type_param_names(mixin.node))
     union_text = ' | '.join(child_names)
     tuple_elems_text = ', '.join(child_names)
     import_graph = snapshot.class_overlap_verdicts.module_imports
@@ -498,19 +556,31 @@ def _plan_non_base_annotation_and_all_redirects(
 
         # Walk module AST for any remaining references to mixin_simple
         same_file_max_child_end_pre = max((cend for _, _, cfp, cend in child_meta if cfp == fp), default=0)
-        ann_nodes: list[tuple[ast.Name, str]] = []
+        ann_nodes: list[tuple[ast.AST, str, str]] = []
         for node in ast.walk(tree):
             if id(node) in excluded_ids:
                 continue
             if isinstance(node, ast.Constant) and node.value == mixin_simple:
                 return (f'`{mixin.qualname}` is referenced as string literal in `{fp}:{getattr(node, "lineno", 0)}`.', {}, {}, set())
             if isinstance(node, ast.Name) and node.id == mixin_simple:
-                if can_union_redirect and isinstance(node.ctx, ast.Load):
-                    if _is_pure_instance_annotation_name(node, parents):
-                        ann_nodes.append((node, 'ann'))
+                if isinstance(node.ctx, ast.Load):
+                    par_n = parents.get(id(node))
+                    if (
+                        can_generic_union_redirect
+                        and isinstance(par_n, ast.Subscript)
+                        and par_n.value is node
+                        and not any(isinstance(sn, ast.Name) and sn.id == mixin_simple for sn in ast.walk(par_n.slice))
+                        and _is_pure_instance_annotation_name(par_n, parents)
+                    ):
+                        proj_u = _project_generic_mixin_union(mixin, children, par_n)
+                        if proj_u is not None:
+                            ann_nodes.append((par_n, 'ann_custom', proj_u))
+                            continue
+                    if can_union_redirect and _is_pure_instance_annotation_name(node, parents):
+                        ann_nodes.append((node, 'ann', union_text))
                         continue
-                    if (rt_kind := _runtime_type_tuple_redirect_kind(node, parents, require_inside_fn=same_file_max_child_end_pre >= node.lineno)) is not None:
-                        ann_nodes.append((node, rt_kind))
+                    if can_tuple_redirect and (rt_kind := _runtime_type_tuple_redirect_kind(node, parents, require_inside_fn=same_file_max_child_end_pre >= node.lineno)) is not None:
+                        ann_nodes.append((node, rt_kind, ''))
                         continue
                 return (
                     f'`{mixin.qualname}` has non-annotation reference at `{fp}:{node.lineno}`; '
@@ -553,20 +623,27 @@ def _plan_non_base_annotation_and_all_redirects(
                     if imp_ln not in extra_imports_by_fp[fp]:
                         extra_imports_by_fp[fp].append(imp_ln)
 
-            for n, rkind in ann_nodes:
+            for n, rkind, custom_u in ann_nodes:
                 if rkind == 'tuple_wrap':
                     rep = f'({tuple_elems_text})'
                 elif rkind == 'tuple_splice':
                     rep = tuple_elems_text
                 else:
+                    u_str = custom_u or union_text
                     par = parents.get(id(n))
-                    need_quote = (not has_future) and same_file_max_child_end >= n.lineno
+                    # Do not quote inside cast(...) first argument or Generic[...] descriptor calls when future annotations are off
+                    in_runtime_eval_ann = isinstance(par, ast.Call) or (
+                        isinstance(par, ast.Subscript) and _ast_leaf_name(par.value) in _GENERIC_DESCRIPTOR_WRAPPERS
+                    )
+                    need_quote = (not has_future) and same_file_max_child_end >= getattr(n, 'lineno', 0)
+                    if need_quote and in_runtime_eval_ann:
+                        return (f'import-time runtime annotation `{mixin_simple}` at `{fp}:{getattr(n, "lineno", 0)}` precedes child declaration.', {}, {}, set())
                     if need_quote:
-                        rep = f"'{union_text}'"
+                        rep = f"'{u_str}'"
                     elif isinstance(par, ast.Attribute) or (isinstance(par, ast.Subscript) and par.value is n):
-                        rep = f'({union_text})'
+                        rep = f'({u_str})'
                     else:
-                        rep = union_text
+                        rep = u_str
                 s_b, e_b = _ast_byte_span(n, offs, parsed.source)
                 byte_reps_by_fp[fp].append((s_b, e_b, rep))
 
@@ -780,6 +857,8 @@ def _plan_single_child_fold(
     child: OverlapClass,
     parsed_by_path: Mapping[str, ParsedModule],
     rationale: str,
+    *,
+    self_ref_reps: Sequence[tuple[int, int, int, str]] = (),
 ) -> _PlannedChildFold:
     index = snapshot.overlap_class_index
     verdicts = snapshot.class_overlap_verdicts
@@ -837,7 +916,10 @@ def _plan_single_child_fold(
         rs = mixin_base_syms.get(i, '')
         if _should_skip_promoted_base(nm, rs, existing_bnames, child_spec_gen, rem_ancs):
             continue
-        promoted_entries.append((ast.unparse(base_node), rs))
+        base_txt = ast.unparse(base_node)
+        if type_param_subs:
+            base_txt = _apply_type_param_substitutions([base_txt], type_param_subs)[0]
+        promoted_entries.append((base_txt, rs))
         promoted_nodes.append(base_node)
 
     rebuilt_bases: list[str] = []
@@ -887,8 +969,12 @@ def _plan_single_child_fold(
     if left_syms_all:
         for asym in _ancestor_closure_for_symbols(snapshot, left_syms_all):
             if af := (index.classes_by_symbol.get(asym) or verdicts.ancestor(asym)):
-                left_anc_members.update(d.name for d in af.direct_member_declarations)
-                left_anc_members.update(af.method_names)
+                left_anc_members.update(
+                    d.name
+                    for d in af.direct_member_declarations
+                    if af.dataclass_declaration.generates_construction or getattr(d, 'has_value', True)
+                )
+                left_anc_members.update(m for m in af.method_names if m not in af.abstract_method_names)
     effective_child_members = child_members | frozenset(left_anc_members)
 
     kept_stmts = _kept_mixin_body_statements(mixin.node, effective_child_members, inherited_concrete)
@@ -951,7 +1037,7 @@ def _plan_single_child_fold(
         effective_child_members,
         ' ' * (child.node.col_offset + 4),
         inherited_concrete=inherited_concrete,
-        self_ref_reps=(),
+        self_ref_reps=self_ref_reps,
         mixin_name=mixin_simple,
         hoisted_owner_fields=hoisted_fields,
         type_param_subs=type_param_subs,
@@ -1266,12 +1352,45 @@ class CollapseFieldSubsetMixinOperation(DynamicTargetLoweringOperation):
             )
             children.append(child_cls)
 
-        for st in mixin.node.body:
-            if any(name_id(n) == mixin_simple for n in iter_ast_nodes(st, ast.Name)):
-                raise NeedsInput(
-                    f'`{mixin.qualname}` references itself inside its own body.',
+        body_self_ref_reps: list[tuple[int, int, int, str]] = []
+        if any(name_id(n) == mixin_simple for st in mixin.node.body for n in iter_ast_nodes(st, ast.Name)):
+            child_names_self = [c.facts.simple_name for c in children]
+            can_body_union = (
+                2 <= len(children) <= 6
+                and len(set(child_names_self)) == len(child_names_self)
+                and not _declared_type_param_names(mixin.node)
+                and not any(_declared_type_param_names(c.node) for c in children)
+            )
+            NeedsInput.fail_if(
+                not can_body_union,
+                f'`{mixin.qualname}` references itself inside its own body.',
+                NeededInput.PROOF,
+            )
+            # Require `from __future__ import annotations` in every child file so sibling forward refs evaluate cleanly
+            for c_chk in children:
+                c_tree = as_ast(parsed_by_path[c_chk.file_path].module, ast.Module)
+                NeedsInput.fail_if(
+                    c_tree is None or not _module_has_future_annotations(c_tree),
+                    f'`{mixin.qualname}` self-references in body and `{c_chk.file_path}` lacks `from __future__ import annotations`.',
                     NeededInput.PROOF,
                 )
+            b_parents: dict[int, ast.AST] = {}
+            for pnode in ast.walk(mixin.node):
+                for ch_node in ast.iter_child_nodes(pnode):
+                    b_parents[id(ch_node)] = pnode
+            u_self = ' | '.join(child_names_self)
+            for st in mixin.node.body:
+                for n in iter_ast_nodes(st, ast.Name):
+                    if n.id == mixin_simple:
+                        NeedsInput.fail_if(
+                            not (isinstance(n.ctx, ast.Load) and _is_pure_instance_annotation_name(n, b_parents) and n.end_lineno == n.lineno and n.end_col_offset is not None),
+                            f'`{mixin.qualname}` references itself as a runtime value inside its own body.',
+                            NeededInput.PROOF,
+                        )
+                        assert n.end_col_offset is not None
+                        par_b = b_parents.get(id(n))
+                        rep_b = f'({u_self})' if (isinstance(par_b, ast.Attribute) or (isinstance(par_b, ast.Subscript) and par_b.value is n)) else u_self
+                        body_self_ref_reps.append((n.lineno, n.col_offset, n.end_col_offset, rep_b))
 
         rationale_preview = self.rationale_text(
             f'Collapses net-bloating field-subset/micro-mixin `{mixin.qualname}` into its '
@@ -1281,6 +1400,36 @@ class CollapseFieldSubsetMixinOperation(DynamicTargetLoweringOperation):
             snapshot, mixin, mixin_parsed, children, parsed_by_path, rationale_preview
         )
         NeedsInput.fail_if(nb_refusal, nb_refusal, NeededInput.SOURCE_CHANGE)
+        if body_self_ref_reps:
+            imp_graph = snapshot.class_overlap_verdicts.module_imports
+            sib_edges: set[tuple[str, str]] = set()
+            for dst_child in children:
+                dst_fp = dst_child.file_path
+                dst_pm = parsed_by_path[dst_fp]
+                dst_bind = _module_top_bindings(snapshot, dst_pm)
+                for sib_child in children:
+                    if sib_child.file_path == dst_fp:
+                        continue
+                    sname = sib_child.facts.simple_name
+                    smod = parsed_by_path[sib_child.file_path].module_name
+                    if sname in dst_bind.all_bound:
+                        same_b = any(
+                            isinstance(im, ast.ImportFrom)
+                            and ((res := dst_bind._resolve_import_from_module(im)) == smod or res.endswith(f'.{smod}'))
+                            and any((a.asname or a.name) == sname and a.name == sname for a in im.names)
+                            for im in dst_bind.import_nodes
+                        )
+                        NeedsInput.fail_if(not same_b, f'`{dst_fp}` already binds `{sname}` to another symbol.', NeededInput.PROOF)
+                        continue
+                    NeedsInput.fail_if(
+                        (smod in imp_graph.imports and dst_pm.module_name in imp_graph.reachable(smod)) or (smod, dst_pm.module_name) in sib_edges,
+                        f'body self-reference union across `{dst_pm.module_name}` and `{smod}` would close an import cycle.',
+                        NeededInput.PROOF,
+                    )
+                    sib_edges.add((dst_pm.module_name, smod))
+                    imp_ln = f'from {smod} import {sname}'
+                    if imp_ln not in ann_extra_imports_by_fp.setdefault(dst_fp, []):
+                        ann_extra_imports_by_fp[dst_fp].append(imp_ln)
         NeedsInput.fail_if(
             (r := _string_import_refusal_reason(snapshot, mixin_parsed.module_name, mixin_simple)),
             r,
@@ -1336,6 +1485,7 @@ class CollapseFieldSubsetMixinOperation(DynamicTargetLoweringOperation):
                 child,
                 parsed_by_path,
                 rationale,
+                self_ref_reps=tuple(body_self_ref_reps),
             )
             planned_folds.append(fold)
             overrides[child.symbol] = fold.rebuilt_override

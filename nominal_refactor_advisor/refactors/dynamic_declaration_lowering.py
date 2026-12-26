@@ -694,30 +694,69 @@ def _restore_untouched_lowered_spans(
     except SyntaxError:
         post_tree = None
     if post_tree is not None:
-        restored_line_ranges = [(j_s + 1, j_e) for j_s, j_e, _ in replacements]
-        def _in_restored(ln: int) -> bool:
-            return any(rs <= ln <= re_ln for rs, re_ln in restored_line_ranges)
-        for st in post_tree.body:
-            if isinstance(st, ast.ClassDef) and not _in_restored(st.lineno):
-                for b in st.bases:
-                    for sub in ast.walk(b):
-                        if isinstance(sub, ast.Name): protected_type_names.add(sub.id)
-                for cst in st.body:
-                    if isinstance(cst, ast.AnnAssign):
-                        for sub in ast.walk(cst.annotation):
-                            if isinstance(sub, ast.Name): protected_type_names.add(sub.id)
-    if protected_type_names:
-        filtered_repls: list[tuple[int, int, tuple[str, ...]]] = []
-        for j_s, j_e, orig_stmt_lines in replacements:
-            orig_chunk = ''.join(orig_stmt_lines)
+        import re as _re_ident
+        _ident_tok = _re_ident.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+
+        def _collect_ann_type_names(ann_node: ast.AST | None, out: set[str]) -> None:
+            if ann_node is None:
+                return
+            for sub in ast.walk(ann_node):
+                if isinstance(sub, ast.Name):
+                    out.add(sub.id)
+                elif isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                    out.update(_ident_tok.findall(sub.value))
+
+        def _collect_stmt_protected_types(stmt: ast.AST, out: set[str]) -> None:
+            for node in ast.walk(stmt):
+                if isinstance(node, ast.ClassDef):
+                    for b in node.bases:
+                        _collect_ann_type_names(b, out)
+                    for kw in node.keywords:
+                        _collect_ann_type_names(kw.value, out)
+                elif isinstance(node, ast.AnnAssign):
+                    _collect_ann_type_names(node.annotation, out)
+                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
+                        _collect_ann_type_names(arg.annotation, out)
+                    if node.args.vararg is not None:
+                        _collect_ann_type_names(node.args.vararg.annotation, out)
+                    if node.args.kwarg is not None:
+                        _collect_ann_type_names(node.args.kwarg.annotation, out)
+                    _collect_ann_type_names(node.returns, out)
+                elif hasattr(ast, 'TypeAlias') and isinstance(node, ast.TypeAlias):
+                    _collect_ann_type_names(node.value, out)
+                elif (
+                    isinstance(node, ast.Call)
+                    and len(node.args) >= 1
+                    and (
+                        (isinstance(node.func, ast.Name) and node.func.id == 'cast')
+                        or (isinstance(node.func, ast.Attribute) and node.func.attr == 'cast')
+                    )
+                ):
+                    _collect_ann_type_names(node.args[0], out)
+
+        repl_syn_names: list[tuple[tuple[int, int, tuple[str, ...]], set[str]]] = []
+        for repl_item in replacements:
+            orig_chunk = ''.join(repl_item[2])
             try:
                 orig_tree = ast.parse(orig_chunk)
                 syn_names = {syn.name for ost in orig_tree.body for syn in _synthetic_dynamic_class_defs(ost)}
             except SyntaxError:
                 syn_names = set()
-            if not (syn_names & protected_type_names):
-                filtered_repls.append((j_s, j_e, orig_stmt_lines))
-        replacements = filtered_repls
+            repl_syn_names.append((repl_item, syn_names))
+
+        while repl_syn_names:
+            restored_line_ranges = [(item[0] + 1, item[1]) for item, _ in repl_syn_names]
+            protected_type_names.clear()
+            for st in post_tree.body:
+                if not any(rs <= st.lineno <= re_ln for rs, re_ln in restored_line_ranges):
+                    _collect_stmt_protected_types(st, protected_type_names)
+            next_repls = [(item, s_names) for item, s_names in repl_syn_names if not (s_names & protected_type_names)]
+            if len(next_repls) == len(repl_syn_names):
+                break
+            repl_syn_names = next_repls
+
+        replacements = [item for item, _ in repl_syn_names]
         if not replacements:
             return prune_unused_factory_imports(post_virt_source, file_path)
 

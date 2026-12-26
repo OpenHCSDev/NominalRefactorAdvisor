@@ -36,7 +36,7 @@ SourcePositionedNode: TypeAlias = ValueExpressionNode | ast.stmt | ast.ExceptHan
 
 class CompactTransparentSignatureDecorator(AttributedStrEnum):
     ABSTRACT_METHOD = ('abstractmethod', (('abstractmethod',), ('abc', 'abstractmethod')))
-    CLASS_METHOD = ('classmethod', (('classmethod',), ('_DualMethod',)))
+    CLASS_METHOD = ('classmethod', (('classmethod',), ('_DualMethod',), ('DualMethod',)))
     FINAL = ('final', (('final',), ('typing', 'final'), ('typing_extensions', 'final')))
     OVERRIDE = ('override', (('override',), ('typing', 'override'), ('typing_extensions', 'override')))
     CACHE = ('cache', (('cache',), ('functools', 'cache')))

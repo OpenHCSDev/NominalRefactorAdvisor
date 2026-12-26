@@ -33,9 +33,7 @@ from nominal_refactor_advisor.source_identity import python_source_cache_signatu
 from nominal_refactor_advisor.value_expression import LiteralExpressionEffects
 from nominal_refactor_advisor.value_graph import DataclassGraphNode, DataclassGraphValue, StoredDataclassState
 from dataclasses import KW_ONLY
-class _DualMethod:
-    def __init__(self, fn): self._fn = fn
-    def __get__(self, obj, owner=None): return self._fn.__get__(owner if obj is None else obj)
+from nominal_refactor_advisor.descriptor_algebra import DualMethod as _DualMethod
 
 if TYPE_CHECKING:
     from nominal_refactor_advisor.native_subscription import InertNativeArgumentWitness

@@ -42,3 +42,11 @@ class CollectionAttributeProjection(Generic[MemberValueT]):
         collection = attrgetter(self.collection_name)
         member_attribute: Callable[[object], MemberValueT] = attrgetter(self.member_attribute_name)
         return tuple((member_attribute(member) for member in collection(instance)))
+
+
+class DualMethod:
+    def __init__(self, fn):
+        self._fn = fn
+
+    def __get__(self, obj, owner=None):
+        return self._fn.__get__(owner if obj is None else obj)

@@ -2617,6 +2617,8 @@ class ClassDenominatorLedger(QueryPayload):
 
 class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped):
     verb_name = 'leverage'
+    @classmethod
+    def build_mcp_argv(cls, *, targets: Sequence[str], root: str) -> list[str]: return [cls.verb_name, root]
     help_text = 'First-contact meta-query ranking net-negative code/class deletion levers (bounded fast map by default on large repos >400 modules; pass --full for deep cross-module analyses, --fast-only to force fast mode, --timing for ranked phase timings)'
 
     @classmethod
@@ -2689,7 +2691,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped):
         cands: list[tuple[int, int, int, int, str, tuple[str, ...]]] = []
         seen = set(exclude_step_keys)
         def _add(phase: int, step: tuple[str, ...], verb: str, net_loc: int, net_cls: int, bonus: int = 0) -> None:
-            loc_ok = (-net_loc >= min_loc) or (min_loc == 0 and net_cls < 0 and verb in ('collapse-field-subset-mixin', 'dissolve-procedure-class') and net_loc <= 16)
+            loc_ok = (-net_loc >= min_loc) or (min_loc == 0 and net_cls < 0 and verb in ('collapse-field-subset-mixin', 'dissolve-procedure-class', 'collapse-mixin', 'collapse-sole-subclass', 'collapse-hollow-to-enum', 'collapse-stateful-leaves-to-enum') and net_loc <= 24)
             if step and verb in allowed and loc_ok and step not in seen:
                 seen.add(step); cands.append((phase, max(-net_loc, 0) + bonus, net_loc, net_cls, verb, step))
         for d in dead_mods: _add(0, d.step, str(d.extra['verb']), d.estimated_net_loc, d.net_classes, 18)
