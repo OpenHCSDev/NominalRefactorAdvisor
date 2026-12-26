@@ -419,9 +419,6 @@ class ForkPointBuild(ABC):
             if on_finish is not None: on_finish()
     def seeded_for(self, seed: ForkPointSeed, close_in_child: Sequence[Connection]=()) -> ForkPointBuild: return self
     def start_seeding(self, close_in_child: Sequence[Connection]=()) -> ForkPointBuild: return self
-    def resolve_brokered(self, key: ForkPointKey, head: SourceState, base: SourceState, request_seed: Callable[[], ForkPointBuild], *, baseline_inputs: PythonModuleInputs | None=None) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]:
-        if self._fn_resolve_brokered is not None: return self._fn_resolve_brokered(key, head, base, request_seed, baseline_inputs=baseline_inputs)
-        return self.compared(key, head, base, baseline_inputs=baseline_inputs)
     def resolve_brokered_start(self, key: ForkPointKey, head: SourceState, base: SourceState, start_seed: Callable[[], Callable[[], ForkPointBuild]], *, baseline_inputs: PythonModuleInputs | None=None, on_finish: Callable[[], None] | None=None) -> PendingTypeComparison: return self._fn_resolve_brokered_start(self, key, head, base, start_seed, baseline_inputs=baseline_inputs, on_finish=on_finish) if self._fn_resolve_brokered_start is not None else self.start_compared(key, head, base, baseline_inputs=baseline_inputs, on_finish=on_finish)
     def append_waitable(self, waitables: list[Connection]) -> None: """Append the seed's readiness pipe while serving."""
     def advance_ready(self) -> ForkPointBuild: return self

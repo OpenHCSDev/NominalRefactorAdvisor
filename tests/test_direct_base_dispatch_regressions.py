@@ -16,7 +16,6 @@ from nominal_refactor_advisor.codemod_imports import RequestedImportStatement
 from nominal_refactor_advisor.codemod_module_declarations import _StarProjectedModuleImportBinding
 from nominal_refactor_advisor.codemod_workflow import (
     CodemodProjectedScanMode,
-    DeferredStageProofCoverage,
     EvidenceLocalCoverage,
     StageProofCoverage,
 )
@@ -111,11 +110,7 @@ def test_stage_proof_coverage_defaults_and_deferred_specialization() -> None:
     assert direct.stale_file_paths == frozenset()
     assert "the stage proof" in direct.counted(2)
 
-    deferred = DeferredStageProofCoverage(
-        ("det_a", "det_b"),
-        deferred_detector_ids=("det_b",),
-        deferred_file_paths=("pkg/a.py",),
-    )
+    deferred = StageProofCoverage(('det_a', 'det_b'), deferred_detector_ids=('det_b',), deferred_file_paths=('pkg/a.py',))
     assert deferred.mode == CodemodProjectedScanMode.TARGET_DETECTOR_PARTIAL
     assert deferred.source == "the stage proof"
     assert deferred.exact_detector_ids == frozenset({"det_a"})

@@ -713,7 +713,8 @@ def run_codemod(plan_or_operations: CodemodPlanRoot | RefactorRecipeOperation | 
                     raise ValueError(f"run_codemod(skip_unproved=True) proved 0 of {len(sequence.documents)} stage(s): {'; '.join((f'stage {step.step_index} ({step.verb_name}): {step.error}' for step in skipped_steps))}")
                 waves_executed = outcome.waves_executed
                 sequence = CodemodPlanSequence(documents=outcome.proved_documents)
-                simulation = sequence.materialize_proved_stages(stage_reports=outcome.stage_reports, base_snapshot=resolved_snapshot, final_snapshot=outcome.active_snapshot, check_cycles=True)
+                simulation = sequence._materialize_sequence_simulation(
+                    stage_reports=outcome.stage_reports, base_snapshot=resolved_snapshot, final_snapshot=outcome.active_snapshot, check_cycles=True, transactional_summary=None)
     except CodemodLexicalScopeError as error:
         if (hint := _undefined_name_import_hints(resolved_snapshot, error.undefined_names)):
             raise CodemodLexicalScopeError(f'{error}\n{hint}', issues=error.issues) from error
@@ -2057,7 +2058,8 @@ class ChainCodemodVerb(CodemodCliVerb):
                 active_snapshot, cleanup_waves = _run_chain_cleanup_passes(base_snapshot=snapshot, active_snapshot=active_snapshot, changed_paths=cumulative_changed_paths, deleted_paths=cumulative_deleted_paths, proved_operations=proved_operations, stage_reports=stage_reports, round_index=rounds_executed, budget=budget)
                 waves_executed += cleanup_waves
             combined_sequence = _as_sequence(proved_operations)
-            combined_sim = combined_sequence.materialize_proved_stages(stage_reports=tuple(stage_reports), base_snapshot=snapshot, final_snapshot=active_snapshot, check_cycles=True)
+            combined_sim = combined_sequence._materialize_sequence_simulation(
+                stage_reports=tuple(stage_reports), base_snapshot=snapshot, final_snapshot=active_snapshot, check_cycles=True, transactional_summary=None)
             if cls.enforce_net_negative(args) and (net_delta := _diff_net_loc_delta(combined_sim.unified_diff(snapshot.sources_by_file_path))) >= 0:
                 raise ValueError(f'transaction net LOC delta is {net_delta:+d} (requires < 0 under --verify-net-negative)')
             if flush_per_round:

@@ -28,7 +28,7 @@ from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.native_class_mro import NativeClassMroDeclaration
 from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeKind
 from nominal_refactor_advisor.source_native_mro import NativeClassBaseSubstitution, SourceNativeClassMro
-from nominal_refactor_advisor.declaration_binding_transfer import DeclarationModuleBindingEnvironment, DeclarationModuleBindingTransfer
+from nominal_refactor_advisor.declaration_binding_transfer import DeclarationModuleBindingEnvironment, declaration_module_binding_transfer_require_reference_preserved
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 
 @dataclass(frozen=True)
@@ -169,4 +169,4 @@ def class_body_reference_capture_require_preserved(module: ParsedModule, owner: 
         raise ValueError('Callable capture requires one external module reference')
     if not (destination_surface := replace((source_surface := surfaces[0]), owner_classes=(owner,), binding_phase=ModuleBindingResolutionPhase.SOURCE_POSITION)).resolves_module_name(reference.id, None):
         raise ValueError('Class namespace does not prove the same captured binding')
-    DeclarationModuleBindingTransfer(source=DeclarationModuleBindingEnvironment(module, method), destination=DeclarationModuleBindingEnvironment(module, owner)).require_reference_preserved(source_surface, destination_surface)
+    declaration_module_binding_transfer_require_reference_preserved(source_surface, destination_surface, _f_source=DeclarationModuleBindingEnvironment(module, method), _f_destination=DeclarationModuleBindingEnvironment(module, owner))

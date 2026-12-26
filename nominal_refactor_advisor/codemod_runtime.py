@@ -46,7 +46,7 @@ from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflight
 from nominal_refactor_advisor.codemod_scope_validation import CodemodLexicalScopeError, validate_rewritten_lexical_scopes_batch
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_semantics import CodemodBackend, CodemodPreflightStatus, CodemodSourceDependencyScope, FindingRecipePlanningHorizon, FindingRecipeSynthesisStatus
-from nominal_refactor_advisor.codemod_source_edits import CodemodSourceRevision, NominalSourceEdit, PhysicalSourceEdit, PhysicalSourceEditConflictError, PlannedRewriteConflictError, PlannedRewriteSelectionAuthority, PlannedSourceRewrite, ResolvedSourceRewrite, SimulatedSourceRewrite, SourceEditWindowABC, SourceFileCreation, SourceFileDeletion, SourceInsertion, SourceInsertionLayer, AbsentFileText, FileText, PresentFileText, TextFileChange, TextFileRewrite, SourceRewriteContributor, SourceTargetEditor, _joined_rationales
+from nominal_refactor_advisor.codemod_source_edits import AbsentFileText, CodemodSourceRevision, FileText, NominalSourceEdit, PhysicalSourceEdit, PhysicalSourceEditConflictError, PlannedRewriteConflictError, PlannedRewriteSelectionAuthority, PlannedSourceRewrite, PresentFileText, ResolvedSourceRewrite, SimulatedSourceRewrite, SourceEditWindowABC, SourceFileCreation, SourceFileDeletion, SourceInsertion, SourceInsertionLayer, SourceLineSpan, SourceRewriteContributor, SourceTargetEditor, TextFileChange, TextFileRewrite, _joined_rationales
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, CollectionAttributeProjection, ConstantProperty
 from nominal_refactor_advisor.declared_receivers import DeclaredReceiverTyping
@@ -1451,7 +1451,11 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         return tuple((self._planned_rewrite(group) for group in self._merged_replacement_groups(replacements)))
 
     def _materialized_contributors(self, edit: PhysicalSourceEdit) -> PhysicalSourceEdit:
-        return replace(edit, contributors=SourceRewriteContributor.merge(edit.contributors, (origin.contributor_for(edit, self.sources_by_file_path) for origin in edit.origins)), origins=())
+        return replace(edit, contributors=SourceRewriteContributor.merge(edit.contributors, (SourceRewriteContributor(
+            recipe_id=origin.recipe_id, plan_item_declaration=origin.plan_item_declaration, plan_item_index=origin.plan_item_index, file_path=edit.file_path, line=edit.start_line,
+            end_line=edit.end_line,
+            source_hash=CodemodSourceRevision.hash_source(SourceLineSpan(edit.start_line, edit.end_line).source_from(self.sources_by_file_path[edit.file_path])),
+        ) for origin in edit.origins)), origins=())
 
     def _merged_replacement_groups(self, replacements: tuple[PhysicalSourceEdit, ...]) -> tuple[_RecipeReplacementGroup, ...]:
         groups = [_RecipeReplacementGroup(target=self._smallest_enclosing_target((replacement,)), replacements=(replacement,)) for replacement in replacements]
@@ -1966,9 +1970,6 @@ class CodemodPlanSequence(CodemodPayloadRecord, CodemodPlanRoot):
     def _stage_report(stage: CodemodPlanDocumentSimulation, before_snapshot: CodemodSourceSnapshot, after_snapshot: CodemodSourceSnapshot) -> CodemodPlanSequenceStageReport:
         return CodemodPlanSequenceStageReport(document_simulation=stage, before_source_index=before_snapshot.source_index, after_source_index=after_snapshot.source_index)
 
-    def materialize_proved_stages(self, *, stage_reports: tuple[CodemodPlanSequenceStageReport, ...], base_snapshot: CodemodSourceSnapshot, final_snapshot: CodemodSourceSnapshot, check_cycles: bool=True) -> CodemodPlanSequenceSimulation:
-        return self._materialize_sequence_simulation(stage_reports=stage_reports, base_snapshot=base_snapshot, final_snapshot=final_snapshot, check_cycles=check_cycles, transactional_summary=None)
-
     def _materialize_sequence_simulation(self, *, stage_reports: tuple[CodemodPlanSequenceStageReport, ...], base_snapshot: CodemodSourceSnapshot, final_snapshot: CodemodSourceSnapshot, check_cycles: bool, transactional_summary: TransactionalApplySummary | None) -> CodemodPlanSequenceSimulation:
         materialized_sequence = replace(self, documents=tuple((stage.document_simulation.document for stage in stage_reports)))
         simulation = CodemodSimulationReport.from_sequential_reports(tuple((stage.document_simulation.simulation for stage in stage_reports)))
@@ -2223,12 +2224,9 @@ class CodemodPlanDocumentSimulation(SourceRewriteSimulationResult):
             raise ValueError('guard report composition requires clean evidence')
         return replace(self, document=(guarded_document := replace(self.document, guard_suite=self.document.guard_suite.merge(ArchitectureGuardSuite(additional_report.rules)))), architecture_guard_report=guarded_document.combined_guard_suite.clean_report())
 
-@dataclass(frozen=True)
-class CodemodDocumentSimulationCarrier:
-    document_simulation: CodemodPlanDocumentSimulation
 
 @dataclass(frozen=True)
-class CodemodPlanSequenceStageReport(CodemodDocumentSimulationCarrier):
+class CodemodPlanSequenceStageReport:
     document_simulation: CodemodPlanDocumentSimulation = field(metadata={})
     before_source_index: SourceIndex
     after_source_index: SourceIndex
@@ -2485,7 +2483,7 @@ class FindingRecipePlanCandidate:
         return (tuple(sorted(((action_key.file_path, action_key.subject_name) for action_key in self.record.action_keys))), self.finding_id, self.record.recipe_id)
 
 @dataclass(frozen=True)
-class FindingRecipeTrajectoryBranch(CodemodDocumentSimulationCarrier):
+class FindingRecipeTrajectoryBranch:
     document_simulation: CodemodPlanDocumentSimulation = field(metadata={})
     finding_ids: tuple[str, ...]
     assessment: FindingRecipeSetAssessment
@@ -2933,7 +2931,7 @@ class FindingRecipePlanPreflight:
     applied = property(lambda self: False)
 
 @dataclass(frozen=True)
-class FindingRecipePlanSimulation(CodemodDocumentSimulationCarrier, SourceRewriteSimulationResult):
+class FindingRecipePlanSimulation(SourceRewriteSimulationResult):
     document_simulation: CodemodPlanDocumentSimulation = field()
     plan: FindingRecipePlan = field()
 

@@ -677,8 +677,6 @@ class StageProofCoverage(NamedDetectorCoverage):
     def settled(self, scans: CodemodRefactorGoalRunner, scan: CodemodWorkflowScan) -> CodemodWorkflowScan:
         return scans.reproved_files(scan, detector_ids=frozenset(self.deferred_detector_ids), file_paths=self.stale_file_paths, coverage=StageProofCoverage(self.detector_ids)) if self.deferred_detector_ids else scan
 
-def DeferredStageProofCoverage(detector_ids: tuple[str, ...], deferred_detector_ids: tuple[str, ...]=(), deferred_file_paths: tuple[str, ...]=()) -> StageProofCoverage:
-    return StageProofCoverage(detector_ids, deferred_detector_ids=deferred_detector_ids, deferred_file_paths=deferred_file_paths)
 EvidenceLocalCoverage = partial(NamedDetectorCoverage, mode=CodemodProjectedScanMode.EVIDENCE_LOCAL_PARTIAL, source='an evidence-local rerun')
 
 @dataclass(frozen=True)
@@ -1121,7 +1119,10 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
         present = frozenset((module.file_path for module in module_set))
         stale = (scan.coverage.stale_file_paths | frozenset(simulation.changed_file_paths)) & present
         carried = [finding for finding in scan.findings if finding.detector_id in carried_ids and (not any((evidence.file_path in stale or evidence.file_path not in present for evidence in finding.evidence)))]
-        return ProvedWorkflowScan(proved=after, findings=self.report_scoped_findings((*analyze_detector_types(module_set, self.config, detector_types=detector_types, analysis_workers=1 if len(detector_types) <= 8 else self.effective_analysis_workers()), *carried)), coverage=DeferredStageProofCoverage(tuple(sorted(detector_ids | carried_ids)), deferred_detector_ids=tuple(sorted(carried_ids)), deferred_file_paths=tuple(sorted(stale))))
+        return ProvedWorkflowScan(proved=after, findings=self.report_scoped_findings((*analyze_detector_types(module_set, self.config, detector_types=detector_types, analysis_workers=1 if len(detector_types) <= 8 else self.effective_analysis_workers()), *carried)), coverage=StageProofCoverage(
+            tuple(sorted(detector_ids | carried_ids)), deferred_detector_ids=tuple(sorted(carried_ids)),
+            deferred_file_paths=tuple(sorted(stale)),
+        ))
 
     def reproved_files(self, scan: CodemodWorkflowScan, *, detector_ids: frozenset[str], file_paths: frozenset[str], coverage: EveryDetectorCoverage | NamedDetectorCoverage) -> CodemodWorkflowScan:
         return replace(scan, findings=self.report_scoped_findings((*scan.findings, *analyze_detector_types(ParsedModuleSet.of((module for module in scan.modules if module.file_path in file_paths)), self.config, detector_types=IssueDetector.registered_detector_types_with_ids(detector_ids), analysis_workers=self.effective_analysis_workers()))), coverage=coverage)
@@ -1551,7 +1552,7 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
 
         def _run_ready(branch_number: int, simulation: CodemodPlanDocumentSimulation, all_targets_covered: bool) -> _ReadyTrajectoryEntry:
             with self.progress.phase(f'depth {depth} reproof {branch_number}/{total_branches}') as details:
-                projected = self.migration_type.stage_proof.reprove_complete_branch(self, lambda sim=simulation: ProvedWorkflowScan(proved=sim.required_after_snapshot, findings=(), coverage=DeferredStageProofCoverage((), deferred_detector_ids=(), deferred_file_paths=())), lambda sim=simulation: self.projected_target_scan(active_scan, sim, target_findings)) if all_targets_covered else self.projected_target_scan(active_scan, simulation, target_findings)
+                projected = self.migration_type.stage_proof.reprove_complete_branch(self, lambda sim=simulation: ProvedWorkflowScan(proved=sim.required_after_snapshot, findings=(), coverage=StageProofCoverage((), deferred_detector_ids=(), deferred_file_paths=())), lambda sim=simulation: self.projected_target_scan(active_scan, sim, target_findings)) if all_targets_covered else self.projected_target_scan(active_scan, simulation, target_findings)
                 if not self.target_findings(projected):
                     projected = self.certified(projected)
                 details.append(f'{len(projected.findings)} findings')

@@ -121,9 +121,6 @@ class SourceEditOrigin(DataclassPayloadProjection):
     def identity(self):
         return (self.recipe_id, self.plan_item_declaration, self.plan_item_index)
 
-    def contributor_for(self, source_edit, sources_by_file_path):
-        return SourceRewriteContributor.from_source_edit(recipe_id=self.recipe_id, plan_item_declaration=self.plan_item_declaration, plan_item_index=self.plan_item_index, source_edit=source_edit, sources_by_file_path=sources_by_file_path)
-
     @classmethod
     def merge(cls, *origin_groups):
         return tuple({origin.identity: origin for origin_group in origin_groups for origin in origin_group}.values())
@@ -137,15 +134,11 @@ class SourceRewriteContributor(SourceEditOrigin, CodemodPayloadRecord):
 
     @classmethod
     def from_target(cls, *, recipe_id: str, plan_item_declaration: str, plan_item_index: int, target: AstTargetDigest, sources_by_file_path: Mapping[str, str]) -> SourceRewriteContributor:
-        return cls.from_source_span(recipe_id=recipe_id, plan_item_declaration=plan_item_declaration, plan_item_index=plan_item_index, file_path=target.file_path, line=target.line, end_line=target.end_line, sources_by_file_path=sources_by_file_path)
-
-    @classmethod
-    def from_source_edit(cls, *, recipe_id: str, plan_item_declaration: str, plan_item_index: int, source_edit: PhysicalSourceEdit, sources_by_file_path: Mapping[str, str]) -> SourceRewriteContributor:
-        return cls.from_source_span(recipe_id=recipe_id, plan_item_declaration=plan_item_declaration, plan_item_index=plan_item_index, file_path=source_edit.file_path, line=source_edit.start_line, end_line=source_edit.end_line, sources_by_file_path=sources_by_file_path)
-
-    @classmethod
-    def from_source_span(cls, *, recipe_id: str, plan_item_declaration: str, plan_item_index: int, file_path: str, line: int, end_line: int, sources_by_file_path: Mapping[str, str]) -> SourceRewriteContributor:
-        return cls(recipe_id=recipe_id, plan_item_declaration=plan_item_declaration, plan_item_index=plan_item_index, file_path=file_path, line=line, end_line=end_line, source_hash=CodemodSourceRevision.hash_source(SourceLineSpan(line, end_line).source_from(sources_by_file_path[file_path])))
+        return cls(
+            recipe_id=recipe_id, plan_item_declaration=plan_item_declaration, plan_item_index=plan_item_index, file_path=target.file_path, line=target.line,
+            end_line=target.end_line,
+            source_hash=CodemodSourceRevision.hash_source(SourceLineSpan(target.line, target.end_line).source_from(sources_by_file_path[target.file_path])),
+        )
 
     def for_target(self, target: AstTargetDigest, sources_by_file_path: Mapping[str, str]) -> SourceRewriteContributor:
         return type(self).from_target(recipe_id=self.recipe_id, plan_item_declaration=self.plan_item_declaration, plan_item_index=self.plan_item_index, target=target, sources_by_file_path=sources_by_file_path)

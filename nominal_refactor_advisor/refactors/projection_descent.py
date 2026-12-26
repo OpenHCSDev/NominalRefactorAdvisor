@@ -22,7 +22,7 @@ from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_source_edits import Include, NominalSourceEdit, SourceNodeSpan, SourceTextGeometry, SourceTextSpan, SourceTextSpanReplacement
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
-from nominal_refactor_advisor.declaration_binding_transfer import DeclarationModuleBindingEnvironment, DeclarationModuleBindingTransfer
+from nominal_refactor_advisor.declaration_binding_transfer import DeclarationModuleBindingEnvironment, declaration_module_binding_transfer_require_preserved
 from nominal_refactor_advisor.descent import Descent, FamilyRoot
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
@@ -60,7 +60,7 @@ class _TypeKeyedBehaviorMethodDescent:
         method.body, removed_guard = self._body_without_redundant_type_guard(method.body, subject_name=subject_name)
         method.body = [cast(ast.stmt, rewrite_ast(statement, lambda n: ast.copy_location(ast.Name(id='self', ctx=n.ctx), n) if isinstance(n, ast.Name) and n.id == subject_name else None)) for statement in method.body]
         ast.fix_missing_locations(method)
-        DeclarationModuleBindingTransfer(source=DeclarationModuleBindingEnvironment(self.source_module, self.projection_class.node), destination=DeclarationModuleBindingEnvironment(self.target_module, self.target_class.node)).require_preserved(method)
+        declaration_module_binding_transfer_require_preserved(method, _f_source=DeclarationModuleBindingEnvironment(self.source_module, self.projection_class.node), _f_destination=DeclarationModuleBindingEnvironment(self.target_module, self.target_class.node))
         source = self.source_module.source
         geometry = SourceTextGeometry(source)
         method_start, method_end = geometry.node_span_offsets(SourceNodeSpan(self.projection_method, Include))

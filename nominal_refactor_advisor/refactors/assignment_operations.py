@@ -9,27 +9,36 @@ from nominal_refactor_advisor.codemod_source_edits import PhysicalSourceEdit
 from nominal_refactor_advisor.codemod_statement_source import AssignmentReplacementSource, AssignmentSource
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
-@dataclass(frozen=True, kw_only=True)
-class AssignmentReplacementOperationABC(SourceReprovedOperation, SourcePayloadOperation):
-    @cached_property
-    def assignment_source(self) -> AssignmentSource: return AssignmentSource(self.source)
-    @property
-    @abstractmethod
-    def selected_name(self) -> str: raise NotImplementedError
-    @abstractmethod
-    def source_authority(self, snapshot: CodemodSourceSnapshot) -> AssignmentReplacementSource: raise NotImplementedError
-    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]:
-        return (authority := self.source_authority(snapshot)).physical_edits(file_path=authority.file_path, replacements=(authority.replacement(self.selected_name, self.assignment_source),), rationale=self.rationale or f'Replace assignment {self.selected_name!r}.')
 
 @dataclass(frozen=True, kw_only=True)
-class ReplaceModuleAssignmentOperation(AssignmentReplacementOperationABC):
+class ReplaceModuleAssignmentOperation(SourceReprovedOperation, SourcePayloadOperation):
     selected_name = AliasProperty[str]('assignment_source.name')
     def source_authority(self, snapshot): return AssignmentReplacementSource(source=snapshot.sources_by_file_path[(path := self.required_source_path(snapshot, self.operation_key()))], node=snapshot.module_nodes_by_file_path[path], file_path=path)
 
+    @cached_property
+    def assignment_source(self) -> AssignmentSource: return AssignmentSource(self.source)
+
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]:
+        return (authority := self.source_authority(snapshot)).physical_edits(
+            file_path=authority.file_path,
+            replacements=(authority.replacement(self.selected_name, self.assignment_source),),
+            rationale=self.rationale or f'Replace assignment {self.selected_name!r}.',
+        )
+
 @dataclass(frozen=True, kw_only=True)
-class ReplaceScopeAssignmentOperation(AssignmentReplacementOperationABC):
+class ReplaceScopeAssignmentOperation(SourceReprovedOperation, SourcePayloadOperation):
     assignment_name: str
     selected_name = AliasProperty[str]('assignment_name')
     def source_authority(self, snapshot: CodemodSourceSnapshot) -> AssignmentReplacementSource:
         _, target, node = self.target_node_from_context(snapshot)
         return AssignmentReplacementSource(source=snapshot.sources_by_file_path[target.file_path], node=node, file_path=target.file_path)
+
+    @cached_property
+    def assignment_source(self) -> AssignmentSource: return AssignmentSource(self.source)
+
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]:
+        return (authority := self.source_authority(snapshot)).physical_edits(
+            file_path=authority.file_path,
+            replacements=(authority.replacement(self.selected_name, self.assignment_source),),
+            rationale=self.rationale or f'Replace assignment {self.selected_name!r}.',
+        )

@@ -6,7 +6,7 @@ from functools import cached_property
 
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import CodemodDocumentSimulationCarrier, CodemodPlanDocumentSimulation, CodemodSourceSnapshot
+from nominal_refactor_advisor.codemod_runtime import CodemodPlanDocumentSimulation, CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget, SourceRewriteTargetPreflightDetail
 from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceRetainedSpanIndex, SourceTargetEditor, SourceTextGeometry, SourceTextSpan
@@ -17,7 +17,8 @@ from nominal_refactor_advisor.product_flow import SourceFlowOperation, SourcePro
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 
 @dataclass(frozen=True)
-class SourceReadCorrespondence(CodemodDocumentSimulationCarrier):
+class SourceReadCorrespondence:
+    document_simulation: CodemodPlanDocumentSimulation
     before: SourceProductFlowProjection
     after: SourceProductFlowProjection
     def corresponding_calls(self, operations: Iterable[SourceFlowOperation]) -> tuple[SourceFlowOperation, ...]:

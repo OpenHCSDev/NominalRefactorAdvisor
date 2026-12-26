@@ -1214,12 +1214,8 @@ class IndirectionFixpointResult(BudgetedSnapshotOutcome):
         ops = self.proved_operations_tuple()
         reports = tuple(s.stage_report for s in self.stages)
         seq = CodemodPlanSequence.from_operations(ops)
-        sim = seq.materialize_proved_stages(
-            stage_reports=reports,
-            base_snapshot=self.initial_snapshot,
-            final_snapshot=self.active_snapshot,
-            check_cycles=check_cycles,
-        )
+        sim = seq._materialize_sequence_simulation(
+            stage_reports=reports, base_snapshot=self.initial_snapshot, final_snapshot=self.active_snapshot, check_cycles=check_cycles, transactional_summary=None)
         return (ops, sim.sequence, sim)
 
     @property

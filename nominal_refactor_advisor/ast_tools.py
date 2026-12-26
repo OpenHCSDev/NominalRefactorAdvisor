@@ -58,15 +58,12 @@ from nominal_refactor_advisor.semantic_match import GuardedEffectStep, Maybe, as
 from nominal_refactor_advisor.value_graph import DeclaredPickleState, StoredDataclassState, _dataclass_repr_field_names
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 FunctionDefinitionNode: TypeAlias = ast.FunctionDef | ast.AsyncFunctionDef
-@dataclass(frozen=True)
-class SemanticHashCacheSchema:
-    version: int = 5
 @dataclass(frozen=True, kw_only=True)
 class FileStat:
     path: str
     mtime_ns: int
     size: int
-semantic_hash_cache_schema = SemanticHashCacheSchema()
+semantic_hash_cache_schema = (5)
 @dataclass(frozen=True)
 class CollectedFamilyCacheSchema:
     version: int = 38
@@ -269,7 +266,7 @@ class PythonModuleParseContext(ParseCacheDirectory):
     def parsed_source_paths(self, paths: tuple[Path, ...]) -> list[ParsedModule]:
         root_parser, _paths = (self, self._admitted_source_paths(paths))
         modules: list[ParsedModule] = []
-        store = root_parser.semantic_hash_store(schema_version=semantic_hash_cache_schema.version)
+        store = root_parser.semantic_hash_store(schema_version=semantic_hash_cache_schema)
         with suspend_cyclic_gc():
             source_entries: list[tuple[SourceModule, str]] = []
             for path in _paths:
@@ -623,7 +620,7 @@ class SourceModule(ModulePathRecord):
         source = source_module.source
         source_signature = python_source_cache_signature(source)
         semantic_hash = None if source_semantic_hash is None else source_semantic_hash.for_source_signature(source_signature)
-        store = context.semantic_hash_store(schema_version=semantic_hash_cache_schema.version)
+        store = context.semantic_hash_store(schema_version=semantic_hash_cache_schema)
         if semantic_hash is None: semantic_hash = store.load_one(source_signature)
         if semantic_hash is not None: return source_module.lazy_parsed_module(semantic_hash=semantic_hash)
         module = ast.parse(source, filename=str(path))

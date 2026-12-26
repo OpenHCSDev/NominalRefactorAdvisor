@@ -385,8 +385,10 @@ class BrokeredWarmBuild[Answer](ForkPointBuild):
                         key, TextState(base.state), seed_inputs,
                     )))
                     return self._receive_build()
-                return reply.resolve_brokered(
-                    key, head, base, send_seed, baseline_inputs=baseline_inputs
+                return (
+                    reply._fn_resolve_brokered(key, head, base, send_seed, baseline_inputs=baseline_inputs)
+                    if reply._fn_resolve_brokered is not None
+                    else reply.compared(key, head, base, baseline_inputs=baseline_inputs)
                 )
             finally: self.channel.send(ReleasedWarmBuild[Answer](key))
 

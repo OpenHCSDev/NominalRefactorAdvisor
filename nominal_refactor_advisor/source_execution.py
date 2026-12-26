@@ -76,11 +76,6 @@ class SourceInstalledReturnABC(SourceCompletedReturnABC):
     def require_native_installation(self, prefix: AdmittedExecutionPrefixABC) -> NativeBindingTransfer: raise NotImplementedError
     def native_completion_offset(self, prefix: AdmittedExecutionPrefixABC) -> int: return self.require_native_installation(prefix).instruction_offset
 
-class SourceNativeProductionABC(ABC):
-    execution: SourceExecutionABC
-    @abstractmethod
-    def _require_native_production(self, value: NativeProducedValue) -> None: raise NotImplementedError
-
 
 @dataclass(frozen=True, eq=False)
 class SourceDefinitionEntry(SourceActivationAuthorityABC, SourceNativeFrameResolver, Generic[SourceDefinitionNodeT]):
@@ -297,7 +292,7 @@ class SourceFunctionCall(SignatureCallAuthorityABC, SourceFunctionActivationABC)
     def require_closed(self) -> None: self.activation.require_closed()
     def result(self) -> CapturedReferenceResolution: return self.activation.result()
 
-class SourceDefinitionDecoratorApplicationABC(SourceDefinitionResultABC, SourceNativeProductionABC):
+class SourceDefinitionDecoratorApplicationABC(SourceDefinitionResultABC):
     creation: SourceDefinitionEntry
     index: int
     execution = AliasProperty['SourceExecutionABC']('creation.execution')
@@ -436,12 +431,7 @@ class SourceDefinitionFunctionActivation(SourceFunctionActivationABC):
         prefix.require_admitted(kernel.initial)
 
 @dataclass(frozen=True, eq=False)
-class SourceCreatedClassCapture(
-    SourceDefinitionCapture,
-    NativeTypeCapture,
-    OpaqueCapturedObjectOperations,
-    SourceNativeProductionABC,
-):
+class SourceCreatedClassCapture(SourceDefinitionCapture, NativeTypeCapture, OpaqueCapturedObjectOperations):
     entry: SourceClassEntry
     violation = CapturedReferenceViolation.UNPROVED_ACCESS
     native_type: ClassVar[type] = type
@@ -630,7 +620,7 @@ class SourceInitializerActivation(SourceFunctionActivationABC):
         self.require_caller_operand_cleanup()
         return self.receiver
 
-class SourceNativeStorageABC(SourceNativeProductionABC, NativeValueResolverABC[CapturedReferenceResolution], NativeBindingTransferResolverABC[tuple[str, CapturedReferenceResolution] | None]):
+class SourceNativeStorageABC(NativeValueResolverABC[CapturedReferenceResolution], NativeBindingTransferResolverABC[tuple[str, CapturedReferenceResolution] | None]):
     execution: SourceExecutionABC
     def _native_value_completion(self, value: NativeProducedValue) -> None: self.native_value(value).require_closed()
     def _native_stack_effect_completion(self, effect: NativeStackEffectABC) -> None:
@@ -667,6 +657,9 @@ class SourceNativeStorageABC(SourceNativeProductionABC, NativeValueResolverABC[C
         for dependency in value.inputs: self.native_value(dependency).require_closed()
     def _cell_store_resolution(self, binding: NativeBindingTransfer) -> None: raise ValueError('Native cell store at this source cut remains unproved')
     def _cell_creation_resolution(self, binding: NativeBindingTransfer) -> None: raise ValueError('Native cell creation at this source cut remains unproved')
+
+    @abstractmethod
+    def _require_native_production(self, value: NativeProducedValue) -> None: raise NotImplementedError
 
 class SourceNativePrefixStorageABC(SourceNativeStorageABC):
     def _fast_local_store_resolution(self, binding: NativeBindingTransfer) -> tuple[str, CapturedReferenceResolution]: return self._local_store_resolution(binding)

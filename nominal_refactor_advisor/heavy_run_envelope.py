@@ -72,9 +72,6 @@ def type_checker_semantic_identity() -> str: return _package_source_content_dige
 
 @functools.lru_cache(maxsize=1)
 def unification_semantic_identity() -> str: return _package_source_content_digest(included_files=_UNIFICATION_INCLUDED_FILES)
-class AdmittedInLane:
-    @property
-    def admission_lane(self): return HeavyAuditLane()
 
 def _env_positive_float(name: str) -> float | None:
     if not (raw := os.environ.get(name, '').strip()): return None
@@ -83,7 +80,7 @@ def _env_positive_float(name: str) -> float | None:
     return value if value > 0.0 else None
 
 @dataclass(frozen=True)
-class HeavyRequest(AdmittedInLane, ABC):
+class HeavyRequest(ABC):
     argv: tuple[str, ...]
     cwd: str = field(default_factory=os.getcwd)
     virtual_env: str | None = field(default_factory=lambda: current_virtual_env())
@@ -109,11 +106,17 @@ class HeavyRequest(AdmittedInLane, ABC):
         if not isinstance((request := namespace['request']), cls): raise TypeError('The heavy request source did not construct a HeavyRequest')
         return request
 
-class ExecutionOptions(AdmittedInLane, ABC):
+    @property
+    def admission_lane(self): return HeavyAuditLane()
+
+class ExecutionOptions(ABC):
     def memory_workload_identity(self): return None
     mutates_workspace = ConstantProperty[bool](False)
     @abstractmethod
     def invoke(self): return None
+
+    @property
+    def admission_lane(self): return HeavyAuditLane()
 class NativeExecutionOptions(ExecutionOptions):
     def memory_workload_identity(self): return generate_python_source(Assignment('environment', (RuntimeRef.running().manifest, SdkEnvironment.running())))
 @dataclass(frozen=True)
