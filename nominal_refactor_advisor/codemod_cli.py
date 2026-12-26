@@ -1953,7 +1953,7 @@ class ChainCodemodVerb(CodemodCliVerb):
         def _repo_ctx():
             return nullcontext() if first is None else InstalledModule.in_repo(first.path.resolve())
         chain_path_roots = tuple((Path(root) for root in args.root)) if args.root else snapshot.writable_roots
-        class_only_default = 'delete-dead-module,dissolve,delete-unused-declaration,collapse-phantom-abc,collapse-hollow-to-enum,collapse-stateful-leaves-to-enum,collapse-hollow-subclasses,collapse-field-subset-mixin,merge-detector-synthesizer,dissolve-procedure-class,collapse-sole-subclass,collapse-mixin,collapse-namespace-class,collapse-single-caller-wrapper,collapse-wrapper-tower,collapse-shadow-enum-strategy,collapse-visitor-to-match'
+        class_only_default = 'delete-dead-module,dissolve,delete-unused-declaration,collapse-phantom-abc,collapse-hollow-to-enum,collapse-stateful-leaves-to-enum,collapse-hollow-subclasses,collapse-field-subset-mixin,merge-detector-synthesizer,dissolve-procedure-class,merge-parallel-classes,collapse-converter-chain,collapse-indirection,collapse-sole-subclass,collapse-mixin,collapse-namespace-class,collapse-single-caller-wrapper,collapse-wrapper-tower,collapse-shadow-enum-strategy'
         chain_verbs = _parse_chain_verbs(str(args.verbs) or (class_only_default if getattr(args, 'class_only', False) else ''), fast_only=False)
         with ScanCache.scope(), _repo_ctx(), _codemod_path_roots(chain_path_roots), budget.catching_interrupts():
             if args.plan is not None or bool(args.step):

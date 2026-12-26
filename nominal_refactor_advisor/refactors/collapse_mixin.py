@@ -726,7 +726,7 @@ def _apply_cross_file_import_edits(edits: list[NominalSourceEdit], mixin_module_
     replace_in_place = bool(imports_to_add and matching) and _import_insertion_line(owner_mod, owner_bindings.import_nodes, dropped_lines) <= 0
     inserted = False
     for im in matching:
-        NeedsInput.fail_if(any(a.name == mixin_name and a.asname for a in im.names), f'`{mixin_name}` is imported with an alias in `{owner_file_path}`.', NeededInput.PROOF)
+        NeedsInput.fail_if(any(a.name == mixin_name and a.asname and a.asname != mixin_name for a in im.names), f'`{mixin_name}` is imported with an alias in `{owner_file_path}`.', NeededInput.PROOF)
         rem = [a for a in im.names if a.name != mixin_name]
         rl = _format_from_import_lines(' ' * im.col_offset, f"{'.' * im.level}{im.module or ''}", rem)
         if replace_in_place and not inserted:

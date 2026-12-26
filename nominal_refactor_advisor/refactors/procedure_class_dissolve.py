@@ -308,11 +308,11 @@ def _check_global_non_polymorphic_class(
             ]
             if not matching_imps:
                 short_mod = owner_module_name.rsplit('.', 1)[-1]
-                if short_mod in pm.source:
+                if short_mod in pm.source and any(isinstance(n, ast.Attribute) and n.attr == cname for n in ast.walk(t)):
                     return (f'`{cname}` may be accessed via module attribute on `{short_mod}` in `{fp}`.', ())
                 # Unrelated homonym or comment/docstring token in fp
                 continue
-            if any(a.name == cname and a.asname for a in matching_imps[0].names) or len(matching_imps) > 1:
+            if any(a.name == cname and a.asname and a.asname != cname for a in matching_imps[0].names) or len(matching_imps) > 1:
                 return (f'`{cname}` has aliased or duplicate import in `{fp}`.', ())
             # Refuse if consumer module re-exports cname in __all__
             for st in t.body:
@@ -520,6 +520,9 @@ def _rewrite_consumer_import_stmt(
 
 
 def _try_plan_dead_unreferenced_class(
+    snapshot: CodemodSourceSnapshot,
+    file_path: str,
+    owner_module_name: str,
     cls_node: ast.ClassDef,
     mod: ast.Module,
     source: str,
@@ -528,8 +531,25 @@ def _try_plan_dead_unreferenced_class(
     all_reps: Sequence[tuple[int, int, str]],
     all_excl: set[int],
 ) -> dict[str, list[tuple[int, int, str]]] | None:
-    if consumer_fps:
-        return None
+    parsed_by_fp = {pm.file_path: pm for pm in snapshot.parsed_modules}
+    cname_d = cls_node.name
+    consumer_imp_prunes: dict[str, list[tuple[int, int, str]]] = {}
+    for cfp in consumer_fps:
+        pm = parsed_by_fp.get(cfp)
+        if pm is None or not isinstance(pm.module, ast.Module) or Path(cfp).name == '__init__.py':
+            return None
+        c_offs = _line_offsets(pm.source)
+        b = _bindings_for_parsed_module(pm, pm.module_name, cfp)
+        b.collect_module(pm.module)
+        ok_imp, imp_rep, imp_excl = _rewrite_consumer_import_stmt(pm.module, pm.source, c_offs, owner_module_name, b, cname_d, ())
+        if not ok_imp or imp_rep is None:
+            return None
+        for n in ast.walk(pm.module):
+            if id(n) in imp_excl:
+                continue
+            if (isinstance(n, ast.Name) and n.id == cname_d) or (isinstance(n, ast.Constant) and n.value == cname_d):
+                return None
+        consumer_imp_prunes[cfp] = [imp_rep]
     for b in cls_node.bases:
         bn = b.id if isinstance(b, ast.Name) else (b.attr if isinstance(b, ast.Attribute) else '')
         if bn not in (_PASSIVE_BASES | _ENUM_BASES):
@@ -548,7 +568,7 @@ def _try_plan_dead_unreferenced_class(
             return None
     cls_s = offsets[statement_start_line(cls_node) - 1]
     cls_e = offsets[cls_node.end_lineno or cls_node.lineno]
-    return {'__owner__': [*all_reps, (cls_s, cls_e, '')]}
+    return {file_path: [*all_reps, (cls_s, cls_e, '')], **consumer_imp_prunes}
 
 
 def _try_plan_single_member_enum(
@@ -1035,7 +1055,7 @@ def _try_plan_single_field_scalar_box(
     all_reps: Sequence[tuple[int, int, str]],
     all_excl: set[int],
 ) -> dict[str, list[tuple[int, int, str]]] | None:
-    if len(consumer_fps) > 3:
+    if len(consumer_fps) > 5:
         return None
     for b in cls_node.bases:
         bname = b.id if isinstance(b, ast.Name) else (b.attr if isinstance(b, ast.Attribute) else '')
@@ -1506,7 +1526,7 @@ def _try_plan_non_escaping_procedure(
     all_reps: Sequence[tuple[int, int, str]],
     all_excl: set[int],
 ) -> dict[str, list[tuple[int, int, str]]] | None:
-    if len(consumer_fps) > 1:
+    if len(consumer_fps) > 5:
         return None
     for b in cls_node.bases:
         bname = b.id if isinstance(b, ast.Name) else (b.attr if isinstance(b, ast.Attribute) else '')
@@ -2194,9 +2214,11 @@ class DissolveProcedureClassOperation(RepositorySourceReprovedOperation):
         ok_all, all_reps, all_excl = _plan_owner_all_prune(mod, qualname, offsets, source)
         NeedsInput.fail_if(not ok_all, f'`{qualname}` is exported via dynamic `__all__` in `{file_path}`.', NeededInput.PROOF)
 
-        dead_plan = _try_plan_dead_unreferenced_class(cls_node, mod, source, offsets, consumer_fps, all_reps, all_excl)
+        dead_plan = _try_plan_dead_unreferenced_class(
+            snapshot, file_path, parsed.module_name, cls_node, mod, source, offsets, consumer_fps, all_reps, all_excl
+        )
         if dead_plan is not None:
-            reps_by_fp: dict[str, list[tuple[int, int, str]]] | None = {file_path: dead_plan['__owner__']}
+            reps_by_fp: dict[str, list[tuple[int, int, str]]] | None = dead_plan
         else:
             reps_by_fp = (
                 _try_plan_single_member_enum(
