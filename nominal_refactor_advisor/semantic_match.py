@@ -96,6 +96,14 @@ def ast_name_template_match_from_expression_pairs(template_expressions: Sequence
     bindings_by_name: dict[str, ast.expr] = {}
     return None if not all((ast_name_template_match_matches_value(template, candidate, frozenset(ordered_names), bindings_by_name) for template, candidate in zip(template_expressions, candidate_expressions, strict=True))) else (tuple((AstTemplateNameBinding(name, bindings_by_name[name]) for name in ordered_names if name in bindings_by_name)))
 
+def ast_name_template_match_value_for(bindings: Sequence[AstTemplateNameBinding], name: str) -> ast.expr | None:
+    return next((binding.value for binding in bindings if binding.name == name), None)
+
+def ast_name_template_match_required_value_for(bindings: Sequence[AstTemplateNameBinding], name: str) -> ast.expr:
+    if (value := ast_name_template_match_value_for(bindings, name)) is None:
+        raise ValueError(f'AST template match has no binding for {name!r}')
+    return value
+
 def ast_name_template_match_matches_value(template: object, candidate: object, bindable_names: frozenset[str], bindings_by_name: dict[str, ast.expr]) -> bool:
     if isinstance(template, ast.Name) and template.id in bindable_names:
         if not isinstance(candidate, ast.expr): return False

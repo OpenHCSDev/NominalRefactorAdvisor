@@ -28,8 +28,8 @@ class ClassMethodBehaviorAuthority:
     normal_form: ClassBodyNormalForm = field(compare=False)
     @classmethod
     def from_declaration(cls, context: ClassBehaviorProofContext, method: ast.FunctionDef | ast.AsyncFunctionDef) -> ClassMethodBehaviorAuthority:
-        if (safety_profile := class_method_promotion_safety_profile_from_method(method, context.binding_snapshot, context.class_bound_names, source_lines=context.source_lines)).hazards:
-            raise ValueError(f'Method {context.owner.qualname}.{method.name} has ownership-sensitive behavior: {tuple((hazard.value for hazard in safety_profile.hazards))!r}')
+        if (safety_profile := class_method_promotion_safety_profile_from_method(method, context.binding_snapshot, context.class_bound_names, source_lines=context.source_lines)):
+            raise ValueError(f'Method {context.owner.qualname}.{method.name} has ownership-sensitive behavior: {tuple((hazard.value for hazard in safety_profile))!r}')
         for node in ast.walk(method):
             if node is method: continue
             if isinstance(node, _NESTED_METHOD_SCOPES): raise ValueError(f'Method {method.name!r} has a nested lexical scope')

@@ -101,8 +101,8 @@ class ClassMemberPromotionTargets(CodemodSourceSnapshot):
             binding_snapshot = self.parsed_module_for_source_path(class_target.file_path).fact(ClassLineBindingSnapshots).snapshots[class_target.node.lineno]
             class_bound_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(class_target.node.body)
             for statement in ast_within(class_target.node.body, FunctionDefinition):
-                if statement.name in method_names and (profile := class_method_promotion_safety_profile_from_method(statement, binding_snapshot, class_bound_names, source_lines=source_lines, admit_mro_pickle_hooks=ClassMemberMoveProofContext.is_plain_mro_class(class_target))).hazards:
-                    return profile.failure_at(qualname=f'{class_target.qualname}.{statement.name}', file_path=class_target.file_path, line=statement.lineno)
+                if statement.name in method_names and (profile := class_method_promotion_safety_profile_from_method(statement, binding_snapshot, class_bound_names, source_lines=source_lines, admit_mro_pickle_hooks=ClassMemberMoveProofContext.is_plain_mro_class(class_target))):
+                    return class_method_promotion_safety_profile_failure_at(profile, qualname=f'{class_target.qualname}.{statement.name}', file_path=class_target.file_path, line=statement.lineno)
         return 'Method promotion requires one exact declaration source per method role' if not self.methods_match_exactly(method_names) else None
     def methods_match_exactly(self, method_names: tuple[str, ...]) -> bool:
         for method_name in method_names:

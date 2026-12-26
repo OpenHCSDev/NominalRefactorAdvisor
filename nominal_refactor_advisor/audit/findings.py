@@ -61,6 +61,12 @@ RuleTerm = TermKindSpec('RuleTerm', 'IMPL-14', 'a rule family; the failed rule n
 def _chain_profile_of(chain):
     return (tuple(((kind.family_name, count) for kind, count in sorted(collections.Counter((TermKind.of(term) for term in chain.values)).items(), key=lambda item: (-item[1], item[0].declared_position())))))
 
+def _chain_profile_lead(kinds: tuple[tuple[str, int], ...]) -> str:
+    return TermKind.decode(kinds[0][0]).pattern or 'OPEN: inspect predicate ownership'
+
+def _chain_profile_render(kinds: tuple[tuple[str, int], ...]) -> str:
+    return ', '.join((f'{name} {count}' for name, count in kinds))
+
 @dataclass
 class FunctionFacts:
     node: ast.FunctionDef | ast.AsyncFunctionDef
@@ -325,10 +331,10 @@ class LongCondition(PerNodeFinding, LocatedTextFinding, Listed):
         match node:
             case ast.BoolOp(values=values, lineno=line) if len(values) >= cls.terms_threshold: yield cls(f'{module.file_path}:{line}', len(values), _chain_profile_of(node), ' '.join(ast.unparse(node).split())[:90])
     def rank(self) -> int: return self.terms
-    def line(self) -> str: return f'{self.terms:>3} terms  {self.location}  [{self.profile.render()}] -> lead: {self.profile.lead}'
+    def line(self) -> str: return f'{self.terms:>3} terms  {self.location}  [{_chain_profile_render(self.profile)}] -> lead: {_chain_profile_lead(self.profile)}'
     @classmethod
     def summary_note(cls, findings: list[Self]) -> str:
-        dominant = collections.Counter((f.profile.lead for f in findings))
+        dominant = collections.Counter((_chain_profile_lead(f.profile) for f in findings))
         return '(leads by dominant term: ' + ', '.join((f'{pattern} {n}' for pattern, n in dominant.most_common())) + ')' if findings else ''
 
 @dataclass(frozen=True)

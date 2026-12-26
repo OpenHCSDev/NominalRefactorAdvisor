@@ -25,7 +25,7 @@ from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOpe
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import Include, NominalSourceEdit, SourceInsertion, SourceNodeSpan, SourceTextGeometry, SourceTextSpanReplacement, source_token_delimiter_for_op, TokenDelimiterScanState
+from nominal_refactor_advisor.codemod_source_edits import Include, NominalSourceEdit, SourceInsertion, SourceNodeSpan, SourceTextGeometry, SourceTextSpanReplacement, source_token_delimiter_advance_signature_scan, source_token_delimiter_for_op, TokenDelimiterScanState
 from nominal_refactor_advisor.codemod_statement_source import StatementDeletionSource, StatementSource
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
@@ -404,7 +404,7 @@ def _insert_return_annotation_before_colon(source: str, return_annotation: str) 
         if not seen_def:
             if token.type == tokenize.NAME and token.string == 'def': seen_def = True
             continue
-        if (delimiter := source_token_delimiter_for_op(token)) is not None and delimiter.advance_signature_scan(scan_state):
+        if (delimiter := source_token_delimiter_for_op(token)) is not None and source_token_delimiter_advance_signature_scan(delimiter, scan_state):
             line_index, col = token.start
             insert_at = offsets[line_index - 1] + col
             return f'{source[:insert_at]} -> {return_annotation}{source[insert_at:]}'

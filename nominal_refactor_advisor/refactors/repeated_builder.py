@@ -48,7 +48,7 @@ from nominal_refactor_advisor.owner_candidates import OwnerCandidate, OwnerCost,
 from nominal_refactor_advisor.receipts import Receipt
 from nominal_refactor_advisor.refactor_concepts import ConstructorKwargCarrierProjectionConcept, ConstructorKwargCollapseConcept, RefactorConcept
 from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
-from nominal_refactor_advisor.semantic_match import AstTemplateNameBinding, ast_name_template_match_from_expression_pairs, Maybe, single_item
+from nominal_refactor_advisor.semantic_match import AstTemplateNameBinding, ast_name_template_match_from_expression_pairs, ast_name_template_match_required_value_for, ast_name_template_match_value_for, Maybe, single_item
 from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeKind
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty, CollectionAttributeProjection
@@ -203,14 +203,14 @@ class ConsumerFamilyBuilderCallProjection:
 
     @classmethod
     def from_candidate(cls, candidate: ExistingMethodOwner, signature: ConsumerFamilyBuilderInvocationSignature, call_site: RepeatedBuilderCallSite) -> Self | None:
-        if (receiver_name := class_method_receiver_requirements_receiver_name(call_site.participant.node)) is None or candidate.constructor.keyword_names != tuple((keyword.arg for keyword in call_site.call.keywords)) or (match := ast_name_template_match_from_expression_pairs(tuple((candidate.constructor.required_keyword_argument(field_name).value for field_name in candidate.constructor.keyword_names)), tuple((keyword.value for keyword in call_site.call.keywords)), (signature.receiver_name, *signature.parameter_names))) is None or any((match.value_for(parameter_name) is None for parameter_name in signature.parameter_names)):
+        if (receiver_name := class_method_receiver_requirements_receiver_name(call_site.participant.node)) is None or candidate.constructor.keyword_names != tuple((keyword.arg for keyword in call_site.call.keywords)) or (match := ast_name_template_match_from_expression_pairs(tuple((candidate.constructor.required_keyword_argument(field_name).value for field_name in candidate.constructor.keyword_names)), tuple((keyword.value for keyword in call_site.call.keywords)), (signature.receiver_name, *signature.parameter_names))) is None or any((ast_name_template_match_value_for(match, parameter_name) is None for parameter_name in signature.parameter_names)):
             return None
-        return None if (matched_receiver := match.value_for(signature.receiver_name)) is not None and (not (isinstance(matched_receiver, ast.Name) and matched_receiver.id == receiver_name)) else cls(call_site=call_site, receiver_name=receiver_name, parameter_names=signature.parameter_names, match=match)
+        return None if (matched_receiver := ast_name_template_match_value_for(match, signature.receiver_name)) is not None and (not (isinstance(matched_receiver, ast.Name) and matched_receiver.id == receiver_name)) else cls(call_site=call_site, receiver_name=receiver_name, parameter_names=signature.parameter_names, match=match)
 
     def required_replacement(self, candidate: ExistingMethodOwner, geometry: SourceTextGeometry) -> SourceTextSpanReplacement:
         if (span := SourceTextSpan.from_offsets(geometry.required_node_offsets(self.call_site.call))).contains_comment(geometry.source):
             raise ValueError('Inherited builder descent will not discard constructor comments')
-        parameter_values = tuple(((parameter_name, self.match.required_value_for(parameter_name)) for parameter_name in self.parameter_names))
+        parameter_values = tuple(((parameter_name, ast_name_template_match_required_value_for(self.match, parameter_name)) for parameter_name in self.parameter_names))
         replacement_call = ast.Call(func=ast.Attribute(value=ast.Name(id=self.receiver_name, ctx=ast.Load()), attr=candidate.method.name, ctx=ast.Load()), args=[], keywords=[ast.keyword(arg=name, value=copy.deepcopy(value)) for name, value in parameter_values])
         return SourceTextSpanReplacement.from_offsets(start_offset=span.start_offset, end_offset=span.end_offset, replacement_source=PythonExpressionSourceFormatter().replacement_source(ast.fix_missing_locations(replacement_call), line_prefix=geometry.line_indent(span.start_offset)))
 

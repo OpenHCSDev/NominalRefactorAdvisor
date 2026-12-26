@@ -42,6 +42,35 @@ _CLOSE_DELIMITERS = frozenset({')', ']', '}'})
 def source_token_delimiter_for_op(token: tokenize.TokenInfo) -> str | None:
     return (token.string) if token.type == tokenize.OP and token.string in ('(', '[', '{', ')', ']', '}', ':') else None
 
+def source_token_delimiter_advance_reverse_call_parens(tok: str, depth: int) -> tuple[int, bool]:
+    if tok == '(':
+        return ((d := (depth - 1)), d == 0)
+    if tok == ')':
+        return (depth + 1, False)
+    return (depth, False)
+
+def source_token_delimiter_advance_signature_scan(tok: str, state: TokenDelimiterScanState) -> bool:
+    if tok in _OPEN_DELIMITERS:
+        state.depth += 1
+        state.seen_open = True
+        return False
+    if tok in _CLOSE_DELIMITERS:
+        state.depth -= 1
+        return False
+    return tok == ':' and state.seen_open and (state.depth == 0)
+
+def source_token_delimiter_advance_enclosing_scan(tok: str, state: TokenDelimiterScanState, tok_end: int, rel_end: int) -> bool:
+    if tok in _OPEN_DELIMITERS:
+        state.depth += 1
+        return False
+    if tok in _CLOSE_DELIMITERS:
+        if state.depth == 0:
+            state.stopped = True
+            return False
+        state.depth -= 1
+        return tok_end > rel_end and state.depth == 0
+    return False
+
 @dataclass(frozen=True, kw_only=True)
 class SourceNodeDecoratorPolicy(Case):
     includes_decorators: bool
@@ -1075,7 +1104,7 @@ class SourceTextGeometry(SourceLineSegmentAuthority):
         for token in reversed(self.tokens_in_span(SourceTextSpan(start, end))):
             if (delimiter := source_token_delimiter_for_op(token)) is None:
                 continue
-            depth, matched = delimiter.advance_reverse_call_parens(depth)
+            depth, matched = source_token_delimiter_advance_reverse_call_parens(delimiter, depth)
             if matched:
                 return SourceTextSpan(self.token_position_offset(token.end), end - 1)
         raise ValueError('Call argument parentheses are unavailable')

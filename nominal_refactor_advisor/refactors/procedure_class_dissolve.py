@@ -1223,6 +1223,8 @@ def _try_plan_single_field_scalar_box(
                     if arg_s is None:
                         return None
                     if minfo.kind == 'classmethod':
+                        if not (isinstance(fn.returns, ast.Name) and fn.returns.id == cname):
+                            return None
                         classmethod_returns_box.add(mname)
                     cs, ce = _node_byte_span(par, offsets, source)
                     inner_reps.append((cs, ce, f'({arg_s})'))
@@ -1430,6 +1432,8 @@ def _try_plan_single_field_scalar_box(
                 par = t_parents.get(id(n))
                 if not isinstance(par, (ast.arg, ast.FunctionDef, ast.AsyncFunctionDef, ast.AnnAssign)):
                     return None
+                if isinstance(par, ast.AnnAssign) and isinstance(t_parents.get(id(par)), ast.ClassDef):
+                    return None
                 s, e = _node_byte_span(n, t_offs, t_src)
                 ext_reps.append((s, e, inner_type_src))
                 wrote_ann = True
@@ -1456,13 +1460,20 @@ def _try_plan_single_field_scalar_box(
                     return None
                 ggpar = t_parents.get(id(gpar))
                 used_syms.add(mt.new_name)
-                if par.attr in classmethod_returns_box and isinstance(ggpar, ast.Attribute) and ggpar.value is gpar:
-                    ps, pe = _node_byte_span(par, t_offs, t_src)
-                    _, ce = _node_byte_span(gpar, t_offs, t_src)
-                    call_rest = t_src[pe:ce]
-                    if not _rewrite_box_attr_use(f'{mt.new_name}{call_rest}', ggpar):
+                if par.attr in classmethod_returns_box:
+                    if isinstance(ggpar, ast.Attribute) and ggpar.value is gpar:
+                        ps, pe = _node_byte_span(par, t_offs, t_src)
+                        _, ce = _node_byte_span(gpar, t_offs, t_src)
+                        call_rest = t_src[pe:ce]
+                        if not _rewrite_box_attr_use(f'{mt.new_name}{call_rest}', ggpar):
+                            return None
+                        continue
+                    if not (
+                        (isinstance(ggpar, ast.Assign) and ggpar.value is gpar and len(ggpar.targets) == 1 and isinstance(ggpar.targets[0], ast.Name))
+                        or (isinstance(ggpar, ast.AnnAssign) and ggpar.value is gpar and isinstance(ggpar.target, ast.Name))
+                        or (isinstance(ggpar, ast.Return) and ggpar.value is gpar)
+                    ):
                         return None
-                    continue
                 ps, pe = _node_byte_span(par, t_offs, t_src)
                 ext_reps.append((ps, pe, mt.new_name))
                 continue

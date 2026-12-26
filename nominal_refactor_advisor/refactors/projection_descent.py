@@ -43,8 +43,8 @@ class _TypeKeyedBehaviorMethodDescent:
     class_family_index: ClassFamilyIndex
     projection_class: IndexedClass
     def transformed_source(self) -> str:
-        if (safety := class_method_promotion_safety_profile_from_method(self.projection_method, self.source_module.fact(ClassLineBindingSnapshots).snapshots[self.projection_class.node.lineno], LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(self.projection_class.node.body), source_lines=tuple(self.source_module.source.splitlines()))).hazards:
-            raise ValueError(f"projected method {self.projection_method.name!r} has ownership dependencies: {', '.join(safety.hazards)}")
+        if (safety := class_method_promotion_safety_profile_from_method(self.projection_method, self.source_module.fact(ClassLineBindingSnapshots).snapshots[self.projection_class.node.lineno], LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(self.projection_class.node.body), source_lines=tuple(self.source_module.source.splitlines()))):
+            raise ValueError(f"projected method {self.projection_method.name!r} has ownership dependencies: {', '.join(safety)}")
         if (method := copy.deepcopy(self.projection_method)).decorator_list: raise ValueError(f'projected method {method.name!r} has decorators that may change ownership')
         if len((positional_parameters := (*method.args.posonlyargs, *method.args.args))) < 2: raise ValueError(f'projected method {method.name!r} lacks receiver and subject parameters')
         receiver_name, subject_name = (positional_parameters[0].arg, positional_parameters[1].arg)
