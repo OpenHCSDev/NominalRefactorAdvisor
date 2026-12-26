@@ -808,7 +808,7 @@ def _find_field_subset_mixin_collapses(ctx: _LeverageContext, subtrees: Sequence
             im not in {cls_rec.owner_module, *(ch.owner_module for ch in dsubs)}
             for im in ctx.importers_by_fqn.get(cls_rec.fqn, ())
         )
-        if has_ext_refs and len(dsubs) > 4:
+        if len(dsubs) > 6:
             continue
         abs_path = str(index.module_source_path(cls_rec.owner_module))
         rel = index.relpath(abs_path)
@@ -816,7 +816,7 @@ def _find_field_subset_mixin_collapses(ctx: _LeverageContext, subtrees: Sequence
             continue
         if any(anc.rsplit('.', 1)[-1] in _FIELD_SUBSET_FORBIDDEN_TAILS or anc.rsplit('.', 1)[-1] == 'RefactorConcept' for anc in index.c3_mro(cls_rec.fqn)):
             continue
-        if _class_has_non_collapsible_ancestor(index, cls_rec, allow_unreg_df=True, allow_protocol=False, allow_exception=False):
+        if _class_has_non_collapsible_ancestor(index, cls_rec, allow_unreg_df=True, allow_protocol=True, allow_exception=True):
             continue
         src_text, cnode = _lookup_class_ast_node(abs_path, cls_rec)
         if not cnode:
@@ -835,10 +835,10 @@ def _find_field_subset_mixin_collapses(ctx: _LeverageContext, subtrees: Sequence
                     continue
                 uncovered_concrete += 1
         if (
-            uncovered_concrete > 3
-            or (uncovered_concrete == 3 and len(dsubs) != 2)
-            or (uncovered_concrete == 2 and len(dsubs) not in (2, 3))
-            or (uncovered_concrete == 1 and len(dsubs) not in (2, 3, 4))
+            uncovered_concrete > 6
+            or (uncovered_concrete > 4 and len(dsubs) > 2)
+            or (uncovered_concrete > 2 and len(dsubs) > 4)
+            or len(dsubs) > 6
         ):
             continue
         body_stmts = [
@@ -859,7 +859,7 @@ def _find_field_subset_mixin_collapses(ctx: _LeverageContext, subtrees: Sequence
         one_line_children = sum(1 for ch in dsubs if ch.stop_line <= ch.start_line)
         cross_file_importers = len({ch.owner_module for ch in dsubs if ch.owner_module != cls_rec.owner_module}) if body_stmts else 0
         est_net_loc = len(dsubs) * stmt_loc_per_child + one_line_children + cross_file_importers - deleted_loc
-        if est_net_loc > 16:
+        if est_net_loc > 24:
             continue
         same_file = all(ch.owner_module == cls_rec.owner_module for ch in dsubs) and not has_ext_refs
         rows.append(
@@ -1601,6 +1601,10 @@ def _find_procedure_class_dissolves(ctx: _LeverageContext, subtrees: Sequence[st
             continue
         _src, cnode = _lookup_class_ast_node(abs_path, c, ast_cache)
         if not cnode or not is_dissolvable_procedure_class_ast(cnode):
+            continue
+        has_fn = any(isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)) for s in cnode.body)
+        ann_cnt = sum(1 for s in cnode.body if isinstance(s, ast.AnnAssign))
+        if not has_fn and ann_cnt >= 2 and (other_mods or len(re.findall(rf'\b{re.escape(c.short_name)}\b', _src)) > 1):
             continue
         rows.append(
             _CollapseRow(

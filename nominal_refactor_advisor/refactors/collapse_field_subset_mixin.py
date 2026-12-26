@@ -200,7 +200,7 @@ def is_field_subset_mixin_ast_candidate(node: ast.ClassDef) -> bool:
                 return False
             if not _is_abstractmethod_fn(fn_stmt):
                 callable_count += 1
-                if callable_count > 3:
+                if callable_count > 6:
                     return False
             continue
         return False
@@ -343,8 +343,41 @@ def _is_pure_instance_annotation_name(node: ast.Name, parents: Mapping[int, ast.
         if isinstance(par, ast.TypeAlias) and par.value is cur:
             in_ann = True
             break
+        if isinstance(par, ast.TypeVar) and getattr(par, 'bound', None) is cur:
+            in_ann = True
+            break
+        if isinstance(par, ast.keyword) and par.arg == 'bound':
+            gpar = parents.get(id(par))
+            if isinstance(gpar, ast.Call) and _ast_leaf_name(gpar.func) == 'TypeVar':
+                in_ann = True
+                break
         cur = par
     return in_ann
+
+
+def _runtime_type_tuple_redirect_kind(node: ast.Name, parents: Mapping[int, ast.AST], *, require_inside_fn: bool) -> str | None:
+    if require_inside_fn:
+        cur: ast.AST = node
+        inside_fn = False
+        while id(cur) in parents:
+            cur = parents[id(cur)]
+            if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                inside_fn = True
+                break
+        if not inside_fn:
+            return None
+    par = parents.get(id(node))
+    if isinstance(par, ast.Call) and isinstance(par.func, ast.Name) and par.func.id in ('isinstance', 'issubclass') and len(par.args) == 2 and par.args[1] is node and not par.keywords:
+        return 'tuple_wrap'
+    if isinstance(par, ast.ExceptHandler) and par.type is node:
+        return 'tuple_wrap'
+    if isinstance(par, ast.Tuple) and isinstance(par.ctx, ast.Load):
+        gpar = parents.get(id(par))
+        if isinstance(gpar, ast.Call) and isinstance(gpar.func, ast.Name) and gpar.func.id in ('isinstance', 'issubclass') and len(gpar.args) == 2 and gpar.args[1] is par and not gpar.keywords:
+            return 'tuple_splice'
+        if isinstance(gpar, ast.ExceptHandler) and gpar.type is par:
+            return 'tuple_splice'
+    return None
 
 
 def _plan_non_base_annotation_and_all_redirects(
@@ -366,12 +399,13 @@ def _plan_non_base_annotation_and_all_redirects(
         children_by_file[child.file_path].append(child)
     child_names = [c.facts.simple_name for c in children]
     can_union_redirect = (
-        2 <= len(children) <= 4
+        2 <= len(children) <= 6
         and len(set(child_names)) == len(child_names)
         and not _declared_type_param_names(mixin.node)
         and not any(_declared_type_param_names(c.node) for c in children)
     )
     union_text = ' | '.join(child_names)
+    tuple_elems_text = ', '.join(child_names)
     import_graph = snapshot.class_overlap_verdicts.module_imports
 
     # Map each child's (simple_name, module_name, file_path, end_lineno)
@@ -463,22 +497,28 @@ def _plan_non_base_annotation_and_all_redirects(
                         excluded_ids.update(id(x) for x in ast.walk(target_b))
 
         # Walk module AST for any remaining references to mixin_simple
-        ann_nodes: list[ast.Name] = []
+        same_file_max_child_end_pre = max((cend for _, _, cfp, cend in child_meta if cfp == fp), default=0)
+        ann_nodes: list[tuple[ast.Name, str]] = []
         for node in ast.walk(tree):
             if id(node) in excluded_ids:
                 continue
             if isinstance(node, ast.Constant) and node.value == mixin_simple:
                 return (f'`{mixin.qualname}` is referenced as string literal in `{fp}:{getattr(node, "lineno", 0)}`.', {}, {}, set())
             if isinstance(node, ast.Name) and node.id == mixin_simple:
-                if not can_union_redirect or not isinstance(node.ctx, ast.Load) or not _is_pure_instance_annotation_name(node, parents):
-                    return (
-                        f'`{mixin.qualname}` has non-annotation reference at `{fp}:{node.lineno}`; '
-                        'multi-child collapse only redirects pure type annotations.',
-                        {},
-                        {},
-                        set(),
-                    )
-                ann_nodes.append(node)
+                if can_union_redirect and isinstance(node.ctx, ast.Load):
+                    if _is_pure_instance_annotation_name(node, parents):
+                        ann_nodes.append((node, 'ann'))
+                        continue
+                    if (rt_kind := _runtime_type_tuple_redirect_kind(node, parents, require_inside_fn=same_file_max_child_end_pre >= node.lineno)) is not None:
+                        ann_nodes.append((node, rt_kind))
+                        continue
+                return (
+                    f'`{mixin.qualname}` has non-annotation reference at `{fp}:{node.lineno}`; '
+                    'multi-child collapse only redirects pure type annotations and isinstance/issubclass/except tuples.',
+                    {},
+                    {},
+                    set(),
+                )
 
         if matching_imports and fp not in children_by_file and fp != mixin.file_path:
             ext_importer_fps.add(fp)
@@ -513,15 +553,20 @@ def _plan_non_base_annotation_and_all_redirects(
                     if imp_ln not in extra_imports_by_fp[fp]:
                         extra_imports_by_fp[fp].append(imp_ln)
 
-            for n in ann_nodes:
-                par = parents.get(id(n))
-                need_quote = (not has_future) and same_file_max_child_end >= n.lineno
-                if need_quote:
-                    rep = f"'{union_text}'"
-                elif isinstance(par, ast.Attribute) or (isinstance(par, ast.Subscript) and par.value is n):
-                    rep = f'({union_text})'
+            for n, rkind in ann_nodes:
+                if rkind == 'tuple_wrap':
+                    rep = f'({tuple_elems_text})'
+                elif rkind == 'tuple_splice':
+                    rep = tuple_elems_text
                 else:
-                    rep = union_text
+                    par = parents.get(id(n))
+                    need_quote = (not has_future) and same_file_max_child_end >= n.lineno
+                    if need_quote:
+                        rep = f"'{union_text}'"
+                    elif isinstance(par, ast.Attribute) or (isinstance(par, ast.Subscript) and par.value is n):
+                        rep = f'({union_text})'
+                    else:
+                        rep = union_text
                 s_b, e_b = _ast_byte_span(n, offs, parsed.source)
                 byte_reps_by_fp[fp].append((s_b, e_b, rep))
 
@@ -1147,10 +1192,10 @@ class CollapseFieldSubsetMixinOperation(DynamicTargetLoweringOperation):
             and not all(st.name in cms for cms in child_direct_member_sets)
         )
         NeedsInput.fail_if(
-            (callable_member_count == 1 and len(direct_sub_facts) not in (2, 3, 4))
-            or (callable_member_count == 2 and len(direct_sub_facts) not in (2, 3))
-            or (callable_member_count == 3 and len(direct_sub_facts) != 2)
-            or callable_member_count > 3,
+            callable_member_count > 6
+            or (callable_member_count > 4 and len(direct_sub_facts) > 2)
+            or (callable_member_count > 2 and len(direct_sub_facts) > 4)
+            or (callable_member_count > 0 and len(direct_sub_facts) > 6),
             f'`{mixin.qualname}` declares {callable_member_count} uncovered concrete callable member(s) across {len(direct_sub_facts)} direct subclasses.',
             NeededInput.PROOF,
         )
@@ -1443,12 +1488,7 @@ class CollapseFieldSubsetMixinOperation(DynamicTargetLoweringOperation):
                     )
 
         net_loc, net_chars = _exact_edits_delta(snapshot, edits)
-        has_ann_rewrites = bool(ann_byte_reps_by_fp or ann_extra_imports_by_fp)
-        non_compressing = (
-            (net_loc > 16)
-            if (callable_member_count > 0 or has_ann_rewrites)
-            else (net_loc > 0 and not (net_loc <= 3 and net_chars < 0))
-        )
+        non_compressing = net_loc > 24
         NeedsInput.fail_if(
             non_compressing,
             f'collapsing `{mixin.qualname}` across {len(children)} subclass(es) is non-compressing '

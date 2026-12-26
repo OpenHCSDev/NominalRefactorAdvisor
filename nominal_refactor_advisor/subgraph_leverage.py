@@ -343,7 +343,7 @@ def partition_partial_class_survivors(*, unchanged_findings: Sequence[RefactorFi
             if _is_specific_relation_context(f.relation_context):
                 rel_ctx_by_det[det_id].add(f.relation_context)
             seed_classes.update(_extract_finding_classes(f))
-            for loc in f.evidence:
+            for loc in (f.evidence[:1] if f.pattern_id is PatternId.RESTATED_IDENTITY and f.evidence else f.evidence):
                 gone_files_by_det[det_id].add(loc.file_path)
                 neighbor_files_by_det[det_id].add(loc.file_path)
                 if (mod := head_p2m.get(loc.file_path)) is not None:
@@ -355,7 +355,8 @@ def partition_partial_class_survivors(*, unchanged_findings: Sequence[RefactorFi
     scoped: list[RefactorFinding] = []
     unrelated_count = 0
     for finding in unchanged_findings:
-        if (det_id := finding.detector_id) not in gone_by_detector or not any((loc.file_path in changed_file_set and (not (finding.pattern_id is PatternId.DEAD_MODULE and loc.file_path in import_only_changed_files)) for loc in finding.evidence)):
+        primary_evidence = finding.evidence[:1] if finding.pattern_id is PatternId.RESTATED_IDENTITY and finding.evidence else finding.evidence
+        if (det_id := finding.detector_id) not in gone_by_detector or not any((loc.file_path in changed_file_set and (not (finding.pattern_id is PatternId.DEAD_MODULE and loc.file_path in import_only_changed_files)) for loc in primary_evidence)):
             continue
         surv_classes = _extract_finding_classes(finding)
         gone_classes = class_comp_by_det[det_id]

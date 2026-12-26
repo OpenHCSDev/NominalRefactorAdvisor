@@ -205,6 +205,24 @@ def _snapshot_files_by_token(snapshot: CodemodSourceSnapshot) -> dict[str, froze
     return snapshot.retained_operation_derivation(('procedure_dissolve_files_by_token_v2',), _build)
 
 
+def _snapshot_parsed_by_fp(snapshot: CodemodSourceSnapshot) -> dict[str, object]:
+    return snapshot.retained_operation_derivation(
+        ('procedure_dissolve_parsed_by_fp_v1',),
+        lambda: {pm.file_path: pm for pm in snapshot.parsed_modules},
+    )
+
+
+def _snapshot_subclassed_symbols(snapshot: CodemodSourceSnapshot) -> frozenset[str]:
+    def _build() -> frozenset[str]:
+        idx = snapshot.overlap_class_index
+        parents: set[str] = set()
+        for cf in idx.classes_by_symbol.values():
+            parents.update(cf.resolved_base_symbols)
+        return frozenset(parents)
+
+    return snapshot.retained_operation_derivation(('procedure_dissolve_subclassed_syms_v1',), _build)
+
+
 def _pyproject_protected_tokens(snapshot: CodemodSourceSnapshot) -> frozenset[str]:
     def _build() -> frozenset[str]:
         if not snapshot.parsed_modules:
@@ -281,12 +299,11 @@ def _check_global_non_polymorphic_class(
     if len(other_fps) > max_other_files:
         return (f'`{cname}` appears in {len(other_fps)} other module(s) (> {max_other_files}).', ())
 
-    index = snapshot.overlap_class_index
     sym = f'{owner_module_name}.{cname}'
-    if sym in index.classes_by_symbol and index.descendant_symbols(sym):
+    if sym in _snapshot_subclassed_symbols(snapshot):
         return (f'`{cname}` has subclasses.', ())
 
-    parsed_by_fp = {pm.file_path: pm for pm in snapshot.parsed_modules}
+    parsed_by_fp = _snapshot_parsed_by_fp(snapshot)
     inside_cls = {id(n) for n in ast.walk(cls_node)}
     actual_consumer_fps: list[str] = []
 
@@ -1157,9 +1174,7 @@ def _try_plan_single_field_scalar_box(
 
     if field_name is None or inner_type_src is None:
         return None
-    # Cap receiver-taking methods at <= 3 so FreeFunctionReceiverClusterDetector never triggers
-    if sum(1 for m in methods.values() if m.kind in ('instance', 'property')) > 3:
-        return None
+    # FreeFunctionReceiverClusterDetector is enforced accurately for local classes by _passes_receiver_cluster_guard
 
     def _extract_ctor_arg_src(call: ast.Call, c_offs: list[int], c_src: str) -> str | None:
         if len(call.args) == 1 and not call.keywords and not isinstance(call.args[0], ast.Starred):
