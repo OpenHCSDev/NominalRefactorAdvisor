@@ -1647,7 +1647,7 @@ class CollapseSingleConsumerMixinOperation(DynamicTargetLoweringOperation):
         is_dc_hier = xfer_dc or owner.facts.dataclass_declaration.generates_construction or any((d := index.classes_by_symbol.get(s)) is not None and d.dataclass_declaration.generates_construction for s in index.descendant_symbols(owner.symbol))
         hoisted_fields: dict[str, list[str]] = {}
         hoisted_stmts: list[ast.stmt] = []
-        if is_dc_hier and (mf_names := frozenset(n for st in mixin.node.body if (n := _dataclass_field_name(st)))):
+        if is_dc_hier and mixin.facts.dataclass_declaration.generates_construction and (mf_names := frozenset(n for st in mixin.node.body if (n := _dataclass_field_name(st)))):
             o_lines, seen_kw = owner_source.splitlines(keepends=True), False
             for i, st in enumerate(owner.node.body):
                 if isinstance(st, ast.AnnAssign) and _ast_leaf_name(st.annotation) == 'KW_ONLY': seen_kw = True; continue
@@ -1657,7 +1657,18 @@ class CollapseSingleConsumerMixinOperation(DynamicTargetLoweringOperation):
                 hoisted_stmts.append(st)
                 if (ad := _following_attr_doc(owner.node.body, i)) is not None: e_ln = ad.end_lineno or ad.lineno; hoisted_stmts.append(ad)
                 hoisted_fields[nm] = list(o_lines[s_ln - 1:e_ln])
+            if hoisted_stmts and not force_field_kw_only and not owner.facts.dataclass_declaration.keyword_only:
+                hoisted_has_def = any(isinstance(hst, ast.AnnAssign) and hst.value is not None for hst in hoisted_stmts)
+                rem_has_non_def = any(st not in hoisted_stmts and isinstance(st, ast.AnnAssign) and st.value is None and _dataclass_field_name(st) for st in owner.node.body)
+                NeedsInput.fail_if(hoisted_has_def and rem_has_non_def, f'hoisting defaulted field override on `{owner.qualname}` ahead of non-defaulted field would raise TypeError in `@dataclass`.', NeededInput.PROOF)
         field_lines, other_lines = _extract_mixin_member_lines(mixin.node, mixin_source, owner_members, ' ' * (owner.node.col_offset + 4), inherited_concrete=inherited_concrete, self_ref_reps=self_ref_reps, mixin_name=mixin_simple, hoisted_owner_fields=hoisted_fields, type_param_subs=type_param_subs, force_field_kw_only=force_field_kw_only)
+        if field_lines and is_dc_hier and not force_field_kw_only and not owner.facts.dataclass_declaration.keyword_only:
+            mixin_has_def_dc = any(isinstance(st, ast.AnnAssign) and st.value is not None and _dataclass_field_name(st) for st in kept_stmts)
+            if mixin_has_def_dc:
+                for sym_chk in (owner.symbol, *index.descendant_symbols(owner.symbol)):
+                    if sym_chk in index.classes_by_symbol and (oc_chk := _optional_overlap_class(snapshot, sym_chk)) is not None:
+                        if not oc_chk.facts.dataclass_declaration.keyword_only and any(isinstance(cst, ast.AnnAssign) and cst.value is None and _dataclass_field_name(cst) and cst not in hoisted_stmts for cst in oc_chk.node.body):
+                            raise NeedsInput(f'folding defaulted field from `{mixin.qualname}` ahead of non-defaulted field on `{oc_chk.qualname}` would raise TypeError in `@dataclass`.', NeededInput.PROOF)
         NeedsInput.fail_if((owner.facts.dataclass_declaration.generates_construction or xfer_dc) and not mixin.facts.dataclass_declaration.generates_construction and _has_annassign_fields(mixin.node, excluded_names=owner_members), f'`{mixin.qualname}` is not a dataclass while `{owner.qualname}` is a dataclass; inlining annotated attributes would turn them into dataclass fields.', NeededInput.PROOF)
         if field_lines and is_dc_hier:
             for asym in _ancestor_closure_for_symbols(snapshot, tuple(s for i in range(mixin_pos) if (s := owner_base_syms.get(i)) is not None)):

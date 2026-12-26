@@ -47,6 +47,8 @@ from nominal_refactor_advisor.query_verbs.shared_members import MemberKind, Meth
 from nominal_refactor_advisor.query_verbs.slice import ModuleDeclarationGraph, SliceQueryVerb
 from nominal_refactor_advisor.query_verbs.state_shapes import ConverterChainRow, DtoOverlapCluster, converter_chain_step, dto_overlap_hoist_steps, find_converter_chains, find_dto_overlap_clusters, index_has_project_dataclass
 from nominal_refactor_advisor.refactors.classitis_codemods import partition_all_stateful_thin_leaf_groups_ast, select_schema_superset_dto_pairs
+from nominal_refactor_advisor.refactors.empty_base_collapse import standalone_synthesizer_target_detector_name
+from nominal_refactor_advisor.refactors.procedure_class_dissolve import is_dissolvable_procedure_class_ast
 from nominal_refactor_advisor.refactors.collapse_field_subset_mixin import (
     _FORBIDDEN_LINEAGE_TAILS as _FIELD_SUBSET_FORBIDDEN_TAILS,
     is_field_subset_mixin_ast_candidate,
@@ -96,7 +98,7 @@ _DEFAULT_DEAD_MODULE_BUILD_HOOKS = frozenset({'hatch_build.py', 'setup.py', 'con
 _DEFAULT_DEAD_MODULE_NON_PROD_DIRS = frozenset({'docs', 'examples', 'benchmarks', 'tools'})
 _FAST_CHAIN_VERBS = frozenset({
     'delete-dead-module', 'dissolve', 'inline-thin-module', 'delete-unused-declaration',
-    'drop-restated-bases', 'collapse-phantom-abc', 'collapse-mixin', 'collapse-field-subset-mixin',
+    'drop-restated-bases', 'collapse-phantom-abc', 'collapse-mixin', 'collapse-field-subset-mixin', 'merge-detector-synthesizer', 'dissolve-procedure-class',
     'collapse-sole-subclass', 'collapse-namespace-class', 'collapse-single-caller-wrapper',
     'collapse-wrapper-tower', 'collapse-shadow-enum-strategy', 'collapse-hollow-to-enum',
     'collapse-visitor-to-match',
@@ -203,7 +205,7 @@ def _lookup_class_ast_node(
 
 def _estimate_deleted_classes_loc(recs: Sequence[QueryClassRecord]) -> int:
     spans = {(rec.owner_module, rec.start_line, rec.stop_line) for rec in recs}
-    return sum(max(e_ln - s_ln + 1, 1) + (1 if e_ln > s_ln else 0) for _mod, s_ln, e_ln in spans)
+    return sum(max(e_ln - s_ln + 1, 1) + 1 for _mod, s_ln, e_ln in spans)
 
 
 def _module_runtime_value_lines(abs_path: str) -> dict[str, frozenset[int]]:
@@ -458,6 +460,7 @@ class _LeverageContext:
     df_api_receivers: frozenset[str]
     direct_called_names: frozenset[str]
     non_base_import_ref_fqns: frozenset[str] = frozenset()
+    external_constructed_fqns: frozenset[str] = frozenset()
     reach_cache: dict[str, frozenset[str]] = field(default_factory=dict)
     snapshot_parsed_modules: tuple[ParsedModule, ...] = ()
     indirection_module_cache: dict[str, tuple[str, _ParsedModuleContext]] | None = None
@@ -538,15 +541,24 @@ class _LeverageContext:
                     if leaf and leaf[0].isupper(): sib_names.add(leaf)
                     if dotted and '.' in dotted and (h := dotted.split('.', 1)[0]) and h[0].isupper(): sib_names.add(h)
         constructed: set[str] = set()
+        ext_constructed: set[str] = set()
         importers_by_fqn: dict[str, set[str]] = {}
         imports_by_module: dict[str, frozenset[str]] = {}
         super_methods: dict[str, set[str]] = {}
         mod_name_by_path: dict[str, str] = {}
         for mod in index.modules:
             mod_name_by_path[str(mod.source_path)] = mod.import_name
-            constructed.update(r[0] for r in mod.constructions)
+            for cfqn, cscope, *_ in mod.constructions:
+                constructed.add(cfqn)
+                full_sc = f'{mod.import_name}.{cscope}' if cscope else mod.import_name
+                dsubs_c = index.direct_subclasses.get(cfqn, ())
+                sole_ch_fqn = dsubs_c[0].fqn if len(dsubs_c) == 1 else ''
+                if full_sc != cfqn and not full_sc.startswith(f'{cfqn}.') and (not sole_ch_fqn or (full_sc != sole_ch_fqn and not full_sc.startswith(f'{sole_ch_fqn}.'))):
+                    ext_constructed.add(cfqn)
             constructed.update(r[2] for r in mod.receiver_constructions)
+            ext_constructed.update(r[2] for r in mod.receiver_constructions)
             constructed.update(mod.runtime_class_bases)
+            ext_constructed.update(mod.runtime_class_bases)
             imports_by_module[mod.import_name] = frozenset(mod.all_internal_imports)
             for _, _, cfqn, aname in mod.super_calls: super_methods.setdefault(cfqn, set()).add(aname)
             for _, tfqn in mod.top_import_bindings: importers_by_fqn.setdefault(tfqn, set()).add(mod.import_name)
@@ -591,6 +603,7 @@ class _LeverageContext:
             frozenset(df_recvs),
             frozenset(direct_calls),
             non_base_import_ref_fqns=non_base_refs,
+            external_constructed_fqns=frozenset(ext_constructed),
             snapshot_parsed_modules=pm_tuple,
             indirection_module_cache=indirection_module_cache,
         )
@@ -631,8 +644,22 @@ def _class_is_unregistered_df_intermediate(index: RepositoryQueryIndex, cls_rec:
     if any(_base_tail(rb) == 'ABC' for rb in cls_rec.raw_bases): return True
     if any(kw.arg == 'declared_name' and isinstance(kw.value, ast.Constant) and kw.value.value is None for kw in cnode.keywords): return True
     for st in cnode.body:
-        if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name) and st.targets[0].id == 'declared_name' and isinstance(st.value, ast.Constant) and st.value.value is None:
+        if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name):
+            tnm = st.targets[0].id
+            if tnm == 'declared_name' and isinstance(st.value, ast.Constant) and st.value.value is None:
+                return True
+            if tnm in ('_registry_skip', '__skip_if_no_key__') and isinstance(st.value, ast.Constant) and st.value.value is True:
+                return True
+        if isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name) and st.target.id in ('_registry_skip', '__skip_if_no_key__') and isinstance(st.value, ast.Constant) and st.value.value is True:
             return True
+    mro_tails = {a.rsplit('.', 1)[-1] for a in index.c3_mro(cls_rec.fqn)[1:]}
+    own_member_names = {m[0] for m in cls_rec.members}
+    if 'IssueDetector' in mro_tails and not ({'detector_id', 'finding_spec'} & own_member_names):
+        return True
+    if 'QueryVerb' in mro_tails and 'verb_name' not in own_member_names:
+        return True
+    if 'CodemodCliVerb' in mro_tails and 'verb_name' not in own_member_names:
+        return True
     return False
 
 
@@ -736,23 +763,12 @@ def _find_single_consumer_collapses(ctx: _LeverageContext, subtrees: Sequence[st
     rows: list[_CollapseRow] = []
     excluded: list[dict[str, object]] = []
     for cls_rec in index.classes_by_fqn.values():
-        if _class_has_non_collapsible_ancestor(index, cls_rec, allow_unreg_df=True, allow_protocol=True, allow_exception=True) or any(m[0] in ('__init_subclass__', '__registry__') for m in cls_rec.members) or cls_rec.fqn in ctx.constructed_fqns or cls_rec.fqn in ctx.sib_fqns or cls_rec.short_name in ctx.sib_names:
+        if _class_has_non_collapsible_ancestor(index, cls_rec, allow_unreg_df=True, allow_protocol=True, allow_exception=True) or any(m[0] in ('__init_subclass__', '__registry__') for m in cls_rec.members) or cls_rec.fqn in ctx.external_constructed_fqns or cls_rec.fqn in ctx.sib_fqns or cls_rec.short_name in ctx.sib_names:
             continue
         rel = index.relpath(index.module_source_path(cls_rec.owner_module))
         if subtrees and not matches_subtrees(rel, subtrees) or not (dsubs := index.direct_subclasses.get(cls_rec.fqn, ())) or (len(dsubs) > 1 and sum(cls_rec.fqn in ch.resolved_bases for ch in dsubs) != 1): continue
-        sole_child = dsubs[0]
+        sole_child = next((ch for ch in dsubs if cls_rec.fqn in ch.resolved_bases), dsubs[0])
         refs = index.references_to(cls_rec.fqn, short_name='')
-        non_base_paths = {rp for rp, _, _, k, _ in refs if k not in _BASE_OR_IMPORT_REF_KINDS}
-        cls_abs = str(index.module_source_path(cls_rec.owner_module))
-        child_abs = str(index.module_source_path(sole_child.owner_module))
-        def _has_ext_bare_ref(rp: str) -> bool:
-            abs_rp = str((index.root / rp).resolve()) if not Path(rp).is_absolute() else rp
-            lns = _module_runtime_value_lines(abs_rp).get(cls_rec.short_name, frozenset())
-            if not lns: return False
-            if abs_rp == cls_abs: lns = frozenset(ln for ln in lns if not (cls_rec.start_line <= ln <= cls_rec.stop_line))
-            if abs_rp == child_abs: lns = frozenset(ln for ln in lns if not (sole_child.start_line <= ln <= sole_child.stop_line))
-            return bool(lns)
-        if any(_has_ext_bare_ref(rp) for rp in non_base_paths): continue
         own_prefixes = (cls_rec.fqn, *(ch.fqn for ch in dsubs))
         non_base = sum(1 for _, _, sc, k, _ in refs if k != 'base' and not any(sc == p or sc.startswith(f'{p}.') for p in own_prefixes))
         base_refs = sum(k == 'base' for _, _, _, k, _ in refs)
@@ -781,7 +797,8 @@ def _find_field_subset_mixin_collapses(ctx: _LeverageContext, subtrees: Sequence
         raw_dsubs = index.direct_subclasses.get(cls_rec.fqn, ())
         if len(raw_dsubs) < 2:
             continue
-        if any(m[5] for m in cls_rec.members):
+        callable_members = [m for m in cls_rec.members if m[5]]
+        if len(callable_members) > 1 or (callable_members and len(raw_dsubs) != 2):
             continue
         if cls_rec.fqn in ctx.constructed_fqns or cls_rec.fqn in ctx.non_base_import_ref_fqns:
             continue
@@ -806,23 +823,17 @@ def _find_field_subset_mixin_collapses(ctx: _LeverageContext, subtrees: Sequence
             continue
         if not is_field_subset_mixin_ast_candidate(cnode):
             continue
-        field_stmts = [st for st in cnode.body if isinstance(st, (ast.AnnAssign, ast.Assign))]
-        field_count = len(field_stmts)
+        body_stmts = [st for st in cnode.body if isinstance(st, (ast.AnnAssign, ast.Assign, ast.FunctionDef))]
+        field_count = len(body_stmts)
         src_lines = src_text.splitlines() if src_text else []
-        stmt_loc_per_child = sum(max((st.end_lineno or st.lineno) - st.lineno + 1, 1) for st in field_stmts)
-        stmt_chars_per_child = sum(
-            sum(len(src_lines[ln - 1]) + 1 for ln in range(st.lineno, min((st.end_lineno or st.lineno) + 1, len(src_lines) + 1)))
-            for st in field_stmts
-        ) if src_lines else stmt_loc_per_child * 28
+        stmt_loc_per_child = sum(max((st.end_lineno or st.lineno) - statement_start_line(st) + 1, 1) for st in body_stmts)
         c_start = statement_start_line(cnode)
         c_end = cnode.end_lineno or cls_rec.stop_line
-        deleted_loc = max(c_end - c_start + 1, 1)
-        deleted_chars = sum(len(src_lines[ln - 1]) + 1 for ln in range(c_start, min(c_end + 1, len(src_lines) + 1))) if src_lines else deleted_loc * 32
+        deleted_loc = max(c_end - c_start + 1, 1) + 2
         one_line_children = sum(1 for ch in dsubs if ch.stop_line <= ch.start_line)
-        cross_file_importers = len({ch.owner_module for ch in dsubs if ch.owner_module != cls_rec.owner_module}) if field_stmts else 0
+        cross_file_importers = len({ch.owner_module for ch in dsubs if ch.owner_module != cls_rec.owner_module}) if body_stmts else 0
         est_net_loc = len(dsubs) * stmt_loc_per_child + one_line_children + cross_file_importers - deleted_loc
-        est_net_chars = len(dsubs) * stmt_chars_per_child - deleted_chars
-        if (est_net_loc > 0) if field_count == 0 else (est_net_loc >= 0 or est_net_chars >= 0):
+        if est_net_loc > 2:
             continue
         same_file = all(ch.owner_module == cls_rec.owner_module for ch in dsubs)
         rows.append(
@@ -1322,7 +1333,7 @@ def _find_namespace_class_collapses(ctx: _LeverageContext, subtrees: Sequence[st
         return res
     rows: list[_CollapseRow] = []
     for c in index.classes_by_fqn.values():
-        if '.' in c.local_qualname or c.resolved_bases or any(b != 'object' for b in c.raw_bases) or index.all_subclasses(c.fqn) or c.fqn in ctx.sib_fqns or c.short_name in ctx.sib_names or _class_has_non_collapsible_ancestor(index, c) or (c.is_dataclass_class and c.dataclass_fields) or any(d.rsplit('.', 1)[-1] != 'dataclass' for d in c.decorator_names) or not any(m[5] for m in c.members) or any(m[0].startswith('__') and m[0].endswith('__') and m[5] for m in c.members): continue
+        if '.' in c.local_qualname or c.resolved_bases or any(_base_tail(b) not in ('object', 'ABC') for b in c.raw_bases) or index.all_subclasses(c.fqn) or c.fqn in ctx.sib_fqns or c.short_name in ctx.sib_names or _class_has_non_collapsible_ancestor(index, c) or (c.is_dataclass_class and c.dataclass_fields) or any(d.rsplit('.', 1)[-1] != 'dataclass' for d in c.decorator_names) or not any(m[5] for m in c.members) or any(m[0].startswith('__') and m[0].endswith('__') and m[5] for m in c.members): continue
         abs_path = str(index.module_source_path(c.owner_module))
         rel = index.relpath(abs_path)
         if subtrees and not matches_subtrees(rel, subtrees) or (loaded := _load_top(abs_path)) is None: continue
@@ -1428,7 +1439,7 @@ def _find_enum_leaf_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *,
     hollow_fqns: set[str] = set()
     if want_hollow:
         for base in index.classes_by_fqn.values():
-            if base.is_dataclass_class: continue
+            if base.is_dataclass_class and base.dataclass_fields: continue
             if len((dsubs := sorted(index.direct_subclasses.get(base.fqn, ()), key=lambda r: r.fqn))) < 2: continue
             base_abs = str(index.module_source_path(base.owner_module))
             base_rel = index.relpath(base_abs)
@@ -1490,6 +1501,85 @@ def _find_enum_leaf_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *,
                 stateful_rows.append(_CollapseRow(f'{base_rel}:{base.start_line}', est_net_loc, net_cls, base_abs, cmd, step, base.fqn, base.local_qualname, extra={'target_specs': tspecs, 'subclass_count': len(lrecs), 'total_subclass_count': len(dsubs), 'executable': exec_ok, 'is_full': full}))
         stateful_rows.sort(key=lambda r: (r.net_classes, r.estimated_net_loc, r.cls_fqn))
     return (hollow_rows, stateful_rows)
+
+
+def _find_detector_synthesizer_merges(ctx: _LeverageContext, subtrees: Sequence[str]) -> list[_CollapseRow]:
+    index = ctx.index
+    ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
+    rows: list[_CollapseRow] = []
+    for fqn, c in sorted(index.classes_by_fqn.items()):
+        if '.' in c.local_qualname or index.direct_subclasses.get(fqn) or c.fqn in ctx.sib_fqns or c.short_name in ctx.sib_names:
+            continue
+        mro_tails = {a.rsplit('.', 1)[-1] for a in index.c3_mro(fqn)[1:]}
+        if 'FindingRecipeEvaluator' not in mro_tails or 'IssueDetector' in mro_tails:
+            continue
+        if ctx.importers_by_fqn.get(fqn):
+            continue
+        abs_path = str(index.module_source_path(c.owner_module))
+        rel = index.relpath(abs_path)
+        if subtrees and not matches_subtrees(rel, subtrees):
+            continue
+        _src, cnode = _lookup_class_ast_node(abs_path, c, ast_cache)
+        if not cnode:
+            continue
+        det_name = standalone_synthesizer_target_detector_name(cnode)
+        if not det_name or f'{c.owner_module}.{det_name}' not in index.classes_by_fqn:
+            continue
+        rows.append(
+            _CollapseRow(
+                f'{rel}:{c.start_line}',
+                -4,
+                -1,
+                abs_path,
+                f'nra codemod merge-detector-synthesizer --root {index.root} {rel} {c.local_qualname}',
+                ('merge-detector-synthesizer', abs_path, c.local_qualname),
+                c.fqn,
+                c.local_qualname,
+                extra={'target_detector': det_name},
+            )
+        )
+    return rows
+
+
+def _find_procedure_class_dissolves(ctx: _LeverageContext, subtrees: Sequence[str]) -> list[_CollapseRow]:
+    index = ctx.index
+    ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
+    # Build fast token presence across modules so we only emit strictly 1-file-only classes!
+    other_mod_names: dict[str, set[str]] = {}
+    for mod in index.modules:
+        sp = str(mod.source_path)
+        txt = _read_module_text_safe(sp)
+        if not txt:
+            continue
+        # Fast identifier scan for capitalized names
+        for tok in set(re.findall(r'\b_*[A-Z][A-Za-z0-9_]*\b', txt)):
+            other_mod_names.setdefault(tok, set()).add(mod.import_name)
+    rows: list[_CollapseRow] = []
+    for fqn, c in sorted(index.classes_by_fqn.items()):
+        if '.' in c.local_qualname or index.direct_subclasses.get(fqn) or c.fqn in ctx.sib_fqns or c.short_name in ctx.sib_names:
+            continue
+        if len(other_mod_names.get(c.short_name, set()) - {c.owner_module}) > 0:
+            continue
+        abs_path = str(index.module_source_path(c.owner_module))
+        rel = index.relpath(abs_path)
+        if subtrees and not matches_subtrees(rel, subtrees):
+            continue
+        _src, cnode = _lookup_class_ast_node(abs_path, c, ast_cache)
+        if not cnode or not is_dissolvable_procedure_class_ast(cnode):
+            continue
+        rows.append(
+            _CollapseRow(
+                f'{rel}:{c.start_line}',
+                -3,
+                -1,
+                abs_path,
+                f'nra codemod dissolve-procedure-class --root {index.root} {rel} {c.local_qualname}',
+                ('dissolve-procedure-class', abs_path, c.local_qualname),
+                c.fqn,
+                c.local_qualname,
+            )
+        )
+    return rows
 
 
 def _find_visitor_to_match_collapses(ctx: _LeverageContext, subtrees: Sequence[str]) -> list[VisitorToMatchCandidate]:
@@ -2628,10 +2718,16 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             _add(1, fsm.step, 'collapse-field-subset-mixin', fsm.estimated_net_loc, fsm.net_classes, 12 if fsm.extra['same_file'] else 6)
             dropped.add(f'{fsm.file_path}:{fsm.local_qualname}')
             emitted_mixin_bases.add(fsm.cls_fqn)
-        for ss in (_find_sole_subclass_collapses(ctx, norm_sub, already_emitted_bases=frozenset(emitted_mixin_bases)) if 'collapse-sole-subclass' in allowed else ()):
+        for ss in (_find_sole_subclass_collapses(ctx, norm_sub, already_emitted_bases=frozenset()) if 'collapse-sole-subclass' in allowed else ()):
             if f'{ss.file_path}:{ss.local_qualname}' in dropped: continue
             _add(1, ss.step, 'collapse-sole-subclass', ss.estimated_net_loc, ss.net_classes, (10 if ss.extra['same_file'] else 0) + (4 if not ss.extra['base_called'] else 0))
             dropped.add(f'{ss.file_path}:{ss.local_qualname}')
+        for mds in (_find_detector_synthesizer_merges(ctx, norm_sub) if 'merge-detector-synthesizer' in allowed else ()):
+            if f'{mds.file_path}:{mds.local_qualname}' in dropped: continue
+            _add(1, mds.step, 'merge-detector-synthesizer', mds.estimated_net_loc, mds.net_classes, 15); dropped.add(f'{mds.file_path}:{mds.local_qualname}')
+        for pcd in (_find_procedure_class_dissolves(ctx, norm_sub) if 'dissolve-procedure-class' in allowed else ()):
+            if f'{pcd.file_path}:{pcd.local_qualname}' in dropped: continue
+            _add(1, pcd.step, 'dissolve-procedure-class', pcd.estimated_net_loc, pcd.net_classes, 13); dropped.add(f'{pcd.file_path}:{pcd.local_qualname}')
         for nc in (_find_namespace_class_collapses(ctx, norm_sub) if 'collapse-namespace-class' in allowed else ()):
             if f'{nc.file_path}:{nc.local_qualname}' in dropped: continue
             _add(1, nc.step, 'collapse-namespace-class', nc.estimated_net_loc, nc.net_classes, 12); dropped.add(f'{nc.file_path}:{nc.local_qualname}')
@@ -2691,6 +2787,8 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             'collapse-phantom-abc': 0,
             'collapse-hollow-to-enum': 1,
             'collapse-field-subset-mixin': 2,
+            'merge-detector-synthesizer': 3,
+            'dissolve-procedure-class': 4,
             'collapse-hollow-subclasses': 6,
             'delete-unused-declaration': 7,
             'collapse-sole-subclass': 8,

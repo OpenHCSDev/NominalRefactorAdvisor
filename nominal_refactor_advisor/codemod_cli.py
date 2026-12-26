@@ -58,6 +58,8 @@ from nominal_refactor_advisor.refactors.rebase_class import RebaseClassOperation
 from nominal_refactor_advisor.refactors.bind_leading_arg import BindLeadingArgOperation
 from nominal_refactor_advisor.refactors.collapse_mixin import CollapseSingleConsumerMixinOperation
 from nominal_refactor_advisor.refactors.collapse_field_subset_mixin import CollapseFieldSubsetMixinOperation
+from nominal_refactor_advisor.refactors.empty_base_collapse import MergeDetectorSynthesizerOperation
+from nominal_refactor_advisor.refactors.procedure_class_dissolve import DissolveProcedureClassOperation
 from nominal_refactor_advisor.refactors.collapse_sole_subclass import CollapseSoleSubclassOperation
 from nominal_refactor_advisor.refactors.collapse_namespace_class import CollapseNamespaceClassOperation
 from nominal_refactor_advisor.refactors.converter_chain import CollapseConverterChainOperation
@@ -1477,6 +1479,8 @@ def _build_merge_parallel_classes_op(args: argparse.Namespace) -> RefactorRecipe
     return MergeParallelClassesOperation(target=_qualified_rewrite_target(keep_file, keep_cls), duplicates=dup_targets, boundary_replacements=tuple(boundary_replacements))
 _declare_target_verb('DropRestatedBasesCodemodVerb', _TargetClassCodemodVerb, 'drop-restated-bases', DropRestatedBasesOperation, 'Drop bases already supplied by another base of the class (preserving decorators and class keywords like registry_key=...) and prune obsolete imports', class_help='Class name whose redundant bases to drop')
 _declare_target_verb('CollapseMixinCodemodVerb', _TargetClassCodemodVerb, 'collapse-mixin', CollapseSingleConsumerMixinOperation, 'Fold a single-consumer mixin back into its sole concrete owner class and delete the mixin (refuses if >1 concrete subclasses; never creates a pass-through facade)', file_help='Python file declaring the single-consumer mixin', class_help='Qualname of the single-consumer mixin to collapse')
+_declare_target_verb('MergeDetectorSynthesizerCodemodVerb', _TargetClassCodemodVerb, 'merge-detector-synthesizer', MergeDetectorSynthesizerOperation, 'Merge a standalone 1-detector *RecipeSynthesizer leaf class onto its sole IssueDetector via C3 MI and delete the synthesizer class', file_help='Python file declaring the standalone FindingRecipeSynthesizer', class_help='Qualname of the standalone FindingRecipeSynthesizer to merge')
+_declare_target_verb('DissolveProcedureClassCodemodVerb', _TargetClassCodemodVerb, 'dissolve-procedure-class', DissolveProcedureClassOperation, 'Dissolve a file-local stateless singleton, non-escaping procedure class, 1-field scalar wrapper, or 1-member enum into module functions', file_help='Python file declaring the file-local class', class_help='Top-level class name to dissolve')
 _declare_target_verb('CollapseFieldSubsetMixinCodemodVerb', _TargetClassCodemodVerb, 'collapse-field-subset-mixin', CollapseFieldSubsetMixinOperation, 'Collapse a zero-method, zero-non-base-ref net-bloating field-subset or empty compound-MI mixin into its 2..8 direct subclasses and delete it (zero shims, exact C3 & dataclass semantics)', file_help='Python file declaring the field-subset or empty compound-MI mixin', class_help='Qualname of the field-subset mixin to collapse')
 _declare_target_verb('CollapseSoleSubclassCodemodVerb', _TargetClassCodemodVerb, 'collapse-sole-subclass', CollapseSoleSubclassOperation, 'Fold a redundant sole subclass upward into its base class, delete the subclass, and redirect all references and imports to the base', file_help='Python file declaring the sole subclass to collapse upward', class_help='Qualname of the sole subclass to collapse upward')
 _declare_target_verb('CollapseShallowAstProbeCodemodVerb', _TargetClassCodemodVerb, 'collapse-ast-probe', CollapseShallowAstProbeOperation, 'Collapse a module-local ShallowAstNodeProbe or leaf ast.NodeVisitor class onto zero-allocation semantic_match / @singledispatch helpers and rewrite every caller', file_help='Python file declaring the AST probe class', class_help='Top-level class name of the AST probe to collapse')
@@ -1790,6 +1794,7 @@ class ChainCodemodVerb(CodemodCliVerb):
         parser.add_argument('--limit', type=int, default=60, help='Maximum steps auto-discovered per fixpoint round (default: 60; 0 = all)')
         parser.add_argument('--in', dest='in_subtrees', action='append', default=[], help='Restrict auto-discovered fixpoint rounds to relative subtree prefix (repeatable)')
         parser.add_argument('--verbs', default='', help='Comma-separated verb subset for auto-discovered fixpoint rounds (default: all verbs)')
+        parser.add_argument('--class-only', action='store_true', help='Restrict auto-discovered fixpoint rounds to fast class-demolition verbs (skips slow non-class verbs)')
         parser.add_argument('--max-seconds', type=float, default=None, help='Stop starting new waves or fixpoint rounds after this wall-clock budget (seconds) and commit all already-proved waves cleanly')
         parser.add_argument('--no-prune-imports', action='store_true', help='Skip automatic end-of-chain F401 newly-unused import pruning and emptied-module cleanup on modified files')
 
@@ -1922,7 +1927,8 @@ class ChainCodemodVerb(CodemodCliVerb):
         def _repo_ctx():
             return nullcontext() if first is None else InstalledModule.in_repo(first.path.resolve())
         chain_path_roots = tuple((Path(root) for root in args.root)) if args.root else snapshot.writable_roots
-        chain_verbs = _parse_chain_verbs(str(args.verbs), fast_only=False)
+        class_only_default = 'delete-dead-module,dissolve,delete-unused-declaration,collapse-phantom-abc,collapse-hollow-to-enum,collapse-stateful-leaves-to-enum,collapse-hollow-subclasses,collapse-field-subset-mixin,merge-detector-synthesizer,dissolve-procedure-class,collapse-sole-subclass,collapse-mixin,collapse-namespace-class,collapse-single-caller-wrapper,collapse-wrapper-tower,collapse-shadow-enum-strategy,collapse-visitor-to-match'
+        chain_verbs = _parse_chain_verbs(str(args.verbs) or (class_only_default if getattr(args, 'class_only', False) else ''), fast_only=False)
         with ScanCache.scope(), _repo_ctx(), _codemod_path_roots(chain_path_roots), budget.catching_interrupts():
             if args.plan is not None or bool(args.step):
                 initial_tokens: list[list[str]] = _load_chain_step_tokens(args)

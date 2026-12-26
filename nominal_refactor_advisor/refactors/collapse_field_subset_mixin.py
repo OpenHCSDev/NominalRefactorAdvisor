@@ -130,13 +130,29 @@ def _is_skippable_mixin_body_stmt(stmt: ast.stmt, idx: int, skip_doc_indices: se
     return _is_docstring_or_pass(stmt, idx) or _is_empty_slots_stmt(stmt)
 
 
-def is_field_subset_mixin_ast_candidate(node: ast.ClassDef) -> bool:
-    """Fast syntactic screen: zero methods, zero nested classes, zero control flow.
+_ALLOWED_MICRO_METHOD_DECORATORS: frozenset[str] = frozenset(
+    {'property', 'cached_property', 'classmethod', 'staticmethod', 'override'}
+)
 
-    Admits only empty intermediates, ``@dataclass`` field-subset mixins, and
-    ``ClassVar``/constant-attribute intermediates (with optional docstrings and
-    empty ``__slots__ = ()``).
-    """
+
+def _is_small_micro_mixin_method(fn: ast.FunctionDef) -> bool:
+    if fn.name in _FORBIDDEN_MEMBER_NAMES or (fn.name.startswith('__') and fn.name.endswith('__')):
+        return False
+    if (fn.end_lineno or fn.lineno) - statement_start_line(fn) + 1 > 7:
+        return False
+    for dec in fn.decorator_list:
+        if _decorator_leaf_name(dec) not in _ALLOWED_MICRO_METHOD_DECORATORS:
+            return False
+    for sub in ast.walk(fn):
+        if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == 'super':
+            return False
+        if isinstance(sub, (ast.ClassDef, ast.Yield, ast.YieldFrom, ast.Await)):
+            return False
+    return True
+
+
+def is_field_subset_mixin_ast_candidate(node: ast.ClassDef) -> bool:
+    """Fast syntactic screen for empty intermediates, field-subset mixins, and 2-child 1-method micro-mixins."""
     kws = CallKeywords.of(node.keywords)
     if kws.splats or any(k.name in _BLOCKED_CLASS_KEYWORDS for k in kws.named):
         return False
@@ -144,6 +160,7 @@ def is_field_subset_mixin_ast_candidate(node: ast.ClassDef) -> bool:
         if not _is_dataclass_decorator(dec) and _decorator_leaf_name(dec) != 'total_ordering':
             return False
     skip_doc_indices: set[int] = set()
+    callable_count = 0
     body = node.body
     for idx, stmt in enumerate(body):
         if _is_skippable_mixin_body_stmt(stmt, idx, skip_doc_indices):
@@ -163,6 +180,11 @@ def is_field_subset_mixin_ast_candidate(node: ast.ClassDef) -> bool:
                 return False
             if _following_attr_doc(body, idx):
                 skip_doc_indices.add(idx + 1)
+            continue
+        if fn_stmt := as_ast(stmt, ast.FunctionDef):
+            callable_count += 1
+            if callable_count > 1 or not _is_small_micro_mixin_method(fn_stmt):
+                return False
             continue
         return False
     return True
@@ -674,7 +696,7 @@ def _plan_single_child_fold(
     )
     hoisted_fields: dict[str, list[str]] = {}
     hoisted_stmts: list[ast.stmt] = []
-    if is_dc_hier and (mf_names := frozenset(n for st in mixin.node.body if (n := _dataclass_field_name(st)))):
+    if is_dc_hier and mixin.facts.dataclass_declaration.generates_construction and (mf_names := frozenset(n for st in mixin.node.body if (n := _dataclass_field_name(st)))):
         c_lines = child_source.splitlines(keepends=True)
         seen_kw = False
         for i, st in enumerate(child.node.body):
@@ -694,6 +716,17 @@ def _plan_single_child_fold(
                 e_ln = ad.end_lineno or ad.lineno
                 hoisted_stmts.append(ad)
             hoisted_fields[nm] = list(c_lines[s_ln - 1 : e_ln])
+        if hoisted_stmts and not force_field_kw_only and not child.facts.dataclass_declaration.keyword_only:
+            hoisted_has_default = any(isinstance(hst, ast.AnnAssign) and hst.value is not None for hst in hoisted_stmts)
+            remaining_has_non_default = any(
+                st not in hoisted_stmts and isinstance(st, ast.AnnAssign) and st.value is None and _dataclass_field_name(st)
+                for st in child.node.body
+            )
+            NeedsInput.fail_if(
+                hoisted_has_default and remaining_has_non_default,
+                f'hoisting defaulted field override on `{child.qualname}` ahead of non-defaulted field would raise TypeError in `@dataclass`.',
+                NeededInput.PROOF,
+            )
 
     raw_field_lines, raw_other_lines = _extract_mixin_member_lines(
         mixin.node,
@@ -717,6 +750,24 @@ def _plan_single_child_fold(
         'inlining annotated attributes would turn them into dataclass fields.',
         NeededInput.PROOF,
     )
+    if is_dc_hier and not force_field_kw_only and not child.facts.dataclass_declaration.keyword_only:
+        mixin_has_default_dc_field = any(
+            isinstance(st, ast.AnnAssign) and st.value is not None and _dataclass_field_name(st)
+            for st in kept_stmts
+        )
+        if mixin_has_default_dc_field:
+            # Check child and all descendants for any non-defaulted field that would follow the folded defaulted field
+            for sym_chk in (child.symbol, *index.descendant_symbols(child.symbol)):
+                if sym_chk in index.classes_by_symbol:
+                    oc_chk = OverlapClass.for_symbol(snapshot, sym_chk)
+                    if not oc_chk.facts.dataclass_declaration.keyword_only and any(
+                        isinstance(cst, ast.AnnAssign) and cst.value is None and _dataclass_field_name(cst)
+                        for cst in oc_chk.node.body
+                    ):
+                        raise NeedsInput(
+                            f'folding defaulted field from `{mixin.qualname}` ahead of non-defaulted field on `{oc_chk.qualname}` would raise TypeError in `@dataclass`.',
+                            NeededInput.PROOF,
+                        )
     has_moved_dc_fields = bool(is_dc_hier and any(_dataclass_field_name(st) for st in kept_stmts))
     if has_moved_dc_fields and not _dataclass_reordering_is_order_safe(
         snapshot, mixin, child, force_field_kw_only=force_field_kw_only
@@ -915,6 +966,12 @@ class CollapseFieldSubsetMixinOperation(DynamicTargetLoweringOperation):
                 if ds in index.classes_by_symbol and mixin.symbol in index.classes_by_symbol[ds].resolved_base_symbols
             ),
             key=lambda cf: (cf.file_path, cf.line, cf.symbol),
+        )
+        has_callable_member = any(isinstance(st, ast.FunctionDef) for st in mixin.node.body)
+        NeedsInput.fail_if(
+            has_callable_member and len(direct_sub_facts) != 2,
+            f'`{mixin.qualname}` declares a callable member and has {len(direct_sub_facts)} direct subclasses (allowed only for 2-child micro-mixins with net_loc <= 0).',
+            NeededInput.PROOF,
         )
         NeedsInput.fail_if(
             len(direct_sub_facts) < 2,
@@ -1135,7 +1192,7 @@ class CollapseFieldSubsetMixinOperation(DynamicTargetLoweringOperation):
                 )
 
         net_loc, net_chars = _exact_edits_delta(snapshot, edits)
-        non_compressing = (net_loc > 0) if not mixin_has_own_fields else (net_loc >= 0 or net_chars >= 0)
+        non_compressing = net_loc > 0 and not (net_loc <= 2 and net_chars < 0)
         NeedsInput.fail_if(
             non_compressing,
             f'collapsing `{mixin.qualname}` across {len(children)} subclass(es) is non-compressing '
