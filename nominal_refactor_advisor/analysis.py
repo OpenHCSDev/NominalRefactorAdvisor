@@ -42,10 +42,6 @@ from nominal_refactor_advisor.native_syntax import NativePythonSyntaxIndex
 from nominal_refactor_advisor.semantic_descent import CompactSemanticModuleProjection, CompactSemanticModuleProjectionFamily, SemanticDescentGraph, SemanticDescentGraphCache, SemanticDescentGraphCacheIdentity, build_compact_semantic_descent_graph, build_semantic_descent_graph
 from nominal_refactor_advisor.source_identity import python_source_cache_signature, resolved_source_path_text, source_path_text
 from nominal_refactor_advisor.descriptor_algebra import CollectionAttributeProjection, ConstantProperty
-@dataclass(frozen=True)
-class DetectorWorkerContext:
-    modules: ParsedModuleSet
-    config: DetectorConfig
 
 class _PreparedProjectionSequence(DeferredBatchSequence[object]):
     def __init__(self, items: tuple[object, ...]) -> None:
@@ -329,7 +325,9 @@ def prewarm_compact_families_and_analyze_per_module(modules: ParsedModuleSet, co
     return [] if not per_module_types else analyze_detector_types(modules, config, detector_types=per_module_types, analysis_workers=1)
 
 @dataclass(frozen=True)
-class DetectorAnalysisWorkerState(DetectorWorkerContext):
+class DetectorAnalysisWorkerState:
+    modules: ParsedModuleSet
+    config: DetectorConfig
     projections_by_family: Mapping[type[CollectedFamily], Sequence[object]] = field(default_factory=dict)
     shared_contexts: Mapping[Hashable, object] = field(default_factory=dict)
     skipped_detectors: frozenset[type[IssueDetector]] = frozenset()
@@ -391,7 +389,9 @@ def detect_batch_with_active_worker_state(detector_types: tuple[type[IssueDetect
     return [state.detect_with(detector_type) for detector_type in detector_types]
 
 @dataclass(frozen=True)
-class PerModuleDetectorShardWorkerState(DetectorWorkerContext):
+class PerModuleDetectorShardWorkerState:
+    modules: ParsedModuleSet
+    config: DetectorConfig
     def detect_task(self, task: tuple[int, tuple[type[IssueDetector], ...]]) -> list[RefactorFinding]:
         module_index, detector_types = task
         return analyze_detector_types(ParsedModuleSet((self.modules[module_index],)), self.config, detector_types=detector_types, analysis_workers=1)

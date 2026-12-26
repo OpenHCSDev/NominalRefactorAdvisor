@@ -20,14 +20,12 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 def query_runtime_identity() -> tuple[str, str, str]:
     return (sys.implementation.name, f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}', sys.version)
 
+
 @dataclass(frozen=True)
-class ModuleCompilationStamp:
+class SummaryInput(PythonImportNamespace, QuerySyntaxInput):
     source_digest: str
     producer_revision: str
     interpreter: tuple[str, str, str]
-
-@dataclass(frozen=True)
-class SummaryInput(PythonImportNamespace, ModuleCompilationStamp, QuerySyntaxInput):
     import_name: str
     relative_import_package: str
     repository_roots: tuple[str, ...]

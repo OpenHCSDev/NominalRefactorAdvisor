@@ -121,13 +121,6 @@ class NoRemoteWork(RunReceipt):
     def local_cancelled(self):
         return self
 
-class LocalAdmissionPending(RunReceipt):
-
-    def local_interrupted(self, interruption):
-        return self.local_cancelled()
-
-    def local_cancelled(self):
-        return CancelledBeforeAdmission(self.request, self.inputs)
 
 @dataclass(frozen=True)
 class LocalProcessRun(RunReceipt):
@@ -143,7 +136,7 @@ class LocalProcessRun(RunReceipt):
         return base if self.owner is None else {**base, 'local_pid': self.owner.pid}
 
 @dataclass(frozen=True)
-class PreparedRun(LocalAdmissionPending):
+class PreparedRun(RunReceipt):
 
     def submitted(self):
         return SubmittedRun(self.request, self.inputs)
@@ -151,8 +144,14 @@ class PreparedRun(LocalAdmissionPending):
     def local_waiting(self, owner=None):
         return LocalWaitingRun(self.request, self.inputs, owner=owner)
 
+    def local_interrupted(self, interruption):
+        return self.local_cancelled()
+
+    def local_cancelled(self):
+        return CancelledBeforeAdmission(self.request, self.inputs)
+
 @dataclass(frozen=True)
-class LocalWaitingRun(LocalProcessRun, LocalAdmissionPending):
+class LocalWaitingRun(LocalProcessRun):
 
     def local_started(self, owner=None):
         return LocalRunningRun(self.request, self.inputs, owner=owner if owner is not None else self.owner)

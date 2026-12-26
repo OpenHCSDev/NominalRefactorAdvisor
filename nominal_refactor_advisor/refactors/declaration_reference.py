@@ -33,12 +33,9 @@ class SpanRewrite:
     @property
     def reference(self) -> ast.expr: return ast.parse(self.replacement_source, mode='eval').body
     def expected(self, node: ast.AST) -> ast.AST: return self.reference
-@dataclass(frozen=True)
-class ImportSpanRewrite(SpanRewrite):
-    def expected(self, node): return node
 
 @dataclass(frozen=True)
-class ImportedNamesRewrite(ImportSpanRewrite):
+class ImportedNamesRewrite(SpanRewrite):
     statement: ast.ImportFrom
     added: tuple[str, ...]
     @classmethod
@@ -50,14 +47,18 @@ class ImportedNamesRewrite(ImportSpanRewrite):
         statement.names = [*statement.names, *(ast.alias(name) for name in self.added)]
         return statement
 
+    def expected(self, node): return node
+
 @dataclass(frozen=True)
-class InsertedImportsRewrite(ImportSpanRewrite):
+class InsertedImportsRewrite(SpanRewrite):
     inserted: tuple[ast.ImportFrom, ...]
     @classmethod
     def of(cls, statement: ast.stmt, imports: dict[str, tuple[str, ...]]) -> InsertedImportsRewrite:
         ordered = sorted(imports.items())
         return cls(statement, ''.join((f"\nfrom {module} import {', '.join(names)}" for module, names in ordered)), tuple((ast.ImportFrom(module=module, names=[ast.alias(name) for name in names], level=0) for module, names in ordered)))
     def offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]: return ((end := geometry.required_node_offsets(self.node)[1]), end)
+
+    def expected(self, node): return node
 
 @dataclass(frozen=True, kw_only=True)
 class DeclarationReferenceOperation(SourceReprovedOperation):

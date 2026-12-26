@@ -168,10 +168,6 @@ def _tarjan_sccs(nodes: Sequence[str], edges: Mapping[str, Iterable[str]]) -> li
     for node in sorted(nodes):
         if node not in indices: _strongconnect(node)
     return sccs
-@dataclass(frozen=True)
-class _QueryIndexScope:
-    root: Path
-    include_tests: bool
 _STDLIB_NO_INIT_BASES: frozenset[str] = frozenset({'builtins.object', 'object', 'abc.ABC', 'ABC', 'typing.Generic', 'Generic'})
 _DATACLASS_FIELD_PREFIXES: tuple[str, ...] = ('default=', 'default_factory=', 'init=', 'repr=', 'hash=', 'compare=', 'metadata=', 'kw_only=', 'doc=')
 @dataclass(frozen=True)
@@ -181,7 +177,9 @@ class DataclassInitSignature:
     required_params: tuple[tuple[str, bool, int | None], ...]
     def unsatisfied_required(self, required, keywords, positional_count): return tuple((param_name for param_name, _is_kw_only, pos_index in required if param_name not in keywords and (not (pos_index is not None and pos_index < positional_count))))
 @dataclass(frozen=True)
-class QueryIndexIdentity(_QueryIndexScope):
+class QueryIndexIdentity:
+    root: Path
+    include_tests: bool
     modules_digest: str
     readers_digest: str
 
@@ -199,7 +197,9 @@ class QueryRetentionPolicy:
         return (record, trimmed_summary) if bool(self.removed_keywords and (not record.call_keyword_names.isdisjoint(self.removed_keywords))) or not record.call_shapes else (replace(record, call_shapes=()), trimmed_summary)
 
 @dataclass(frozen=True)
-class RepositoryQueryIndex(_QueryIndexScope):
+class RepositoryQueryIndex:
+    root: Path
+    include_tests: bool
     modules: tuple[QueryModuleRecord, ...]
     cache_hit_count: int
     parsed_count: int

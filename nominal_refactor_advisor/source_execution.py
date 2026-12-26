@@ -699,22 +699,21 @@ class SourceNativeNamespaceABC(SourceNativeStorageABC):
     def native_class_entry(self) -> SourceClassBodyEntryABC: raise NotImplementedError
 
 @dataclass(frozen=True, eq=False)
-class SourceNativeCaptureABC(NativeTypeCapture, OpaqueCapturedObjectOperations):
+class SourceNativeTypeCapture(NativeTypeCapture, OpaqueCapturedObjectOperations):
     entry: SourceNativeStorageABC
-    value: NativeProducedValue
-    violation = CapturedReferenceViolation.UNPROVED_ACCESS
-    def require_closed(self): return (self.entry.native_value(self.value), None)[1]
-@dataclass(frozen=True, eq=False)
-class SourceNativeTypeCapture(SourceNativeCaptureABC):
     value: NativeTypedValue
+    violation = CapturedReferenceViolation.UNPROVED_ACCESS
     native_type = AliasProperty[type]('value.native_type')
     def _native_scalar_value(self): return self.value.require_native_scalar()
 
+    def require_closed(self): return (self.entry.native_value(self.value), None)[1]
+
 @dataclass(frozen=True, eq=False)
-class SourceFreshCellCapture(SourceNativeCaptureABC):
-    value: NativeLocalValue
-    native_type: ClassVar[type] = CellType
+class SourceFreshCellCapture(NativeTypeCapture, OpaqueCapturedObjectOperations):
     entry: SourceNativeNamespaceABC
+    value: NativeLocalValue
+    violation = CapturedReferenceViolation.UNPROVED_ACCESS
+    native_type: ClassVar[type] = CellType
     def require_class_cell_origin(self, creator: NamespaceCreationEvidenceABC) -> None:
         if self.entry.native_class_entry is not creator or self.value.name != "__class__": raise ValueError("Original closure operand has no proved fresh class-cell origin")
         self.require_closed()
@@ -734,6 +733,8 @@ class SourceFreshCellCapture(SourceNativeCaptureABC):
         self.require_closed()
         if self.entry.native_class_entry is not namespace: raise ValueError('Construction cell belongs to a foreign native frame')
         if len(tuple((binding for binding in self.entry.native_bindings if binding.name == field.value and binding.value is self.value))) != 1: field.require_default()
+
+    def require_closed(self): return (self.entry.native_value(self.value), None)[1]
 
 @dataclass(frozen=True, eq=False)
 class SourceClassCellResultCheck:

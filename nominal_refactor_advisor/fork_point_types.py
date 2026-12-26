@@ -53,16 +53,12 @@ def _errors_to_rel_map(errors: TypeErrors, repo_root: Path) -> dict[str, tuple[s
     resolved_root = repo_root.resolve()
     return {_repo_relative_path(path, resolved_root): tuple(messages) for path, messages in errors.by_file.items()}
 
-@dataclass(frozen=True)
-class CommitCodeIdentity:
-    fork_point: str
-    code: str
-@dataclass(frozen=True)
-class ForkPointIdentity(CommitCodeIdentity):
-    repo_root: str
 
 @dataclass(frozen=True)
-class ForkPointKey(ForkPointIdentity):
+class ForkPointKey:
+    fork_point: str
+    code: str
+    repo_root: str
     working_directory: Path
     base_sources: str
     mypy_options: str

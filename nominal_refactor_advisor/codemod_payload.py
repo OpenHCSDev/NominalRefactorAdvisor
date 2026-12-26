@@ -219,19 +219,20 @@ class _MissingDefaultStringPayloadValueCodec(StringPayloadValueCodec[StringPaylo
 class DefaultedStringPayloadValueCodec(_MissingDefaultStringPayloadValueCodec[str]):
     pass
 
+
 @dataclass(frozen=True)
-class _AllowEmptyDefaultStringPayloadValueCodec(_MissingDefaultStringPayloadValueCodec[StringPayloadValueT]):
+class EmptyDefaultStringPayloadValueCodec(_MissingDefaultStringPayloadValueCodec[StringPayloadValueT]):
+    missing_value: str = ''
 
     def validate_present_value(self, value, field_name):
         return None
 
 @dataclass(frozen=True)
-class EmptyDefaultStringPayloadValueCodec(_AllowEmptyDefaultStringPayloadValueCodec[str]):
-    missing_value: str = ''
-
-@dataclass(frozen=True)
-class OptionalStringPayloadValueCodec(_AllowEmptyDefaultStringPayloadValueCodec[str | None]):
+class OptionalStringPayloadValueCodec(_MissingDefaultStringPayloadValueCodec[StringPayloadValueT]):
     missing_value: str | None = None
+
+    def validate_present_value(self, value, field_name):
+        return None
 
 class _StrEnumPayloadValueCodec(PayloadValueCodec[PayloadValueT], Generic[StrEnumT, PayloadValueT]):
     enum_type: type[StrEnumT]

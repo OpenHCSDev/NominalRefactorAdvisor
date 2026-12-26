@@ -129,17 +129,22 @@ class _CollectionShape(ABC):
         if self._fn_comprehension_expr is not None: return self._fn_comprehension_expr(generator_clause)
         raise NotImplementedError
     def __call__(self): return self
-class _UnorderedCollectionShape(_CollectionShape):
-    def allows_unknown_order(self, *, order_independent): return True
-    def matches_items(self, items, expected, *, order_independent=False): return len(items) == len(expected) and set(items) == set(expected)
 _TupleShape = _CollectionShape(_fn_wrap_expr=lambda base_expr, *, already_tuple: base_expr if already_tuple else f'tuple({base_expr})', _fn_comprehension_expr=lambda generator_clause: f'tuple({generator_clause})')
 _ListShape = _CollectionShape(_fn_wrap_expr=lambda base_expr, *, already_tuple: f'list({base_expr})', _fn_comprehension_expr=lambda generator_clause: f'[{generator_clause}]')
-class _SetShape(_UnorderedCollectionShape):
+class _SetShape(_CollectionShape):
     def wrap_expr(self, base_expr, *, already_tuple): return f'set({base_expr})'
     def comprehension_expr(self, generator_clause): return f'{{{generator_clause}}}'
-class _FrozensetShape(_UnorderedCollectionShape):
+
+    def allows_unknown_order(self, *, order_independent): return True
+
+    def matches_items(self, items, expected, *, order_independent=False): return len(items) == len(expected) and set(items) == set(expected)
+class _FrozensetShape(_CollectionShape):
     def wrap_expr(self, base_expr, *, already_tuple): return f'frozenset({base_expr})'
     def comprehension_expr(self, generator_clause): return f'frozenset({generator_clause})'
+
+    def allows_unknown_order(self, *, order_independent): return True
+
+    def matches_items(self, items, expected, *, order_independent=False): return len(items) == len(expected) and set(items) == set(expected)
 @dataclass(frozen=True)
 class _FamilyMemberFact:
     class_name: str

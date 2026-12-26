@@ -877,13 +877,9 @@ class NativeConstantStore(NativeValueStore):
 
 class NativeEntryReturn(NativeReturn):
     def require_from_entry(self): return self
-class NativeOperandObservation(ABC):
-    code: CodeType | None
-    @cached_property
-    def operands(self): return NativeOperandStack(code=self.code)
 
 @dataclass(eq=False)
-class NativeEntryValueWindow(NativeOperandObservation):
+class NativeEntryValueWindow(ABC):
     code: CodeType
     operations: dict[int, NativePrimitiveOperation]
     load: NativeInstructionSite | None = None
@@ -928,8 +924,11 @@ class NativeEntryValueWindow(NativeOperandObservation):
         assert self.load is not None
         return NativeConstantStore(frame, cast(SourceByteSpan, self.load.source_span), self.operands.bindings[0], continuation=continuation if continuation is not None and continuation.continues(self.operands.bindings[0]) else None)
 
+    @cached_property
+    def operands(self): return NativeOperandStack(code=self.code)
+
 @dataclass
-class NativeContinuationWindow(NativeOperandObservation):
+class NativeContinuationWindow(ABC):
     stores: dict[int, NativeBindingTransfer] = field(default_factory=dict)
     code: CodeType | None = field(default=None, kw_only=True)
     creation_context: NativeDeclarationObservation | None = field(default=None, kw_only=True)
@@ -948,6 +947,9 @@ class NativeContinuationWindow(NativeOperandObservation):
         value = self.operands.returned
         offset = self.operands.return_offset
         return None if value is None or offset is None else receipt_type(frame, offset, value, tuple(self.operands.bindings), tuple(self.stores.values()), values=tuple(self.operands.values))
+
+    @cached_property
+    def operands(self): return NativeOperandStack(code=self.code)
 
 @dataclass
 class NativeValueStoreStream:

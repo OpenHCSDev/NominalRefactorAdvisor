@@ -806,11 +806,9 @@ def _existing_shared_presence_hint(snapshot: CodemodSourceSnapshot) -> str:
     return next((f' (existing `{indexed.qualname}` at `{indexed.file_path}:{indexed.line}`)' for indexed in snapshot.compact_class_index.classes_by_symbol.values() if indexed.qualname.rsplit('.', 1)[-1] == 'OptionalPresence'), '')
 
 @dataclass(frozen=True, kw_only=True)
-class NewNominalFamilySpecMixin:
+class NewNominalFamilyMethodSpecMixin:
     family_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
     family_docstring: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-@dataclass(frozen=True, kw_only=True)
-class NewNominalFamilyMethodSpecMixin(NewNominalFamilySpecMixin):
     method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
     method_docstring: str | None = codemod_payload_field(OptionalStringPayloadValueCodec(), default=None)
 
@@ -824,7 +822,9 @@ def _dedup_by_loc(items: Sequence[object], key_fn: Callable[[object], tuple[str,
     return tuple(out)
 
 @dataclass(frozen=True, kw_only=True)
-class ThreadedAbsenceProof(NewNominalFamilySpecMixin):
+class ThreadedAbsenceProof:
+    family_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    family_docstring: str = codemod_payload_field(RequiredStringPayloadValueCodec())
     source_path: str
     function: FunctionNode
     param_arg: ast.arg

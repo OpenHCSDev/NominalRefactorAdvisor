@@ -57,14 +57,11 @@ def _single_attribute_read_hops(stmt: ast.stmt) -> tuple[tuple[ast.expr, str], .
     if not isinstance(current, ast.Name): return None
     hops_reversed.reverse()
     return tuple(hops_reversed)
-@dataclass(frozen=True)
-class _SingleSpanTryProof:
-    file_path: str
-    replacement: SourceTextSpanReplacement
-    def edits(self, snapshot, rationale): return (SourceTextGeometry(snapshot.sources_by_file_path[self.file_path]).nominal_edit(file_path=self.file_path, replacements=(self.replacement,), rationale=rationale),)
 
 @dataclass(frozen=True)
-class NarrowImportExceptionProof(_SingleSpanTryProof):
+class NarrowImportExceptionProof:
+    file_path: str
+    replacement: SourceTextSpanReplacement
     handler_line: int
     @classmethod
     def proved(cls, snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget, handler_line: int) -> NarrowImportExceptionProof:
@@ -87,8 +84,12 @@ class NarrowImportExceptionProof(_SingleSpanTryProof):
         return cls(file_path=file_path, handler_line=handler_line, replacement=replacement)
     def rationale(self) -> str: return f'Narrow broad `except` on pure-import `try` block at line {self.handler_line} to `except ImportError:` so runtime bugs fail loud.'
 
+    def edits(self, snapshot, rationale): return (SourceTextGeometry(snapshot.sources_by_file_path[self.file_path]).nominal_edit(file_path=self.file_path, replacements=(self.replacement,), rationale=rationale),)
+
 @dataclass(frozen=True)
-class UnwrapProvedAttributeTryProof(_SingleSpanTryProof):
+class UnwrapProvedAttributeTryProof:
+    file_path: str
+    replacement: SourceTextSpanReplacement
     try_line: int
     attr_chain_source: str
     @classmethod
@@ -126,6 +127,8 @@ class UnwrapProvedAttributeTryProof(_SingleSpanTryProof):
         replacement = SourceTextSpanReplacement.from_offsets(start_offset=try_start, end_offset=replace_end, replacement_source=replacement_source)
         return cls(file_path=file_path, try_line=try_node.lineno, attr_chain_source='.'.join((ast.unparse(hops[0][0]), *(attr for _, attr in hops))), replacement=replacement)
     def rationale(self) -> str: return f'Unwrap provably-present `try`/`except AttributeError` around `{self.attr_chain_source}` at line {self.try_line}.'
+
+    def edits(self, snapshot, rationale): return (SourceTextGeometry(snapshot.sources_by_file_path[self.file_path]).nominal_edit(file_path=self.file_path, replacements=(self.replacement,), rationale=rationale),)
 @dataclass(frozen=True, kw_only=True)
 class NarrowImportExceptionOperation(RepositorySourceReprovedOperation):
     operation_key_value: ClassVar[str] = 'narrow_import_exception'

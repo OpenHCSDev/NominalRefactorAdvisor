@@ -93,12 +93,10 @@ class CompactProductDeclarationFailure(NamedTuple):
     violation: CompactProductAuthorityViolation
 
 @dataclass(frozen=True, kw_only=True)
-class ProductDeclarationSite:
+class CompactProductAuthorityFailure:
     class_symbol: str
     file_path: str
     line: int
-@dataclass(frozen=True, kw_only=True)
-class CompactProductAuthorityFailure(ProductDeclarationSite):
     violation: CompactProductAuthorityViolation
 
 def _dataclass_decorator_failures(decorator: ast.expr) -> tuple[CompactProductDeclarationFailure, ...]:
@@ -336,24 +334,19 @@ class UnboundNominalReference(CompactNominalReference):
     def followed_past_reexports(self, import_aliases_by_module_name, followed_cache=None): return self
 MemberAnswerT = TypeVar('MemberAnswerT')
 
-@dataclass(frozen=True)
-class CompactCallableDeclaration:
-    __slots__ = ()
-    name: str
-    line: int
-
-@dataclass(frozen=True)
-class CompactAnnotatedReturnDeclaration(CompactCallableDeclaration):
-    __slots__ = ()
-    return_annotation_expression: str
 
 @dataclass(frozen=True, slots=True)
-class CompactAnnotatedFunctionReturn(CompactAnnotatedReturnDeclaration):
+class CompactAnnotatedFunctionReturn:
+    name: str
+    line: int
+    return_annotation_expression: str
     is_async: bool = False
 _NON_PROPERTY_BINDING_LABELS: dict[str, str] = {'instance': 'method', 'classmethod': '`@classmethod`', 'staticmethod': '`@staticmethod`'}
 
 @dataclass(frozen=True)
-class CompactCallableMemberDeclaration(CompactCallableDeclaration, ABC):
+class CompactCallableMemberDeclaration(ABC):
+    name: str
+    line: int
     parameter_annotations: tuple[tuple[int, str, str], ...] = field(default=(), kw_only=True)
     binding_kind: str = field(default='instance', kw_only=True)
     is_coroutine: bool = field(default=False, kw_only=True)
@@ -367,7 +360,8 @@ class CompactCallableMemberDeclaration(CompactCallableDeclaration, ABC):
     def answer(self, owner: CompactIndexedClass, answers: ClassMemberAnswersABC[MemberAnswerT]) -> MemberAnswerT: return self._fn_answer(self, owner, answers)
 
 @dataclass(frozen=True, slots=True)
-class CompactAnnotatedProperty(CompactAnnotatedReturnDeclaration, CompactCallableMemberDeclaration):
+class CompactAnnotatedProperty(CompactCallableMemberDeclaration):
+    return_annotation_expression: str
     def answer(self, owner, answers): return answers.annotated_property(owner, self)
 @dataclass(frozen=True, slots=True)
 class CompactAnnotatedMethod(CompactAnnotatedFunctionReturn, CompactCallableMemberDeclaration):
@@ -505,7 +499,10 @@ class CompactProductField:
     file_path: str
     line: int
 @dataclass(frozen=True, kw_only=True)
-class CompactProductAuthority(ProductDeclarationSite):
+class CompactProductAuthority:
+    class_symbol: str
+    file_path: str
+    line: int
     effective_fields: tuple[CompactProductField, ...]
     @property
     def fields(self): return tuple((field for field in self.effective_fields if field.role.contributes_stored_init_field))

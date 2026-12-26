@@ -8,7 +8,7 @@ from nominal_refactor_advisor.cache_tokens import ReprCacheTokenMixin
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.query_ast import _build_class_record, _collect_class_defs, _TopLevelImportStatementCollector
 from nominal_refactor_advisor.query_collector import _ReferenceAndFieldCollector, precollect_class_body
-from nominal_refactor_advisor.query_compilation import ModuleCompilationStamp, query_runtime_identity
+from nominal_refactor_advisor.query_compilation import query_runtime_identity
 from nominal_refactor_advisor.query_records import QueryClassRecord, query_cache_revision
 from nominal_refactor_advisor.query_syntax import QuerySourceSnapshot, QuerySourceText, QuerySyntaxInput
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
@@ -30,7 +30,10 @@ def parse_external_module_classes(identity: PythonModulePathIdentity, text: str)
         cls_map[stmt.name] = _build_class_record(stmt, module_name=module_name, qual=stmt.name, top_bindings=top_bindings, local_top_level=local_names, free_names=(), member_types=tuple(((name, val_t, elem_t) for name, (val_t, elem_t) in sorted(member_types.items()) if val_t or elem_t)), include_full_dataclass_flags=False)
     return (cls_map, top_bindings)
 @dataclass(frozen=True)
-class ExternalModuleInput(ReprCacheTokenMixin, ModuleCompilationStamp):
+class ExternalModuleInput(ReprCacheTokenMixin):
+    source_digest: str
+    producer_revision: str
+    interpreter: tuple[str, str, str]
     identity: PythonModulePathIdentity
 
 @dataclass(frozen=True)

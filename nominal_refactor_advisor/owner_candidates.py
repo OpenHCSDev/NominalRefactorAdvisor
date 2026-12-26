@@ -171,29 +171,33 @@ class ComposeExistingOwner(BlockOwnerCandidate):
     def describe(self):
         return 'existing classes ' + ' + '.join((f'`{symbol}`' for symbol in self.symbols))
 
+
 @dataclass(frozen=True, kw_only=True)
-class CopySourceOwner(BlockOwnerCandidate):
+class DeleteAndRedirectOwner(BlockOwnerCandidate):
+
     symbol: str = ''
     keeps_both_copies: ClassVar[bool] = False
     subject = AliasProperty[tuple[str, ...]]('composers')
+    def describe(self):
+        return f"delete {', '.join((f'`{name}`' for name in self.composers))} and use `{self.symbol}`"
 
     def with_kept_copy_refusal(self, refusal):
         return self
 
 @dataclass(frozen=True, kw_only=True)
-class DeleteAndRedirectOwner(CopySourceOwner):
+class HoldSourceOwner(BlockOwnerCandidate):
 
-    def describe(self):
-        return f"delete {', '.join((f'`{name}`' for name in self.composers))} and use `{self.symbol}`"
-
-@dataclass(frozen=True, kw_only=True)
-class HoldSourceOwner(CopySourceOwner):
-
+    symbol: str = ''
+    keeps_both_copies: ClassVar[bool] = False
+    subject = AliasProperty[tuple[str, ...]]('composers')
     def describe(self) -> str:
         return f"{', '.join((f'`{name}`' for name in self.composers))} holds a `{self.symbol}` instead of the copy"
 
     def default_pick(self, finding_id: str, used_names: set[str]) -> OwnerPick | None:
         return None if (base := super().default_pick(finding_id, used_names)) is None else None if (field_name := reserve_fresh_declaration_name(_snake_name(self.symbol.rpartition('.')[2], 'carrier'), used_names)) is None else replace(base, name=field_name)
+
+    def with_kept_copy_refusal(self, refusal):
+        return self
 _PLACEHOLDER_MIXIN_DOCSTRING_RE = re.compile('^(?:Shared|Hoisted)\\s+.+\\s+declarations(?:\\s+from\\s+\\S+)?\\.?$', re.IGNORECASE)
 
 def _concatenated_block_mixin_name(block: tuple[str, ...]) -> str | None:

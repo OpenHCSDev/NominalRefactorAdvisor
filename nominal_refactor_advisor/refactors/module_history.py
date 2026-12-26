@@ -91,19 +91,22 @@ class _HistoryImportBoundary(ModuleNameRedirect):
 @dataclass(frozen=True)
 class _HistoryModuleRedirect(_HistoryImportBoundary, WholeModuleNameRedirect):
     def requires_original_binding(self, name): return True
-class _CallerManifestScope:
-    caller_root: str
-    def caller_modules(self, context): return tuple((module for module in context.execution_snapshot().parsed_modules if Path(module.file_path).is_relative_to(Path(self.caller_root))))
-    def project_manifests(self, context): return tuple((path for path in project_manifests_governing((module.file_path for module in self.caller_modules(context))) if path.is_relative_to(Path(self.caller_root))))
 
 @dataclass(frozen=True, kw_only=True)
-class _EntryPointGroupStrings(_CallerManifestScope, _ModuleIdentityStrings):
+class _EntryPointGroupStrings(_ModuleIdentityStrings):
     caller_root: str
     def manifest_string_spans(self, source: str) -> tuple[tuple[int, int], ...]:
         spans = tuple(entry_point_group_spans(source))
         if self.source_module_name in tomllib.loads(source).get('project', {}).get('entry-points', {}) and (not any((source[start:end] == self.source_module_name for start, end in spans))):
             raise ValueError('Entry-point group spelling needs an explicit TOML key proof')
         return tuple(((start, end) for start, end in spans if source[start:end] == self.source_module_name))
+
+    def caller_modules(self, context): return tuple((module for module in context.execution_snapshot().parsed_modules if Path(module.file_path).is_relative_to(Path(self.caller_root))))
+
+    def project_manifests(
+        self,
+        context,
+    ): return tuple((path for path in project_manifests_governing((module.file_path for module in self.caller_modules(context))) if path.is_relative_to(Path(self.caller_root))))
 
 @dataclass(frozen=True)
 class _DeclaredEntryPointGroup:
@@ -162,7 +165,7 @@ class _RecordedModuleMove(_RecordedImportCutover):
         return tuple(groups.values())
 
 @dataclass(frozen=True, kw_only=True)
-class RecordedModuleImportsOperation(_CallerManifestScope, RepositorySourceReprovedOperation):
+class RecordedModuleImportsOperation(RepositorySourceReprovedOperation):
     caller_root: str
     def __post_init__(self) -> None:
         if not (caller := Path(self.caller_root).resolve()).is_dir(): raise ValueError(f'Caller root is not a directory: {caller}')
@@ -188,6 +191,13 @@ class RecordedModuleImportsOperation(_CallerManifestScope, RepositorySourceRepro
     def text_file_changes(self, context: CodemodSelectorContext) -> tuple[TextFileChange, ...]:
         moves, proof, _providers = self.replay_proof(context)
         return self.required_reproof(lambda: tuple((edit for move in moves for group in move.entry_point_groups(self.caller_root) for edit in group.manifest_edits(proof, self))))
+
+    def caller_modules(self, context): return tuple((module for module in context.execution_snapshot().parsed_modules if Path(module.file_path).is_relative_to(Path(self.caller_root))))
+
+    def project_manifests(
+        self,
+        context,
+    ): return tuple((path for path in project_manifests_governing((module.file_path for module in self.caller_modules(context))) if path.is_relative_to(Path(self.caller_root))))
 
 @dataclass(frozen=True, kw_only=True)
 class ReplayGitModuleImportsOperation(RecordedModuleImportsOperation):

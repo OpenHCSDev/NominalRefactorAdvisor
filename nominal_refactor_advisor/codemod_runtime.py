@@ -45,7 +45,6 @@ from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord, Paylo
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightError, CodemodOperationPreflightReport, CodemodPlanPreflightReport
 from nominal_refactor_advisor.codemod_scope_validation import CodemodLexicalScopeError, validate_rewritten_lexical_scopes_batch
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.codemod_selector_models import SourceRewriteReferences
 from nominal_refactor_advisor.codemod_semantics import CodemodBackend, CodemodPreflightStatus, CodemodSourceDependencyScope, FindingRecipePlanningHorizon, FindingRecipeSynthesisStatus
 from nominal_refactor_advisor.codemod_source_edits import CodemodSourceRevision, NominalSourceEdit, PhysicalSourceEdit, PhysicalSourceEditConflictError, PlannedRewriteConflictError, PlannedRewriteSelectionAuthority, PlannedSourceRewrite, ResolvedSourceRewrite, SimulatedSourceRewrite, SourceEditWindowABC, SourceFileCreation, SourceFileDeletion, SourceInsertion, SourceInsertionLayer, AbsentFileText, FileText, PresentFileText, TextFileChange, TextFileRewrite, SourceRewriteContributor, SourceTargetEditor, _joined_rationales
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
@@ -81,6 +80,7 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from functools import partial
 from dataclasses import KW_ONLY
 from nominal_refactor_advisor.codemod_payload import SinglePayloadRecordValueCodecABC, SinglePayloadRecordValueCodecABCKind
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 _REQ_NAME_RE = re.compile('^\\s*([A-Za-z0-9][A-Za-z0-9._-]*)')
 _MAX_SIBLING_PARENT_ENTRIES = 64
 _MAX_REPORTED_REFERENCES = 12
@@ -1517,11 +1517,14 @@ class NominalEditBatch:
         return detached
 
 @dataclass(frozen=True)
-class SourceRewriteBatchContainer(SourceRewriteReferences):
+class SourceRewriteBatchContainer(CodemodPayloadRecord):
 
     @abstractmethod
     def source_rewrite_batch(self, snapshot: CodemodSourceSnapshot) -> tuple[PlannedSourceRewrite, ...]:
         raise NotImplementedError
+
+    def referenced_source_targets(self):
+        return self.records_of_type(SourceRewriteTarget)
 
 @dataclass(frozen=True)
 class RefactorRecipe(SourceRewriteBatchContainer):
@@ -1850,25 +1853,27 @@ class CodemodPlanDocumentPreflight:
             reports.append(binding)
         return candidate if not reports else replace(candidate, preflight_report=CodemodPlanPreflightReport((*self.report.reports, *reports)))
 
+
 @dataclass(frozen=True)
-class _ProjectedCodemodPayloadRecord(CodemodPayloadRecord):
+class _SynthesizedPlanDocumentWrapper(CodemodPayloadRecord):
+    document: CodemodPlanDocument
 
     @classmethod
     def from_json_value(cls, value):
         return cls.from_payload_fields(cls.payload_fields(value))
 
 @dataclass(frozen=True)
-class _SynthesizedPlanDocumentWrapper(_ProjectedCodemodPayloadRecord):
-    document: CodemodPlanDocument
-
-@dataclass(frozen=True)
-class _SynthesizedClassPlanEnvelope(_ProjectedCodemodPayloadRecord):
+class _SynthesizedClassPlanEnvelope(CodemodPayloadRecord):
     finding_recipe_plan: _SynthesizedPlanDocumentWrapper | None = codemod_payload_field(SinglePayloadRecordValueCodecABC(kind=SinglePayloadRecordValueCodecABCKind.PAYLOAD_RECORD_VALUE_CODEC, record_type=_SynthesizedPlanDocumentWrapper), default=None)
     document: CodemodPlanDocument | None = codemod_payload_field(SinglePayloadRecordValueCodecABC(kind=SinglePayloadRecordValueCodecABCKind.PAYLOAD_RECORD_VALUE_CODEC, record_type=CodemodPlanDocument), default=None)
     classes: tuple[_SynthesizedPlanDocumentWrapper, ...] = ()
 
     def resolved_document(self):
         return self.finding_recipe_plan.document if self.finding_recipe_plan is not None else self.document if self.document is not None else CodemodPlanDocument.compose((entry.document for entry in self.classes)) if self.classes else None
+
+    @classmethod
+    def from_json_value(cls, value):
+        return cls.from_payload_fields(cls.payload_fields(value))
 
 @dataclass(frozen=True)
 class CodemodPlanSequence(SourceRewriteBatchContainer, CodemodPlanRoot):
@@ -2634,13 +2639,11 @@ class DeclaredRecipeEvaluation(FindingRecipeEvaluation):
     def refactor_concept_type(self):
         return None if not issubclass(self.evaluation_declaration_type, RefactorConcept) else RefactorConcept.leaf_concept_for_declaration(self.evaluation_declaration_type)
 
-@dataclass(frozen=True, kw_only=True)
-class ReasonedRecipeRejectionMixin:
-    reason: str
-    rejection_reason = AliasProperty[str]('reason')
 
 @dataclass(frozen=True, kw_only=True)
-class RejectedRecipeEvaluation(ReasonedRecipeRejectionMixin, DeclaredRecipeEvaluation):
+class RejectedRecipeEvaluation(DeclaredRecipeEvaluation):
+    reason: str
+    rejection_reason = AliasProperty[str]('reason')
     needs: tuple[NeededInput, ...] = field()
     obstacles: tuple[FindingRecipeProofObstacle, ...] = ()
     status = FindingRecipeSynthesisStatus.REJECTED_BY_SAFETY_CHECK
@@ -2774,7 +2777,9 @@ class ConflictingTrajectoryBranchEvaluation(NonPlanningExecutableRecipeEvaluatio
     conflict_evidence = AliasProperty[CurrentSnapshotRecipeConflictEvidence]('evidence')
 
 @dataclass(frozen=True, kw_only=True)
-class UnprovedRecipePlanEvaluation(ReasonedRecipeRejectionMixin, NonPlanningExecutableRecipeEvaluation):
+class UnprovedRecipePlanEvaluation(NonPlanningExecutableRecipeEvaluation):
+    reason: str
+    rejection_reason = AliasProperty[str]('reason')
     status = FindingRecipeSynthesisStatus.UNPROVED_RECIPE_PLAN
     planning_horizon = ConstantProperty[FindingRecipePlanningHorizon](FindingRecipePlanningHorizon.UNPROVED)
 

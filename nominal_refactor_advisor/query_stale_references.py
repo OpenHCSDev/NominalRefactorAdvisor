@@ -76,11 +76,9 @@ class DeletedMemberRead(_MemberRead):
     @property
     def summary(self): return f'`{self.expression}` in `{self.scope}` reads `{self.member}` through {self.receiver_text}, but this diff deleted `{self.member}` from {self._owner_list} and {self.no_owner_text}.'
 @dataclass(frozen=True)
-class _CallArgumentMismatch(StaleReference):
+class StaleKeywordArgument(StaleReference):
     callee: str
     symbol = AliasProperty[str]('callee')
-@dataclass(frozen=True)
-class StaleKeywordArgument(_CallArgumentMismatch):
     keyword: str
     title = 'Diff leaves a call passing a keyword no callee accepts'
     why = 'No function the call can reach takes the keyword or `**kwargs`, so the call raises `TypeError` when it runs, and no test that skips it can tell (Paper1 Theorem 4.7, Corollary 4.10).'
@@ -90,7 +88,9 @@ class StaleKeywordArgument(_CallArgumentMismatch):
     @property
     def summary(self): return f'`{self.keyword}=` in `{self.scope}` is passed to `{self.callee}`, which takes no such parameter and no `**kwargs`.'
 @dataclass(frozen=True)
-class MissingRequiredArgument(_CallArgumentMismatch):
+class MissingRequiredArgument(StaleReference):
+    callee: str
+    symbol = AliasProperty[str]('callee')
     parameter: str
     title = 'Diff leaves a dataclass call omitting a required argument'
     why = "The constructed dataclass's generated `__init__` (including inherited dataclass fields) requires this parameter with no default, so the call raises `TypeError` at runtime."

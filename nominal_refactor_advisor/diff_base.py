@@ -38,7 +38,7 @@ from nominal_refactor_advisor.diff_report_grouping import format_compact_new_sum
 from nominal_refactor_advisor.diff_report_inputs import DiffInputReceipt, DiffReportContext, DiffSourceInput, ReportEnvironment
 from nominal_refactor_advisor.finding_fix import FixAnchor
 from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
-from nominal_refactor_advisor.fork_point_types import ForkPointIdentity, ForkPointKey
+from nominal_refactor_advisor.fork_point_types import ForkPointKey
 from nominal_refactor_advisor.heavy_run_messages import detector_suite_semantic_identity, type_checker_semantic_identity
 from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
 from nominal_refactor_advisor.import_cycle_cuts import TopLevelImportEdge, collect_module_lightweight_declarations, collect_top_level_import_edges, rank_cycle_ring_cut_edges
@@ -2653,7 +2653,10 @@ def _module_sources_digest(modules: ParsedModuleSet) -> str:
     return digest.hexdigest()
 
 @dataclass(frozen=True)
-class DiffReportKey(ForkPointIdentity, DiffReportContext, ReuseKey[DiffBaseReport]):
+class DiffReportKey(DiffReportContext, ReuseKey[DiffBaseReport]):
+    fork_point: str
+    code: str
+    repo_root: str
     base_ref: str
     git_changes: tuple[tuple[str, ...], ...]
     module_sources: str

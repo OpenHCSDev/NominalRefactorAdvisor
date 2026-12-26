@@ -72,19 +72,17 @@ class SourcePathPayloadValueCodec(RequiredStringPayloadValueCodec):
     def nested_records(self, value):
         return (SourceRewriteTarget(file_path=cast(str, self.serialize(value))),)
 
-@dataclass(frozen=True)
-class SourceRewriteReferences(CodemodPayloadRecord):
-
-    def referenced_source_targets(self):
-        return self.records_of_type(SourceRewriteTarget)
 
 @dataclass(frozen=True)
 class SourceRewriteTargetPreflightDetail(CodemodPayloadRecord):
     target: SourceRewriteTarget
 
 @dataclass(frozen=True, kw_only=True)
-class SourceRewriteTargetReference(SourceRewriteReferences):
+class SourceRewriteTargetReference(CodemodPayloadRecord):
     target: SourceRewriteTarget = codemod_payload_field(SinglePayloadRecordValueCodecABC(kind=SinglePayloadRecordValueCodecABCKind.FLATTENED_PAYLOAD_RECORD_VALUE_CODEC, record_type=SourceRewriteTarget), default_factory=SourceRewriteTarget)
+
+    def referenced_source_targets(self):
+        return self.records_of_type(SourceRewriteTarget)
 
 @dataclass(frozen=True, kw_only=True)
 class SourceRewritePlanItem(SourceRewriteTargetReference):

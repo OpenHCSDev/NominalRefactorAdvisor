@@ -671,13 +671,6 @@ class ConsumerBasePickMetrics(DeclaredBasePickMetrics):
 
     base_pick_owner_label = 'consumer'
 
-class FunctionBasePickMetrics(DeclaredBasePickMetrics):
-    function_symbol: str
-
-    def base_pick_owner_name(self, authority_evidence):
-        return self.function_symbol
-
-    base_pick_owner_label = 'function'
 
 @dataclass(frozen=True)
 class OwnTypeTestMetrics(ConsumerBasePickMetrics):
@@ -711,17 +704,9 @@ class SilentExceptionFallbackMetrics(FindingMetrics):
     def relocated_diff_delta_key(self, finding):
         return (finding.detector_id, str(finding.pattern_id.value), self.handler_signature)
 
-class ConsumerLocationRegressionMixin(FindingMetrics):
-    consumer_locations: tuple[SourceLocation, ...]
-
-    def has_fewer_consumer_locations_than(self, head_count):
-        return len(self.consumer_locations) < head_count
-
-    def regressed_against(self, base):
-        return base.has_fewer_consumer_locations_than(len(self.consumer_locations))
 
 @dataclass(frozen=True)
-class ConstantSubtypeAnswerMetrics(ConsumerLocationRegressionMixin, ConsumerBasePickMetrics):
+class ConstantSubtypeAnswerMetrics(ConsumerBasePickMetrics):
     member_name: str
     declaring_family: str
     consumer_symbol: str
@@ -742,8 +727,14 @@ class ConstantSubtypeAnswerMetrics(ConsumerLocationRegressionMixin, ConsumerBase
         name = reserve_fresh_declaration_name(f'answer_{member_snake}', used_names, alternatives=(f"answer_{member_snake}_for_{_default_snake_name(self.consumer_symbol.rpartition('.')[2], 'case')}",))
         return None if name is None else DefaultBasePickSpec(owner=self.consumer_symbol, name=name, judgement=_clean_pick_docstring(f'Answer {self.member_name} branch on {self.declaring_family}.'))
 
+    def has_fewer_consumer_locations_than(self, head_count):
+        return len(self.consumer_locations) < head_count
+
+    def regressed_against(self, base):
+        return base.has_fewer_consumer_locations_than(len(self.consumer_locations))
+
 @dataclass(frozen=True)
-class OwnStateBranchAnswerMetrics(ConsumerLocationRegressionMixin, DeclaredBasePickMetrics):
+class OwnStateBranchAnswerMetrics(DeclaredBasePickMetrics):
     record_symbol: str
     record_qualname: str
     member_name: str
@@ -762,6 +753,12 @@ class OwnStateBranchAnswerMetrics(ConsumerLocationRegressionMixin, DeclaredBaseP
         subtype_name = reserve_fresh_declaration_name(f"{pred_pascal}{_default_pascal_name(rec_short, 'Record')}", used_names)
         method_name = reserve_fresh_declaration_name(f'when_{pred_snake}', used_names, alternatives=(f"when_{_default_snake_name(rec_short, 'record')}_{pred_snake}",))
         return None if subtype_name is None or method_name is None else DefaultBasePickSpec(owner=f'{self.record_qualname}.{self.member_name}', name=subtype_name, judgement=_clean_pick_docstring(f'{rec_short} subtype where {self.member_name} holds.'), hoisted_name=method_name, hoisted_judgement=_clean_pick_docstring(f'Handle {self.member_name} branch on {rec_short}.'))
+
+    def has_fewer_consumer_locations_than(self, head_count):
+        return len(self.consumer_locations) < head_count
+
+    def regressed_against(self, base):
+        return base.has_fewer_consumer_locations_than(len(self.consumer_locations))
 
 @dataclass(frozen=True)
 class ForeignAbsenceProbeMetrics(ConsumerBasePickMetrics):
@@ -782,7 +779,8 @@ class ForeignAbsenceProbeMetrics(ConsumerBasePickMetrics):
         return None if method_name is None else DefaultBasePickSpec(owner=self.consumer_symbol, name=method_name, judgement=_clean_pick_docstring(f'Handle {self.subject_source} presence for {self.consumer_symbol}.'))
 
 @dataclass(frozen=True)
-class ThreadedAbsenceMetrics(FunctionBasePickMetrics):
+class ThreadedAbsenceMetrics(DeclaredBasePickMetrics):
+    base_pick_owner_label = 'function'
     function_symbol: str
     parameter_name: str
     probe_lines: tuple[int, ...]
@@ -796,8 +794,12 @@ class ThreadedAbsenceMetrics(FunctionBasePickMetrics):
     def default_base_pick_spec(self, authority_evidence: SourceLocation | None, used_names: set[str]) -> DefaultBasePickSpec | None:
         return None
 
+    def base_pick_owner_name(self, authority_evidence):
+        return self.function_symbol
+
 @dataclass(frozen=True)
-class ZeroOneTupleMetrics(FunctionBasePickMetrics):
+class ZeroOneTupleMetrics(DeclaredBasePickMetrics):
+    base_pick_owner_label = 'function'
     function_symbol: str
 
     def default_base_pick_spec(self, authority_evidence: SourceLocation | None, used_names: set[str]) -> DefaultBasePickSpec | None:
@@ -805,6 +807,9 @@ class ZeroOneTupleMetrics(FunctionBasePickMetrics):
         family_name = reserve_fresh_declaration_name(f"{_default_pascal_name(fn_short, 'Present')}Result", used_names)
         method_name = reserve_fresh_declaration_name(f"with_{_default_snake_name(fn_short, 'result')}", used_names)
         return None if family_name is None or method_name is None else DefaultBasePickSpec(owner=self.function_symbol, name=family_name, judgement=_clean_pick_docstring(f'Presence family returned by {self.function_symbol}.'), hoisted_name=method_name, hoisted_judgement=_clean_pick_docstring(f'Handle result of {self.function_symbol}.'))
+
+    def base_pick_owner_name(self, authority_evidence):
+        return self.function_symbol
 
 @dataclass(frozen=True)
 class RegistrationMetrics(DeclaredBasePickMetrics):

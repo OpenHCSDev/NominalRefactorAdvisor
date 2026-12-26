@@ -268,13 +268,9 @@ class NamedSourceTopLevelDeclaration(SourceTopLevelDeclaration):
     def name_span(self, source): return NamedDeclarationSourceAuthority(self.node, source).name_span
     @property
     def destination_boundary(self): return SourceInsertionBoundary.TWO_BLANK_LINES
-@dataclass(frozen=True)
-class AssignedBindingSourceTopLevelDeclarationABC(SourceTopLevelDeclaration):
-    @property
-    def assigned_binding_names(self): return frozenset(self.bound_names)
 
 @dataclass(frozen=True)
-class AssignedSourceTopLevelDeclaration(AssignedBindingSourceTopLevelDeclarationABC):
+class AssignedSourceTopLevelDeclaration(SourceTopLevelDeclaration):
     node: ast.Assign | ast.AnnAssign
     @classmethod
     def from_supported_statement(cls, source_path: str, statement: ast.stmt) -> SourceTopLevelDeclaration | None: return None if SingleAssignmentAndValueNameProjection(statement).pair is None else cls(source_path=source_path, node=cast(ast.Assign | ast.AnnAssign, statement))
@@ -284,6 +280,9 @@ class AssignedSourceTopLevelDeclaration(AssignedBindingSourceTopLevelDeclaration
         if not isinstance((target := (self.node.targets[0] if isinstance(self.node, ast.Assign) else self.node.target)), ast.Name): raise ValueError('Assigned declaration does not have one direct name')
         return SourceTextSpan.from_offsets(SourceTextGeometry(source).required_node_offsets(target))
     def documented_by(self, following): return self if not is_docstring_statement(following) else DocumentedAssignedSourceTopLevelDeclaration(source_path=self.source_path, node=self.node, declaration=self, docstring=cast(ast.Expr, following))
+
+    @property
+    def assigned_binding_names(self): return frozenset(self.bound_names)
 
 def _conditional_branch_statement_probe(node: ast.AST):
     match node:
@@ -299,12 +298,15 @@ def _conditional_declaration_probe(node: ast.AST) -> tuple[ast.If, tuple[str, ..
     return _result if (ExpressionReference.decoded(node.test).terminal_name == 'TYPE_CHECKING' or is_script_guard(node)) or not _all_conditional_branch_declarations((*node.body, *node.orelse)) else _result if not (bound := tuple(dict.fromkeys(LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((node,))))) or '__all__' in bound else (node, bound)
 
 @dataclass(frozen=True)
-class TypeAliasSourceTopLevelDeclaration(AssignedBindingSourceTopLevelDeclarationABC):
+class TypeAliasSourceTopLevelDeclaration(SourceTopLevelDeclaration):
     node: ast.TypeAlias
     @classmethod
     def from_supported_statement(cls, source_path, statement): return None if not isinstance(statement, ast.TypeAlias) else cls(source_path=source_path, node=statement)
     name = AliasProperty[str]('node.name.id')
     def name_span(self, source): return SourceTextSpan.from_offsets(SourceTextGeometry(source).required_node_offsets(self.node.name))
+
+    @property
+    def assigned_binding_names(self): return frozenset(self.bound_names)
 @dataclass(frozen=True)
 class WrappedSourceTopLevelDeclaration(SourceTopLevelDeclaration):
     declaration: SourceTopLevelDeclaration

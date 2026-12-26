@@ -36,7 +36,6 @@ from nominal_refactor_advisor.native_syntax import NativePythonSyntaxIndex
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.registry_identity import RegistryProtocolMixin
 from nominal_refactor_advisor.scan_cache import ScanCache
-from nominal_refactor_advisor.semantic_algebra import DispatchAxisExpression
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
 from nominal_refactor_advisor.semantic_match import NamedValueBinding, as_ast, loaded_nominal_descendants, name_id, named_value_binding, return_call, single_assign_target, single_ast, single_item, single_return_value
 from nominal_refactor_advisor.semantic_shape_algebra import InjectiveTypeRegistryProof
@@ -1057,19 +1056,6 @@ class CrossModuleCandidateDetector(ContextualGlobalCacheContract, IssueDetector,
     def _candidate_items(self, modules: ParsedModuleSet, config: DetectorConfig) -> Sequence[CandidateItemT]:
         raise NotImplementedError
 
-class CrossModuleCollectorCandidateDetector(DerivedCandidateCollectorMixin[CandidateItemT], CrossModuleCandidateDetector[CandidateItemT], Generic[CandidateItemT]):
-    collector_scope = CandidateCollectorScope.CROSS_MODULE
-
-    def _candidate_items(self, modules, config):
-        return type(self).candidate_collector(modules)
-
-class ConfiguredCrossModuleCollectorCandidateDetector(DerivedCandidateCollectorMixin[CandidateItemT], CrossModuleCandidateDetector[CandidateItemT], Generic[CandidateItemT]):
-    collector_scope = CandidateCollectorScope.CROSS_MODULE
-    collector_uses_config = True
-
-    def _candidate_items(self, modules, config):
-        return type(self).candidate_collector(modules, config)
-
 class CompactProjectionCandidateDetector(CompactModuleProjectionDetectorMixin[CompactProjectionItemT], CrossModuleCandidateDetector[CandidateItemT], Generic[CompactProjectionItemT, CandidateItemT]):
 
     def _candidate_items(self, modules: ParsedModuleSet, config: DetectorConfig) -> Sequence[CandidateItemT]:
@@ -1130,26 +1116,6 @@ class CompactClassRepositoryCandidateDetector(CompactClassProjectionContextCandi
     @classmethod
     def _compact_context_from_shared(cls, context):
         return CompactClassRepositoryContext.require(context)
-
-class SortedCandidateItemsMixin(DerivedCandidateCollectorMixin[CandidateItemT], Generic[CandidateItemT]):
-    candidate_sort_key = None
-
-    @classmethod
-    def _sorted_candidate_items(cls, items):
-        return items if cls.candidate_sort_key is None else sorted_tuple(items, key=cls.candidate_sort_key)
-
-class FlattenedModuleCollectorCandidateDetector(SortedCandidateItemsMixin[CandidateItemT], CrossModuleCandidateDetector[CandidateItemT], Generic[CandidateItemT]):
-    collector_scope = CandidateCollectorScope.FLATTENED_MODULE
-
-    def _candidate_items(self, modules, config):
-        return type(self)._sorted_candidate_items(tuple((item for m in modules for item in type(self).candidate_collector(m))))
-
-class ConfiguredFlattenedModuleCollectorCandidateDetector(SortedCandidateItemsMixin[CandidateItemT], CrossModuleCandidateDetector[CandidateItemT], Generic[CandidateItemT]):
-    collector_scope = CandidateCollectorScope.FLATTENED_MODULE
-    collector_uses_config = True
-
-    def _candidate_items(self, modules, config):
-        return type(self)._sorted_candidate_items(tuple((item for m in modules for item in type(self).candidate_collector(m, config))))
 
 @dataclass(frozen=True)
 class DetectorDeclarationOptions(Generic[CandidateItemT]):
@@ -1531,16 +1497,11 @@ def _module_keyed_selection_helper_candidates(module: ParsedModule) -> tuple[Mod
             candidates.append(ModuleKeyedSelectionHelperCandidate(file_path=module.file_path, line=node.lineno, rule_class_name=node.name, selected_field_name=sel_field, helper_function_name=matching_helpers[0][0], lookup_function_name=lookup_shapes[0][0], rule_table_names=tuple(rule_tables), index_table_names=tuple(index_tables), evidence_locations=tuple(evidence[:6])))
     return sorted_tuple(candidates, key=lambda item: (item.file_path, item.line, item.rule_class_name))
 
-@dataclass(frozen=True)
-class FilePathLineFields:
-    """Own the file_path, line declarations."""
 
+@dataclass(frozen=True)
+class _KeyedFamilyAxisSpec:
     file_path: str
     line: int
-
-
-@dataclass(frozen=True)
-class _KeyedFamilyAxisSpec(FilePathLineFields):
     key_type_name: str
     case_names: tuple[str, ...]
     family_name: str
@@ -1551,14 +1512,18 @@ class _KeyedFamilyAxisSpec(FilePathLineFields):
         return self.family_label is not None and self.family_label == other.family_label
 
 @dataclass(frozen=True)
-class _ManualSelectorAxisSpec(FilePathLineFields):
+class _ManualSelectorAxisSpec:
+    file_path: str
+    line: int
     key_type_name: str
     case_names: tuple[str, ...]
     family_name: str
     selector_method_name: str
 
 @dataclass(frozen=True)
-class _KeyedTableAxisSpec(FilePathLineFields):
+class _KeyedTableAxisSpec:
+    file_path: str
+    line: int
     key_type_name: str
     case_names: tuple[str, ...]
     table_name: str
@@ -2193,7 +2158,8 @@ class EnumProjectionTableCandidate(LineWitnessCandidate):
     witness_name = AliasProperty[str]('table_name')
 
 @dataclass(frozen=True)
-class ResidualClosedAxisIndirectionCandidate(DispatchAxisExpression, LineWitnessCandidate):
+class ResidualClosedAxisIndirectionCandidate(LineWitnessCandidate):
+    dispatch_axis_expression: str
     qualname: str
     table_name: str
     table_line: int

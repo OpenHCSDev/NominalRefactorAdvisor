@@ -87,12 +87,10 @@ class _HierarchyOverrideMember:
         return tuple(reps)
 
 @dataclass(frozen=True, kw_only=True)
-class _ZeroOneHierarchySpecMixin:
+class _ResolvedZeroOneHierarchy(_ResolvedFamilyHierarchyMixin):
     family_file_path: str
     element_type: ast.expr
     members: tuple[_HierarchyOverrideMember, ...]
-@dataclass(frozen=True, kw_only=True)
-class _ResolvedZeroOneHierarchy(_ZeroOneHierarchySpecMixin, _ResolvedFamilyHierarchyMixin): pass
 
 def _quoted_annotation_unwrapper_fn(expr: ast.expr) -> ast.expr:
     unwrapped: ast.expr | None = None
@@ -444,7 +442,10 @@ def _collect_closed_consumers(snapshot: CodemodSourceSnapshot, source_path: str,
     return tuple(consumers)
 
 @dataclass(frozen=True, kw_only=True)
-class ZeroOneTupleProof(EnclosedFunctionMixin, SourceEditProofABC, _ZeroOneHierarchySpecMixin, NewNominalFamilyMethodSpecMixin):
+class ZeroOneTupleProof(EnclosedFunctionMixin, SourceEditProofABC, NewNominalFamilyMethodSpecMixin):
+    family_file_path: str
+    element_type: ast.expr
+    members: tuple[_HierarchyOverrideMember, ...]
     cross_module_imports: tuple[tuple[str, str], ...]
     pushed_loop_plan: _ActivePushedLoop
     needs_iter: bool

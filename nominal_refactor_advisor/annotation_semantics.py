@@ -77,13 +77,10 @@ def _ast_annotation_allows_callable(node: ast.AST) -> bool:
             parameters = _StringizedAnnotationLiteralCollector._subscript_parameters(node.slice)
             return bool(parameters) and _ast_annotation_allows_callable(parameters[0]) if root_name in _StringizedAnnotationLiteralCollector._TYPE_THEN_VALUE_PARAMETER_ROOTS else any((_ast_annotation_allows_callable(part) for part in parameters)) if root_name in _TRANSPARENT_CALLABLE_WRAPPER_ROOTS else False
         case _: return False
-@dataclass(frozen=True)
-class ModuleNameReferenceScope:
-    owner_classes: tuple[ast.ClassDef, ...]
-    def resolves_module_name(self, name, self_binding_owner): return all((owner is self_binding_owner or name not in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(owner.body) for owner in self.owner_classes))
 
 @dataclass(frozen=True)
-class StringizedAnnotationSurface(ModuleNameReferenceScope):
+class StringizedAnnotationSurface:
+    owner_classes: tuple[ast.ClassDef, ...]
     literal: ast.Constant
     @classmethod
     def from_annotation(cls, expression: ast.expr, *, owner_classes: tuple[ast.ClassDef, ...]=()) -> tuple[StringizedAnnotationSurface, ...]: return tuple((cls(literal=literal, owner_classes=owner_classes) for literal in _StringizedAnnotationLiteralCollector.collect(expression)))
@@ -98,6 +95,12 @@ class StringizedAnnotationSurface(ModuleNameReferenceScope):
         if len(tuple((name_pattern := re.compile(f'(?<![\\w]){re.escape(old_name)}(?![\\w])')).finditer(literal_source))) != expected_count:
             raise ValueError('Stringized annotation source does not reconstruct its parsed names')
         return name_pattern.sub(new_name, literal_source)
+
+    def resolves_module_name(
+        self,
+        name,
+        self_binding_owner,
+    ): return all((owner is self_binding_owner or name not in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(owner.body) for owner in self.owner_classes))
 
 class _StringizedAnnotationLiteralCollector:
     _VALUE_PARAMETER_ROOTS = frozenset(('Literal',))

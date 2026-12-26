@@ -454,9 +454,6 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
         spacing = DestinationInsertionSpacing.from_source(destination_source, insertion_line, inserted_source_is_import_block=False, boundary=self.source_blocks[0].declaration.destination_boundary)
         return f'{spacing.leading_separator}{moved_source}{spacing.trailing_separator}'
 
-@dataclass(frozen=True, kw_only=True)
-class RetainedCallOperation(RepositorySourceReprovedOperation):
-    retained_calls: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec(), default=())
 
 def _package_inits(graph: SourceModuleImportGraph, path: str) -> frozenset[str]:
     return frozenset((source_file.module_name for directory in PurePosixPath(path).parents if (source_file := graph.source_file_by_path.get(f'{directory}/__init__.py')) is not None))
@@ -714,8 +711,9 @@ class NewModuleSymbolMoveOperationABC(NewModuleCreationOperationABC, ModuleSymbo
         return f'"""{self.destination_docstring}"""\n\n{prelude}' if self.destination_docstring is not None else f'{ast.get_source_segment(context.sources_by_file_path[source_path], source_module.body[0])}\n\n{prelude}' if self.moves_whole_module(context) and ast.get_docstring(source_module) is not None else prelude
 
 @dataclass(frozen=True, kw_only=True)
-class WholeModuleRelocationOperationABC(DestinationModuleOperationABC, RetainedCallOperation):
+class WholeModuleRelocationOperationABC(DestinationModuleOperationABC):
 
+    retained_calls: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec(), default=())
     @staticmethod
     def for_destination(*, target: SourceRewriteTarget, destination_path: str, allow_existing_destination: bool=False, rationale: str='') -> WholeModuleRelocationOperationABC:
         return (CutoverModuleToExistingModuleOperation if allow_existing_destination else RelocateModuleToNewModuleOperation)(target=target, destination_path=destination_path, rationale=rationale)
@@ -934,23 +932,28 @@ class RelocateSymbolClosureToModuleOperation(ExistingModuleSymbolMoveOperationAB
 class RelocateSymbolClosureToNewModuleOperation(NewModuleSymbolMoveOperationABC, DependencyClosureModuleSymbolSelectionOperationABC, SourceBindingRelocatingModuleSymbolMoveOperationABC):
     pass
 
-@dataclass(frozen=True, kw_only=True)
-class AutomaticModuleDestinationOperationABC(NewModuleSymbolMoveOperationABC):
-    existing_operation_type: ClassVar[type[ModuleSymbolMoveOperation]]
-    new_operation_type: ClassVar[type[ModuleSymbolMoveOperation]]
-
-    def resolve_for_context(self, context: CodemodSelectorContext) -> ModuleSymbolMoveOperation:
-        return (operation_type := (self.new_operation_type if context.module_import_graph.source_file_for_path(self.destination_path) is None else self.existing_operation_type))(**{field.name: getattr(self, field.name) for field in fields(operation_type) if field.init})
 
 @dataclass(frozen=True, kw_only=True)
-class ExtractSymbolClosureOperation(AutomaticModuleDestinationOperationABC, DependencyClosureModuleSymbolSelectionOperationABC, SourceBindingPreservingModuleSymbolMoveOperationABC):
+class ExtractSymbolClosureOperation(NewModuleSymbolMoveOperationABC, DependencyClosureModuleSymbolSelectionOperationABC, SourceBindingPreservingModuleSymbolMoveOperationABC):
     existing_operation_type = MoveSymbolClosureToModuleOperation
     new_operation_type = ExtractSymbolClosureToNewModuleOperation
 
+    def resolve_for_context(self, context: CodemodSelectorContext) -> ModuleSymbolMoveOperation:
+        return (operation_type := (self.new_operation_type if context.module_import_graph.source_file_for_path(self.destination_path) is None else self.existing_operation_type))(**{field.name: getattr(
+            self,
+            field.name,
+        ) for field in fields(operation_type) if field.init})
+
 @dataclass(frozen=True, kw_only=True)
-class RelocateSymbolClosureOperation(AutomaticModuleDestinationOperationABC, DependencyClosureModuleSymbolSelectionOperationABC, SourceBindingRelocatingModuleSymbolMoveOperationABC):
+class RelocateSymbolClosureOperation(NewModuleSymbolMoveOperationABC, DependencyClosureModuleSymbolSelectionOperationABC, SourceBindingRelocatingModuleSymbolMoveOperationABC):
     existing_operation_type = RelocateSymbolClosureToModuleOperation
     new_operation_type = RelocateSymbolClosureToNewModuleOperation
+
+    def resolve_for_context(self, context: CodemodSelectorContext) -> ModuleSymbolMoveOperation:
+        return (operation_type := (self.new_operation_type if context.module_import_graph.source_file_for_path(self.destination_path) is None else self.existing_operation_type))(**{field.name: getattr(
+            self,
+            field.name,
+        ) for field in fields(operation_type) if field.init})
 
 @dataclass(frozen=True)
 class ImportedNameOwner:
@@ -1477,7 +1480,8 @@ class _RelocatedNameStrings(_ModuleIdentityStrings):
         return ()
 
 @dataclass(frozen=True, kw_only=True)
-class DissolveModuleOperation(RetainedCallOperation):
+class DissolveModuleOperation(RepositorySourceReprovedOperation):
+    retained_calls: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec(), default=())
     successor_path: str | None = None
     peer_paths: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec(), default=())
 
@@ -1556,7 +1560,8 @@ class DissolveModuleOperation(RetainedCallOperation):
         return tuple(edits)
 
 @dataclass(frozen=True, kw_only=True)
-class RetargetModuleMentionsOperation(RetainedCallOperation):
+class RetargetModuleMentionsOperation(RepositorySourceReprovedOperation):
+    retained_calls: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec(), default=())
     retired_module_name: str
     retired_path: str
     successor_path: str = codemod_payload_field(SourcePathPayloadValueCodec())

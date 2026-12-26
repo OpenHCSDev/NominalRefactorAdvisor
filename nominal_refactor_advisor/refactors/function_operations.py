@@ -72,14 +72,14 @@ class ReplaceFunctionSignatureOperation(FunctionMutationOperationABC):
     source_authority = FunctionSignatureSourceAuthority
     replacement_source = AliasProperty[str]('signature_suffix')
 @dataclass(frozen=True, kw_only=True)
-class FunctionBodyMutationOperationABC(FunctionMutationOperationABC):
+class ReplaceFunctionBodyOperation(FunctionMutationOperationABC):
     body_source: str
     replacement_source = AliasProperty[str]('body_source')
-@dataclass(frozen=True, kw_only=True)
-class ReplaceFunctionBodyOperation(FunctionBodyMutationOperationABC):
     source_authority = FunctionBodySourceAuthority
 @dataclass(frozen=True, kw_only=True)
-class PrependFunctionBodyOperation(FunctionBodyMutationOperationABC):
+class PrependFunctionBodyOperation(FunctionMutationOperationABC):
+    body_source: str
+    replacement_source = AliasProperty[str]('body_source')
     source_authority = FunctionBodyPrefixSourceAuthority
 
 @dataclass(frozen=True, kw_only=True)
@@ -98,14 +98,14 @@ class ReplaceDeclaredCallArgumentsOperation(DeclaredCallMutationOperationABC):
     source_authority = DeclaredCallArgumentsRewrite
     replacement_source = AliasProperty[str]('arguments_source')
 @dataclass(frozen=True, kw_only=True)
-class DeclaredCallExpressionMutationOperationABC(DeclaredCallMutationOperationABC):
+class ReplaceDeclaredCallOperation(DeclaredCallMutationOperationABC):
     expression_source: str
     replacement_source = AliasProperty[str]('expression_source')
-@dataclass(frozen=True, kw_only=True)
-class ReplaceDeclaredCallOperation(DeclaredCallExpressionMutationOperationABC):
     source_authority = DeclaredCallExpressionRewrite
 @dataclass(frozen=True, kw_only=True)
-class ReplaceDeclaredCallTargetOperation(DeclaredCallExpressionMutationOperationABC):
+class ReplaceDeclaredCallTargetOperation(DeclaredCallMutationOperationABC):
+    expression_source: str
+    replacement_source = AliasProperty[str]('expression_source')
     source_authority = DeclaredCallTargetRewrite
 
 @dataclass(frozen=True, kw_only=True)

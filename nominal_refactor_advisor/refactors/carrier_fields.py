@@ -17,7 +17,7 @@ from nominal_refactor_advisor.refactors.answered_method import AnsweredField, An
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceNodeSpan, SourceTargetEditor, SourceTextGeometry, SourceTextSpanReplacement
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceNodeSpan, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
 from nominal_refactor_advisor.enum_semantics import PYTHON_ENUM_BASE_AUTHORITY
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
@@ -26,10 +26,6 @@ class ClassDeclarationPromotionClass:
     node: ast.ClassDef
     @property
     def is_enum_class(self): return PYTHON_ENUM_BASE_AUTHORITY.matches_any(_class_base_source_names(self.node))
-
-def _carrier_field_declaration_indented_lines(self: str) -> tuple[str, ...]:
-    if not (source_lines := SourceTargetEditor.source_lines(self.strip())): raise ValueError('Carrier field declaration must not be empty')
-    return tuple((f'    {line.lstrip()}' if line.strip() else line for line in source_lines))
 
 @dataclass(frozen=True)
 class CarrierFieldProjection(CodemodPayloadRecord):
