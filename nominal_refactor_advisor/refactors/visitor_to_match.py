@@ -8,7 +8,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from nominal_refactor_advisor.ast_tools import ParsedModule, rewrite_ast
-from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
+from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import DynamicTargetLoweringOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit, SourceTextGeometry, SourceTextSpanReplacement
@@ -937,7 +937,7 @@ def render_visitor_to_match_edits(
 
 
 @dataclass(frozen=True, kw_only=True)
-class CollapseVisitorToMatchOperation(RepositorySourceReprovedOperation):
+class CollapseVisitorToMatchOperation(DynamicTargetLoweringOperation):
     """Collapse an `ast.NodeVisitor` subclass into a plain function using native `match node: case ast.X():`."""
 
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:

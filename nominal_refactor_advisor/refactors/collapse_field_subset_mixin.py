@@ -33,7 +33,7 @@ from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 from nominal_refactor_advisor.ast_projection import CallKeywords
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_overlap import InconsistentDeclaredC3, c3_merge as _c3_merge
-from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
+from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import DynamicTargetLoweringOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import (
     NominalSourceEdit,
@@ -94,7 +94,7 @@ from nominal_refactor_advisor.semantic_match import (
     single_assign_target,
 )
 
-_DEFAULT_MAX_CHILDREN: int = 8
+_DEFAULT_MAX_CHILDREN: int = 256
 _FORBIDDEN_LINEAGE_TAILS: frozenset[str] = frozenset(
     {
         'Enum',
@@ -887,7 +887,7 @@ def _new_import_target_modules(import_lines: Iterable[str]) -> tuple[str, ...]:
 
 
 @dataclass(frozen=True, kw_only=True)
-class CollapseFieldSubsetMixinOperation(RepositorySourceReprovedOperation):
+class CollapseFieldSubsetMixinOperation(DynamicTargetLoweringOperation):
     """Collapse a net-bloating zero-method field-subset or empty compound-MI mixin into its ``2..max_children`` direct subclasses."""
 
     max_children: int = _DEFAULT_MAX_CHILDREN

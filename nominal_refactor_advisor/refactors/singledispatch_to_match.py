@@ -491,18 +491,29 @@ def _render_collapsed_dispatcher(plan: SingleDispatchToMatchPlan) -> str:
     if disp.body and isinstance(disp.body[0], ast.Expr) and isinstance(disp.body[0].value, ast.Constant) and isinstance(disp.body[0].value.value, str):
         lines.append(f'    {ast.unparse(disp.body[0])}')
     lines.append(f'    match {plan.subject_param_name}:')
+    compound_prefixes = ('if ', 'for ', 'while ', 'with ', 'try:', 'match ', 'def ', 'async ', 'class ', '@')
+
+    def _append_case_arm(pattern_src: str, body_lines: Sequence[str]) -> None:
+        if len(body_lines) == 1 and not body_lines[0].startswith(compound_prefixes):
+            one_line = f'        case {pattern_src}: {body_lines[0]}'
+            if len(one_line) <= 118:
+                lines.append(one_line)
+                return
+        lines.append(f'        case {pattern_src}:')
+        for bl in body_lines:
+            lines.append(f'            {bl}')
+
     for arm in plan.arms:
         pat = ' | '.join(f'{tp}()' for tp in arm.type_patterns)
-        lines.append(f'        case {pat}:')
         abody = list(statements_after_docstring(arm.fn_node.body))
-        for bl in _render_arm_body_lines(
+        arm_body_lines = _render_arm_body_lines(
             abody,
             old_param=arm.first_param_name,
             subject_param=plan.subject_param_name,
             is_generator_fn=plan.is_generator,
             arm_is_generator=arm.is_generator,
-        ):
-            lines.append(f'            {bl}')
+        )
+        _append_case_arm(pat, arm_body_lines)
     disp_pos0 = (*disp.args.posonlyargs, *disp.args.args)[0].arg
     disp_body = list(statements_after_docstring(disp.body))
     default_lines = _render_arm_body_lines(
@@ -513,9 +524,7 @@ def _render_collapsed_dispatcher(plan: SingleDispatchToMatchPlan) -> str:
         arm_is_generator=_has_nested_yield(disp),
     )
     if not (plan.is_generator and default_lines == ['return']):
-        lines.append('        case _:')
-        for bl in default_lines:
-            lines.append(f'            {bl}')
+        _append_case_arm('_', default_lines)
     return '\n'.join(lines)
 
 
@@ -568,22 +577,16 @@ def render_singledispatch_to_match_edits(
         {plan.file_path: source},
         span_edits,
         plan.dispatcher_name,
-        len(plan.arms),
+        0,
     )
 
-    # Apply to verify clean AST and emit one clean SourceTextGeometry edit
+    # Apply to verify clean AST and emit fine-grained span edits so multiple dispatchers in one file compose
     lines_mut = list(src_lines)
     for ed in sorted(span_edits, key=lambda e: (e.start_line, e.end_line), reverse=True):
         lines_mut[ed.start_line - 1 : ed.end_line] = list(ed.replacement_lines)
     updated = ''.join(lines_mut)
     ast.parse(updated)
-    return (
-        SourceTextGeometry(source).nominal_edit(
-            file_path=plan.file_path,
-            replacements=(SourceTextSpanReplacement.from_offsets(start_offset=0, end_offset=len(source), replacement_source=updated),),
-            rationale=use_rationale,
-        ),
-    )
+    return tuple(span_edits)
 
 
 @dataclass(frozen=True, kw_only=True)

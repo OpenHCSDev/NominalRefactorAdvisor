@@ -11,7 +11,7 @@ from nominal_refactor_advisor.ast_field_decoders import end_column_offsets, end_
 from nominal_refactor_advisor.ast_projection import CallKeywords, visit_children
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import CompactIndexedClass
-from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
+from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import DynamicTargetLoweringOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceInsertion, SourceSpanEdit
@@ -1557,7 +1557,7 @@ def _declared_type_param_names(node: ast.ClassDef) -> tuple[str, ...]:
 
 
 @dataclass(frozen=True, kw_only=True)
-class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
+class CollapseSingleConsumerMixinOperation(DynamicTargetLoweringOperation):
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         try: mixin = OverlapClass.require(snapshot, self.target)
         except ValueError as exc: raise NeedsInput(f'`{self.target.qualname or self.target.target_id}` is not a rewritable `class` statement ({exc}); collapse-mixin requires a `class` statement.', NeededInput.OPERATION) from exc

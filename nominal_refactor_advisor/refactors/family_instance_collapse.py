@@ -738,6 +738,11 @@ class CollapseFamilyToInstancesOperation(SubclassTargetedDynamicLoweringOperatio
 
         # Any method that has BOTH trivial and multi-stmt implementations across leaves stays unified under body_order (called via _fn_mname(self, ...))
         triv_only_order = [m for m in triv_order if m not in body_order]
+        NeedsInput.fail_if(
+            bool(triv_only_order or body_order or any(sp.mixin_method_refs for sp in specs)),
+            f'`{base.qualname}` leaves define behavioral methods; anti-unify in `collapse-family-to-spec-table` or keep nominal instead of emitting `_fn_*` fields.',
+            NeededInput.PROOF,
+        )
         collapsed_names = frozenset((*attr_order, *triv_only_order, *body_order, *(('declared_name',) if uses_df else ())))
         cm_reading_hits = _base_classmethods_reading_attrs(base.node, collapsed_names)
         cm_triv_names: list[str] = []
@@ -1119,10 +1124,13 @@ class CollapseFamilyToInstancesOperation(SubclassTargetedDynamicLoweringOperatio
                 else:
                     rhs_def = b_def
                 f_line = f'{body_indent}{aname}: {ann} = {rhs_def}\n'
-            elif uses_autoreg and aname == ar_registry_key and all(aname in sp.class_attrs for sp in specs):
+            elif is_full_collapse and all(aname in sp.class_attrs for sp in specs) and not base_is_concrete_df:
                 f_line = f'{body_indent}{aname}: {ann}\n'
             else:
-                f_line = f'{body_indent}{aname}: {ann} | None = None\n'
+                raise NeedsInput(
+                    f'Non-uniform leaf attribute `{base.qualname}.{aname}` lacks a base default; refusing to manufacture `{ann} | None = None` suitcase field.',
+                    NeededInput.PROOF,
+                )
             if cv_st is not None:
                 base_raw_spans.append((cv_st.lineno, cv_st.end_lineno or cv_st.lineno, (f_line,) if in_place_kw_ok_fi else ()))
                 if not in_place_kw_ok_fi:
@@ -1698,7 +1706,7 @@ class CollapseFamilyToInstancesOperation(SubclassTargetedDynamicLoweringOperatio
         base_unmerged_imps = _count_unmerged_import_lines(base_parsed.source, base_bindings.import_nodes, base_extra_imports, frozenset(leaf_replaced_lines_by_file.get(base.file_path, ())))
         base_added_lines_count = (1 if needs_dataclass_imp else 0) + len(dual_class_lines) + 3 * len(anc_dual_extra_files) + len(added_fields) + len(added_methods) + len(root_added_lines) + base_unmerged_imps + base_raw_delta
         net_est = base_added_lines_count + total_added_leaf_lines - total_deleted_leaf_lines
-        max_allowed_net = 0 if len(specs) == 1 else (3 if len(specs) == 2 else min(12, 2 * len(specs)))
+        max_allowed_net = 2 if len(specs) >= 2 else 0
         if net_est > max_allowed_net:
             raise NeedsInput(f'collapsing {len(specs)} leaf(ves) of `{base.qualname}` to instances is non-compressing ({net_est:+d} net LOC); skip.', NeededInput.PROOF)
 

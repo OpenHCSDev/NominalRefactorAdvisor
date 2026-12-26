@@ -8,7 +8,7 @@ from typing import TypeVar
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations, end_column_offsets, end_line_numbers, kwarg_parameters, statement_start_line, vararg_parameters
 from nominal_refactor_advisor.semantic_match import is_load_context, name_id
 from nominal_refactor_advisor.ast_projection import CallKeywords, visit_children
-from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
+from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import DynamicTargetLoweringOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
@@ -549,7 +549,8 @@ def _build_folded_methods(*, base_record: _ClassRecord, enum_record: _ClassRecor
     return '\n\n'.join(blocks)
 
 @dataclass(frozen=True, kw_only=True)
-class CollapseShadowEnumStrategyOperation(RepositorySourceReprovedOperation):
+class CollapseShadowEnumStrategyOperation(DynamicTargetLoweringOperation):
+    lower_full_descendant_subtree = True
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         source_path = self.required_source_path(snapshot, self.operation_key())
         NeedsInput.fail_if(not (qualname := self.target.qualname) or '.' in qualname, f'collapse-shadow-enum-strategy requires a top-level strategy base class name in {source_path!r}', NeededInput.OPERATION)

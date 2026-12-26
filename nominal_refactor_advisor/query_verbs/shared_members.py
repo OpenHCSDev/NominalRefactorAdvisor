@@ -386,7 +386,7 @@ class SharedDeclarations:
                 claimed_cells |= cells
                 continue
             if not self.kind.admits_chain_block(block): continue
-            if len((regular_classes := tuple((fqn for fqn in block.classes if not self.index.classes_by_fqn[fqn].is_dynamic_factory)))) < 2: continue
+            if len((regular_classes := tuple(block.classes))) < 2: continue
             tokens = self.kind.name_tokens(block.declarations)
             stem_parts: list[str] = []
             total_len = 0

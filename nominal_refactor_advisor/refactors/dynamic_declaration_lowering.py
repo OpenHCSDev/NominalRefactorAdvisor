@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import ast
+import builtins
+import copy
 import difflib
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import ClassVar
 
+from nominal_refactor_advisor.ast_tools import ParsedModule, rewrite_ast
 from nominal_refactor_advisor.class_symbols import (
     _factory_callee_name,
     _synthetic_dynamic_class_defs,
 )
+from nominal_refactor_advisor.codemod_paths import SourcePathCandidateSet, SourcePathResolutionAuthority
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation, SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, NominalEditBatch
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
@@ -23,7 +28,8 @@ from nominal_refactor_advisor.codemod_source_edits import (
 )
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.registration_facets import _string_constant
-from nominal_refactor_advisor.semantic_match import as_ast, name_id
+from nominal_refactor_advisor.scan_cache import ScanCache
+from nominal_refactor_advisor.semantic_match import as_ast, is_load_context, name_id
 
 _FACTORY_IMPORT_NAMES: frozenset[str] = frozenset({
     'declare_member',
@@ -54,29 +60,98 @@ def _as_any_func(node: ast.stmt) -> ast.FunctionDef | ast.AsyncFunctionDef | Non
     return fn if fn else as_ast(node, ast.AsyncFunctionDef)
 
 
+def _statement_bound_names(st: ast.stmt) -> set[str]:
+    bound: set[str] = set()
+    if (imp := as_ast(st, ast.Import)):
+        for alias in imp.names:
+            bound.add(alias.asname or alias.name.split('.', 1)[0])
+    elif (imp_f := as_ast(st, ast.ImportFrom)):
+        for alias in imp_f.names:
+            if alias.name != '*':
+                bound.add(alias.asname or alias.name)
+    elif (cls_n := as_ast(st, ast.ClassDef)):
+        bound.add(cls_n.name)
+    elif (fn_n := _as_any_func(st)):
+        bound.add(fn_n.name)
+    elif (asgn := as_ast(st, ast.Assign)):
+        for tgt in asgn.targets:
+            for sub in ast.walk(tgt):
+                if (nm := name_id(sub)):
+                    bound.add(nm)
+    elif (ann := as_ast(st, ast.AnnAssign)):
+        if (nm := name_id(ann.target)):
+            bound.add(nm)
+    for syn in _synthetic_dynamic_class_defs(st):
+        bound.add(syn.name)
+    return bound
+
+
 def _top_level_bound_names(tree: ast.Module) -> set[str]:
     bound: set[str] = set()
     for st in tree.body:
-        if (imp := as_ast(st, ast.Import)):
-            for alias in imp.names:
-                bound.add(alias.asname or alias.name.split('.', 1)[0])
-        elif (imp_f := as_ast(st, ast.ImportFrom)):
-            for alias in imp_f.names:
-                if alias.name != '*':
-                    bound.add(alias.asname or alias.name)
-        elif (cls_n := as_ast(st, ast.ClassDef)):
-            bound.add(cls_n.name)
-        elif (fn_n := _as_any_func(st)):
-            bound.add(fn_n.name)
-        elif (asgn := as_ast(st, ast.Assign)):
-            for tgt in asgn.targets:
-                for sub in ast.walk(tgt):
-                    if (nm := name_id(sub)):
-                        bound.add(nm)
-        elif (ann := as_ast(st, ast.AnnAssign)):
-            if (nm := name_id(ann.target)):
-                bound.add(nm)
+        bound.update(_statement_bound_names(st))
     return bound
+
+
+def _module_has_future_annotations(tree: ast.Module) -> bool:
+    for st in tree.body:
+        if (imp_f := as_ast(st, ast.ImportFrom)) and imp_f.module == '__future__':
+            if any(alias.name == 'annotations' for alias in imp_f.names):
+                return True
+    return False
+
+
+def _unbound_load_name(node: ast.AST, bound_above: frozenset[str]) -> str | None:
+    if (nm_node := as_ast(node, ast.Name)) is None or not is_load_context(nm_node.ctx):
+        return None
+    return None if nm_node.id in bound_above else nm_node.id
+
+
+def _expr_has_unbound_load(expr: ast.expr, bound_above: frozenset[str]) -> bool:
+    return any(_unbound_load_name(sub, bound_above) is not None for sub in ast.walk(expr))
+
+
+def _quote_unbound_names_in_expr(expr: ast.expr, bound_above: frozenset[str]) -> ast.expr:
+    rewritten = rewrite_ast(
+        expr,
+        lambda n: ast.copy_location(ast.Constant(value=nm), n) if (nm := _unbound_load_name(n, bound_above)) is not None else None,
+        preorder=True,
+    )
+    return as_ast(rewritten, ast.expr) or expr
+
+
+def _quote_forward_ref_annotations(stmt: ast.stmt, bound_above: frozenset[str]) -> ast.stmt:
+    if (ann_st := as_ast(stmt, ast.AnnAssign)):
+        if not _expr_has_unbound_load(ann_st.annotation, bound_above):
+            return stmt
+        cloned = copy.deepcopy(ann_st)
+        cloned.annotation = _quote_unbound_names_in_expr(cloned.annotation, bound_above)
+        return cloned
+    if (fn_st := _as_any_func(stmt)):
+        all_args = [
+            *fn_st.args.posonlyargs,
+            *fn_st.args.args,
+            *fn_st.args.kwonlyargs,
+            *([fn_st.args.vararg] if fn_st.args.vararg else []),
+            *([fn_st.args.kwarg] if fn_st.args.kwarg else []),
+        ]
+        ann_exprs = [a.annotation for a in all_args if a.annotation] + ([fn_st.returns] if fn_st.returns else [])
+        if not any(_expr_has_unbound_load(ae, bound_above) for ae in ann_exprs):
+            return stmt
+        cloned_fn = copy.deepcopy(fn_st)
+        for arg in (
+            *cloned_fn.args.posonlyargs,
+            *cloned_fn.args.args,
+            *cloned_fn.args.kwonlyargs,
+            *([cloned_fn.args.vararg] if cloned_fn.args.vararg else []),
+            *([cloned_fn.args.kwarg] if cloned_fn.args.kwarg else []),
+        ):
+            if arg.annotation and _expr_has_unbound_load(arg.annotation, bound_above):
+                arg.annotation = _quote_unbound_names_in_expr(arg.annotation, bound_above)
+        if cloned_fn.returns and _expr_has_unbound_load(cloned_fn.returns, bound_above):
+            cloned_fn.returns = _quote_unbound_names_in_expr(cloned_fn.returns, bound_above)
+        return cloned_fn
+    return stmt
 
 
 def _stmt_call(stmt: ast.stmt) -> ast.Call | None:
@@ -140,10 +215,31 @@ def _render_decorated_register_method(
     return out
 
 
+_COMPOUND_STMT_PREFIXES = ('if ', 'for ', 'while ', 'with ', 'try:', 'match ', 'def ', 'async ', 'class ', '@')
+
+
+def _compact_one_line_method_lines(unp_lines: list[str]) -> list[str] | None:
+    if len(unp_lines) < 2 or not unp_lines[-2].endswith(':'):
+        return None
+    if not unp_lines[-2].lstrip().startswith(('def ', 'async def ')):
+        return None
+    if any(not dl.startswith('@') for dl in unp_lines[:-2]):
+        return None
+    body_one = unp_lines[-1].lstrip()
+    if body_one.startswith(_COMPOUND_STMT_PREFIXES):
+        return None
+    one_liner = f'    {unp_lines[-2]} {body_one}'
+    if len(one_liner) > 118:
+        return None
+    return [*(f'    {dl}\n' for dl in unp_lines[:-2]), f'{one_liner}\n']
+
+
 def _render_synthetic_class_lines(
     syn: ast.ClassDef,
     orig_stmt: ast.stmt,
     src_lines: Sequence[str],
+    *,
+    bound_above: frozenset[str] | None = None,
 ) -> tuple[list[str], set[str]]:
     needed_helpers: set[str] = set()
     lines: list[str] = []
@@ -184,14 +280,19 @@ def _render_synthetic_class_lines(
                         needed_helpers.add(ds)
                 body_lines.extend(_render_decorated_register_method(orig_reg_fn, s_fn, src_lines))
                 continue
-        unp = ast.unparse(b_st)
+        render_st = _quote_forward_ref_annotations(b_st, bound_above) if bound_above is not None else b_st
+        unp = ast.unparse(render_st)
         if 'ClassVar[' in unp:
             needed_helpers.add('ClassVar')
         if '@abstractmethod' in unp:
             needed_helpers.add('abstractmethod')
         if '@cached_property' in unp:
             needed_helpers.add('cached_property')
-        for uln in unp.splitlines():
+        unp_lines = unp.splitlines()
+        if (compact_lines := _compact_one_line_method_lines(unp_lines)) is not None:
+            body_lines.extend(compact_lines)
+            continue
+        for uln in unp_lines:
             body_lines.append(f'    {uln}\n')
     if not body_lines:
         body_lines.append('    pass\n')
@@ -285,6 +386,104 @@ def _statement_start_line(stmt: ast.stmt) -> int:
     return stmt.lineno
 
 
+def _lower_dynamic_classes_with_spans(
+    source: str,
+    file_path: str,
+    target_names: frozenset[str] = frozenset(),
+    *,
+    lower_all: bool = False,
+    prune_imports: bool = True,
+) -> tuple[str, tuple[str, ...], tuple[tuple[int, int, tuple[str, ...]], ...]]:
+    """Lower dynamic class factory statements in `source` into canonical `class` syntax, tracking restorable spans."""
+    tree = ast.parse(source, filename=file_path)
+    src_lines = source.splitlines(keepends=True)
+    bound = _top_level_bound_names(tree)
+    needed_helpers: set[str] = set()
+    lowered_names: list[str] = []
+    span_rewrites: list[tuple[int, int, list[str], tuple[str, ...] | None]] = []
+
+    has_future_ann = _module_has_future_annotations(tree)
+    live_bound: set[str] = set(dir(builtins)) | {h for h, _ in _HELPER_IMPORT_LINES}
+
+    for stmt in tree.body:
+        synths = _synthetic_dynamic_class_defs(stmt)
+        if not synths:
+            live_bound.update(_statement_bound_names(stmt))
+            continue
+        selected = list(synths) if lower_all else [s for s in synths if s.name in target_names]
+        if not selected:
+            live_bound.update(_statement_bound_names(stmt))
+            continue
+        selected_set = frozenset(s.name for s in selected)
+        kept_set = frozenset(s.name for s in synths if s.name not in selected_set)
+        chunk_lines: list[str] = []
+        if kept_set:
+            chunk_lines.extend(_slice_multi_factory_statement(stmt, kept_set))
+            live_bound.update(kept_set)
+        for syn in selected:
+            c_lines, c_helpers = _render_synthetic_class_lines(
+                syn,
+                stmt,
+                src_lines,
+                bound_above=None if has_future_ann else frozenset(live_bound),
+            )
+            chunk_lines.extend(c_lines)
+            needed_helpers.update(c_helpers)
+            lowered_names.append(syn.name)
+            live_bound.add(syn.name)
+        live_bound.update(_statement_bound_names(stmt))
+        s_ln = _statement_start_line(stmt)
+        e_ln = stmt.end_lineno or stmt.lineno
+        orig_stmt_lines = None if kept_set else tuple(src_lines[s_ln - 1 : e_ln])
+        span_rewrites.append((s_ln, e_ln, chunk_lines, orig_stmt_lines))
+
+    if not lowered_names:
+        return (source, (), ())
+
+    extra_imps = [imp_line for h_name, imp_line in _HELPER_IMPORT_LINES if h_name in needed_helpers and h_name not in bound]
+    insert_idx = 0
+    if extra_imps:
+        for st in tree.body:
+            if as_ast(st, ast.Expr) and insert_idx == 0:
+                insert_idx = st.end_lineno or st.lineno
+            elif (imp_f := as_ast(st, ast.ImportFrom)) and imp_f.module == '__future__':
+                insert_idx = imp_f.end_lineno or imp_f.lineno
+            else:
+                break
+
+    out_lines: list[str] = []
+    restorable_spans: list[tuple[int, int, tuple[str, ...]]] = []
+    cursor = 0
+    inserted_imps = not extra_imps
+
+    def _emit_unchanged_until(limit_idx: int) -> None:
+        nonlocal cursor, inserted_imps
+        if not inserted_imps and insert_idx <= limit_idx:
+            out_lines.extend(src_lines[cursor:insert_idx])
+            out_lines.extend(extra_imps)
+            inserted_imps = True
+            cursor = insert_idx
+        out_lines.extend(src_lines[cursor:limit_idx])
+        cursor = limit_idx
+
+    for s_ln, e_ln, rep, orig_stmt_lines in span_rewrites:
+        _emit_unchanged_until(s_ln - 1)
+        low_s = len(out_lines)
+        out_lines.extend(rep)
+        low_e = len(out_lines)
+        if orig_stmt_lines is not None and low_s < low_e:
+            restorable_spans.append((low_s, low_e, orig_stmt_lines))
+        cursor = e_ln
+    _emit_unchanged_until(len(src_lines))
+    if not inserted_imps:
+        out_lines.extend(extra_imps)
+
+    raw_src = ''.join(out_lines)
+    if prune_imports:
+        return (prune_unused_factory_imports(raw_src, file_path), tuple(lowered_names), ())
+    return (raw_src, tuple(lowered_names), tuple(restorable_spans))
+
+
 def lower_dynamic_classes_in_source(
     source: str,
     file_path: str,
@@ -293,53 +492,14 @@ def lower_dynamic_classes_in_source(
     lower_all: bool = False,
 ) -> tuple[str, tuple[str, ...]]:
     """Lower dynamic class factory statements in `source` into canonical `class` syntax."""
-    tree = ast.parse(source, filename=file_path)
-    src_lines = source.splitlines(keepends=True)
-    bound = _top_level_bound_names(tree)
-    needed_helpers: set[str] = set()
-    lowered_names: list[str] = []
-    span_rewrites: list[tuple[int, int, list[str]]] = []
-
-    for stmt in tree.body:
-        synths = _synthetic_dynamic_class_defs(stmt)
-        if not synths:
-            continue
-        selected = list(synths) if lower_all else [s for s in synths if s.name in target_names]
-        if not selected:
-            continue
-        selected_set = frozenset(s.name for s in selected)
-        kept_set = frozenset(s.name for s in synths if s.name not in selected_set)
-        chunk_lines: list[str] = []
-        if kept_set:
-            chunk_lines.extend(_slice_multi_factory_statement(stmt, kept_set))
-        for syn in selected:
-            c_lines, c_helpers = _render_synthetic_class_lines(syn, stmt, src_lines)
-            chunk_lines.extend(c_lines)
-            needed_helpers.update(c_helpers)
-            lowered_names.append(syn.name)
-        span_rewrites.append((_statement_start_line(stmt), stmt.end_lineno or stmt.lineno, chunk_lines))
-
-    if not lowered_names:
-        return (source, ())
-
-    out_lines = list(src_lines)
-    for s_ln, e_ln, rep in reversed(span_rewrites):
-        out_lines[s_ln - 1 : e_ln] = rep
-
-    extra_imps = [imp_line for h_name, imp_line in _HELPER_IMPORT_LINES if h_name in needed_helpers and h_name not in bound]
-    if extra_imps:
-        insert_idx = 0
-        for st in tree.body:
-            if as_ast(st, ast.Expr) and insert_idx == 0:
-                insert_idx = st.end_lineno or st.lineno
-            elif (imp_f := as_ast(st, ast.ImportFrom)) and imp_f.module == '__future__':
-                insert_idx = imp_f.end_lineno or imp_f.lineno
-            else:
-                break
-        out_lines[insert_idx:insert_idx] = extra_imps
-
-    lowered_src = prune_unused_factory_imports(''.join(out_lines), file_path)
-    return (lowered_src, tuple(lowered_names))
+    lowered_src, lowered_names, _ = _lower_dynamic_classes_with_spans(
+        source,
+        file_path,
+        target_names,
+        lower_all=lower_all,
+        prune_imports=True,
+    )
+    return (lowered_src, lowered_names)
 
 
 def diff_to_nominal_edits(
@@ -386,12 +546,45 @@ def diff_to_nominal_edits(
     return tuple(edits)
 
 
+def _resolve_target_for_snapshot(
+    snapshot: CodemodSourceSnapshot,
+    cand_set: SourcePathCandidateSet,
+    parsed_by_path: Mapping[str, object],
+    target: SourceRewriteTarget,
+) -> tuple[str, str]:
+    raw_fp = target.file_path or ''
+    qn = target.qualname or ''
+    if raw_fp:
+        if raw_fp in parsed_by_path:
+            return (raw_fp, qn)
+        matches = SourcePathResolutionAuthority(requested_path=raw_fp, candidate_set=cand_set).matching_paths()
+        return (matches[0] if len(matches) == 1 else raw_fp, qn)
+    if target.target_id and target.target_id in snapshot.source_index.target_by_id:
+        resolved = snapshot.source_index.target_by_id[target.target_id]
+        return (resolved.file_path, resolved.qualname)
+    return ('', qn)
+
+
+def _snapshot_lowering_lookup(
+    snapshot: CodemodSourceSnapshot,
+) -> tuple[Mapping[str, ParsedModule], SourcePathCandidateSet, Mapping[tuple[str, str], str]]:
+    def _build() -> tuple[Mapping[str, ParsedModule], SourcePathCandidateSet, Mapping[tuple[str, str], str]]:
+        parsed_map = {m.file_path: m for m in snapshot.parsed_modules}
+        cands = SourcePathCandidateSet.from_paths(tuple(parsed_map))
+        loc_map = {(decl.file_path, decl.qualname): sym for sym, decl in snapshot.overlap_class_index.classes_by_symbol.items()}
+        return (parsed_map, cands, loc_map)
+
+    return snapshot.derived(('_dynamic_lowering_lookup',), _build)
+
+
 def _collect_dynamic_names_for_family(
     snapshot: CodemodSourceSnapshot,
     root_target: SourceRewriteTarget,
     subclasses: Sequence[SourceRewriteTarget],
+    *,
+    full_descendant_subtree: bool = True,
 ) -> dict[str, set[str]]:
-    parsed_by_path = {m.file_path: m for m in snapshot.parsed_modules}
+    parsed_by_path, cand_set, by_loc = _snapshot_lowering_lookup(snapshot)
     synth_names_by_file: dict[str, frozenset[str]] = {}
 
     def _synths_in_file(fp: str) -> frozenset[str]:
@@ -401,37 +594,41 @@ def _collect_dynamic_names_for_family(
             else:
                 pm = parsed_by_path[fp]
                 synth_names_by_file[fp] = frozenset(
-                    syn.name for st in pm.module.body for syn in _synthetic_dynamic_class_defs(st)
+                    syn.name for st in pm.syntax_index.module.body for syn in _synthetic_dynamic_class_defs(st)
                 )
         return synth_names_by_file[fp]
 
-    root_qn = root_target.qualname or ''
-    candidates: list[tuple[str, str]] = [(root_target.file_path or '', root_qn)]
-    for sub_t in subclasses:
-        candidates.append((sub_t.file_path or '', sub_t.qualname or ''))
+    root_key = _resolve_target_for_snapshot(snapshot, cand_set, parsed_by_path, root_target)
+    sub_keys = tuple(_resolve_target_for_snapshot(snapshot, cand_set, parsed_by_path, sub_t) for sub_t in subclasses)
+    candidates: list[tuple[str, str]] = [root_key, *sub_keys]
 
-    cidx = snapshot.compact_class_index
-    by_loc = {(decl.file_path, decl.qualname): sym for sym, decl in cidx.classes_by_symbol.items()}
-    root_key = (root_target.file_path or '', root_qn)
-    if root_key in by_loc:
-        root_sym = by_loc[root_key]
-        for anc_s in cidx.ancestor_symbols(root_sym):
+    cidx = snapshot.overlap_class_index
+    seen_anc_queries: set[str] = set()
+
+    def _add_symbol_and_ancestors(sym: str) -> None:
+        if sym in cidx.classes_by_symbol:
+            decl = cidx.classes_by_symbol[sym]
+            candidates.append((decl.file_path, decl.qualname))
+        if sym in seen_anc_queries:
+            return
+        seen_anc_queries.add(sym)
+        for anc_s in cidx.ancestor_symbols(sym):
             if anc_s in cidx.classes_by_symbol:
                 ad = cidx.classes_by_symbol[anc_s]
                 candidates.append((ad.file_path, ad.qualname))
-        if not subclasses:
+
+    if root_key in by_loc:
+        root_sym = by_loc[root_key]
+        _add_symbol_and_ancestors(root_sym)
+        if not sub_keys:
             for desc_s in cidx.descendant_symbols(root_sym):
-                if desc_s in cidx.classes_by_symbol:
-                    dd = cidx.classes_by_symbol[desc_s]
-                    candidates.append((dd.file_path, dd.qualname))
-        else:
-            for sub_t in subclasses:
-                skey = (sub_t.file_path or '', sub_t.qualname or '')
-                if skey in by_loc:
-                    for anc_s in cidx.ancestor_symbols(by_loc[skey]):
-                        if anc_s in cidx.classes_by_symbol:
-                            ad = cidx.classes_by_symbol[anc_s]
-                            candidates.append((ad.file_path, ad.qualname))
+                if full_descendant_subtree or (
+                    (dc := cidx.classes_by_symbol.get(desc_s)) is not None and root_sym in dc.resolved_base_symbols
+                ):
+                    _add_symbol_and_ancestors(desc_s)
+    for skey in sub_keys:
+        if skey in by_loc:
+            _add_symbol_and_ancestors(by_loc[skey])
 
     needed: dict[str, set[str]] = defaultdict(set)
     for fp, qn in candidates:
@@ -446,6 +643,136 @@ def _edit_outside_overlay(edit: NominalSourceEdit, overlay: Mapping[str, str]) -
     return not any(p in overlay for p in affected)
 
 
+@ScanCache.cached
+def _lower_dynamic_classes_overlay_cached(
+    source: str,
+    file_path: str,
+    target_names: frozenset[str],
+) -> tuple[str, tuple[str, ...], tuple[tuple[int, int, tuple[str, ...]], ...]]:
+    return _lower_dynamic_classes_with_spans(
+        source,
+        file_path,
+        target_names,
+        prune_imports=False,
+    )
+
+
+def _restore_untouched_lowered_spans(
+    orig_source: str,
+    overlay_source: str,
+    post_virt_source: str,
+    file_path: str,
+    restorable_spans: Sequence[tuple[int, int, tuple[str, ...]]],
+) -> str:
+    if not restorable_spans:
+        return prune_unused_factory_imports(post_virt_source, file_path)
+    overlay_lines = overlay_source.splitlines(keepends=True)
+    post_lines = post_virt_source.splitlines(keepends=True)
+    opcodes = difflib.SequenceMatcher(a=overlay_lines, b=post_lines, autojunk=False).get_opcodes()
+    non_equal = [(ci1, ci2) for tag, ci1, ci2, _cj1, _cj2 in opcodes if tag != 'equal']
+    equal_blocks = [(i1, i2, j1) for tag, i1, i2, j1, _j2 in opcodes if tag == 'equal']
+
+    replacements: list[tuple[int, int, tuple[str, ...]]] = []
+    for low_s, low_e, orig_stmt_lines in restorable_spans:
+        if any(not (ci2 < low_s or ci1 > low_e) for ci1, ci2 in non_equal):
+            continue
+        for i1, i2, j1 in equal_blocks:
+            if i1 <= low_s and low_e <= i2:
+                j_s = j1 + (low_s - i1)
+                j_e = j1 + (low_e - i1)
+                replacements.append((j_s, j_e, orig_stmt_lines))
+                break
+
+    if not replacements:
+        return prune_unused_factory_imports(post_virt_source, file_path)
+
+    cand_lines = list(post_lines)
+    for j_s, j_e, orig_stmt_lines in sorted(replacements, reverse=True):
+        cand_lines[j_s:j_e] = list(orig_stmt_lines)
+    cand_src = ''.join(cand_lines)
+
+    # Also prune any helper imports added strictly by lowering if no longer referenced
+    helper_lines_added = {imp_line for _h, imp_line in _HELPER_IMPORT_LINES if imp_line not in orig_source}
+    if helper_lines_added:
+        try:
+            cand_tree = ast.parse(cand_src, filename=file_path)
+            used_names: set[str] = set()
+            for node in ast.walk(cand_tree):
+                if (nm := as_ast(node, ast.Name)):
+                    used_names.add(nm.id)
+            drop_helper_lines = {
+                imp_line
+                for h_name, imp_line in _HELPER_IMPORT_LINES
+                if imp_line in helper_lines_added and h_name not in used_names
+            }
+            if drop_helper_lines:
+                cand_src = ''.join(ln for ln in cand_src.splitlines(keepends=True) if ln not in drop_helper_lines)
+        except SyntaxError:
+            return prune_unused_factory_imports(post_virt_source, file_path)
+
+    cleaned = prune_unused_factory_imports(cand_src, file_path)
+    try:
+        ast.parse(cleaned, filename=file_path)
+    except SyntaxError:
+        return prune_unused_factory_imports(post_virt_source, file_path)
+    return cleaned
+
+
+def lower_dynamic_targets_overlay(
+    snapshot: CodemodSourceSnapshot,
+    root_target: SourceRewriteTarget,
+    subclasses: Sequence[SourceRewriteTarget],
+    *,
+    full_descendant_subtree: bool = True,
+) -> tuple[CodemodSourceSnapshot, dict[str, str], dict[str, tuple[tuple[int, int, tuple[str, ...]], ...]]]:
+    needed = _collect_dynamic_names_for_family(
+        snapshot,
+        root_target,
+        subclasses,
+        full_descendant_subtree=full_descendant_subtree,
+    )
+    if not needed:
+        return (snapshot, {}, {})
+    overlay: dict[str, str] = {}
+    spans_by_path: dict[str, tuple[tuple[int, int, tuple[str, ...]], ...]] = {}
+    for fp, names in sorted(needed.items()):
+        lowered_src, changed, spans = _lower_dynamic_classes_overlay_cached(
+            snapshot.sources_by_file_path[fp],
+            fp,
+            frozenset(names),
+        )
+        if changed:
+            overlay[fp] = lowered_src
+            spans_by_path[fp] = spans
+    if not overlay:
+        return (snapshot, {}, {})
+    _ = snapshot.overlap_class_index
+    return (snapshot.with_virtual_sources(overlay), overlay, spans_by_path)
+
+
+def _outside_edit_net_loc(
+    snapshot: CodemodSourceSnapshot,
+    outside_edits: Sequence[NominalSourceEdit],
+) -> tuple[int, int]:
+    if not outside_edits:
+        return (0, 0)
+    outside_rewrites = NominalEditBatch(snapshot, tuple(outside_edits)).planned_rewrites
+    after_by_path = snapshot.apply_rewrites(outside_rewrites)
+    net_loc = 0
+    net_chars = 0
+    for fp, after_src in after_by_path.items():
+        before_src = snapshot.sources_by_file_path.get(fp, '')
+        net_loc += len(after_src.splitlines()) - len(before_src.splitlines())
+        net_chars += len(after_src) - len(before_src)
+    return (net_loc, net_chars)
+
+
+def _max_allowed_overlay_net_loc(*, full_descendant_subtree: bool, net_chars: int) -> int:
+    if full_descendant_subtree:
+        return 4
+    return 1 if net_chars <= 0 else 0
+
+
 def run_with_lowered_dynamic_targets(
     snapshot: CodemodSourceSnapshot,
     root_target: SourceRewriteTarget,
@@ -453,62 +780,130 @@ def run_with_lowered_dynamic_targets(
     plan_and_render: Callable[[CodemodSourceSnapshot], tuple[NominalSourceEdit, ...]],
     *,
     rationale: str,
+    full_descendant_subtree: bool = True,
+    precomputed: tuple[
+        CodemodSourceSnapshot,
+        Mapping[str, str],
+        Mapping[str, tuple[tuple[int, int, tuple[str, ...]], ...]],
+    ]
+    | None = None,
 ) -> tuple[NominalSourceEdit, ...]:
     """Execute `plan_and_render` transparently across both `ClassDef` and dynamic-factory (`declare_*`/`@register_*`) families."""
-    needed = _collect_dynamic_names_for_family(snapshot, root_target, subclasses)
-    if not needed:
-        return plan_and_render(snapshot)
-
-    overlay: dict[str, str] = {}
-    for fp, names in sorted(needed.items()):
-        lowered_src, changed = lower_dynamic_classes_in_source(
-            snapshot.sources_by_file_path[fp],
-            fp,
-            frozenset(names),
+    lowered_snapshot, overlay, spans_by_path = (
+        precomputed
+        if precomputed
+        else lower_dynamic_targets_overlay(
+            snapshot,
+            root_target,
+            subclasses,
+            full_descendant_subtree=full_descendant_subtree,
         )
-        if changed:
-            overlay[fp] = lowered_src
+    )
     if not overlay:
         return plan_and_render(snapshot)
 
-    lowered_snapshot = snapshot.with_virtual_sources(overlay)
     virtual_edits = plan_and_render(lowered_snapshot)
-    rewritten_by_path = lowered_snapshot.validate_rewrites(
+    rewritten_by_path = lowered_snapshot.apply_rewrites(
         NominalEditBatch(lowered_snapshot, virtual_edits).planned_rewrites
     )
 
-    out_edits: list[NominalSourceEdit] = [
+    outside_edits: list[NominalSourceEdit] = [
         ved for ved in virtual_edits if _edit_outside_overlay(ved, overlay)
     ]
-    for fp, virt_src in sorted(overlay.items()):
-        post_virt = rewritten_by_path[fp] if fp in rewritten_by_path else virt_src
-        cleaned_final = prune_unused_factory_imports(post_virt, fp)
-        out_edits.extend(diff_to_nominal_edits(fp, snapshot.sources_by_file_path[fp], cleaned_final, rationale))
+    out_edits: list[NominalSourceEdit] = list(outside_edits)
+    ext_loc, ext_chars = _outside_edit_net_loc(snapshot, outside_edits)
+    real_overlay_net_loc = ext_loc
+    real_overlay_net_chars = ext_chars
+    for fp in sorted(overlay):
+        if fp not in rewritten_by_path:
+            continue
+        orig_src = snapshot.sources_by_file_path[fp]
+        cleaned_final = _restore_untouched_lowered_spans(
+            orig_src,
+            overlay[fp],
+            rewritten_by_path[fp],
+            fp,
+            spans_by_path.get(fp, ()),
+        )
+        file_edits = diff_to_nominal_edits(fp, orig_src, cleaned_final, rationale)
+        if file_edits:
+            real_overlay_net_loc += len(cleaned_final.splitlines()) - len(orig_src.splitlines())
+            real_overlay_net_chars += len(cleaned_final) - len(orig_src)
+            out_edits.extend(file_edits)
+    max_real_net = _max_allowed_overlay_net_loc(
+        full_descendant_subtree=full_descendant_subtree,
+        net_chars=real_overlay_net_chars,
+    )
+    if real_overlay_net_loc > max_real_net:
+        raise NeedsInput(
+            f'Materializing dynamic target(s) while collapsing `{root_target.qualname}` is non-compressing ({real_overlay_net_loc:+d} net LOC).',
+            NeededInput.PROOF,
+        )
     return tuple(out_edits)
-
 
 @dataclass(frozen=True, kw_only=True)
 class DynamicTargetLoweringOperation(RepositorySourceReprovedOperation):
     """Base operation that transparently lowers dynamic class factory targets in-memory before `source_edits_from_snapshot`."""
 
+    lower_full_descendant_subtree: ClassVar[bool] = False
+
+    def dynamic_base_target(self) -> SourceRewriteTarget | None:
+        return self.target
+
     def dynamic_subclass_targets(self) -> tuple[SourceRewriteTarget, ...]:
         return ()
 
-    def source_edits(self, context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]:
+    def _snapshot_with_uncreated_files(self, context: CodemodSelectorContext) -> CodemodSourceSnapshot:
         snapshot = context.execution_snapshot()
         uncreated = tuple(c for c in self.source_file_creations(context) if c.file_path not in snapshot.sources_by_file_path)
-        if uncreated:
-            snapshot = snapshot.with_source_file_creations(uncreated)
+        return snapshot.with_source_file_creations(uncreated) if uncreated else snapshot
+
+    def lowered_snapshot(
+        self, snapshot: CodemodSourceSnapshot
+    ) -> tuple[
+        CodemodSourceSnapshot,
+        Mapping[str, str],
+        Mapping[str, tuple[tuple[int, int, tuple[str, ...]], ...]],
+    ]:
+        base_target = self.dynamic_base_target()
+        if base_target is None:
+            return (snapshot, {}, {})
+        sub_targets = self.dynamic_subclass_targets()
+        full_sub = type(self).lower_full_descendant_subtree
+        return snapshot.retained_operation_derivation(
+            (DynamicTargetLoweringOperation, base_target, sub_targets, full_sub),
+            lambda: lower_dynamic_targets_overlay(
+                snapshot,
+                base_target,
+                sub_targets,
+                full_descendant_subtree=full_sub,
+            ),
+        )
+
+    def lowered_execution_snapshot(self, context: CodemodSelectorContext) -> CodemodSourceSnapshot:
+        return self.lowered_snapshot(self._snapshot_with_uncreated_files(context))[0]
+
+    def source_edits(self, context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]:
+        snapshot = self._snapshot_with_uncreated_files(context)
+        base_target = self.dynamic_base_target()
+        if base_target is None:
+            return snapshot.retained_operation_derivation(
+                (self, SourceReprovedOperation.source_edits),
+                lambda: self.required_reproof(lambda: self.source_edits_from_snapshot(snapshot)),
+            )
         rat = self.rationale_text(f'Collapse `{self.target.qualname or ""}` family.')
+        full_sub = type(self).lower_full_descendant_subtree
         return snapshot.retained_operation_derivation(
             (self, SourceReprovedOperation.source_edits),
             lambda: self.required_reproof(
                 lambda: run_with_lowered_dynamic_targets(
                     snapshot,
-                    self.target,
+                    base_target,
                     self.dynamic_subclass_targets(),
                     self.source_edits_from_snapshot,
                     rationale=rat,
+                    full_descendant_subtree=full_sub,
+                    precomputed=self.lowered_snapshot(snapshot),
                 )
             ),
         )
@@ -518,6 +913,7 @@ class DynamicTargetLoweringOperation(RepositorySourceReprovedOperation):
 class SubclassTargetedDynamicLoweringOperation(DynamicTargetLoweringOperation):
     """Base operation for family collapses declaring `subclasses: tuple[SourceRewriteTarget, ...] = ()`."""
 
+    lower_full_descendant_subtree: ClassVar[bool] = True
     subclasses: tuple[SourceRewriteTarget, ...] = ()
 
     def dynamic_subclass_targets(self) -> tuple[SourceRewriteTarget, ...]:

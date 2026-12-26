@@ -49,12 +49,38 @@ class _McpOutputFormat(ABC, metaclass=AutoRegisterMeta):
     @abstractmethod
     def render_batch(cls, items: Sequence[tuple[str, tuple[str, ...], QueryResult]]) -> str: ...
 
+_MAX_INLINE_MCP_TEXT_CHARS = 12000
+
+
+def _cap_inline_mcp_text(text: str) -> str:
+    if len(text) <= _MAX_INLINE_MCP_TEXT_CHARS:
+        return text
+    lines = text.splitlines()
+    budget = _MAX_INLINE_MCP_TEXT_CHARS - 320
+    kept: list[str] = []
+    used = 0
+    body_lines = lines[:-2] if len(lines) > 2 else lines
+    for line in body_lines:
+        next_used = used + len(line) + 1
+        if next_used > budget:
+            break
+        kept.append(line)
+        used = next_used
+    tail = lines[-2:] if len(lines) > 2 else []
+    omitted = max(0, len(lines) - len(kept) - len(tail))
+    kept.append(f'  ... [{omitted} lines omitted to stay inline (<12 KB); narrow with `in_subtrees`, `receiver`, or `limit`]')
+    kept.extend(tail)
+    return chr(10).join(kept)
+
+
 class _TextOutputFormat(_McpOutputFormat):
     format_name = 'text'
     @classmethod
-    def render(cls, result: QueryResult) -> str: return result.text
+    def render(cls, result: QueryResult) -> str: return _cap_inline_mcp_text(result.text)
     @classmethod
-    def render_batch(cls, items: Sequence[tuple[str, tuple[str, ...], QueryResult]]) -> str: return '\n\n'.join([f"=== [{idx}] {verb} {(' '.join(targets) if targets else '.')} ===\n{res.text}" for idx, (verb, targets, res) in enumerate(items, start=1)])
+    def render_batch(cls, items: Sequence[tuple[str, tuple[str, ...], QueryResult]]) -> str:
+        joined = chr(10).join([f"=== [{idx}] {verb} {(' '.join(targets) if targets else '.')} ==={chr(10)}{res.text}" for idx, (verb, targets, res) in enumerate(items, start=1)])
+        return _cap_inline_mcp_text(joined)
 
 class _JsonOutputFormat(_McpOutputFormat):
     format_name = 'json'

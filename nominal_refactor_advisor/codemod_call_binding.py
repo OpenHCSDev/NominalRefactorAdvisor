@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from types import MappingProxyType
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
+from nominal_refactor_advisor.class_symbols import _synthetic_dynamic_class_defs
 from nominal_refactor_advisor.foreign_family import ast_within
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
@@ -238,6 +239,21 @@ def _raw_callable_header(lines: tuple[str, ...], node: ast.FunctionDef | ast.Asy
         return ''.join(lines[start_line - 1:end_line - 1]) + lines[end_line - 1][:first_body.col_offset] if (end_line := first_body.lineno) > start_line else lines[start_line - 1][node.col_offset:first_body.col_offset]
     return ''.join(lines[start_line - 1:node.end_lineno or node.lineno])
 
+def _is_anonymous_singledispatch_register(stmt: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    if stmt.name != '_' or not stmt.decorator_list:
+        return False
+    for dec in stmt.decorator_list:
+        call_d = as_ast(dec, ast.Call)
+        target = call_d.func if call_d is not None else dec
+        if (attr_d := as_ast(target, ast.Attribute)) is not None and attr_d.attr == 'register':
+            return True
+    return False
+
+
+def _is_top_level_non_callable_def(stmt: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    return _is_anonymous_singledispatch_register(stmt) or bool(_synthetic_dynamic_class_defs(stmt))
+
+
 def _collect_callable_headers(root: ast.Module, module_name: str, lines: tuple[str, ...]) -> dict[str, list[_CallableHeaderEntry]]:
     headers: dict[str, list[_CallableHeaderEntry]] = {}
     scope: list[str] = []
@@ -250,6 +266,8 @@ def _collect_callable_headers(root: ast.Module, module_name: str, lines: tuple[s
                     walk_suite(stmt.body, qn)
                     scope.pop()
                 case ast.FunctionDef() | ast.AsyncFunctionDef():
+                    if not scope and _is_top_level_non_callable_def(stmt):
+                        continue
                     qn = '.'.join((*scope, stmt.name))
                     headers.setdefault(f'{module_name}.{qn}', []).append(_CallableHeaderEntry(owner_class_qualname=owner_cls, raw_header=_raw_callable_header(lines, stmt), node=stmt))
                     scope.append(stmt.name)

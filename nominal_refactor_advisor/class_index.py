@@ -2136,7 +2136,10 @@ def _try_incremental_field_declaration_settlement(projections: tuple[ClassProjec
     changed_module_names: set[str] = set()
     for projection, old_projection in changed:
         changed_module_names.add(projection.module_name)
-        if projection.field_declaration_wrappers != old_projection.field_declaration_wrappers or projection.field_declaration_constants != old_projection.field_declaration_constants or (projection.module_name in touched_modules and projection.import_aliases != old_projection.import_aliases):
+        preserved_cls_syms = {c.symbol for c in old_projection.classes} & {c.symbol for c in projection.classes}
+        new_non_cls_consts = tuple((c for c in projection.field_declaration_constants if c.qualified_name not in preserved_cls_syms))
+        old_non_cls_consts = tuple((c for c in old_projection.field_declaration_constants if c.qualified_name not in preserved_cls_syms))
+        if projection.field_declaration_wrappers != old_projection.field_declaration_wrappers or new_non_cls_consts != old_non_cls_consts or (projection.module_name in touched_modules and projection.import_aliases != old_projection.import_aliases):
             return None
         old_sigs = {c.symbol: _field_role_class_signature(c) for c in old_projection.classes}
         new_sigs = {c.symbol: _field_role_class_signature(c) for c in projection.classes}

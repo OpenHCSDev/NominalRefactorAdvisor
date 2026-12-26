@@ -114,9 +114,18 @@ def _dict_literal_assigns(node: ast.expr, template: ast.stmt) -> list[ast.stmt]:
     return stmts
 
 def _parse_annotation_expr(ann: ast.expr) -> ast.expr:
-    if isinstance(ann, ast.Constant) and isinstance(ann.value, str):
-        try: return ast.parse(ann.value, mode='eval').body
-        except SyntaxError: return ann
+    match ann:
+        case ast.Constant(value=str() as raw_ann):
+            try:
+                parsed = ast.parse(raw_ann, mode='eval').body
+            except SyntaxError:
+                return ann
+            for sub in ast.walk(parsed):
+                match sub:
+                    case ast.expr() | ast.stmt():
+                        ast.copy_location(sub, ann)
+                        sub.end_col_offset = None
+            return parsed
     return ann
 
 def _make_dataclass_field_stmts(node: ast.expr, template: ast.stmt) -> list[ast.stmt]:
@@ -248,7 +257,19 @@ def _synthetic_dynamic_class_def(statement: ast.stmt) -> ast.ClassDef | None:
         if 'bases' in kw_by_name: bases = _expr_tuple(kw_by_name['bases'])
         if (fields_expr := (kw_by_name.get('fields') or (call.args[1] if len(call.args) >= 2 else None))) is not None: body.extend(_make_dataclass_field_stmts(fields_expr, statement))
         if 'namespace' in kw_by_name: body.extend(_dict_literal_assigns(kw_by_name['namespace'], statement))
-        decorators = [ast.copy_location(ast.Call(func=ast.Name(id='dataclass', ctx=ast.Load()), args=[], keywords=[ast.keyword(arg='kw_only', value=kw_by_name['kw_only'])]) if 'kw_only' in kw_by_name else ast.Name(id='dataclass', ctx=ast.Load()), statement)]
+        dc_opt_kws = [
+            ast.copy_location(ast.keyword(arg=opt, value=kw_by_name[opt]), statement)
+            for opt in ('init', 'repr', 'eq', 'order', 'unsafe_hash', 'frozen', 'match_args', 'kw_only', 'slots')
+            if opt in kw_by_name
+        ]
+        decorators = [
+            ast.copy_location(
+                ast.Call(func=ast.Name(id='dataclass', ctx=ast.Load()), args=[], keywords=dc_opt_kws)
+                if dc_opt_kws
+                else ast.Name(id='dataclass', ctx=ast.Load()),
+                statement,
+            )
+        ]
     elif callee == 'new_class':
         if cls_name is None and call.args:
             match call.args[0]:

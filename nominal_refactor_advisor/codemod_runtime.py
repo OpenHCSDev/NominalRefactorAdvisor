@@ -533,6 +533,14 @@ def _check_entry_points(consumer: SiblingConsumerRepository, removed: _RemovedPu
             hits.append(consumer.build_reference(module=ep_mod, name=f'{attr_parts[0]}.{attr_parts[1]}', file_path=location, lineno=0, reason=f'entry point {group}:{ep_name} targets {ep_mod}:{ep_attr.strip()}'))
     return hits
 @ScanCache.cached
+def _uncovered_repo_consumer_files(source_roots: tuple[Path, ...], covered_files: frozenset[Path]) -> tuple[tuple[Path, str], ...]:
+    items: list[tuple[Path, str]] = []
+    for consumer_file in _iter_consumer_python_files(source_roots):
+        if lexical_absolute_path(consumer_file) in covered_files: continue
+        try: items.append((consumer_file, consumer_file.read_text(encoding='utf-8')))
+        except (OSError, UnicodeDecodeError): continue
+    return tuple(items)
+@ScanCache.cached
 def _consumer_files_mentioning_package(source_roots: tuple[Path, ...], top_package: str) -> tuple[tuple[Path, str], ...]:
     matches: list[tuple[Path, str]] = []
     for file_path in _iter_consumer_python_files(source_roots):
@@ -625,10 +633,7 @@ def cross_repo_consumer_report(before_modules: tuple[ParsedModule, ...], rewritt
         same_repo_packages = tuple(sorted(same_repo_removed.top_packages))
         same_repo_tokens = same_repo_removed.prefilter_tokens
         if same_repo_removed.has_same_repo_removals and same_repo_tokens:
-            for consumer_file in _iter_consumer_python_files(own_repo_consumer.source_roots):
-                if (resolved_consumer_file := lexical_absolute_path(consumer_file)) in covered_files: continue
-                try: text = consumer_file.read_text(encoding='utf-8')
-                except (OSError, UnicodeDecodeError): continue
+            for consumer_file, text in _uncovered_repo_consumer_files(own_repo_consumer.source_roots, covered_files):
                 if not (any((pkg in text for pkg in same_repo_packages)) or ('from .' in text and any((token in text for token in same_repo_tokens)))): continue
                 references.extend(_scan_consumer_python_text(consumer_file, text, own_repo_consumer, same_repo_removed, frozen_members_by_class, consumer_package=_consumer_package_name(consumer_file, own_repo_consumer.source_roots)))
         if not removed.has_removals: continue
@@ -680,7 +685,13 @@ def _invalidates_unchanged_field_settlement(parent_by_path: Mapping[str, Compact
     removed = tuple((proj for path, proj in parent_by_path.items() if path not in current_paths))
     old_changed = tuple((parent_by_path[path] for path in updated_by_path if path in parent_by_path))
     new_changed = tuple(updated_by_path.values())
-    return True if any((p.star_import_origins for p in (*new_changed, *old_changed, *removed))) or tuple((w for p in (*old_changed, *removed) for w in p.field_declaration_wrappers)) != tuple((w for p in new_changed for w in p.field_declaration_wrappers)) else tuple((c for p in (*old_changed, *removed) for c in p.field_declaration_constants)) != tuple((c for p in new_changed for c in p.field_declaration_constants))
+    if any((p.star_import_origins for p in (*new_changed, *old_changed, *removed))): return True
+    if tuple((w for p in (*old_changed, *removed) for w in p.field_declaration_wrappers)) != tuple((w for p in new_changed for w in p.field_declaration_wrappers)): return True
+    if not removed and len(old_changed) == len(new_changed):
+        old_cls_sigs = tuple(sorted(((c.symbol, c.base_references) for p in old_changed for c in p.classes)))
+        new_cls_sigs = tuple(sorted(((c.symbol, c.base_references) for p in new_changed for c in p.classes)))
+        if old_cls_sigs == new_cls_sigs: return False
+    return tuple((c for p in (*old_changed, *removed) for c in p.field_declaration_constants)) != tuple((c for p in new_changed for c in p.field_declaration_constants))
 @dataclass(frozen=True)
 class CodemodSourceSnapshot(CodemodSelectorContext):
     text_files: Mapping[str, FileText] = field(default_factory=dict, repr=False)
@@ -878,9 +889,52 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         return graph
     @cached_property
     def reference_index(self) -> ReferenceIndex: return ReferenceIndex.from_facts(tuple((fact for module in self.parsed_modules for fact in collect_family_items(module, ModuleReferenceFamily))))
+    def _cached_overlap_projections(self) -> tuple[CompactModuleClassProjection, ...] | None:
+        for key in ('overlap_class_projections', 'compact_class_projections'):
+            if key in self.__dict__:
+                return cast(tuple[CompactModuleClassProjection, ...], self.__dict__[key])
+        return None
+    def _cached_declared_receiver_typing(self) -> DeclaredReceiverTyping | None:
+        return cast(DeclaredReceiverTyping, self.__dict__['declared_receiver_typing']) if 'declared_receiver_typing' in self.__dict__ else None
+    def _cached_class_overlap_verdicts(self) -> ClassOverlapVerdicts | None:
+        return cast(ClassOverlapVerdicts, self.__dict__['class_overlap_verdicts']) if 'class_overlap_verdicts' in self.__dict__ else None
+    def _preserves_parent_class_signatures(self) -> bool:
+        if (parent := self._parent_snapshot) is None or not (changed := self._changed_from_parent):
+            return False
+        if len(parent.source_index.files) != len(self.source_index.files):
+            return False
+        if (parent_projs := parent._cached_overlap_projections()) is None:
+            return False
+        parent_by_path = {p.file_path: p for p in parent_projs if p.file_path in changed}
+        if len(parent_by_path) != len(changed):
+            return False
+        for mod in self.parsed_modules:
+            if mod.file_path not in changed:
+                continue
+            old_p = parent_by_path[mod.file_path]
+            new_p = next(iter(CompactModuleClassProjectionFamily.collect_raw_overlap_modules((mod,))))
+            if tuple((c.symbol, c.base_references, c.member_binding_names) for c in old_p.classes) != tuple((c.symbol, c.base_references, c.member_binding_names) for c in new_p.classes):
+                return False
+        return True
+    def _signature_preserving_parent(self) -> CodemodSourceSnapshot | None:
+        parent = self._parent_snapshot
+        return parent if parent is not None and self._preserves_parent_class_signatures() else None
     @cached_property
     def overlap_class_projections(self) -> tuple[CompactModuleClassProjection, ...]:
         if 'compact_class_projections' in self.__dict__: return self.compact_class_projections
+        if (parent := self._signature_preserving_parent()) is not None:
+            if (parent_projs := parent._cached_overlap_projections()) is not None:
+                changed = self._changed_from_parent
+                parent_by_path = {p.file_path: p for p in parent_projs}
+                spliced: list[CompactModuleClassProjection] = []
+                for mod in self.parsed_modules:
+                    old_p = parent_by_path[mod.file_path]
+                    if mod.file_path not in changed:
+                        spliced.append(old_p)
+                    else:
+                        new_p = next(iter(CompactModuleClassProjectionFamily.collect_raw_overlap_modules((mod,))))
+                        spliced.append(replace(new_p, classes=tuple(replace(co, line=cn.line, end_line=cn.end_line) for co, cn in zip(old_p.classes, new_p.classes, strict=True))))
+                return tuple(spliced)
         reused = self._incremental_class_projections(parent_cache_keys=('compact_class_projections', 'overlap_class_projections'), collect=CompactModuleClassProjectionFamily.collect_raw_overlap_modules)
         return reused if reused is not None else tuple(CompactModuleClassProjectionFamily.collect_overlap_modules(self.parsed_modules))
     @cached_property
@@ -891,9 +945,17 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             return previous_index.projected(previous_projections, self.overlap_class_projections)
         return build_compact_class_family_index(self.overlap_class_projections)
     @cached_property
-    def class_overlap_verdicts(self) -> ClassOverlapVerdicts: return ClassOverlapVerdicts(self.overlap_class_projections, self.overlap_class_index)
+    def class_overlap_verdicts(self) -> ClassOverlapVerdicts:
+        if (parent := self._signature_preserving_parent()) is not None:
+            if (reused_verdicts := parent._cached_class_overlap_verdicts()) is not None:
+                return reused_verdicts
+        return ClassOverlapVerdicts(self.overlap_class_projections, self.overlap_class_index)
     @cached_property
-    def declared_receiver_typing(self) -> DeclaredReceiverTyping: return DeclaredReceiverTyping.from_projections(self.compact_class_projections, self.compact_class_index)
+    def declared_receiver_typing(self) -> DeclaredReceiverTyping:
+        if (parent := self._signature_preserving_parent()) is not None:
+            if (reused_typing := parent._cached_declared_receiver_typing()) is not None:
+                return reused_typing
+        return DeclaredReceiverTyping.from_projections(self.overlap_class_projections, self.overlap_class_index)
     @cached_property
     def exact_leaf_method_component_builder(self) -> ExactLeafMethodAncestorPromotionComponentBuilder: return ExactLeafMethodAncestorPromotionComponentBuilder.from_modules(self.parsed_modules)
     @cached_property
@@ -968,6 +1030,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         return {file_path: parsed.source_signature if (parsed := cached.get(file_path)) is not None else CodemodSourceRevision.hash_source(source) for file_path, source in self.sources_by_file_path.items()}
     def simulate_rewrites(self, rewrites: Iterable[PlannedSourceRewrite], *, backend: CodemodBackend | None=None) -> CodemodSimulationReport: return simulate_planned_rewrites(self.source_index, rewrites, self.sources_by_file_path, backend=backend, known_hashes=self.source_signatures_by_file_path)
     def validate_rewrites(self, rewrites: Iterable[PlannedSourceRewrite], *, backend: CodemodBackend | None=None) -> dict[str, str]: return validate_planned_rewrites(self.source_index, rewrites, self.sources_by_file_path, backend=backend)
+    def apply_rewrites(self, rewrites: Iterable[PlannedSourceRewrite], *, backend: CodemodBackend | None=None) -> dict[str, str]: return SourceRewriteSimulationAuthority(source_index=self.source_index, sources_by_file_path=self.sources_by_file_path, backend=backend or CodemodBackend.AST_SPAN).apply_rewrites(rewrites)
     def evaluate_guard_suite(self, guard_suite: ArchitectureGuardSuite) -> ArchitectureGuardReport: return guard_suite.evaluate(self.source_index, self.sources_by_file_path, module_nodes_by_file_path=self.module_nodes_by_file_path)
     def plan_from_findings(self, findings: Iterable[RefactorFinding], *, detector_ids: Iterable[str]=(), frontier_budget: FindingRecipeFrontierBudget | None=None) -> FindingRecipePlan: return codemod_plan_from_findings(findings, detector_ids=detector_ids, frontier_budget=frontier_budget, selector_context=self)
     def source_index_report(self) -> CodemodSourceIndexReport: return CodemodSourceIndexReport(self.source_index)
@@ -2649,6 +2712,18 @@ class SourceRewriteSimulationAuthority(IndexedSourceAuthority):
     def _validate_rewritten_sources(self, rewritten_paths: tuple[str, ...], changed_sources: Mapping[str, str]) -> None:
         for file_path in rewritten_paths: self.backend.validate_source(changed_sources[file_path], file_path)
         validate_rewritten_lexical_scopes_batch(tuple(((file_path, self.sources_by_file_path[file_path], changed_sources[file_path]) for file_path in rewritten_paths)))
+    def apply_rewrites(self, rewrites: Iterable[PlannedSourceRewrite]) -> dict[str, str]:
+        grouped = self._resolve_and_group_rewrites(rewrites)
+        rewritten_paths = tuple(sorted(grouped))
+        changed_sources: dict[str, str] = {}
+        for file_path in rewritten_paths:
+            lines = self.sources_by_file_path[file_path].splitlines(keepends=True)
+            for resolved_rewrite in sorted(grouped[file_path], key=lambda item: (item.target.line, item.target.end_line), reverse=True):
+                start_index, end_index = _resolved_rewrite_span(lines, resolved_rewrite)
+                lines[start_index:end_index] = resolved_rewrite.rewrite.replacement_source.splitlines(keepends=True)
+            changed_sources[file_path] = ''.join(lines)
+        for file_path in rewritten_paths: self.backend.validate_source(changed_sources[file_path], file_path)
+        return changed_sources
     def validate_rewrites(self, rewrites: Iterable[PlannedSourceRewrite]) -> dict[str, str]:
         grouped = self._resolve_and_group_rewrites(rewrites)
         rewritten_paths = tuple(sorted(grouped))

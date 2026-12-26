@@ -25,6 +25,7 @@ from nominal_refactor_advisor.codemod_declaration_source import ClassHeaderSpanS
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable, MovedTopLevelDeclarationSource, SourceTopLevelDeclarationIndex
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation, SourceReprovedOperation
+from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import DynamicTargetLoweringOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
@@ -95,8 +96,10 @@ class ReplaceClassBaseOperation(ClassBaseMutationOperationABC):
     def replacement_header_lines(self, header_authority): return header_authority.with_replaced_base(self.base_name, self.replacement_base_name)
 
 @dataclass(frozen=True, kw_only=True)
-class DirectClassBaseReplacementOperationABC(RepositorySourceReprovedOperation):
+class DirectClassBaseReplacementOperationABC(DynamicTargetLoweringOperation):
     replacement_base: SourceRewriteTarget
+    def dynamic_subclass_targets(self) -> tuple[SourceRewriteTarget, ...]:
+        return (self.replacement_base,)
     def direct_class_base_source_edits(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         replaced = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
         replacement = ResolvedClassTarget.from_rewrite_target(snapshot, self.replacement_base)
@@ -109,7 +112,9 @@ class DirectClassBaseReplacementOperationABC(RepositorySourceReprovedOperation):
         return tuple((edit for child_target_id in child_target_ids for edit in self.child_source_edits(snapshot, replaced_symbol, replacement_symbol, replacement, child_target_id)))
     def current_source_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]:
         snapshot = context.execution_snapshot()
-        self.source_edits_from_snapshot(snapshot)
+        self.source_edits_from_snapshot(self.lowered_snapshot(snapshot)[0])
+        if not self.replacement_base.optional_target_id(context.source_index):
+            return ()
         return (ast_target_authority_claim_from_target(ResolvedClassTarget.from_rewrite_target(snapshot, self.replacement_base), authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)
     def child_source_edits(self, snapshot: CodemodSourceSnapshot, replaced_symbol: str, replacement_symbol: str, replacement: ResolvedClassTarget, child_target_id: str) -> tuple[NominalSourceEdit, ...]:
         child_target = snapshot.source_index.target_by_id[child_target_id]

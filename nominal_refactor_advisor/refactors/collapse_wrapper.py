@@ -11,7 +11,7 @@ from nominal_refactor_advisor.ast_field_decoders import PositionedAstNode, alias
 from nominal_refactor_advisor.ast_projection import CallKeywords, visit_children
 from nominal_refactor_advisor.class_index import PROPERTY_DECORATOR
 from nominal_refactor_advisor.codemod_module_declarations import is_script_guard
-from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
+from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import DynamicTargetLoweringOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
 from nominal_refactor_advisor.compound_classitis import find_wrapper_tower_candidates
@@ -1158,7 +1158,7 @@ def screen_single_caller_wrapper_candidate(wrapper_node: ast.ClassDef, wrapper_m
     return EphemeralHelperCollapseMode(binding_label=label or wrapper_simple)
 
 @dataclass(frozen=True, kw_only=True)
-class CollapseSingleCallerWrapperOperation(RepositorySourceReprovedOperation):
+class CollapseSingleCallerWrapperOperation(DynamicTargetLoweringOperation):
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         wrapper = OverlapClass.require(snapshot, self.target)
         return _discover_single_caller_edits(snapshot, wrapper, self.rationale_text(f'Collapses single-caller wrapper `{wrapper.qualname}` onto its sole owner / module functions and deletes `{wrapper.qualname}` (Paper 1 Thm 4.6).'))
@@ -1184,7 +1184,8 @@ def _is_zero_arg_provider_init(node: ast.FunctionDef | ast.AsyncFunctionDef, pro
         return False
     return saw_assign
 
-class CollapseWrapperTowerOperation(RepositorySourceReprovedOperation):
+@dataclass(frozen=True, kw_only=True)
+class CollapseWrapperTowerOperation(DynamicTargetLoweringOperation):
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         leaf_cls = OverlapClass.require(snapshot, self.target)
         verdicts = snapshot.class_overlap_verdicts

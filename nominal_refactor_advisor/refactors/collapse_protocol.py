@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations, end_column_offsets, end_line_numbers, kwarg_parameters, vararg_parameters
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
-from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
+from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import DynamicTargetLoweringOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
@@ -71,7 +71,7 @@ def _import_from_remaining_line(imp: ast.ImportFrom, dropped_names: frozenset[st
     indent, mod_str = ' ' * imp.col_offset, f"{'.' * imp.level}{imp.module or ''}"
     rendered = [f'{a.name} as {a.asname}' if a.asname else a.name for a in remaining]
     single = f"{indent}from {mod_str} import {', '.join(rendered)}\n"
-    if len(single) - 1 > 118 or ((imp.end_lineno or imp.lineno) > imp.lineno and len(rendered) > 3):
+    if (imp.end_lineno or imp.lineno) > imp.lineno and len(rendered) > 3:
         return f"{indent}from {mod_str} import (\n{''.join(f'{indent}    {n},\n' for n in rendered)}{indent})\n"
     return single
 
@@ -606,10 +606,17 @@ def _drop_owner_subclass_bases(snapshot: CodemodSourceSnapshot, contract: Overla
 
 
 @dataclass(frozen=True, kw_only=True)
-class CollapseProtocolOperation(RepositorySourceReprovedOperation):
+class CollapseProtocolOperation(DynamicTargetLoweringOperation):
     replacement_file_path: str | None = None
     replacement_qualname: str | None = None
     phantom_fallback_type: str | None = None
+    def _replacement_target(self) -> SourceRewriteTarget | None:
+        if self.replacement_file_path is not None and self.replacement_qualname is not None:
+            return SourceRewriteTarget(file_path=self.replacement_file_path, qualname=self.replacement_qualname)
+        return None
+    def dynamic_subclass_targets(self) -> tuple[SourceRewriteTarget, ...]:
+        rep = self._replacement_target()
+        return (rep,) if rep is not None else ()
     @classmethod
     def to_owner(cls, target: SourceRewriteTarget, replacement: SourceRewriteTarget, *, rationale: str = '') -> CollapseProtocolOperation:
         return cls(target=target, replacement_file_path=replacement.file_path, replacement_qualname=replacement.qualname, rationale=rationale)
@@ -639,8 +646,8 @@ class CollapseProtocolOperation(RepositorySourceReprovedOperation):
             req_methods, req_attrs = frozenset(req_m), frozenset(req_a)
             owner: OverlapClass | None = None
             is_dead = False
-            if self.replacement_file_path is not None and self.replacement_qualname is not None:
-                owner = OverlapClass.require(snapshot, SourceRewriteTarget(file_path=self.replacement_file_path, qualname=self.replacement_qualname))
+            if (rep_target := self._replacement_target()) is not None:
+                owner = OverlapClass.require(snapshot, rep_target)
                 NeedsInput.fail_if(owner.symbol == contract.symbol, f'replacement owner for `{contract.qualname}` cannot be itself.', NeededInput.SOURCE_CHANGE)
                 o_all, o_methods = _mro_member_sets_for_class(index, owner.symbol)
                 missing = [*sorted(req_methods - o_methods), *sorted(req_attrs - o_all)]
@@ -794,8 +801,7 @@ class CollapseProtocolOperation(RepositorySourceReprovedOperation):
         return snapshot.retained_operation_derivation((self, CollapseProtocolOperation._plan_outcome), derive)
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]: return self._plan_outcome(snapshot)[0]
     def source_file_deletions(self, context: CodemodSelectorContext) -> tuple[SourceFileDeletion, ...]:
-        snapshot = context.execution_snapshot()
-        return self.required_reproof(lambda: self._plan_outcome(snapshot)[1])
+        return self.required_reproof(lambda: self._plan_outcome(self.lowered_execution_snapshot(context))[1])
 
 
 def evaluate_collapse_protocol_finding(synthesizer: FindingRecipeSynthesizer, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:

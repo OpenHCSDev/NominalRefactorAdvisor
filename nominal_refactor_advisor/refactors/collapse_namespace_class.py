@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
+from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import DynamicTargetLoweringOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
@@ -368,7 +368,7 @@ def collect_module_namespace_class_bindings(tree: ast.Module, *, module_name: st
     return ModuleNamespaceBindings(frozenset(local_names), frozenset(mod_aliases), tuple(matching_imports))
 
 @dataclass(frozen=True, kw_only=True)
-class CollapseNamespaceClassOperation(RepositorySourceReprovedOperation):
+class CollapseNamespaceClassOperation(DynamicTargetLoweringOperation):
     prefix: str | None = None
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         source_path = self.required_source_path(snapshot, self.operation_key())
