@@ -415,14 +415,25 @@ def _synthetic_dynamic_class_defs(statement: ast.stmt) -> tuple[ast.ClassDef, ..
     if call and is_plural_declare:
         if len(call.args) >= 3 and isinstance(call.args[2], ast.Dict):
             spec_outer = call.args[2]
-            default_base = (call.args[0],)
-            is_dc_multi = 'dataclass' in callee
+            default_base = tuple(_expr_tuple(call.args[0]))
+            is_dc_multi = 'dataclass' in callee or 'record' in callee
             multi: list[ast.ClassDef] = []
             for k_n, v_n in zip(spec_outer.keys, spec_outer.values):
                 k_nm = _const_ident(k_n)
-                if k_nm and isinstance(v_n, ast.Dict):
+                if not k_nm or v_n is None:
+                    continue
+                if isinstance(v_n, ast.Dict):
                     pairs = [(sk_s, sv) for sk, sv in zip(v_n.keys, v_n.values) if (sk_s := _const_ident(sk)) and sv]
-                    multi.append(_synthetic_from_dict_pairs(k_nm, pairs, default_base, (), is_dc_multi, statement))
+                    f_expr_m = _pair_value(pairs, frozenset({'fields', '_fields'}))
+                    f_stmts_m = _make_dataclass_field_stmts(f_expr_m, statement) if f_expr_m is not None else ()
+                    multi.append(_synthetic_from_dict_pairs(k_nm, pairs, default_base, f_stmts_m, is_dc_multi, statement))
+                elif 'record' in callee:
+                    f_expr_r: ast.expr = v_n
+                    pairs_r: list[tuple[str, ast.expr]] = []
+                    if isinstance(v_n, ast.Tuple) and len(v_n.elts) == 2 and isinstance(v_n.elts[1], ast.Dict):
+                        f_expr_r = v_n.elts[0]
+                        pairs_r = [(sk_s, sv) for sk, sv in zip(v_n.elts[1].keys, v_n.elts[1].values) if (sk_s := _const_ident(sk)) and sv]
+                    multi.append(_synthetic_from_dict_pairs(k_nm, pairs_r, default_base, _make_dataclass_field_stmts(f_expr_r, statement), True, statement))
             if multi:
                 return tuple(multi)
         elif 'record' in callee and len(call.args) >= 2:
