@@ -25,12 +25,17 @@ def _logical_loc(source: str) -> int:
     return count
 
 def _module_size_stats(tree: ast.AST) -> tuple[int, dict[str, int]]:
+    from nominal_refactor_advisor.class_symbols import _synthetic_dynamic_class_defs
     node_count = 0
     classes: dict[str, int] = {}
     for node in ast.walk(tree):
         node_count += 1
         if isinstance(node, ast.ClassDef):
             classes.setdefault(node.name, node.lineno)
+    if isinstance(tree, ast.Module):
+        for stmt in tree.body:
+            for syn in _synthetic_dynamic_class_defs(stmt):
+                classes.setdefault(syn.name, getattr(syn, 'lineno', stmt.lineno))
     return (node_count, classes)
 
 @dataclass(frozen=True)

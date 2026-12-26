@@ -927,8 +927,10 @@ class CollapseFieldSubsetMixinOperation(DynamicTargetLoweringOperation):
             f'`{mixin.qualname}` has {len(direct_sub_facts)} direct subclasses (> max_children={self.max_children}).',
             NeededInput.PROOF,
         )
+        mixin_has_own_fields = any(isinstance(st, (ast.AnnAssign, ast.Assign)) and not _is_empty_slots_stmt(st) for st in mixin.node.body)
+        is_pure_empty_inter = not mixin_has_own_fields and not mixin.facts.declares_autoregister_meta and '__registry__' not in {name_id(single_assign_target(s)) for s in mixin.node.body if isinstance(s, ast.Assign)} and not any(kw.arg in ('affix', 'metaclass') for kw in mixin.node.keywords)
         NeedsInput.fail_if(
-            (r := _registered_family_refusal_reason(snapshot, mixin)),
+            (r := _registered_family_refusal_reason(snapshot, mixin, allow_declared_family=is_pure_empty_inter, allow_value_family=is_pure_empty_inter, allow_autoregister=is_pure_empty_inter)),
             r,
             NeededInput.SOURCE_CHANGE,
         )
@@ -1133,8 +1135,9 @@ class CollapseFieldSubsetMixinOperation(DynamicTargetLoweringOperation):
                 )
 
         net_loc, net_chars = _exact_edits_delta(snapshot, edits)
+        non_compressing = (net_loc > 0) if not mixin_has_own_fields else (net_loc >= 0 or net_chars >= 0)
         NeedsInput.fail_if(
-            net_loc >= 0 or net_chars >= 0,
+            non_compressing,
             f'collapsing `{mixin.qualname}` across {len(children)} subclass(es) is non-compressing '
             f'(net_loc={net_loc:+d}, net_chars={net_chars:+d}); keeping shared base.',
             NeededInput.PROOF,

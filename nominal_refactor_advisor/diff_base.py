@@ -676,12 +676,22 @@ def _edges_absent_from_untouched_subpackages(candidate_edges: frozenset[str], mo
     return tuple(sorted(remaining))
 
 def _measure_changed_modules(modules: ParsedModuleSet, target_paths: frozenset[str]) -> tuple[int, int, int, frozenset[str]]:
+    from nominal_refactor_advisor.class_symbols import _synthetic_dynamic_class_defs
     class_defs = none_checks = type_checks = 0
     edges: set[str] = set()
     for module in modules:
         if module.resolved_file_path not in target_paths:
             continue
         mod_name = module.module_name
+        seen_top_cls: set[str] = set()
+        for stmt in module.module.body:
+            if isinstance(stmt, ast.ClassDef):
+                seen_top_cls.add(stmt.name)
+            else:
+                for syn in _synthetic_dynamic_class_defs(stmt):
+                    if syn.name not in seen_top_cls:
+                        seen_top_cls.add(syn.name)
+                        class_defs += 1
         for node in ast.walk(module.module):
             if isinstance(node, ast.ClassDef):
                 class_defs += 1

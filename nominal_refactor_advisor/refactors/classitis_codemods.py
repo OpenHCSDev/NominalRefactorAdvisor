@@ -594,9 +594,13 @@ class CollapseStatefulLeavesToEnumOperation(SubclassTargetedDynamicLoweringOpera
         if not is_subset and not base_params and all((not _has_dataclass_decorator(leaf.node) or _is_zero_field_dataclass_leaf(leaf.node, _extract_class_body_attrs(leaf.node, parsed_by_path[leaf.file_path].source))) and not _extract_dataclass_body_parts(leaf.node, parsed_by_path[leaf.file_path].source)[3] for leaf in leaf_objs):
             try: return CollapseHollowHierarchyToEnumOperation(target=self.target, rationale=self.rationale).source_edits_from_snapshot(snapshot)
             except NeedsInput: pass
-        used_df_apis: frozenset[str] = frozenset()
         if uses_df:
-            raise NeedsInput(f'`{base.qualname}` inherits `DeclaredFamily`; preserve nominal `DeclaredFamily` registration or use `RegisteredEnumMeta`.', NeededInput.PROOF)
+            prelim_names = frozenset({base.facts.simple_name, *(l.facts.simple_name for l in leaf_objs)})
+            if (df_hit := _find_declared_family_usage_hit(snapshot, prelim_names, allow_enum_compat_apis=True)) is not None:
+                raise NeedsInput(f'`{df_hit[0]}:{df_hit[1]}` {df_hit[2]}; preserve nominal `DeclaredFamily` registration.', NeededInput.PROOF)
+            used_df_apis = _collect_enum_compat_df_apis(snapshot, prelim_names)
+        else:
+            used_df_apis = frozenset()
         raw_leaf_info: list[tuple[OverlapClass, ParsedModule, tuple[_DataclassFieldDecl, ...], tuple[_ParamSpec, ...], Mapping[str, str], Mapping[str, str], Mapping[str, ast.expr], bool, dict[str, TrivialReturnMethodDecl], dict[str, _BodyMethodDecl]]] = []
         class_attr_order: list[str] = []
         class_attr_types: dict[str, str] = {}
@@ -624,7 +628,9 @@ class CollapseStatefulLeavesToEnumOperation(SubclassTargetedDynamicLoweringOpera
             NeedsInput.fail_if((str_reason := _string_import_refusal_reason(snapshot, leaf_parsed.module_name, leaf.facts.simple_name)), str_reason, NeededInput.PROOF)
             fields, methods, trivial_decls, body_decls, unsupported = _extract_dataclass_body_parts(leaf.node, leaf_parsed.source)
             NeedsInput.fail_if(unsupported, f'Leaf `{leaf.qualname}` has {unsupported}.', NeededInput.PROOF)
-            if methods: raise NeedsInput(f"Leaf `{leaf.qualname}` defines method(s) {', '.join(methods)}; lift shared behavior to base before collapsing.", NeededInput.PROOF)
+            non_const_triv = tuple(d.name for d in trivial_decls if not d.is_constant_value)
+            behav_methods = (*methods, *(d.name for d in body_decls), *non_const_triv)
+            if behav_methods: raise NeedsInput(f"Leaf `{leaf.qualname}` defines behavioral method(s) {', '.join(behav_methods)}; keep nominal behavioral subclasses instead of tag-switching.", NeededInput.PROOF)
             leaf_is_dc = _has_dataclass_decorator(leaf.node)
             if leaf_is_dc:
                 all_non_dc_class_attr = False
@@ -974,7 +980,7 @@ def partition_all_stateful_thin_leaf_groups_ast(base_node: ast.ClassDef, base_so
         if extras is None or _class_keyword_refusal_reason(leaf_node, allow_standard_metaclass=False, allow_declared_name=uses_df): continue
         extras_sig = tuple(ast.unparse(b) for b in extras)
         fields, methods, trivial_decls, body_decls, unsupported = _extract_dataclass_body_parts(leaf_node, leaf_source)
-        if unsupported or methods: continue
+        if unsupported or methods or body_decls or any(not d.is_constant_value for d in trivial_decls): continue
         if _has_dataclass_decorator(leaf_node):
             if any(f.name in base_field_names for f in fields): continue
             extra = tuple(f for f in fields if f.name not in base_field_names)

@@ -107,12 +107,15 @@ def _simple_expr_tail_visitor(_root):
 
 def _expr_tail_name(expr: ast.expr) -> str: return _simple_expr_tail_visitor(expr)
 
-def _same_module_symbol_ref_lines(tree: ast.AST, symbol_name: str, excluded_node: ast.AST) -> list[int]:
+def _same_module_symbol_ref_lines(tree: ast.AST, symbol_name: str, excluded_node: ast.AST, *, ignore_dunder_all: bool = False) -> list[int]:
     lines: list[int] = []
     stack: list[ast.AST] = [tree]
     while stack:
         if (node := stack.pop()) is excluded_node: continue
-        if isinstance(node, ast.Name) and node.id == symbol_name or isinstance(node, ast.Assign) and any((_expr_tail_name(target) == '__all__' for target in node.targets)) and _dunder_all_export_collector(node.value, symbol_name): lines.append(node.lineno)
+        if isinstance(node, ast.Assign) and any((_expr_tail_name(target) == '__all__' for target in node.targets)):
+            if not ignore_dunder_all and _dunder_all_export_collector(node.value, symbol_name): lines.append(node.lineno)
+            continue
+        if isinstance(node, ast.Name) and node.id == symbol_name: lines.append(node.lineno)
         stack.extend(ast.iter_child_nodes(node))
     return lines
 
@@ -178,7 +181,8 @@ def _check_declaration_registration_effects(target_node: ast.AST, target_qualnam
         NeedsInput.fail_if(base_tail in _UNSAFE_REGISTRATION_METACLASSES, f'`{target_qualname}` inherits registration base `{base_sym}` which may register subclasses at class-creation time', NeededInput.PROOF)
         if (base_cls := overlap_index.classes_by_symbol.get(base_sym)) is None: continue
         NeedsInput.fail_if(base_cls.declares_autoregister_meta or base_cls.is_registration_authority, f'`{target_qualname}` inherits registration authority `{base_sym}` (potential class-creation registration side effect)', NeededInput.PROOF)
-        NeedsInput.fail_if('__init_subclass__' in base_cls.method_names, f'`{target_qualname}` inherits `{base_sym}` which defines `__init_subclass__` (potential class-creation registration side effect)', NeededInput.PROOF)
+        from nominal_refactor_advisor.refactors.collapse_mixin import _ancestor_init_subclass_is_non_enumerating
+        NeedsInput.fail_if('__init_subclass__' in base_cls.method_names and not _ancestor_init_subclass_is_non_enumerating(snapshot, base_sym), f'`{target_qualname}` inherits `{base_sym}` which defines `__init_subclass__` (potential class-creation registration side effect)', NeededInput.PROOF)
         for raw_base in base_cls.declared_base_names:
             tail = raw_base.split('[', 1)[0].rsplit('.', maxsplit=1)[-1]
             NeedsInput.fail_if(tail in _UNSAFE_REGISTRATION_METACLASSES, f'`{target_qualname}` inherits registration base `{raw_base}` via `{base_sym}`', NeededInput.PROOF)
@@ -190,10 +194,10 @@ def _check_declaration_registration_effects(target_node: ast.AST, target_qualnam
                 if f'{anc_name}.__subclasses__' in mod.source:
                     raise NeedsInput(f'`{target_qualname}` inherits `{anc_name}` which is enumerated via `__subclasses__()` in {mod.file_path}', NeededInput.PROOF)
 
-def _find_declaration_references(target_node: ast.AST, target_file: str, target_module: str, target_qualname: str, target_symbol: str, snapshot: CodemodSourceSnapshot) -> tuple[str, ...]:
+def _find_declaration_references(target_node: ast.AST, target_file: str, target_module: str, target_qualname: str, target_symbol: str, snapshot: CodemodSourceSnapshot, *, ignore_dunder_all: bool = False) -> tuple[str, ...]:
     refs: list[str] = []
     if (target_parsed := (parsed_by_path := {mod.file_path: mod for mod in snapshot.parsed_modules}).get(target_file)) is not None:
-        refs.extend((f'{target_file}:{line}' for line in sorted(set(_same_module_symbol_ref_lines(target_parsed.module, target_qualname, target_node)))))
+        refs.extend((f'{target_file}:{line}' for line in sorted(set(_same_module_symbol_ref_lines(target_parsed.module, target_qualname, target_node, ignore_dunder_all=ignore_dunder_all)))))
     refs.extend((f'{candidate_cls.file_path}:{candidate_cls.line} (subclass {candidate_cls.qualname})' for candidate_symbol, candidate_cls in snapshot.overlap_class_index.classes_by_symbol.items() if not candidate_symbol == target_symbol if target_symbol in candidate_cls.resolved_base_symbols))
     for file_path in sorted(parsed_by_path):
         if not (file_path == target_file or target_qualname not in (other_mod := parsed_by_path[file_path]).source):
@@ -264,10 +268,14 @@ class DeleteUnusedDeclarationOperation(DeleteTargetOperation):
         target_parsed = {mod.file_path: mod for mod in snapshot.parsed_modules}.get(digest.file_path)
         target_module = target_parsed.module_name if target_parsed is not None else digest.file_path
         target_symbol = f'{target_module}.{digest.qualname}'
+        from nominal_refactor_advisor.restated_fact_observations import ProjectEntryPoints
+        from nominal_refactor_advisor.refactors.horizontal_collapse import _prune_all_exports_edits
+        is_protected_entry = ProjectEntryPoints.declared_for(Path(m.file_path) for m in snapshot.parsed_modules).protects(target_module)
         _check_declaration_registration_effects(target_node, digest.qualname, target_symbol, snapshot)
-        if (references := _find_declaration_references(target_node, digest.file_path, target_module, digest.qualname, target_symbol, snapshot)):
+        if (references := _find_declaration_references(target_node, digest.file_path, target_module, digest.qualname, target_symbol, snapshot, ignore_dunder_all=not is_protected_entry)):
             raise NeedsInput(f"`{digest.qualname}` still has {len(references)} indexed reference(s): {', '.join(references[:5])}{(f' (+{len(references) - 5} more)' if len(references) > 5 else '')}", NeededInput.PROOF)
-        return super().source_edits(context)
+        extra_all_edits = _prune_all_exports_edits(digest.file_path, target_parsed.module, frozenset({digest.qualname}), self.rationale or f'Prune deleted `{digest.qualname}` from `__all__`.') if (not is_protected_entry and target_parsed is not None) else ()
+        return (*super().source_edits(context), *extra_all_edits)
 
 @dataclass(frozen=True, kw_only=True)
 class EraseDeadCompatibilityOperation(TargetDeletionOperationABC):

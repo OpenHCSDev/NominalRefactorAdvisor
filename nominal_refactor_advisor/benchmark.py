@@ -118,11 +118,12 @@ class FocusedScanBenchmark:
 
     @staticmethod
     def _payload(stdout_text: str, stderr_text: str) -> tuple[dict[str, Any], str | None]:
+        import ast as _ast
         try:
-            payload = json.loads(stdout_text)
-        except json.JSONDecodeError as error:
+            payload = _ast.literal_eval(stdout_text.strip())
+        except (ValueError, SyntaxError) as error:
             return ({}, (stderr_text.strip() or stdout_text.strip() or str(error))[-2000:])
-        return ({}, 'benchmark subprocess emitted a non-object JSON payload') if not isinstance(payload, dict) else (payload, None)
+        return ({}, 'benchmark subprocess emitted a non-dict payload') if not isinstance(payload, dict) else (payload, None)
 
     @staticmethod
     def _optional_int(payload: object, key: str) -> int | None:
