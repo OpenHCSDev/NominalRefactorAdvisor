@@ -612,8 +612,7 @@ class DeclaredBasePickMetrics(FindingMetrics):
     def owner_pick_template_defaults(self, authority_evidence: SourceLocation | None) -> tuple[str, str, list[dict[str, object]]]:
         return (self.base_pick_owner_name(authority_evidence) or '', '', [])
 
-    def base_pick_owner_label(self) -> str:
-        return 'declaring family'
+    base_pick_owner_label: ClassVar[str] = 'declaring family'
 
     def default_base_pick_spec(self, authority_evidence: SourceLocation | None, used_names: set[str]) -> DefaultBasePickSpec | None:
         if not (owner := self.base_pick_owner_name(authority_evidence)):
@@ -658,8 +657,7 @@ class HiddenImportCycleMetrics(DeclaredBasePickMetrics):
     def base_pick_owner_name(self, authority_evidence: SourceLocation | None) -> str | None:
         return self.hub
 
-    def base_pick_owner_label(self) -> str:
-        return 'cycle hub'
+    base_pick_owner_label = 'cycle hub'
 
     def default_base_pick_spec(self, authority_evidence: SourceLocation | None, used_names: set[str]) -> DefaultBasePickSpec | None:
         short = self.hub.rpartition('.')[2]
@@ -671,8 +669,7 @@ class ConsumerBasePickMetrics(DeclaredBasePickMetrics):
     def base_pick_owner_name(self, authority_evidence):
         return self.consumer_symbol
 
-    def base_pick_owner_label(self):
-        return 'consumer'
+    base_pick_owner_label = 'consumer'
 
 class FunctionBasePickMetrics(DeclaredBasePickMetrics):
     function_symbol: str
@@ -680,8 +677,7 @@ class FunctionBasePickMetrics(DeclaredBasePickMetrics):
     def base_pick_owner_name(self, authority_evidence):
         return self.function_symbol
 
-    def base_pick_owner_label(self):
-        return 'function'
+    base_pick_owner_label = 'function'
 
 @dataclass(frozen=True)
 class OwnTypeTestMetrics(ConsumerBasePickMetrics):
@@ -757,8 +753,7 @@ class OwnStateBranchAnswerMetrics(ConsumerLocationRegressionMixin, DeclaredBaseP
     def base_pick_owner_name(self, authority_evidence: SourceLocation | None) -> str | None:
         return f'{self.record_qualname}.{self.member_name}'
 
-    def base_pick_owner_label(self) -> str:
-        return 'own-state predicate'
+    base_pick_owner_label = 'own-state predicate'
 
     def default_base_pick_spec(self, authority_evidence: SourceLocation | None, used_names: set[str]) -> DefaultBasePickSpec | None:
         rec_short = self.record_qualname.rpartition('.')[2]
@@ -1088,6 +1083,3 @@ class RefactorPlan(RefactorPatternEvidenceCarrier):
 
     def touched_files(self) -> frozenset[str]:
         return frozenset((item.file_path for item in self.evidence if item.file_path))
-
-class RequiredRelationIdentity(NominalDeclarationIdentity):
-    pass

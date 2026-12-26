@@ -57,11 +57,12 @@ from nominal_refactor_advisor.indirection_graph import (
     BoundaryProtection,
     CallableIndirectionNode,
     ContractibleChain,
-    IndirectionGraph,
     IndirectionGraphReport,
     _follow_unprotected_chain,
     _ParsedModuleContext,
     compose_chain_call_expr,
+    analyze,
+    indirection_graph_analyze_target,
 )
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
@@ -272,7 +273,7 @@ class _SnapshotIndirectionCache:
         follow_chain: bool,
         sources_by_file_path: Mapping[str, str],
     ) -> IndirectionGraphReport:
-        return IndirectionGraph.analyze_target(
+        return indirection_graph_analyze_target(
             self.index,
             source_path,
             qualname,
@@ -1440,7 +1441,7 @@ class _IndirectionFixpointSession:
         self._sync_active_index()
         active_snap = self.state.active_snapshot
         parsed_by_path = {pm.file_path: pm for pm in active_snap.parsed_modules}
-        report = IndirectionGraph.analyze(
+        report = analyze(
             self.active_index,
             subtrees=self.subtrees,
             sources_by_file_path=active_snap.sources_by_file_path,
@@ -1971,21 +1972,3 @@ def collapse_indirection_chain_operation(
         declared_receivers_only=declared_receivers_only,
         rationale=rationale,
     )
-
-
-def iter_contractible_chain_operations(
-    index: RepositoryQueryIndex,
-    *,
-    subtrees: Sequence[str] = (),
-    limit: int = 0,
-) -> Iterator[CollapseIndirectionChainOperation]:
-    report = IndirectionGraph.analyze(index, subtrees=subtrees)
-    for count, chain in enumerate(report.contractible_chains, start=1):
-        yield collapse_indirection_chain_operation(
-            chain.root.file_path,
-            chain.root.local_qualname,
-            follow_chain=True,
-            require_net_negative=True,
-        )
-        if limit > 0 and count >= limit:
-            break

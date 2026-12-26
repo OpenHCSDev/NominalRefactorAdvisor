@@ -414,12 +414,10 @@ class AnalysisCacheEntryContext:
     presentation_roots: tuple[str, ...] = field(default=(), compare=False, repr=False)
     schema: AnalysisCacheSchema = analysis_cache_schema
     def store_summary_and_latest_pointer(self, storage, owner, findings, latest_pointer_policy): return None
-@dataclass(frozen=True, kw_only=True)
-class AnalysisOrchestrationContext(AnalysisCacheEntryContext):
-    engine: AnalysisEngineSignature = field(default_factory=AnalysisEngineSignature.current)
 
 @dataclass(frozen=True, kw_only=True)
-class AnalysisCacheIdentity(AnalysisOrchestrationContext):
+class AnalysisCacheIdentity(AnalysisCacheEntryContext):
+    engine: AnalysisEngineSignature = field(default_factory=AnalysisEngineSignature.current)
     roots: tuple[str, ...]
     source_files: tuple[SourceFileSignature, ...]
     report_filter_roots: tuple[str, ...] = field(default=(), repr=False)
@@ -455,7 +453,8 @@ class AnalysisCacheIdentity(AnalysisOrchestrationContext):
         if latest_pointer_policy is AnalysisLatestPointerPolicy.UPDATE: owner._store_latest(self, findings, storage)
 
 @dataclass(frozen=True, kw_only=True)
-class AnalysisCacheFamilyIdentity(AnalysisOrchestrationContext):
+class AnalysisCacheFamilyIdentity(AnalysisCacheEntryContext):
+    engine: AnalysisEngineSignature = field(default_factory=AnalysisEngineSignature.current)
     roots: tuple[str, ...]
     source_file_paths: tuple[str, ...]
     report_filter_roots: tuple[str, ...] = field(default=(), repr=False)

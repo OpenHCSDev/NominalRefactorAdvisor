@@ -6,7 +6,7 @@ from uuid import uuid4
 from nominal_refactor_advisor.codemod_cli import CodemodInvocation, _build_codemod_parser, _registered_codemod_verbs
 from nominal_refactor_advisor.heavy_run_messages import HeavyRequest
 from nominal_refactor_advisor.heavy_run_server import _run_in_this_process
-from nominal_refactor_advisor.operation_receipts import ReceiptJournal
+from nominal_refactor_advisor.operation_journal import OperationJournal
 
 root = Path(__file__).parent / ('native-path-policies-' + uuid4().hex)
 root.mkdir()
@@ -35,7 +35,7 @@ request = invocation.heavy_request
 assert request.execution_options.roots == (str(source), str(selected))
 assert request.execution_options.exclude_paths == (str(ignored),)
 assert set(request.scope.analysis_roots) == {source, benchmark}, request.scope
-journal = ReceiptJournal.default()
+journal = OperationJournal.default()
 journal.prepare(request)
 rebuilt = HeavyRequest.from_source(request.source())
 assert rebuilt == request

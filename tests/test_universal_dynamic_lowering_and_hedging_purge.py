@@ -8,7 +8,7 @@ from typing import Any
 from nominal_refactor_advisor.class_symbols import _synthetic_dynamic_class_defs
 from nominal_refactor_advisor.codemod_cli import AllRows, run_codemod, snapshot_from_paths
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.indirection_graph import IndirectionGraph
+from nominal_refactor_advisor.indirection_graph import analyze
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.query_verbs.leverage import LeverageQueryVerb
 from nominal_refactor_advisor.refactors.classitis_codemods import _extract_dataclass_body_parts
@@ -241,7 +241,7 @@ def test_leverage_and_indirection_discover_dynamic_classes_and_absolute_match_st
     for sd_step in steps_by_verb.get("collapse-singledispatch-to-match", ()):
         assert Path(sd_step[1]).is_absolute()
 
-    ind_report = IndirectionGraph.analyze(idx)
+    ind_report = analyze(idx)
     assert any(h.source_fqn.endswith("DynamicPluginHook") for h in ind_report.hierarchy_hops)
 
 

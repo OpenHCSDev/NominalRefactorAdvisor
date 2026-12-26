@@ -6,7 +6,7 @@ from uuid import uuid4
 from nominal_refactor_advisor.codemod_cli import CodemodInvocation, _build_codemod_parser, _registered_codemod_verbs
 from nominal_refactor_advisor.heavy_run_messages import HeavyRequest
 from nominal_refactor_advisor.heavy_run_server import _run_in_this_process
-from nominal_refactor_advisor.operation_receipts import ReceiptJournal
+from nominal_refactor_advisor.operation_journal import OperationJournal
 
 root = Path(__file__).parent / ('native-missing-root-baseline-' + uuid4().hex)
 root.mkdir()
@@ -21,7 +21,7 @@ argv = ('rename-member', '--root', str(root), str(source_file), 'Demo', 'value',
 args = _build_codemod_parser().parse_args(argv)
 invocation = CodemodInvocation(('codemod', *argv), args, _registered_codemod_verbs()[args.verb])
 request = invocation.heavy_request
-journal = ReceiptJournal.default()
+journal = OperationJournal.default()
 journal.prepare(request)
 rebuilt = HeavyRequest.from_source(request.source())
 assert rebuilt == request

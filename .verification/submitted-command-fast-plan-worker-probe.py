@@ -8,7 +8,7 @@ from nominal_refactor_advisor.codemod import CodemodPlanSequence, PatchTargetOpe
 from nominal_refactor_advisor.json_reports import json_report_object
 from nominal_refactor_advisor.heavy_run_messages import HeavyRequest
 from nominal_refactor_advisor.heavy_run_server import _run_in_this_process
-from nominal_refactor_advisor.operation_receipts import ReceiptJournal
+from nominal_refactor_advisor.operation_journal import OperationJournal
 
 base = Path(__file__).parent / ('fast-plan-deleted-source-' + uuid4().hex)
 base.mkdir()
@@ -25,7 +25,7 @@ plan.write_text(json.dumps(json_report_object(sequence)))
 argv = (str(base), '--codemod-plan', str(plan), '--codemod-simulate', '--json', '--json-payload', 'loop', '--no-cache', '--analysis-workers', '1')
 request = CliArguments.from_argv(argv).heavy_request
 assert request.execution_options.codemod_plan_sequence.has_recipes
-journal = ReceiptJournal.default()
+journal = OperationJournal.default()
 journal.prepare(request)
 source = request.source()
 (base / 'request.py.txt').write_text(source)

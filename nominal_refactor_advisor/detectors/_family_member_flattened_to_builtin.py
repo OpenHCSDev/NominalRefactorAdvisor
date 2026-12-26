@@ -46,13 +46,12 @@ def _classvar_kinds(annotation: ast.expr) -> tuple[str, ...]:
     return ()
 
 @dataclass(frozen=True)
-class FamilyAttributeSite(DetailNamedSite, RestatingSite):
+class FamilyLiteralSite(DetailNamedSite, RestatingSite):
     class_symbol: str
-@dataclass(frozen=True)
-class FamilyLiteralSite(FamilyAttributeSite):
     value: Literal
 @dataclass(frozen=True)
-class FamilyKindsSite(FamilyAttributeSite):
+class FamilyKindsSite(DetailNamedSite, RestatingSite):
+    class_symbol: str
     kinds: tuple[str, ...]
 @dataclass(frozen=True)
 class TypedFieldSite(DetailNamedSite, RestatingSite):

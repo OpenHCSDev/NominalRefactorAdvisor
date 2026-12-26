@@ -195,11 +195,6 @@ class RepositoryChangeBudget:
     def category_for_path(path: str) -> str:
         return 'tests' if (normalized := path.replace('\\', '/')).startswith('tests/') or '/tests/' in normalized else 'detectors' if normalized.startswith('nominal_refactor_advisor/detectors/') else 'advisor_backend' if normalized.startswith('nominal_refactor_advisor/') else 'docs' if normalized.startswith('docs/') else 'generated' if normalized.startswith('build/') or normalized.startswith('dist/') or '.egg-info/' in normalized else 'other'
 
-@dataclass(frozen=True, kw_only=True)
-class TimedScan:
-    label: str
-    elapsed_seconds: float
-    finding_count: int
 
 def _git_root(start_path: Path) -> Path:
     return start_path.resolve() if (result := _run_git_command(start_path, 'rev-parse', '--show-toplevel')).returncode != 0 else Path(result.stdout.strip()).resolve()

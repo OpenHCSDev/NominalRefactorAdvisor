@@ -199,15 +199,14 @@ def __initsubclassregistryfamilymodel_classes_expr(self): return f'{self.authori
 def _InitSubclassRegistryFamilyModel(*, authority_name, authority_file_path, members, last_member_end_line_by_file, member_class_names, member_file_paths, cross_file_order_unknown=False, registry_attr: str = '') -> _ClosedFamilyModel: return _ClosedFamilyModel(authority_name=authority_name, authority_file_path=authority_file_path, members=members, last_member_end_line_by_file=last_member_end_line_by_file, member_class_names=member_class_names, member_file_paths=member_file_paths, cross_file_order_unknown=cross_file_order_unknown, _state=(registry_attr,), _fn_keys_expr=__initsubclassregistryfamilymodel_keys_expr, _fn_classes_expr=__initsubclassregistryfamilymodel_classes_expr)
 _DirectSubclassesFamilyModel = partial(_ClosedFamilyModel, _fn_derive_canonical_dict_expr=lambda dict_keys, const_repr: None, _fn_derive_canonical_keys_expr=lambda shape, items, *, order_independent=False: None, _fn_keys_expr='', _fn_classes_expr=lambda self: f'{self.authority_name}.__subclasses__()')
 @dataclass(frozen=True, kw_only=True)
-class _DeclaredFamilyBaseModel(_ClosedFamilyModel):
+class _DeclaredFamilyModel(_ClosedFamilyModel):
     classes_already_tuple = ConstantProperty[bool](True)
-@dataclass(frozen=True, kw_only=True)
-class _DeclaredFamilyModel(_DeclaredFamilyBaseModel):
     keys_already_tuple = ConstantProperty[bool](True)
     def keys_expr(self) -> str: return f'{self.authority_name}.names()'
     def classes_expr(self) -> str: return f'{self.authority_name}.members_with({self.authority_name})'
 @dataclass(frozen=True, kw_only=True)
-class _CapabilityMixinFamilyModel(_DeclaredFamilyBaseModel):
+class _CapabilityMixinFamilyModel(_ClosedFamilyModel):
+    classes_already_tuple = ConstantProperty[bool](True)
     root_name: str
     root_file_path: str
     def required_imports(self) -> tuple[tuple[str, str], ...]: return ((self.authority_file_path, self.authority_name),) if (self.root_file_path, self.root_name) == (self.authority_file_path, self.authority_name) else ((self.root_file_path, self.root_name), (self.authority_file_path, self.authority_name))

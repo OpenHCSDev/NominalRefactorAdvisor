@@ -25,7 +25,12 @@ from nominal_refactor_advisor.compound_classitis import find_wrapper_tower_candi
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.refactors.member_rename import FamilyMember
 from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
-from nominal_refactor_advisor.indirection_graph import ContractibleChain, IndirectionGraph, _ParsedModuleContext, _ParsedModuleContext
+from nominal_refactor_advisor.indirection_graph import (
+    ContractibleChain,
+    _ParsedModuleContext,
+    _ParsedModuleContext,
+    analyze,
+)
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.query import QueryProgress
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
@@ -1853,7 +1858,7 @@ def _find_indirection_chain_collapses(
     *,
     dropped: frozenset[str] = frozenset(),
 ) -> tuple[list[ContractibleChain], frozenset[str]]:
-    report = IndirectionGraph.analyze(
+    report = analyze(
         ctx.index,
         subtrees=subtrees,
         siblings=ctx.siblings,

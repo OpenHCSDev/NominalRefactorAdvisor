@@ -22,6 +22,7 @@ from nominal_refactor_advisor.mcp_transport import _as_mapping, _decode_rpc_requ
 from nominal_refactor_advisor.query import execute_query_with_index, parse_query_argv, registered_query_verbs
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.exit_status import ExitStatus
+from enum import Enum
 MCP_PROTOCOL_VERSION = '2024-11-05'
 SERVER_NAME = 'nra-mcp'
 SERVER_VERSION = '0.3.0'
@@ -76,16 +77,33 @@ class _QueryOptionSpec(ABC):
 
     @abstractmethod
     def decode_argv(self, raw: Mapping[str, object], argv: list[str]) -> None: ...
-
-
+class _QueryOptionSpecKind(Enum):
+    BOOL_QUERY_OPT = ('bool_query_opt', lambda self: {'type': 'boolean', 'default': False, 'description': self.description})
+    FLOAT_QUERY_OPT = ('float_query_opt', lambda self: {'type': 'number', 'description': self.description})
+    INT_QUERY_OPT = ('int_query_opt', lambda self: {'type': 'integer', 'description': self.description})
+    STR_TUPLE_QUERY_OPT = ('str_tuple_query_opt', lambda self: {'type': 'array', 'items': {'type': 'string'}, 'description': self.description})
+    def __init__(self, _key: str, _m_schema) -> None:
+        self._m_schema = _m_schema
 @dataclass(frozen=True)
-class _BoolQueryOpt(_QueryOptionSpec):
-    def schema(self) -> dict[str, object]:
-        return {'type': 'boolean', 'default': False, 'description': self.description}
-
+class _QueryOptionSpecVariant(_QueryOptionSpec):
+    kind: _QueryOptionSpecKind
+    def schema(self) -> dict[str, object]: return self.kind._m_schema(self)
     def decode_argv(self, raw: Mapping[str, object], argv: list[str]) -> None:
-        if _optional_bool(raw, self.key, False):
-            argv.append(self.flag)
+        match self.kind:
+            case _QueryOptionSpecKind.BOOL_QUERY_OPT:
+                if _optional_bool(raw, self.key, False):
+                    argv.append(self.flag)
+            case _QueryOptionSpecKind.FLOAT_QUERY_OPT:
+                if (val := _optional_float(raw, self.key)) is not None:
+                    argv.extend((self.flag, str(val)))
+            case _QueryOptionSpecKind.INT_QUERY_OPT:
+                if (val := _optional_int(raw, self.key)) is not None:
+                    argv.extend((self.flag, str(val)))
+            case _QueryOptionSpecKind.STR_TUPLE_QUERY_OPT:
+                for item in _optional_str_tuple(raw, self.key):
+                    argv.extend((self.flag, item))
+            case _:
+                raise AssertionError(f"Unhandled {self.kind!r}")
 
 
 @dataclass(frozen=True)
@@ -103,37 +121,7 @@ class _StrQueryOpt(_QueryOptionSpec):
             argv.extend((self.flag, val))
 
 
-@dataclass(frozen=True)
-class _IntQueryOpt(_QueryOptionSpec):
-    def schema(self) -> dict[str, object]:
-        return {'type': 'integer', 'description': self.description}
-
-    def decode_argv(self, raw: Mapping[str, object], argv: list[str]) -> None:
-        if (val := _optional_int(raw, self.key)) is not None:
-            argv.extend((self.flag, str(val)))
-
-
-@dataclass(frozen=True)
-class _FloatQueryOpt(_QueryOptionSpec):
-    def schema(self) -> dict[str, object]:
-        return {'type': 'number', 'description': self.description}
-
-    def decode_argv(self, raw: Mapping[str, object], argv: list[str]) -> None:
-        if (val := _optional_float(raw, self.key)) is not None:
-            argv.extend((self.flag, str(val)))
-
-
-@dataclass(frozen=True)
-class _StrTupleQueryOpt(_QueryOptionSpec):
-    def schema(self) -> dict[str, object]:
-        return {'type': 'array', 'items': {'type': 'string'}, 'description': self.description}
-
-    def decode_argv(self, raw: Mapping[str, object], argv: list[str]) -> None:
-        for item in _optional_str_tuple(raw, self.key):
-            argv.extend((self.flag, item))
-
-
-_QUERY_OPTION_SPECS: tuple[_QueryOptionSpec, ...] = (_BoolQueryOpt('source', '--source', 'Include exact source lines for `symbol`.'), _BoolQueryOpt('all_sources', '--all-sources', 'Include exact source lines for the root AND every polymorphic override on `symbol`.'), _StrQueryOpt('receiver', '--receiver', 'Filter/classify `symbol` or `field` refs by receiver class/family.'), _BoolQueryOpt('typed_only', '--typed-only', 'Show only statically typed receiver matches on `symbol` or `field`.'), _IntQueryOpt('limit', '--limit', 'Max sites/rows per section (0 = unlimited).'), _StrQueryOpt('method', '--method', 'Filter `mro` override table to one method/attribute name.'), _StrTupleQueryOpt('in_subtrees', '--in', 'Restrict `symbol`/`mro`/`field`/`family-keys`/`calls`/`producers`/`argv-builders` to relative subtree prefixes.'), _BoolQueryOpt('in_loop', '--in-loop', 'Only show loop accesses for `field`/`calls`.'), _BoolQueryOpt('include_local', '--include-local', 'Include function-local imports for `deps`/`external-deps`.'), _BoolQueryOpt('transitive', '--transitive', 'Print full transitive upstream paths for `deps`.'), _StrQueryOpt('pkg', '--pkg', 'Third-party package root filter or reverse lookup for `external-deps`.'), _IntQueryOpt('min_lines', '--min-lines', 'Minimum SCC line count for `slice`.'), _BoolQueryOpt('full_sccs', '--full-sccs', 'List every symbol in each SCC for `slice`.'), _IntQueryOpt('min_overlap', '--min-overlap', 'Minimum intersecting member count for `family-keys`.'), _StrTupleQueryOpt('flags', '--flag', 'Required CLI `--flag` filters for `argv-builders`.'), _IntQueryOpt('min_flags', '--min-flags', 'Minimum distinct CLI `--flags` required for `argv-builders`.'), _StrTupleQueryOpt('consumers', '--consumers', 'Consumer subtree prefixes for `adoption-matrix`.'), _StrQueryOpt('capabilities', '--capabilities', 'Capability class name globs for `adoption-matrix`.'), _StrTupleQueryOpt('consumer_bases', '--consumer-base', 'Consumer base classes for `adoption-matrix`.'), _StrTupleQueryOpt('consumer_entries', '--consumer-entry', 'Consumer entry modules for `adoption-matrix`.'), _IntQueryOpt('hops', '--hops', 'Class-reference reach hops for `adoption-matrix`.'), _StrQueryOpt('to', '--to', 'Side-effect sink category (`disk`, `cuda`, `proc`, `net`, `all`) for `sinks`.'), _IntQueryOpt('max_depth', '--max-depth', 'Max inter-procedural call hops for `sinks`.'), _IntQueryOpt('min_ops', '--min-ops', 'Minimum shared non-plumbing call ops per motif pair for `parallel-paths`.'), _FloatQueryOpt('min_similarity', '--min-similarity', 'Minimum IDF-cosine / containment motif score in [0, 1] for `parallel-paths`.'), _IntQueryOpt('min_cluster', '--min-cluster', 'Minimum members per cluster for `parallel-paths`.'), _BoolQueryOpt('convergent_only', '--convergent-only', 'Show only convergent-caller / sibling-stage clusters for `parallel-paths`.'), _BoolQueryOpt('cross_module', '--cross-module', 'Track B of `parallel-paths`: join only motif copies living in different modules.'), _StrQueryOpt('kind', '--kind', 'Declaration kind for `shared-members`: member, field, method, or base.', enum=('member', 'field', 'method', 'base')), _IntQueryOpt('min_declarations', '--min-declarations', 'Minimum shared declarations per block for `shared-members`.'), _BoolQueryOpt('emit_chain', '--emit-chain', 'For `shared-members`: emit a ready-to-run JSON `steps` plan pipeable into `nra codemod chain --skip-unproved --plan -`.'), _FloatQueryOpt('unused_days', '--unused-days', 'Unused-day cutoff for `ghost-paths`.'), _StrQueryOpt('repo', '--repo', 'Repository name filter for `ghost-paths`.'), _StrQueryOpt('db', '--db', 'Telemetry SQLite path override for `ghost-paths`.'), _BoolQueryOpt('include_hit', '--include-hit', 'Include recently hit entrypoints in `ghost-paths`.'), _IntQueryOpt('min_shared', '--min-shared', 'Minimum shared downstream callees for `superseded-entrypoints`.'), _IntQueryOpt('git_commits', '--git-commits', 'Recent git commit window for `superseded-entrypoints`.'), _IntQueryOpt('min_call_sites', '--min-call-sites', 'Minimum call sites for `bound-arguments`.'), _IntQueryOpt('min_methods', '--min-methods', 'Minimum methods sharing a bound argument for `bound-arguments`.'), _StrQueryOpt('diff_base', '--diff-base', 'Git revision diff base for `affected` / `analysis`.'), _StrTupleQueryOpt('entry_points', '--entry-points', 'Entry-point module prefixes for `reachers`.'), _StrTupleQueryOpt('stop_at', '--stop-at', 'Stop-boundary modules for `closure`.'), _BoolQueryOpt('hubs', '--hubs', 'Show hub modules in `closure`.'))
+_QUERY_OPTION_SPECS: tuple[_QueryOptionSpec, ...] = (_QueryOptionSpecVariant(kind=_QueryOptionSpecKind.BOOL_QUERY_OPT, key='source', flag='--source', description='Include exact source lines for `symbol`.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.BOOL_QUERY_OPT, key='all_sources', flag='--all-sources', description='Include exact source lines for the root AND every polymorphic override on `symbol`.'), _StrQueryOpt('receiver', '--receiver', 'Filter/classify `symbol` or `field` refs by receiver class/family.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.BOOL_QUERY_OPT, key='typed_only', flag='--typed-only', description='Show only statically typed receiver matches on `symbol` or `field`.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.INT_QUERY_OPT, key='limit', flag='--limit', description='Max sites/rows per section (0 = unlimited).'), _StrQueryOpt('method', '--method', 'Filter `mro` override table to one method/attribute name.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.STR_TUPLE_QUERY_OPT, key='in_subtrees', flag='--in', description='Restrict `symbol`/`mro`/`field`/`family-keys`/`calls`/`producers`/`argv-builders` to relative subtree prefixes.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.BOOL_QUERY_OPT, key='in_loop', flag='--in-loop', description='Only show loop accesses for `field`/`calls`.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.BOOL_QUERY_OPT, key='include_local', flag='--include-local', description='Include function-local imports for `deps`/`external-deps`.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.BOOL_QUERY_OPT, key='transitive', flag='--transitive', description='Print full transitive upstream paths for `deps`.'), _StrQueryOpt('pkg', '--pkg', 'Third-party package root filter or reverse lookup for `external-deps`.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.INT_QUERY_OPT, key='min_lines', flag='--min-lines', description='Minimum SCC line count for `slice`.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.BOOL_QUERY_OPT, key='full_sccs', flag='--full-sccs', description='List every symbol in each SCC for `slice`.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.INT_QUERY_OPT, key='min_overlap', flag='--min-overlap', description='Minimum intersecting member count for `family-keys`.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.STR_TUPLE_QUERY_OPT, key='flags', flag='--flag', description='Required CLI `--flag` filters for `argv-builders`.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.INT_QUERY_OPT, key='min_flags', flag='--min-flags', description='Minimum distinct CLI `--flags` required for `argv-builders`.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.STR_TUPLE_QUERY_OPT, key='consumers', flag='--consumers', description='Consumer subtree prefixes for `adoption-matrix`.'), _StrQueryOpt('capabilities', '--capabilities', 'Capability class name globs for `adoption-matrix`.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.STR_TUPLE_QUERY_OPT, key='consumer_bases', flag='--consumer-base', description='Consumer base classes for `adoption-matrix`.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.STR_TUPLE_QUERY_OPT, key='consumer_entries', flag='--consumer-entry', description='Consumer entry modules for `adoption-matrix`.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.INT_QUERY_OPT, key='hops', flag='--hops', description='Class-reference reach hops for `adoption-matrix`.'), _StrQueryOpt('to', '--to', 'Side-effect sink category (`disk`, `cuda`, `proc`, `net`, `all`) for `sinks`.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.INT_QUERY_OPT, key='max_depth', flag='--max-depth', description='Max inter-procedural call hops for `sinks`.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.INT_QUERY_OPT, key='min_ops', flag='--min-ops', description='Minimum shared non-plumbing call ops per motif pair for `parallel-paths`.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.FLOAT_QUERY_OPT, key='min_similarity', flag='--min-similarity', description='Minimum IDF-cosine / containment motif score in [0, 1] for `parallel-paths`.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.INT_QUERY_OPT, key='min_cluster', flag='--min-cluster', description='Minimum members per cluster for `parallel-paths`.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.BOOL_QUERY_OPT, key='convergent_only', flag='--convergent-only', description='Show only convergent-caller / sibling-stage clusters for `parallel-paths`.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.BOOL_QUERY_OPT, key='cross_module', flag='--cross-module', description='Track B of `parallel-paths`: join only motif copies living in different modules.'), _StrQueryOpt('kind', '--kind', 'Declaration kind for `shared-members`: member, field, method, or base.', enum=('member', 'field', 'method', 'base')), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.INT_QUERY_OPT, key='min_declarations', flag='--min-declarations', description='Minimum shared declarations per block for `shared-members`.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.BOOL_QUERY_OPT, key='emit_chain', flag='--emit-chain', description='For `shared-members`: emit a ready-to-run JSON `steps` plan pipeable into `nra codemod chain --skip-unproved --plan -`.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.FLOAT_QUERY_OPT, key='unused_days', flag='--unused-days', description='Unused-day cutoff for `ghost-paths`.'), _StrQueryOpt('repo', '--repo', 'Repository name filter for `ghost-paths`.'), _StrQueryOpt('db', '--db', 'Telemetry SQLite path override for `ghost-paths`.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.BOOL_QUERY_OPT, key='include_hit', flag='--include-hit', description='Include recently hit entrypoints in `ghost-paths`.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.INT_QUERY_OPT, key='min_shared', flag='--min-shared', description='Minimum shared downstream callees for `superseded-entrypoints`.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.INT_QUERY_OPT, key='git_commits', flag='--git-commits', description='Recent git commit window for `superseded-entrypoints`.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.INT_QUERY_OPT, key='min_call_sites', flag='--min-call-sites', description='Minimum call sites for `bound-arguments`.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.INT_QUERY_OPT, key='min_methods', flag='--min-methods', description='Minimum methods sharing a bound argument for `bound-arguments`.'), _StrQueryOpt('diff_base', '--diff-base', 'Git revision diff base for `affected` / `analysis`.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.STR_TUPLE_QUERY_OPT, key='entry_points', flag='--entry-points', description='Entry-point module prefixes for `reachers`.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.STR_TUPLE_QUERY_OPT, key='stop_at', flag='--stop-at', description='Stop-boundary modules for `closure`.'), _QueryOptionSpecVariant(kind=_QueryOptionSpecKind.BOOL_QUERY_OPT, key='hubs', flag='--hubs', description='Show hub modules in `closure`.'))
 
 @dataclass(frozen=True)
 class _NraQueryToolArgs:

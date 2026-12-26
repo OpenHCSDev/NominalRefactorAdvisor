@@ -30,33 +30,30 @@ from nominal_refactor_advisor.semantic_descent import AuthorityClaim, SemanticAu
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 from functools import partial
 
-class Question(ABC):
-    def __init__(self, module: ParsedModule, node: ast.AST) -> None: self.site = f'{module.file_path}:{node.lineno}'
+
+class GroupName(ABC):
     _fn_prompt: object = None
+    def __init__(self, module: ParsedModule, node: ast.AST, members: Iterable[str]):
+        self.site = f'{module.file_path}:{node.lineno}'
+        self.members = tuple(members)
     @property
-    def prompt(self) -> str: return self._fn_prompt
+    def prompt(self) -> str: return f"name of the parent shared by {', '.join(self.members)}"
+
     @classmethod
     def _make_variant(cls, _attrs, *args, **kwargs):
         obj = object.__new__(cls)
         obj.__dict__.update(_attrs)
         obj.__init__(*args, **kwargs)
         return obj
-
-class GroupName(Question):
-    def __init__(self, module: ParsedModule, node: ast.AST, members: Iterable[str]):
-        super().__init__(module, node)
-        self.members = tuple(members)
-    @property
-    def prompt(self) -> str: return f"name of the parent shared by {', '.join(self.members)}"
-MethodName = partial(Question._make_variant, {'_fn_prompt': 'name of the method this branch becomes on the family'})
-ReceiverName = partial(Question._make_variant, {'_fn_prompt': 'parameter name for the object the branch was read from'})
-TailName = partial(Question._make_variant, {'_fn_prompt': "name of the method holding the branch's fall-through"})
+MethodName = partial(GroupName._make_variant, {'_fn_prompt': 'name of the method this branch becomes on the family'})
+ReceiverName = partial(GroupName._make_variant, {'_fn_prompt': 'parameter name for the object the branch was read from'})
+TailName = partial(GroupName._make_variant, {'_fn_prompt': "name of the method holding the branch's fall-through"})
 
 @dataclass
 class Answers:
     names: tuple[str, ...]
-    asked: list[Question] = field(default_factory=list)
-    def __call__(self, question: Question) -> str:
+    asked: list[GroupName] = field(default_factory=list)
+    def __call__(self, question: GroupName) -> str:
         self.asked.append(question)
         return self.names[index] if (index := (len(self.asked) - 1)) < len(self.names) else f'_unanswered_{index}'
     def require_complete(self) -> None:

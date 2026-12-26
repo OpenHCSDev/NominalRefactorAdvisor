@@ -16,7 +16,8 @@ from nominal_refactor_advisor.heavy_run_messages import HeavyAnswer, HeavyReques
 from nominal_refactor_advisor.heavy_run_client import HeavyRunClient, HeavyRunConfig
 from nominal_refactor_advisor.local_operation_cancellation import LocalOperationCancellation
 from nominal_refactor_advisor.operation_identity import OperationIdentity
-from nominal_refactor_advisor.operation_receipts import RetainedPreviewPatch, OriginalCapacity, ReceiptJournal, RunReceipt
+from nominal_refactor_advisor.operation_receipts import RetainedPreviewPatch, OriginalCapacity, RunReceipt
+from nominal_refactor_advisor.operation_journal import OperationJournal
 
 class OriginalOperationClient(HeavyRunClient):
     def connect(self, timeout: float=HeavyRunClient.connect_seconds, *, operation_deadline: OperationDeadline | None=None) -> bool:
@@ -59,7 +60,7 @@ class OriginalOperationClient(HeavyRunClient):
         deadline = OperationDeadline.from_remaining_seconds(seconds, operation=f'observe original execution {execution_id}')
         with cls.at_original_endpoint(request, deadline) as client: yield client.terminal_record(execution_id, deadline)
     @classmethod
-    def cancel_original(cls, request: HeavyRequest, journal: ReceiptJournal, seconds: float, execution_id: str) -> RunReceipt:
+    def cancel_original(cls, request: HeavyRequest, journal: OperationJournal, seconds: float, execution_id: str) -> RunReceipt:
         deadline = OperationDeadline.from_remaining_seconds(seconds, operation=f'cancel original execution {execution_id}')
         with cls.at_original_endpoint(request, deadline) as client:
             if not client.connect(timeout=deadline.remaining_seconds(), operation_deadline=deadline): raise ConnectionError('The original cancellation endpoint is unavailable; no server will be started')
@@ -69,7 +70,7 @@ class OriginalOperationClient(HeavyRunClient):
             retained.require_reaped()
             return retained
     @classmethod
-    def cancel_local(cls, request: HeavyRequest, journal: ReceiptJournal, seconds: float) -> RunReceipt: return journal.read(request.operation).after_local_cancellation(LocalOperationCancellation(request.operation).request(seconds))
+    def cancel_local(cls, request: HeavyRequest, journal: OperationJournal, seconds: float) -> RunReceipt: return journal.read(request.operation).after_local_cancellation(LocalOperationCancellation(request.operation).request(seconds))
 
 def _wait_seconds(value: str) -> float:
     if not math.isfinite((seconds := float(value))) or seconds <= 0: raise argparse.ArgumentTypeError('wait seconds must be finite and positive')
@@ -78,7 +79,7 @@ def _wait_seconds(value: str) -> float:
 def main(argv: Sequence[str] | None=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('operation', type=OperationIdentity.parse)
-    parser.add_argument('--receipt-home', type=Path, default=ReceiptJournal.default().home)
+    parser.add_argument('--receipt-home', type=Path, default=OperationJournal.default().home)
     action = parser.add_mutually_exclusive_group()
     action.add_argument('--show-output', action='store_true', help='Print the recorded CLI output and return its exit code; execute nothing')
     action.add_argument('--show-request', action='store_true', help='Print source generated from the retained request; execute nothing')
@@ -90,7 +91,7 @@ def main(argv: Sequence[str] | None=None) -> int:
     args = parser.parse_args(argv)
     wait_requested = args.wait is not None
     wait_seconds = args.wait if wait_requested else HeavyRunClient.connect_seconds
-    if (binding := (journal := ReceiptJournal(args.receipt_home)).recorded_runtime(args.operation)).needs_reexec():
+    if (binding := (journal := OperationJournal(args.receipt_home)).recorded_runtime(args.operation)).needs_reexec():
         arguments = [args.operation.hex, '--receipt-home', str(args.receipt_home)]
         if args.show_output: arguments.append('--show-output')
         if args.show_request: arguments.append('--show-request')

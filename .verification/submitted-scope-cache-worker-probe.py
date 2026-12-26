@@ -11,7 +11,7 @@ from nominal_refactor_advisor.ast_tools import SourceModule
 from nominal_refactor_advisor.cli import CliArguments
 from nominal_refactor_advisor.heavy_run_messages import HeavyRequest
 from nominal_refactor_advisor.heavy_run_server import _run_in_this_process
-from nominal_refactor_advisor.operation_receipts import ReceiptJournal
+from nominal_refactor_advisor.operation_journal import OperationJournal
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
 
 base = Path('/home/ts/.cache/agent-scratch/sol-nra-diff-receipt') / ('scope-cache-' + uuid4().hex)
@@ -33,7 +33,7 @@ assert original_scope.analysis_roots == (alias, context)
 assert original_scope.resolved_report_roots == (original,)
 assert original_scope.includes_report_path(alias / 'sample.py')
 assert not original_scope.includes_report_path(context / 'reader.py')
-journal = ReceiptJournal.default()
+journal = OperationJournal.default()
 journal.prepare(request)
 retained = journal.read_inputs(request.operation)
 assert retained.read_bytes(alias / 'sample.py') == source

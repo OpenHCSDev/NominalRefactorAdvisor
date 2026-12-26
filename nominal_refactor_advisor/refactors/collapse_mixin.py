@@ -293,34 +293,6 @@ def _merge_or_append_import_lines_edits(
     return tuple(out_edits)
 
 
-def _count_unmerged_import_lines(source: str, import_nodes: list[ast.Import | ast.ImportFrom], new_lines: Sequence[str], skip_lines: frozenset[int]) -> int:
-    merged = _coalesce_import_lines(new_lines)
-    if not merged:
-        return 0
-    src_lines = source.splitlines(keepends=True)
-    existing_mods: set[str] = set()
-    for im in import_nodes:
-        if (
-            isinstance(im, ast.ImportFrom)
-            and im.level == 0
-            and im.module
-            and im.lineno == (im.end_lineno or im.lineno)
-            and im.lineno not in skip_lines
-            and all(a.name != '*' and a.asname is None for a in im.names)
-        ):
-            raw_ln = src_lines[im.lineno - 1]
-            if '(' not in raw_ln and '#' not in raw_ln and ';' not in raw_ln:
-                existing_mods.add(im.module)
-    extra = 0
-    for line in merged:
-        s = line.strip()
-        if s.startswith('from ') and ' import ' in s and ' as ' not in s and '(' not in s:
-            if s[5:].split(' import ', 1)[0].strip() in existing_mods:
-                continue
-        extra += 1
-    return extra
-
-
 def _apply_span_replacements_to_lines(src_lines: Sequence[str], replacements: Sequence[tuple[int, int, int, str]], old_name: str) -> dict[int, str]:
     if not replacements: return {}
     by_line: dict[int, list[tuple[int, int, str]]] = {}

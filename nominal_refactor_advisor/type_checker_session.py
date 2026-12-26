@@ -74,14 +74,12 @@ class CompilerNamespacePath:
     original: str
     address: str
 
-class CompilerNamespaceDirectory(CompilerNamespacePath):
-    pass
 
 @dataclass(frozen=True)
 class CompilerSourcePaths:
     canonical_names: tuple[str, ...]
     namespaces: tuple[CompilerNamespacePath, ...]
-    namespace_directories: tuple[CompilerNamespaceDirectory, ...] = ()
+    namespace_directories: tuple[CompilerNamespacePath, ...] = ()
 
     def __post_init__(self) -> None:
         if len(self.by_module) != len(self.namespaces):
@@ -692,7 +690,7 @@ class CompilerNamespaceSources:
             common = Path(os.path.commonpath([str(path.parent) for path in originals.values()]))
         view_roots: dict[Path, Path] = {}
         namespaces: list[CompilerNamespacePath] = []
-        directories: dict[str, CompilerNamespaceDirectory] = {}
+        directories: dict[str, CompilerNamespacePath] = {}
         for name, provider in originals.items():
             address = provider
             if project:
@@ -702,7 +700,7 @@ class CompilerNamespaceSources:
                 for depth in range(1, len(parts)):
                     if isinstance((found_parent := finder.find_module((parent_name := '.'.join(parts[:depth])))), str) and filesystem.isdir(found_parent):
                         directory_address = str(root.joinpath(*parts[:depth]))
-                        directories[directory_address] = CompilerNamespaceDirectory(parent_name, os.path.abspath(found_parent), directory_address)
+                        directories[directory_address] = CompilerNamespacePath(parent_name, os.path.abspath(found_parent), directory_address)
             namespaces.append(CompilerNamespacePath(name, str(provider), str(address)))
         paths = CompilerSourcePaths(tuple((source.module for _path, source in canonical)), tuple(namespaces), tuple(directories.values()))
         if project:

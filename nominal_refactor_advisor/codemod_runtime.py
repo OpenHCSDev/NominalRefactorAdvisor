@@ -41,7 +41,7 @@ from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGua
 from nominal_refactor_advisor.codemod_authority_claims import AuthorityClaimContextPreflightDetail, AuthorityClaimDeclarationPreflightDetail, AuthorityClaimPayload, AuthorityClaimResolutionPreflightDetail, AuthorityClaimSourceIndexResolver, SourceCreationConflictPreflightDetail, unresolved_resolution
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph, TopLevelRuntimeImportSpecsFamily, _LazyParsedModuleAstMap, _TopLevelRuntimeImportSpec
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
-from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord, PayloadRecordArrayValueCodec, PayloadRecordValueCodec, codemod_payload_field
+from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord, PayloadRecordArrayValueCodec, codemod_payload_field
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightError, CodemodOperationPreflightReport, CodemodPlanPreflightReport
 from nominal_refactor_advisor.codemod_scope_validation import CodemodLexicalScopeError, validate_rewritten_lexical_scopes_batch
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
@@ -80,6 +80,7 @@ from nominal_refactor_advisor.source_identity import ModuleNameSite
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from functools import partial
 from dataclasses import KW_ONLY
+from nominal_refactor_advisor.codemod_payload import SinglePayloadRecordValueCodecABC, SinglePayloadRecordValueCodecABCKind
 _REQ_NAME_RE = re.compile('^\\s*([A-Za-z0-9][A-Za-z0-9._-]*)')
 _MAX_SIBLING_PARENT_ENTRIES = 64
 _MAX_REPORTED_REFERENCES = 12
@@ -1862,8 +1863,8 @@ class _SynthesizedPlanDocumentWrapper(_ProjectedCodemodPayloadRecord):
 
 @dataclass(frozen=True)
 class _SynthesizedClassPlanEnvelope(_ProjectedCodemodPayloadRecord):
-    finding_recipe_plan: _SynthesizedPlanDocumentWrapper | None = codemod_payload_field(PayloadRecordValueCodec(_SynthesizedPlanDocumentWrapper), default=None)
-    document: CodemodPlanDocument | None = codemod_payload_field(PayloadRecordValueCodec(CodemodPlanDocument), default=None)
+    finding_recipe_plan: _SynthesizedPlanDocumentWrapper | None = codemod_payload_field(SinglePayloadRecordValueCodecABC(kind=SinglePayloadRecordValueCodecABCKind.PAYLOAD_RECORD_VALUE_CODEC, record_type=_SynthesizedPlanDocumentWrapper), default=None)
+    document: CodemodPlanDocument | None = codemod_payload_field(SinglePayloadRecordValueCodecABC(kind=SinglePayloadRecordValueCodecABCKind.PAYLOAD_RECORD_VALUE_CODEC, record_type=CodemodPlanDocument), default=None)
     classes: tuple[_SynthesizedPlanDocumentWrapper, ...] = ()
 
     def resolved_document(self):

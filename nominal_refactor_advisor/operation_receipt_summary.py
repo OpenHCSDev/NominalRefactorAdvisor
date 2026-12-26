@@ -8,14 +8,14 @@ from pathlib import Path
 from zmqruntime.messages import ExecutionRecord, ExecutionStatus
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.operation_identity import OperationIdentity
-from nominal_refactor_advisor.operation_receipts import ReceiptJournal
+from nominal_refactor_advisor.operation_journal import OperationJournal
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 
 def main(argv: Sequence[str] | None=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('operation', type=OperationIdentity.parse)
     parser.add_argument('--receipt-home', type=Path, required=True)
-    if (journal := ReceiptJournal((args := parser.parse_args(argv)).receipt_home)).owner(args.operation) != RuntimeRef.running(): raise RuntimeError('Receipt rendering requires its recorded interpreter')
+    if (journal := OperationJournal((args := parser.parse_args(argv)).receipt_home)).owner(args.operation) != RuntimeRef.running(): raise RuntimeError('Receipt rendering requires its recorded interpreter')
     if journal.source(args.operation) != ChildSearchPath.package_directory(): raise RuntimeError('Receipt rendering requires its recorded source declarations')
     receipt = journal.read(args.operation)
     if (observed := ast.literal_eval(sys.stdin.read() or 'None')) is not None:

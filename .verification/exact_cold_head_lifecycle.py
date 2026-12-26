@@ -9,11 +9,11 @@ from nominal_refactor_advisor.fork_point_types import (
     NoWarmBuild,
 )
 from nominal_refactor_advisor.operation_identity import OperationIdentity
-from nominal_refactor_advisor.operation_receipts import ReceiptJournal
+from nominal_refactor_advisor.operation_journal import OperationJournal
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.type_checker_session import SourceTexts, TextState
 
-journal = ReceiptJournal.default()
+journal = OperationJournal.default()
 operation = OperationIdentity.parse("0daaed7a7410438b922809191c781271")
 receipt = journal.read(operation)
 request = receipt.request

@@ -2059,12 +2059,6 @@ class ContextHelperShapeSpec(ContextForwardingShapeSpec[ShapeItemT], Generic[Sha
     def shape_helper_args(self, node, observation): return (node, observation.class_name, observation.function_name)
     def build_from_context(self, parsed_module, node, observation): return type(self).shape_helper(parsed_module, *self.shape_helper_args(node, observation))
 
-class FunctionObservationSpec(ObservationShapeSpec[ShapeItemT], Generic[ShapeItemT]):
-    @property
-    def node_types(self) -> tuple[type[ast.AST], ...]: return (ast.FunctionDef, ast.AsyncFunctionDef)
-    def build_from_observation(self, parsed_module: ParsedModule, observation: ScopedAstObservation) -> ShapeEmission[ShapeItemT] | None: return None if not isinstance((node := observation.node), (ast.FunctionDef, ast.AsyncFunctionDef)) else self.build_from_function(parsed_module, node, observation)
-    @abstractmethod
-    def build_from_function(self, parsed_module: ParsedModule, function: ast.FunctionDef | ast.AsyncFunctionDef, observation: ScopedAstObservation) -> ShapeEmission[ShapeItemT] | None: raise NotImplementedError
 
 @contextmanager
 def suspend_cyclic_gc() -> Iterator[None]:

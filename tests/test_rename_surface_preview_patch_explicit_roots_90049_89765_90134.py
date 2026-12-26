@@ -15,10 +15,8 @@ from nominal_refactor_advisor.declaration_authority_rename import (
 )
 from nominal_refactor_advisor.heavy_run_client import HeavyRun
 from nominal_refactor_advisor.operation_identity import OperationIdentity
-from nominal_refactor_advisor.operation_receipts import (
-    ReceiptJournal,
-    RetainedPreviewPatch,
-)
+from nominal_refactor_advisor.operation_receipts import RetainedPreviewPatch
+from nominal_refactor_advisor.operation_journal import OperationJournal
 from nominal_refactor_advisor.operation_recovery import main as operation_recovery_main
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 
@@ -74,9 +72,9 @@ def test_retained_preview_patch_show_diff_and_fail_closed_apply(
     )
 
     monkeypatch.setattr(
-        ReceiptJournal,
+        OperationJournal,
         "default",
-        classmethod(lambda cls: ReceiptJournal(receipt_home)),
+        classmethod(lambda cls: OperationJournal(receipt_home)),
     )
     with HeavyRun.entered(operation=op):
         exit_code = run_codemod_argv(
@@ -96,7 +94,7 @@ def test_retained_preview_patch_show_diff_and_fail_closed_apply(
     assert f"nra operation {op.hex} --apply" in out
     assert not dst.exists()
 
-    patch_path = ReceiptJournal(receipt_home).preview_patch_path(op)
+    patch_path = OperationJournal(receipt_home).preview_patch_path(op)
     assert patch_path.is_file()
 
     # 1. --show-diff prints the exact unified diff without re-proving

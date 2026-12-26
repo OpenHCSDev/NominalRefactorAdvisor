@@ -1,4 +1,7 @@
 from __future__ import annotations
+
+import subprocess
+
 from nominal_refactor_advisor.codemod_payload import PayloadObject, PayloadValue
 from nominal_refactor_advisor.case_root import SemanticRecord
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
@@ -48,17 +51,22 @@ from nominal_refactor_advisor.detectors._base import DetectorCacheGranularity, D
 from nominal_refactor_advisor.detectors._semantic_descent import SemanticMirrorWithoutDescentDetector
 from nominal_refactor_advisor.diff_base import ClassCompleteAuditReport, DiffBaseArgumentError, DiffBaseReport, _batch_fix_banner, _fix_line, codemod_detector_ids, finding_leverage_sort_key, run_class_zero_audit, run_diff_base_analysis, write_clean_diff_base_receipt
 from nominal_refactor_advisor.diff_compression_gate import RepoCompressionDefaults, is_low_leverage_micro_finding, resolve_diff_base_policy
-from nominal_refactor_advisor.economics import EconomicsProofReport, RefactorEvidenceEconomics, RepositoryChangeBudget, ScanEconomicsProof, TimedScan, build_economics_proof_report
+from nominal_refactor_advisor.economics import (
+    EconomicsProofReport,
+    RefactorEvidenceEconomics,
+    RepositoryChangeBudget,
+    ScanEconomicsProof,
+    build_economics_proof_report,
+)
 from nominal_refactor_advisor.finding_counts import FindingDetectorCount, FindingPatternCount, FindingSummary
 from nominal_refactor_advisor.finding_fix import FixAnchor, display_path, findings_matching_stable_id
 from nominal_refactor_advisor.ghost_telemetry import record_ghost_hit
-from nominal_refactor_advisor.git_changes import changed_python_paths
 from nominal_refactor_advisor.heavy_run_messages import AnalysisInvocation, ExecutionOptions, NativeExecutionOptions, ParsedAnalysisInvocation
 from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.lean_export import LeanExportError
 from nominal_refactor_advisor.member_census import MemberAwarenessCensus, build_member_awareness_census
-from nominal_refactor_advisor.models import FindingMetrics, NominalDeclarationIdentity, RefactorFinding, RefactorPlan, RequiredRelationIdentity
+from nominal_refactor_advisor.models import FindingMetrics, NominalDeclarationIdentity, RefactorFinding, RefactorPlan
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.owner_picks import OwnerPicks
 from nominal_refactor_advisor.patterns import PatternId
@@ -75,6 +83,21 @@ from nominal_refactor_advisor.source_index import AstTargetDigestFamily, SourceI
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum, CertificationLevel, ConfidenceLevel
 from nominal_refactor_advisor.type_checker_session import TypeCheckerTiming, TypeCheckerTimingLedger
+def run_git_authority_run(root: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(['git', '-C', str(root), *arguments], check=False, capture_output=True, text=True)
+
+
+def git_command_output_success_lines(result: subprocess.CompletedProcess[str]) -> tuple[str, ...]:
+    return () if result.returncode != 0 else tuple(result.stdout.splitlines())
+
+
+def changed_python_paths(root: Path, compare_ref: str = 'HEAD') -> tuple[str, ...]:
+    if (diff_result := run_git_authority_run(root, 'diff', '--name-only', compare_ref)).returncode != 0:
+        return ()
+    untracked_paths = git_command_output_success_lines(run_git_authority_run(root, 'ls-files', '--others', '--exclude-standard', '*.py'))
+    return sorted_tuple({path for path in (*diff_result.stdout.splitlines(), *untracked_paths) if path.endswith('.py')})
+
+
 _DEFAULT_CALIBRATION_SCAN_BUDGET_SECONDS = 20.0
 
 def _m_map(v: object, ctx: str) -> Mapping[str, object]:
@@ -594,7 +617,7 @@ class DetectorRefactorCapability:
         return detector_id
 
     @property
-    def required_relation(self) -> RequiredRelationIdentity:
+    def required_relation(self) -> NominalDeclarationIdentity:
         return self.detector_type.required_relation_declaration_type().required_relation_identity()
 
     @property
@@ -666,7 +689,10 @@ class ScanTiming:
     total_seconds = property(lambda self: round(self.parse_seconds + self.analysis_seconds + self.planning_seconds + self.source_index_seconds, 3))
 
 @dataclass(frozen=True, kw_only=True)
-class ScanBranchPrediction(TimedScan, SemanticRecord):
+class ScanBranchPrediction(SemanticRecord):
+    label: str
+    elapsed_seconds: float
+    finding_count: int
     module_count: int
     estimated_repository_seconds: float
     source_file_count: int
@@ -771,7 +797,7 @@ class CodemodFindingProjectionAuthority:
     def project(self, workflow_scan: CodemodWorkflowScan, simulation: CodemodSimulationReport, *, source_sequence: CodemodPlanSequence | None=None, expected_removed_finding_ids: tuple[str, ...]=()) -> CodemodProjectedFindingReport:
         report = CodemodSimulationFindingProjection(modules=tuple(workflow_scan.modules), findings=tuple(workflow_scan.findings), simulation=simulation, config=self.config, roots=self.scope.analysis_roots, report_roots=self.scope.report_roots, analysis_workers=self.analysis_workers, semantic_descent_source=self.semantic_descent_source, source_sequence=source_sequence, expected_removed_finding_ids=expected_removed_finding_ids, include_source_index=self.include_source_index, include_continuation=self.continuation_plan_out is not None).report()
         if self.continuation_plan_out is not None:
-            self.continuation_plan_out.write_text(repr(asdict(report.continuation_report.continuation_sequence) + '\n', encoding='utf-8'))
+            self.continuation_plan_out.write_text(repr(asdict(report.continuation_report.continuation_sequence) + '\n'))
         return report
 
 def codemod_refactor_concept_from_args(args: argparse.Namespace) -> type[RefactorConcept]:
@@ -1434,11 +1460,6 @@ class CodemodPlanProducingCliCommand(ABC):
     def supports_plan_output(cls) -> bool:
         return True
 
-class CodemodPlanConsumingCliCommand(ABC):
-
-    @classmethod
-    def reject_unexpected_plan_input(cls, parser: argparse.ArgumentParser) -> None:
-        return None
 
 @dataclass(frozen=True)
 class CodemodScanCliCommand(CliCommand):
@@ -1518,7 +1539,7 @@ class CodemodExecutionMode(Enum):
             parser.error('--codemod-preflight, --codemod-simulate, and --codemod-apply are mutually exclusive')
         return selected[0] if selected else cls.NONE
 
-    def execute(self, sequence: CodemodPlanSequence, snapshot: CodemodSourceSnapshot, presenter: CodemodCliExecution | CodemodSynthesisExecution, *, drop_failing: bool=False) -> int | None:
+    def execute(self, sequence: CodemodPlanSequence, snapshot: CodemodSourceSnapshot, presenter: CodemodCliExecution | FindingRecipePlanSynthesisExecution, *, drop_failing: bool=False) -> int | None:
         if not self.requested:
             return None
         if self is CodemodExecutionMode.PREFLIGHT:
@@ -1645,12 +1666,12 @@ class CodemodSynthesisExecutionCliCommand(NativeSourceCliCommand, CodemodPlanPro
         snapshot = self.required_source_snapshot()
         return self.synthesis_execution(snapshot, self.picked_findings(tuple(self.findings), snapshot=snapshot)).run()
 
-    def synthesis_execution(self, snapshot: CodemodSourceSnapshot, findings: tuple[RefactorFinding, ...]) -> CodemodSynthesisExecution:
+    def synthesis_execution(self, snapshot: CodemodSourceSnapshot, findings: tuple[RefactorFinding, ...]) -> FindingRecipePlanSynthesisExecution:
         workflow_scan = CodemodWorkflowScan(modules=self.modules, findings=findings)
         return replace((execution := self.build_synthesis_execution(snapshot=snapshot, findings=findings, detector_ids=tuple(self.args.codemod_goal_detectors), workflow_scan=workflow_scan)), execution_request=self.execution_request.for_sequence(CodemodPlanSequence.from_document(execution.finding_plan.document)), summary_apply_command=None if False else self.apply_command)
 
     @abstractmethod
-    def build_synthesis_execution(self, *, snapshot: CodemodSourceSnapshot, findings: tuple[RefactorFinding, ...], detector_ids: tuple[str, ...], workflow_scan: CodemodWorkflowScan) -> CodemodSynthesisExecution:
+    def build_synthesis_execution(self, *, snapshot: CodemodSourceSnapshot, findings: tuple[RefactorFinding, ...], detector_ids: tuple[str, ...], workflow_scan: CodemodWorkflowScan) -> FindingRecipePlanSynthesisExecution:
         raise NotImplementedError
 
     @classmethod
@@ -1720,22 +1741,20 @@ class CodemodFixCliCommand(CodemodSynthesisExecutionCliCommand):
         execution = self.synthesis_execution(snapshot, self.picked_findings(targets, snapshot=snapshot))
         return 1 if (exit_code := execution.run()) == 0 and (not execution.finding_plan.document.has_recipes) else exit_code
 
-    def build_synthesis_execution(self, *, snapshot: CodemodSourceSnapshot, findings: tuple[RefactorFinding, ...], detector_ids: tuple[str, ...], workflow_scan: CodemodWorkflowScan) -> CodemodSynthesisExecution:
+    def build_synthesis_execution(self, *, snapshot: CodemodSourceSnapshot, findings: tuple[RefactorFinding, ...], detector_ids: tuple[str, ...], workflow_scan: CodemodWorkflowScan) -> FindingRecipePlanSynthesisExecution:
         return FindingRecipePlanSynthesisExecution(snapshot=snapshot, execution_request=self.execution_request, plan_out=self.args.codemod_plan_out, workflow_scan=workflow_scan, plan=snapshot.plan_from_findings(findings, detector_ids=detector_ids), owner_picks_template_out=self.args.emit_owner_picks_template)
 
-@dataclass(frozen=True, kw_only=True)
-class CodemodSynthesisExecution(ABC):
-    snapshot: CodemodSourceSnapshot
-    execution_request: CodemodPlanExecutionRequest
-    plan_out: Path | None
-    workflow_scan: CodemodWorkflowScan
-    owner_picks_template_out: Path | None = None
-    summary_apply_command: str | None = None
 
-    @property
-    @abstractmethod
-    def finding_plan(self) -> FindingRecipePlan:
-        raise NotImplementedError
+@dataclass(frozen=True)
+class FindingRecipePlanSynthesisExecution(ABC):
+    snapshot: CodemodSourceSnapshot = field(kw_only=True)
+    execution_request: CodemodPlanExecutionRequest = field(kw_only=True)
+    plan_out: Path | None = field(kw_only=True)
+    workflow_scan: CodemodWorkflowScan = field(kw_only=True)
+    owner_picks_template_out: Path | None = field(default=None, kw_only=True)
+    summary_apply_command: str | None = field(default=None, kw_only=True)
+    plan: FindingRecipePlan
+    finding_plan = AliasProperty[FindingRecipePlan]('plan')
 
     def simulation_payload(self, simulation: FindingRecipePlanSimulation, *, applied: bool) -> PayloadObject:
         return {**self.simulation_result_payload(simulation), 'applied': applied, 'unified_diff': self.snapshot.unified_diff(simulation.simulation)}
@@ -1755,13 +1774,13 @@ class CodemodSynthesisExecution(ABC):
         if self.summary_apply_command is not None:
             print(finding_recipe_plan_summary_render(self.finding_plan, self.summary_apply_command, self.execution_request.mode.applies_changes, 20))
         if self.owner_picks_template_out is not None:
-            self.owner_picks_template_out.write_text(repr(OwnerPicks.template_payload(self.workflow_scan.findings, {record.finding_id: record.reason for record in synthesis_report.records if NeededInput.OWNER_PICK in record.needs}) + '\n', encoding='utf-8'))
+            self.owner_picks_template_out.write_text(repr(OwnerPicks.template_payload(self.workflow_scan.findings, {record.finding_id: record.reason for record in synthesis_report.records if NeededInput.OWNER_PICK in record.needs}) + '\n'))
         if self.execution_request.mode.applies_changes and self.finding_plan.application_blocked:
             return self._emit_application_blocked(synthesis_report)
         if self.plan_out is not None:
             if (exportable := self.finding_plan.exportable_plan_document) is None:
                 return self._emit_application_blocked(synthesis_report)
-            self.plan_out.write_text(repr(asdict(exportable) + '\n', encoding='utf-8'))
+            self.plan_out.write_text(repr(asdict(exportable) + '\n'))
         if not self.execution_request.mode.requested:
             return 0
         if not self.finding_plan.document.has_recipes:
@@ -1790,12 +1809,7 @@ class CodemodSynthesisExecution(ABC):
     def present_operation_preflight_failure(self, error: CodemodOperationPreflightError) -> None:
         print(repr(self.operation_preflight_failure_payload(error)))
 
-@dataclass(frozen=True)
-class FindingRecipePlanSynthesisExecution(CodemodSynthesisExecution):
-    plan: FindingRecipePlan
-    finding_plan = AliasProperty[FindingRecipePlan]('plan')
-
-class CodemodRefactorGoalCliCommand(CodemodPlanConsumingCliCommand, CodemodPlanProducingCliCommand, CodemodScanCliCommand):
+class CodemodRefactorGoalCliCommand(CodemodPlanProducingCliCommand, CodemodScanCliCommand):
     command_id = 'codemod_refactor_goal'
 
     @classmethod
@@ -1827,6 +1841,10 @@ class CodemodRefactorGoalCliCommand(CodemodPlanConsumingCliCommand, CodemodPlanP
     @classmethod
     def accepts_apply_execution_mode(cls) -> bool:
         return True
+
+    @classmethod
+    def reject_unexpected_plan_input(cls, parser: argparse.ArgumentParser) -> None:
+        return None
 
 @dataclass(frozen=True)
 class ScanAnalysisOutcome:

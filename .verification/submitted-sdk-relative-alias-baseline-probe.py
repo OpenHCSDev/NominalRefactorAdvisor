@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 from uuid import uuid4
 from nominal_refactor_advisor.heavy_run_server import _run_in_this_process
-from nominal_refactor_advisor.operation_receipts import ReceiptJournal
+from nominal_refactor_advisor.operation_journal import OperationJournal
 from nominal_refactor_advisor.sdk import SdkScriptRequest
 from nominal_refactor_advisor.sdk_environment import SdkEnvironment
 
@@ -27,7 +27,7 @@ script.write_text(program)
 (root / 'program.py.retained').write_text(program)
 environment = SdkEnvironment.capture(Path(sys.executable), timeout=15)
 request = SdkScriptRequest.capture(script, (str(relative_alias),), environment, timeout=25, reader_roots=(relative_alias,))
-journal = ReceiptJournal.default()
+journal = OperationJournal.default()
 journal.prepare(request)
 consumer.rename(root / 'consumer-retained')
 decoy = root / 'decoy'

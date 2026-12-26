@@ -4,11 +4,12 @@ from dataclasses import dataclass
 from typing import cast
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
-from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord, FlattenedPayloadRecordValueCodec, codemod_payload_field
+from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord, codemod_payload_field
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SelectionCountExpectation, SelectionCountPayloadValueCodec
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanDeletion
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
+from nominal_refactor_advisor.codemod_payload import SinglePayloadRecordValueCodecABC, SinglePayloadRecordValueCodecABCKind
 
 @dataclass(frozen=True)
 class ModuleCallDeclaration:
@@ -33,7 +34,7 @@ class ModuleCallDeclarationSelector(CodemodPayloadRecord):
 
 @dataclass(frozen=True, kw_only=True)
 class DeleteModuleCallDeclarationsOperation(RefactorRecipeOperation):
-    declaration_selector: ModuleCallDeclarationSelector = codemod_payload_field(FlattenedPayloadRecordValueCodec(ModuleCallDeclarationSelector))
+    declaration_selector: ModuleCallDeclarationSelector = codemod_payload_field(SinglePayloadRecordValueCodecABC(kind=SinglePayloadRecordValueCodecABCKind.FLATTENED_PAYLOAD_RECORD_VALUE_CODEC, record_type=ModuleCallDeclarationSelector))
     selection_count: SelectionCountExpectation = codemod_payload_field(SelectionCountPayloadValueCodec(), default_factory=SelectionCountExpectation)
     def source_edits(self, context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]:
         _target_id, module_target = self.target_digest(context)

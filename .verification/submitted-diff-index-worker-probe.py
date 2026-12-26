@@ -9,7 +9,7 @@ from uuid import uuid4
 from nominal_refactor_advisor.cli import CliArguments
 from nominal_refactor_advisor.heavy_run_messages import DiffAnalysisRequest, HeavyRequest
 from nominal_refactor_advisor.heavy_run_server import _run_in_this_process
-from nominal_refactor_advisor.operation_receipts import ReceiptJournal
+from nominal_refactor_advisor.operation_journal import OperationJournal
 from nominal_refactor_advisor.query_summary_cache import _DiskQuerySource
 
 base = Path('/home/ts/.cache/agent-scratch/sol-nra-diff-receipt') / ('git-worker-' + uuid4().hex)
@@ -46,7 +46,7 @@ request = CliArguments.from_argv(argv).heavy_request
 assert isinstance(request, DiffAnalysisRequest)
 assert request.diff_inputs.base_sources['modified.py'].encode('utf-8') == original
 assert request.diff_inputs.submitted_ref.head_commit != request.diff_inputs.submitted_ref.requested_tip
-journal = ReceiptJournal.default()
+journal = OperationJournal.default()
 journal.prepare(request)
 rebuilt = HeavyRequest.from_source(request.source())
 assert rebuilt == request

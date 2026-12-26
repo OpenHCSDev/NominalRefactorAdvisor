@@ -147,18 +147,17 @@ class SymbolOwnerCandidateABC(OwnerCandidate):
     def subject(self) -> tuple[str, ...]:
         return (self.symbol,)
 
+
 @dataclass(frozen=True, kw_only=True)
-class ScannedClassOwner(SymbolOwnerCandidateABC, BlockOwnerCandidate):
+class SharedBaseOwner(SymbolOwnerCandidateABC, BlockOwnerCandidate):
+
     symbol: str = ''
-
-@dataclass(frozen=True, kw_only=True)
-class SharedBaseOwner(ScannedClassOwner):
-
     def describe(self):
         return f'shared base `{self.symbol}`'
 
 @dataclass(frozen=True, kw_only=True)
-class ExistingClassOwner(ScannedClassOwner):
+class ExistingClassOwner(SymbolOwnerCandidateABC, BlockOwnerCandidate):
+    symbol: str = ''
     held: tuple[str, ...] = ()
 
     def describe(self):
@@ -302,7 +301,7 @@ class OwnerPick(BasePickExtensions, SemanticRecord):
         if self.owner is None:
             return (OwnerPickOutcome(finding.stable_id, 'declined', self.because), None)
         expected_owner = finding.metrics.base_pick_owner_name(finding.authority_evidence) if isinstance(finding.metrics, DeclaredBasePickMetrics) else None
-        owner_label = finding.metrics.base_pick_owner_label() if isinstance(finding.metrics, DeclaredBasePickMetrics) else 'declaring family'
+        owner_label = finding.metrics.base_pick_owner_label if isinstance(finding.metrics, DeclaredBasePickMetrics) else 'declaring family'
         if expected_owner is None or self.owner != expected_owner:
             return (OwnerPickOutcome(finding.stable_id, 'rejected', f'`{self.owner}` is not the {owner_label} `{expected_owner}` for this finding'), None)
         if self.consumer_methods:

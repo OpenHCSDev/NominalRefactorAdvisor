@@ -239,8 +239,6 @@ class ForeignUnionSubject(ForeignSubject):
     members: tuple[str, ...]
     def restated(self, names, scope): return () if scope.union_has_foreign_member(self.members) else names
 @dataclass(frozen=True)
-class ForeignObjectProducerSubject(ForeignUnionSubject): pass
-@dataclass(frozen=True)
 class ImportedTypeAliasSubject(ForeignSubject):
     alias_name: str
     def restated(self, names, scope): return () if (expanded := scope.expanded_union_members(self.alias_name)) is not None and scope.union_has_foreign_member(expanded) else names

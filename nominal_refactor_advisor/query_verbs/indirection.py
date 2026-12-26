@@ -5,10 +5,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 
-from nominal_refactor_advisor.indirection_graph import (
-    IndirectionGraph,
-    IndirectionGraphReport,
-)
+from nominal_refactor_advisor.indirection_graph import IndirectionGraphReport, analyze
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_verbs.base import (
     PlanEmittingQueryMixin,
@@ -67,7 +64,7 @@ class IndirectionQueryVerb(PlanEmittingQueryMixin, SubtreeScopedQueryVerb):
         siblings: Sequence[RepositoryQueryIndex],
     ) -> QueryResult:
         subtrees = cls.scoped_subtrees(args)
-        report = IndirectionGraph.analyze(index, subtrees=subtrees, siblings=siblings)
+        report = analyze(index, subtrees=subtrees, siblings=siblings)
         limit = int(args.limit)
 
         if bool(args.emit_plan):

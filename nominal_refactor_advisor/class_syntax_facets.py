@@ -109,15 +109,14 @@ class CompactReceiverFieldBranchRead:
     branch_site_count: int
     attribute_names: tuple[str, ...]
 @dataclass(frozen=True)
-class CompactQualifiedSourceLocation(CompactSourceLocation):
+class CompactClosedAxisBranchFunction(CompactSourceLocation):
     qualname: str
-@dataclass(frozen=True)
-class CompactClosedAxisBranchFunction(CompactQualifiedSourceLocation):
     axes: tuple[CompactClosedAxisBranchFact, ...]
     receiver_field_reads: tuple[CompactReceiverFieldBranchRead, ...]
 
 @dataclass(frozen=True)
-class CompactExactTypeGuard(CompactQualifiedSourceLocation):
+class CompactExactTypeGuard(CompactSourceLocation):
+    qualname: str
     subject_expression: str
     type_reference_expression: str
     type_reference_parts: tuple[str, ...]

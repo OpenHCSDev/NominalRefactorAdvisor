@@ -34,20 +34,6 @@ def declared_dataclass_field(
     return cast(DataclassFieldValueT, field(metadata=metadata, compare=compare, repr=repr))
 
 
-class _CaseDualMethod(Generic[_OwnerT, _ParamsP, _ResultR]):
-    def __init__(self, fn: Callable[Concatenate[_OwnerT, _ParamsP], _ResultR]) -> None:
-        self._fn = fn
-
-    def __get__(self, obj: object, owner: type | None = None) -> Callable[_ParamsP, _ResultR]:
-        target = cast(_OwnerT, owner if obj is None else obj)
-        fn = self._fn
-
-        def _bound(*args: _ParamsP.args, **kwargs: _ParamsP.kwargs) -> _ResultR:
-            return fn(target, *args, **kwargs)
-
-        return _bound
-
-
 class CaseMeta(ABCMeta):
     value: str
     _cases_by_value: dict[object, type[Case]]

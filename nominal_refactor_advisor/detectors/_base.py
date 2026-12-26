@@ -1532,9 +1532,15 @@ def _module_keyed_selection_helper_candidates(module: ParsedModule) -> tuple[Mod
     return sorted_tuple(candidates, key=lambda item: (item.file_path, item.line, item.rule_class_name))
 
 @dataclass(frozen=True)
-class _KeyedFamilyAxisSpec:
+class FilePathLineFields:
+    """Own the file_path, line declarations."""
+
     file_path: str
     line: int
+
+
+@dataclass(frozen=True)
+class _KeyedFamilyAxisSpec(FilePathLineFields):
     key_type_name: str
     case_names: tuple[str, ...]
     family_name: str
@@ -1545,18 +1551,14 @@ class _KeyedFamilyAxisSpec:
         return self.family_label is not None and self.family_label == other.family_label
 
 @dataclass(frozen=True)
-class _ManualSelectorAxisSpec:
-    file_path: str
-    line: int
+class _ManualSelectorAxisSpec(FilePathLineFields):
     key_type_name: str
     case_names: tuple[str, ...]
     family_name: str
     selector_method_name: str
 
 @dataclass(frozen=True)
-class _KeyedTableAxisSpec:
-    file_path: str
-    line: int
+class _KeyedTableAxisSpec(FilePathLineFields):
     key_type_name: str
     case_names: tuple[str, ...]
     table_name: str

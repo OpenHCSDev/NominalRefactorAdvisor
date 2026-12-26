@@ -17,7 +17,18 @@ from nominal_refactor_advisor.class_index import CLASS_METHOD_DECORATOR, ModuleN
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.declared_root import DeclaredRoot
-from nominal_refactor_advisor.descent import Answers, Cases, EnumDeclaration, Member, MethodName, ModuleNames, PreparedEnumRewrite, Question, Rewrite, TailName
+from nominal_refactor_advisor.descent import (
+    Answers,
+    Cases,
+    EnumDeclaration,
+    Member,
+    MethodName,
+    ModuleNames,
+    PreparedEnumRewrite,
+    Rewrite,
+    TailName,
+)
+from nominal_refactor_advisor.descent import GroupName
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.semantic_descent import AuthorityClaim, SemanticAuthorityKind
@@ -26,7 +37,7 @@ from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 from functools import partial
 
 BOOLEAN_CALLS = frozenset((*BuiltinCallName.type_test_names(), BuiltinCallName.BOOL, BuiltinCallName.CALLABLE, BuiltinCallName.HASATTR))
-CallbackName = partial(Question._make_variant, {'_fn_prompt': 'parameter name for the fall-through the family calls back'})
+CallbackName = partial(GroupName._make_variant, {'_fn_prompt': 'parameter name for the fall-through the family calls back'})
 UNKNOWN = object()
 ENUM_BODY_STATEMENT_UNMODELED = 'enum body statement is neither member, field, nor method'
 ENUM_METHOD_DECORATORS = (PROPERTY_DECORATOR, CLASS_METHOD_DECORATOR, STATIC_METHOD_DECORATOR)

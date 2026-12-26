@@ -121,6 +121,11 @@ class MemberObservation:
     symbol: str
     subject: str
     members: frozenset[str]
+    @property
+    def function(self):
+        return (self.kind, self.family, self.file_path, self.symbol)
+    def record(self, owners_called):
+        return CensusConsumer(file_path=self.file_path, qualname=self.symbol, owners_called=tuple(sorted(set(owners_called))))
 
 def _module_type_argument_resolver_fact_fact(parsed_module) -> TypeArgumentResolver:
     return TypeArgumentResolver(parsed_module)
@@ -306,15 +311,6 @@ class ModuleCalls:
                         calls[index.lexical_symbol(node_index)].append(CalledMethod(receiver_chain=receiver_chain, receiver_qualified_name=self.resolver.qualified_class_at(receiver, index.ancestor_nodes(node_index)), method_name=method_name))
         return {symbol: tuple(found) for symbol, found in calls.items()}
 
-@dataclass(frozen=True)
-class Consumer(MemberObservation):
-
-    @property
-    def function(self):
-        return (self.kind, self.family, self.file_path, self.symbol)
-
-    def record(self, owners_called):
-        return CensusConsumer(file_path=self.file_path, qualname=self.symbol, owners_called=tuple(sorted(set(owners_called))))
 
 @dataclass(frozen=True)
 class MemberAwarenessCensusBuilder:
@@ -487,11 +483,11 @@ class MemberAwarenessCensusBuilder:
         return builder
 
     @cached_property
-    def consumers(self) -> tuple[Consumer, ...]:
+    def consumers(self) -> tuple[MemberObservation, ...]:
         members: dict[tuple[CensusFamilyKind, str, str, str, str], set[str]] = defaultdict(set)
         for observation in self.observations:
             members[observation.kind, observation.family, observation.file_path, observation.symbol, observation.subject] |= observation.members
-        return tuple((Consumer(kind, family, file_path, symbol, subject, frozenset(found)) for (kind, family, file_path, symbol, subject), found in sorted(members.items())))
+        return tuple((MemberObservation(kind, family, file_path, symbol, subject, frozenset(found)) for (kind, family, file_path, symbol, subject), found in sorted(members.items())))
 
     @cached_property
     def _owner_method_names(self) -> frozenset[str]:
@@ -526,18 +522,18 @@ class MemberAwarenessCensusBuilder:
             self._calls_by_file_path[file_path] = cached
         return cached
 
-    def owners_called(self, consumer: Consumer, owners: Iterable[MemberOwner]) -> tuple[str, ...]:
+    def owners_called(self, consumer: MemberObservation, owners: Iterable[MemberOwner]) -> tuple[str, ...]:
         calls = self._module_calls(consumer.file_path).by_symbol.get(consumer.symbol, ())
         return tuple((owner.name for owner in owners if any((owner.called_by(call) for call in calls))))
 
-    def defined_by(self, consumer: Consumer, owner: MemberOwner) -> bool:
+    def defined_by(self, consumer: MemberObservation, owner: MemberOwner) -> bool:
         return owner.defines(self.corpus.module_name_by_file[consumer.file_path], consumer.symbol)
 
-    def covering(self, consumer: Consumer) -> tuple[MemberOwner, ...]:
+    def covering(self, consumer: MemberObservation) -> tuple[MemberOwner, ...]:
         return tuple((owner for owner in self.owners if owner.kind is consumer.kind and owner.covers(consumer.members)))
 
     def groups(self) -> tuple[MemberSetGroup, ...]:
-        grouped: dict[tuple[CensusFamilyKind, str, frozenset[str]], list[Consumer]] = defaultdict(list)
+        grouped: dict[tuple[CensusFamilyKind, str, frozenset[str]], list[MemberObservation]] = defaultdict(list)
         for consumer in self.consumers:
             if len(consumer.members) >= 2:
                 grouped[consumer.kind, consumer.family, consumer.members].append(consumer)

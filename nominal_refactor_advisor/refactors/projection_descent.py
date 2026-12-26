@@ -16,7 +16,7 @@ from nominal_refactor_advisor.class_method_facets import ClassMethodPromotionSaf
 from nominal_refactor_advisor.codemod_declaration_source import ClassBodySourceAuthority
 from nominal_refactor_advisor.codemod_imports import ImportFromSource, ImportLayout
 from nominal_refactor_advisor.codemod_native_requirements import DeclaredNativeUseInvariants, NativeDefinitionUseRequirement, NativeInvocationUseRequirement, NativeUseRequirement, NativeUseResolution
-from nominal_refactor_advisor.codemod_payload import PayloadRecordValueCodec, codemod_payload_field
+from nominal_refactor_advisor.codemod_payload import codemod_payload_field
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightError, CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_reproof import DerivationBackedReprovedOperationABC
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -32,6 +32,7 @@ from nominal_refactor_advisor.native_declarations import NativeDeclaration
 from nominal_refactor_advisor.registry_identity import REGISTRY_ATTRIBUTE_NAME, mro_registry_value
 from nominal_refactor_advisor.type_keyed_behavior import TypeKeyedBehaviorProjectionComponent, TypeKeyedBehaviorProjectionComponentBuilder
 from nominal_refactor_advisor.value_expression import CompactValueExpression
+from nominal_refactor_advisor.codemod_payload import SinglePayloadRecordValueCodecABC, SinglePayloadRecordValueCodecABCKind
 
 @dataclass(frozen=True)
 class _TypeKeyedBehaviorMethodDescent:
@@ -273,7 +274,7 @@ class _TypeKeyedBehaviorSourceDerivation:
 
 @dataclass(frozen=True, kw_only=True)
 class TypedMirror(Mirror, Descent, DerivationBackedReprovedOperationABC):
-    supported_execution: DeclaredNativeUseInvariants = codemod_payload_field(PayloadRecordValueCodec(DeclaredNativeUseInvariants), default_factory=DeclaredNativeUseInvariants)
+    supported_execution: DeclaredNativeUseInvariants = codemod_payload_field(SinglePayloadRecordValueCodecABC(kind=SinglePayloadRecordValueCodecABCKind.PAYLOAD_RECORD_VALUE_CODEC, record_type=DeclaredNativeUseInvariants), default_factory=DeclaredNativeUseInvariants)
     def preflight_reports(self, context: CodemodSelectorContext) -> tuple[CodemodOperationPreflightReport, ...]:
         try: resolutions = self.required_reproof(lambda: self.source_derivation(context.execution_snapshot()).native_use_resolutions)
         except CodemodOperationPreflightError as error: return (error.report,)

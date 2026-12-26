@@ -49,8 +49,7 @@ class ProductFactorizationMetrics(DeclaredBasePickMetrics, CrossingGapCertificat
     def base_pick_owner_name(self, evidence):
         return self.shared_base_symbols[0].rpartition('.')[-1] if self.shared_base_symbols else self.classes[0].rpartition('.')[-1] if self.classes else evidence[0].subject_symbol if evidence else None
 
-    def base_pick_owner_label(self):
-        return 'crossing product family'
+    base_pick_owner_label = 'crossing product family'
 
     def default_base_pick_spec(self, evidence, used_names):
         return None

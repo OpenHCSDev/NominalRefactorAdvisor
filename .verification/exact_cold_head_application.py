@@ -14,7 +14,7 @@ from nominal_refactor_advisor.fork_point_types import (
     ForkPointKey, ForkPointSeed, NeverWarm, NoWarmBuild, ReadyWarmBuild,
 )
 from nominal_refactor_advisor.operation_identity import OperationIdentity
-from nominal_refactor_advisor.operation_receipts import ReceiptJournal
+from nominal_refactor_advisor.operation_journal import OperationJournal
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.type_checker_session import SourceTexts, TextState, TypeErrors
 
@@ -25,7 +25,7 @@ reference = Path('/home/ts/wt/sol-nra-forge--82124df2d269480aa92af12d12ffb1da--a
 def messages(mapping):
     return {path: Counter(values) for path, values in mapping.items() if values}
 
-journal = ReceiptJournal.default()
+journal = OperationJournal.default()
 operation = OperationIdentity.parse('0daaed7a7410438b922809191c781271')
 receipt = journal.read(operation)
 assert type(receipt).__name__ == 'ReapedRun' and receipt.execution_reaped

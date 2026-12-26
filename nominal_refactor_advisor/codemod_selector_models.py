@@ -7,11 +7,12 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import ClassVar, Self, cast
 from nominal_refactor_advisor.codemod_paths import SourcePathResolutionAuthority
-from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord, FlattenedPayloadRecordValueCodec, IntegerPayloadValueCodec, OptionalStringArrayPayloadValueCodec, OptionalStringPayloadValueCodec, PayloadRecordValueCodec, PayloadValueCodec, RequiredStringPayloadValueCodec, codemod_payload_field
+from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord, IntegerPayloadValueCodec, OptionalStringArrayPayloadValueCodec, OptionalStringPayloadValueCodec, PayloadValueCodec, RequiredStringPayloadValueCodec, codemod_payload_field
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeKind, SourceIndex, SourceTargetIdentity
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.source_operand_provenance import SourceOperandOrigin
+from nominal_refactor_advisor.codemod_payload import SinglePayloadRecordValueCodecABC, SinglePayloadRecordValueCodecABCKind
 
 @dataclass(frozen=True)
 class SourceRewriteTarget(SourceTargetIdentity[str | None], CodemodPayloadRecord):
@@ -83,7 +84,7 @@ class SourceRewriteTargetPreflightDetail(CodemodPayloadRecord):
 
 @dataclass(frozen=True, kw_only=True)
 class SourceRewriteTargetReference(SourceRewriteReferences):
-    target: SourceRewriteTarget = codemod_payload_field(FlattenedPayloadRecordValueCodec(SourceRewriteTarget), default_factory=SourceRewriteTarget)
+    target: SourceRewriteTarget = codemod_payload_field(SinglePayloadRecordValueCodecABC(kind=SinglePayloadRecordValueCodecABCKind.FLATTENED_PAYLOAD_RECORD_VALUE_CODEC, record_type=SourceRewriteTarget), default_factory=SourceRewriteTarget)
 
 @dataclass(frozen=True, kw_only=True)
 class SourceRewritePlanItem(SourceRewriteTargetReference):
@@ -163,7 +164,7 @@ SelectionCountPayloadValueCodec = PayloadValueCodec(_fn_serialize=_selectioncoun
 
 @dataclass(frozen=True, kw_only=True)
 class DeclaredCallSelection:
-    callee: SourceRewriteTarget = codemod_payload_field(PayloadRecordValueCodec(SourceRewriteTarget))
+    callee: SourceRewriteTarget = codemod_payload_field(SinglePayloadRecordValueCodecABC(kind=SinglePayloadRecordValueCodecABCKind.PAYLOAD_RECORD_VALUE_CODEC, record_type=SourceRewriteTarget))
     selection_count: SelectionCountExpectation = codemod_payload_field(SelectionCountPayloadValueCodec(), default_factory=SelectionCountExpectation)
 
 @dataclass(frozen=True)

@@ -1041,17 +1041,16 @@ class OwnersQueryVerb(SubtreeScopedQueryVerb):
         if not ranked: lines.append('  no function or method matches any word; nothing owns this yet')
         return QueryResult.from_lines(lines, {'intent': args.intent, 'words': words, 'candidates': [{'fqn': candidate.fqn, 'location': candidate.location, 'class': candidate.owner_class, 'matched': {word: evidence.where for word, evidence in candidate.evidence.items()}} for candidate in ranked]})
 @dataclass(frozen=True)
-class ProducerReportRow(QueryReportRow):
+class OwnedFactoryRow(QueryReportRow):
     name: str
-@dataclass(frozen=True)
-class OwnedFactoryRow(ProducerReportRow):
     kind: str
     owner: str
     signature: str
     caller_count: int
     consumer_modules: tuple[str, ...]
 @dataclass(frozen=True)
-class ExternalProducerRow(ProducerReportRow):
+class ExternalProducerRow(QueryReportRow):
+    name: str
     signature: str
     called_factories: tuple[str, ...]
 def _return_annotation_names_type(signature: str, type_short_name: str) -> bool: return False if '->' not in signature else False if not (ret_part := signature.rsplit('->', 1)[-1].strip()) else type_short_name in re.findall('[A-Za-z_][A-Za-z0-9_]*', ret_part)

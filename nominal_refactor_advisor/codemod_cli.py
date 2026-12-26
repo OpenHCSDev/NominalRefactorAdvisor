@@ -47,7 +47,8 @@ from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_progress import CodemodProgress
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightError, CodemodPlanPreflightError
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
-from nominal_refactor_advisor.operation_receipts import ReceiptJournal, RetainedPreviewPatch
+from nominal_refactor_advisor.operation_receipts import RetainedPreviewPatch
+from nominal_refactor_advisor.operation_journal import OperationJournal
 from nominal_refactor_advisor.codemod_runtime import CodemodPlanRoot, CodemodPlanDocument, CodemodPlanDocumentPreflight, CodemodPlanSequence, CodemodPlanSequenceSimulation, CodemodPlanSequenceStageReport, CodemodSourceSnapshot
 from nominal_refactor_advisor.refactors.adopt_mixin import AdoptMixinOperation
 from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target, ConstructionKeywording, KeywordizeConstructionOperation, OverlapClass
@@ -2073,7 +2074,7 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
     preview_patch_path: Path | None = None
     if (not result.applied and result.is_clean) and bool(created or modified or deleted):
         preview_patch = RetainedPreviewPatch.from_sources(operation_label=operations[0].operation_key() if len(operations) == 1 else verb_cls.verb_name, unified_diff=execution.unified_diff, before_sources=execution.before_sources, after_sources=execution.after_sources, created_paths=created, modified_paths=modified, deleted_paths=deleted)
-        preview_patch_path = preview_patch.save(ReceiptJournal.default().preview_patch_path(active_operation) if active_operation is not None else advisor_cache_layout.persistent_cache_home() / 'preview-patches' / f'{preview_patch.content_digest()[:16]}.plan')
+        preview_patch_path = preview_patch.save(OperationJournal.default().preview_patch_path(active_operation) if active_operation is not None else advisor_cache_layout.persistent_cache_home() / 'preview-patches' / f'{preview_patch.content_digest()[:16]}.plan')
     pass
     if len(operations) == 1:
         operation_label = operations[0].operation_key()

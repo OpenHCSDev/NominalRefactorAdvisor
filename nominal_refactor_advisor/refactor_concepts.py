@@ -41,6 +41,5 @@ class AutoRegisterClassRegistryConcept(AutoRegisterConcept): pass
 class ClassBodyCompositionConcept(ClassFamilyAuthorityConcept):
     search_nice = 0
 class TypeTestDispatchConcept(ClassFamilyAuthorityConcept): pass
-class TestContractInheritanceConcept(NominalBoundaryConcept): pass
 class FalseDistinctionErasureConcept(NominalBoundaryConcept):
     search_nice = 0

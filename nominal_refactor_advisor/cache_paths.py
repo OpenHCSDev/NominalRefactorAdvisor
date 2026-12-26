@@ -195,35 +195,50 @@ class AdvisorCacheRetentionPolicy:
     prune_target_share: float = 0.6
     active_lock_seconds: float = 600.0
 
-@dataclass(frozen=True)
-class AdvisorCacheRetention:
-    cache_home: Path
-    policy: AdvisorCacheRetentionPolicy = AdvisorCacheRetentionPolicy()
-    _maintenance_stamp_name = '.retention-maintained'
-    _maintenance_lock_name = '.retention.lock'
-    def maintain(self, active_cache_base: Path) -> None:
-        try:
-            self.cache_home.mkdir(parents=True, exist_ok=True)
-            active_cache_base.mkdir(parents=True, exist_ok=True)
-        except OSError: return
-        try: os.utime(active_cache_base)
-        except OSError: pass
-        if not self._maintenance_due(): return
-        try: self._maintenance_stamp_path.touch(exist_ok=True)
-        except OSError: return
-        subprocess.Popen(ChildSearchPath.this_package().isolated_argv(_SWEEP_IN_CHILD, str(self.cache_home), str(active_cache_base)), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=ChildSearchPath.this_package().environment())
-    @property
-    def _maintenance_stamp_path(self) -> Path: return self.cache_home / self._maintenance_stamp_name
-    def _maintenance_due(self) -> bool:
-        try: age_seconds = time() - self._maintenance_stamp_path.stat().st_mtime
-        except OSError: return True
-        return age_seconds >= self.policy.maintenance_interval_seconds
+_maintenance_stamp_name = '.retention-maintained'
+
+
+_maintenance_lock_name = '.retention.lock'
+
+
+def advisor_cache_retention_maintain(cache_home: Path, policy: AdvisorCacheRetentionPolicy, active_cache_base: Path) -> None:
+    try:
+        cache_home.mkdir(parents=True, exist_ok=True)
+        active_cache_base.mkdir(parents=True, exist_ok=True)
+    except OSError: return
+    try: os.utime(active_cache_base)
+    except OSError: pass
+    if not _advisor_cache_retention_maintenance_due(cache_home, policy): return
+    try: _advisor_cache_retention_maintenance_stamp_path(cache_home).touch(exist_ok=True)
+    except OSError: return
+    subprocess.Popen(
+        ChildSearchPath.this_package().isolated_argv(_SWEEP_IN_CHILD, str(cache_home), str(active_cache_base)),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+        env=ChildSearchPath.this_package().environment(),
+    )
+
+
+def _advisor_cache_retention_maintenance_stamp_path(cache_home: Path) -> Path:
+    def _maintenance_stamp_path(self) -> Path: return cache_home / _maintenance_stamp_name
+
+
+def _advisor_cache_retention_maintenance_due(cache_home: Path, policy: AdvisorCacheRetentionPolicy) -> bool:
+    try: age_seconds = time() - _advisor_cache_retention_maintenance_stamp_path(cache_home).stat().st_mtime
+    except OSError: return True
+    return age_seconds >= policy.maintenance_interval_seconds
 
 # The detached sweep imports the same package copy as its parent (`ChildSearchPath.this_package`), so it is right
 # under `nra --from CHECKOUT` too.
 _SWEEP_IN_CHILD = '\nimport sys\nfrom pathlib import Path\nfrom nominal_refactor_advisor.cache_paths import AdvisorCacheRetention\nAdvisorCacheRetention(Path(sys.argv[1])).sweep(Path(sys.argv[2]))\n'
 
-def maintain_default_cache() -> None: AdvisorCacheRetention(advisor_cache_layout.persistent_cache_home()).maintain(advisor_cache_layout.persistent_cache_base())
+def maintain_default_cache() -> None: advisor_cache_retention_maintain(
+    advisor_cache_layout.persistent_cache_home(),
+    AdvisorCacheRetentionPolicy(),
+    advisor_cache_layout.persistent_cache_base(),
+)
 
 def default_parse_cache_dir() -> Path: return advisor_cache_layout.parse_cache_dir()
 

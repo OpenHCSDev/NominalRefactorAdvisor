@@ -58,11 +58,6 @@ class FormalConceptLattice:
         return cls(sorted_tuple(concepts, key=lambda concept: (-len(concept.extent), len(concept.intent), sorted_tuple(concept.extent), repr(sorted_tuple(concept.intent, key=repr)))))
     def refines(self, child: FormalConcept, parent: FormalConcept) -> bool: return child.refines(parent)
 
-@dataclass(frozen=True)
-class ResidueHookNamesCarrier:
-    classvar_names: tuple[str, ...]
-    property_hook_names: tuple[str, ...]
-    behavior_hook_names: tuple[str, ...]
 
 def factorization_axis_catalog_certificate(rows: Iterable[FactorizationRow], *, shared_objects: tuple[str, ...]=('axis_catalog',), per_axis_objects: tuple[str, ...]=('axis_row',), residual_object_count: int=0) -> CompressionCertificate:
     row_tuple = tuple(rows)

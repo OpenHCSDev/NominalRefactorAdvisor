@@ -5,6 +5,8 @@ import keyword as keyword_module
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import ClassVar
+
 from nominal_refactor_advisor.ast_field_decoders import ParameterAnnotations, declared_annotations, variadic_parameters
 from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference
 from nominal_refactor_advisor.ast_tools import AstParentIndex, ParsedModule, rewrite_ast
@@ -173,8 +175,7 @@ def _collect_zero_one_returns(function: FunctionNode) -> tuple[_ZeroOneReturnRew
     return tuple(rewrites)
 
 class _ZeroOneConsumer(ABC):
-    @abstractmethod
-    def requires_iter(self) -> bool: raise NotImplementedError
+    requires_iter: ClassVar[bool]
     @abstractmethod
     def pushed_loop(self) -> _PushedForLoopConsumer | None: raise NotImplementedError
 
@@ -184,7 +185,7 @@ class _IterableProtocolConsumer(_ZeroOneConsumer):
     line: int
     @classmethod
     def for_node(cls, caller_mod, node): return cls(file_path=caller_mod.file_path, line=node.lineno)
-    def requires_iter(self): return True
+    requires_iter = True
     def pushed_loop(self): return None
 @dataclass(frozen=True)
 class _PushedForLoopConsumer(_ZeroOneConsumer):
@@ -196,7 +197,7 @@ class _PushedForLoopConsumer(_ZeroOneConsumer):
     param_names: tuple[str, ...]
     call_arg_exprs: tuple[str, ...]
     param_annotations: Mapping[str, ast.expr]
-    def requires_iter(self): return False
+    requires_iter = False
     def pushed_loop(self): return self
 
 @dataclass(frozen=True)
@@ -486,7 +487,7 @@ class ZeroOneTupleProof(EnclosedFunctionMixin, SourceEditProofABC, _ZeroOneHiera
         if len(pushed_candidates) != 1:
             NeedsInput.fail_if(not pushed_candidates, f'`{target.qualname}` has no pushable consumer `for`-loop; generating a bare `__iter__`-only 3-class wrapper owns no domain behavior and duplicates sibling presence wrappers (`duplicate_class`)', NeededInput.SOURCE_CHANGE)
             raise NeedsInput(f'`{target.qualname}` has {len(pushed_candidates)} pushable consumer `for`-loops; push one domain behavior onto the family explicitly instead of emitting a bare `__iter__` wrapper', NeededInput.SOURCE_CHANGE)
-        return cls(family_file_path=family_file_path, function=function, enclosure=enclosure, element_type=hierarchy.element_type, members=hierarchy.members, cross_module_imports=tuple(cross_module_imports), pushed_loop_plan=_ActivePushedLoop(consumer=pushed_candidates[0]), needs_iter=any((consumer.requires_iter() for consumer in consumers)), family_name=family_name, family_docstring=family_docstring, method_name=method_name, method_docstring=method_docstring, insert_before_stmt=insert_before)
+        return cls(family_file_path=family_file_path, function=function, enclosure=enclosure, element_type=hierarchy.element_type, members=hierarchy.members, cross_module_imports=tuple(cross_module_imports), pushed_loop_plan=_ActivePushedLoop(consumer=pushed_candidates[0]), needs_iter=any((consumer.requires_iter for consumer in consumers)), family_name=family_name, family_docstring=family_docstring, method_name=method_name, method_docstring=method_docstring, insert_before_stmt=insert_before)
     def rationale(self) -> str: return f'Replace 0/1 tuple returns in `{self.function.name}` with nominal family `{self.family_name}` (`Absent{self.family_name}` / `Held{self.family_name}`)'
     def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
         family_module = snapshot.parsed_module_for_source_path(self.family_file_path)

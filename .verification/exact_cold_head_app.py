@@ -11,13 +11,13 @@ from time import perf_counter
 
 from nominal_refactor_advisor.fork_point_types import _cold_head
 from nominal_refactor_advisor.operation_identity import OperationIdentity
-from nominal_refactor_advisor.operation_receipts import ReceiptJournal
+from nominal_refactor_advisor.operation_journal import OperationJournal
 from nominal_refactor_advisor.type_checker_session import SourceTexts, TypeErrors
 
 out = Path(sys.argv[1]).resolve()
 out.mkdir(parents=True, exist_ok=False)
 reference = Path('/home/ts/wt/sol-nra-diff-receipt--20128675fcbd4f86aa6860a4615312a4--nominalrefactoradvisor/.verification/property-fork-53831/control-v2')
-journal = ReceiptJournal.default()
+journal = OperationJournal.default()
 operation = OperationIdentity.parse('725621d69ec74e41bf197306257424e8')
 retained = journal.read(operation)
 assert type(retained).__name__ == 'ReapedRun' and retained.execution_reaped
