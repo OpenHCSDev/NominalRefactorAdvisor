@@ -637,6 +637,7 @@ def _class_is_unregistered_df_intermediate(index: RepositoryQueryIndex, cls_rec:
     _, by_line = _load_class_nodes_by_line(src_path)
     if (cnode := by_line.get(cls_rec.start_line)) is None: return False
     if any(kw.arg == 'affix' for kw in cnode.keywords): return False
+    if any(_base_tail(rb) == 'ABC' for rb in cls_rec.raw_bases): return True
     if any(kw.arg == 'declared_name' and isinstance(kw.value, ast.Constant) and kw.value.value is None for kw in cnode.keywords): return True
     for st in cnode.body:
         if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name) and st.targets[0].id == 'declared_name' and isinstance(st.value, ast.Constant) and st.value.value is None:
@@ -653,10 +654,12 @@ def _class_has_non_collapsible_ancestor(index: RepositoryQueryIndex, cls_rec: Qu
     for anc_fqn in mro_anc:
         if (anc := index.classes_by_fqn.get(anc_fqn)) is None:
             for ext, _ in index.external_mro(anc_fqn):
-                if (ext.is_nominal_family and not is_unreg_df) or (any(m[0] in _REGISTRATION_AUTHORITY_MEMBERS for m in ext.members) and not (is_unreg_df and ext.short_name in df_names)): return True
+                if ext.short_name == 'DeclaredPickleState':
+                    continue
+                if (ext.is_nominal_family and not is_unreg_df) or (any(m[0] in _REGISTRATION_AUTHORITY_MEMBERS for m in ext.members) and not is_unreg_df): return True
                 base_names.extend((ext.fqn, *ext.raw_bases))
             continue
-        if (anc.is_nominal_family and not is_unreg_df) or (any(m[0] in _REGISTRATION_AUTHORITY_MEMBERS for m in anc.members) and not _is_non_enumerating_init_subclass_rec(index, anc) and not (is_unreg_df and anc.short_name in df_names)): return True
+        if (anc.is_nominal_family and not is_unreg_df) or (any(m[0] in _REGISTRATION_AUTHORITY_MEMBERS for m in anc.members) and not _is_non_enumerating_init_subclass_rec(index, anc) and not is_unreg_df): return True
         base_names.extend((*anc.raw_bases, *anc.resolved_bases))
     blocked = _NON_COLLAPSIBLE_BASE_NAMES - ({'Protocol'} if allow_protocol else set()) - (df_names if is_unreg_df else set()) - (_BUILTIN_EXCEPTION_NAMES if allow_exception else set())
     return any(_base_tail(b) in blocked for b in base_names)
@@ -797,6 +800,9 @@ def _find_field_subset_mixin_collapses(ctx: _LeverageContext, subtrees: Sequence
         dsubs = tuple(ch for ch in raw_dsubs if cls_rec.fqn in ch.resolved_bases)
         if len(dsubs) < 2:
             continue
+        allowed_importers = {cls_rec.owner_module, *(ch.owner_module for ch in dsubs)}
+        if any(im not in allowed_importers for im in ctx.importers_by_fqn.get(cls_rec.fqn, ())):
+            continue
         abs_path = str(index.module_source_path(cls_rec.owner_module))
         rel = index.relpath(abs_path)
         if subtrees and not matches_subtrees(rel, subtrees):
@@ -805,16 +811,28 @@ def _find_field_subset_mixin_collapses(ctx: _LeverageContext, subtrees: Sequence
             continue
         if _class_has_non_collapsible_ancestor(index, cls_rec, allow_unreg_df=True, allow_protocol=False, allow_exception=False):
             continue
-        _, cnode = _lookup_class_ast_node(abs_path, cls_rec)
+        src_text, cnode = _lookup_class_ast_node(abs_path, cls_rec)
         if not cnode:
             continue
         if not is_field_subset_mixin_ast_candidate(cnode):
             continue
-        field_count = sum(1 for m in cls_rec.members if not m[5] and not m[0].startswith('__'))
-        deleted_loc = max(cls_rec.stop_line - statement_start_line(cnode) + 1, 1) + 2
+        field_stmts = [st for st in cnode.body if isinstance(st, (ast.AnnAssign, ast.Assign))]
+        field_count = len(field_stmts)
+        src_lines = src_text.splitlines() if src_text else []
+        stmt_loc_per_child = sum(max((st.end_lineno or st.lineno) - st.lineno + 1, 1) for st in field_stmts)
+        stmt_chars_per_child = sum(
+            sum(len(src_lines[ln - 1]) + 1 for ln in range(st.lineno, min((st.end_lineno or st.lineno) + 1, len(src_lines) + 1)))
+            for st in field_stmts
+        ) if src_lines else stmt_loc_per_child * 28
+        c_start = statement_start_line(cnode)
+        c_end = cnode.end_lineno or cls_rec.stop_line
+        deleted_loc = max(c_end - c_start + 1, 1)
+        deleted_chars = sum(len(src_lines[ln - 1]) + 1 for ln in range(c_start, min(c_end + 1, len(src_lines) + 1))) if src_lines else deleted_loc * 32
         one_line_children = sum(1 for ch in dsubs if ch.stop_line <= ch.start_line)
-        est_net_loc = len(dsubs) * field_count + 2 * one_line_children - deleted_loc
-        if est_net_loc >= 0:
+        cross_file_importers = len({ch.owner_module for ch in dsubs if ch.owner_module != cls_rec.owner_module}) if field_stmts else 0
+        est_net_loc = len(dsubs) * stmt_loc_per_child + one_line_children + cross_file_importers - deleted_loc
+        est_net_chars = len(dsubs) * stmt_chars_per_child - deleted_chars
+        if est_net_loc >= 0 or est_net_chars >= 0:
             continue
         same_file = all(ch.owner_module == cls_rec.owner_module for ch in dsubs)
         rows.append(
@@ -856,9 +874,48 @@ def _find_sole_subclass_collapses(ctx: _LeverageContext, subtrees: Sequence[str]
         rel = index.relpath(index.module_source_path(child_rec.owner_module))
         if subtrees and not matches_subtrees(rel, subtrees):
             continue
-        # Check whether base is directly constructed
+        # Check whether base is directly constructed or escaped as a runtime value
         base_refs = index.references_to(base_rec.fqn, short_name='')
-        base_called = (base_rec.fqn in ctx.constructed_fqns) or any(k == 'call' for _, _, _, k, _ in base_refs)
+        base_abs = str(index.module_source_path(base_rec.owner_module))
+        child_abs_chk = str(index.module_source_path(child_rec.owner_module))
+        def _base_has_runtime_escape(rp: str) -> bool:
+            abs_rp = str((index.root / rp).resolve()) if not Path(rp).is_absolute() else rp
+            lns = _module_runtime_value_lines(abs_rp).get(base_rec.short_name, frozenset())
+            if not lns:
+                return False
+            if abs_rp == base_abs:
+                lns = frozenset(ln for ln in lns if not (base_rec.start_line <= ln <= base_rec.stop_line))
+            if abs_rp == child_abs_chk:
+                lns = frozenset(ln for ln in lns if not (child_rec.start_line <= ln <= child_rec.stop_line))
+            if not lns or (pmod := _parse_module_source_safe(abs_rp)) is None:
+                return False
+            bname = base_rec.short_name
+            parents: dict[int, ast.AST] = {}
+            for pn in ast.walk(pmod[1]):
+                for cn in ast.iter_child_nodes(pn):
+                    parents[id(cn)] = pn
+            for nd in ast.walk(pmod[1]):
+                if isinstance(nd, ast.Name) and nd.id == bname and nd.lineno in lns and isinstance(nd.ctx, ast.Load):
+                    par = parents.get(id(nd))
+                    if isinstance(par, ast.Attribute) and par.value is nd and par.attr not in ('__new__', '__call__'):
+                        continue
+                    if isinstance(par, ast.Call) and isinstance(par.func, ast.Name) and par.func.id in ('isinstance', 'issubclass', 'cast', 'super') and par.func is not nd:
+                        continue
+                    if isinstance(par, ast.Tuple):
+                        gpar = parents.get(id(par))
+                        if isinstance(gpar, ast.Call) and isinstance(gpar.func, ast.Name) and gpar.func.id in ('isinstance', 'issubclass'):
+                            continue
+                        if isinstance(gpar, ast.ExceptHandler) and gpar.type is par:
+                            continue
+                    if isinstance(par, ast.ExceptHandler) and par.type is nd:
+                        continue
+                    return True
+            return False
+        base_called = (
+            (base_rec.fqn in ctx.constructed_fqns)
+            or any(k == 'call' for _, _, _, k, _ in base_refs)
+            or any(_base_has_runtime_escape(rp) for rp in {rp for rp, _, _, k, _ in base_refs if k not in _BASE_OR_IMPORT_REF_KINDS})
+        )
         child_methods = {m[0] for m in child_rec.members if m[5]}
         child_fields = [m for m in child_rec.members if m[1] == 'field']
         child_other_attrs = [m for m in child_rec.members if m[1] in ('attr', 'classvar')]
@@ -884,12 +941,16 @@ def _find_sole_subclass_collapses(ctx: _LeverageContext, subtrees: Sequence[str]
                 base_anc_all = {m[0] for af in index.c3_mro(base_rec.fqn)[1:] if (a := index.classes_by_fqn.get(af)) is not None for m in a.members}
                 if (child_attr_names & base_members) or (child_attr_names & base_anc_all):
                     continue
-            if child_fields:
+            if child_fields or child_rec.dataclass_fields:
                 if not (b_dc and c_dc):
+                    continue
+                if any(not dt for _, _, dt in child_rec.dataclass_fields) or len(child_rec.dataclass_fields) < len(child_fields):
                     continue
                 if any(af.rsplit('.', 1)[-1] in wire_or_reg for af in index.c3_mro(base_rec.fqn)):
                     continue
         if base_rec.owner_module != child_rec.owner_module:
+            if _module_reaches(ctx.imports_by_module, base_rec.owner_module, child_rec.owner_module, cache=ctx.reach_cache):
+                continue
             if any(im != base_rec.owner_module and _module_reaches(ctx.imports_by_module, base_rec.owner_module, im, cache=ctx.reach_cache) for im in ctx.importers_by_fqn.get(child_rec.fqn, ())):
                 continue
         child_abs = str(index.module_source_path(child_rec.owner_module))
@@ -976,6 +1037,10 @@ def _find_dead_functions(ctx: _LeverageContext, subtrees: Sequence[str], *, dead
                 ref_fqns.add(tfqn); ref_names.add(ln); ref_names.add(tfqn.rsplit('.', 1)[-1])
             for _, target in mod.symbol_local_imports:
                 ref_fqns.add(target); ref_names.add(target.rsplit('.', 1)[-1])
+            if (p_mod := _parse_module_source_safe(str(mod.source_path))) is not None:
+                for call_n in ast.walk(p_mod[1]):
+                    if isinstance(call_n, ast.Call) and len(call_n.args) >= 2 and isinstance(call_n.args[1], ast.Constant) and isinstance(call_n.args[1].value, str) and call_n.args[1].value.isidentifier():
+                        ref_names.add(call_n.args[1].value)
         for calls in repo.call_sites_by_path.values():
             for leaf, dotted, *_ in calls:
                 if leaf: ref_names.add(leaf)
@@ -1973,7 +2038,9 @@ def _find_spec_table_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *
         bmro_set = frozenset(bmro)
         has_vf = any(af.rsplit('.', 1)[-1] == 'ValueFamily' for af in bmro) or any(_base_tail(rb) == 'ValueFamily' for rb in base.raw_bases)
         has_ar = any((a := index.classes_by_fqn.get(af)) is not None and any(m[0] == '__registry_key__' for m in a.members) for af in bmro)
-        uses_df, _ = _inspect_enum_collapse_base_mro(ctx, bmro, check_anc_subclasses=False)
+        if base.short_name in ctx.subclasses_dunder_receivers or base.fqn in ctx.subclasses_dunder_receivers: continue
+        uses_df, anc_sub_excl = _inspect_enum_collapse_base_mro(ctx, bmro, check_anc_subclasses=True)
+        if anc_sub_excl: continue
         spec_hard_excl = _FACTORY_HARD_MRO_EXCLUDED - ({'AutoRegisterMeta'} if has_ar else set())
         if any(af.rsplit('.', 1)[-1] in spec_hard_excl for af in bmro) or any(_base_tail(rb) in spec_hard_excl for rb in base.raw_bases): continue
         if base.short_name in ('WireRecord', 'CoercedWireRecord', 'NullDefaultingWireRecord'): continue
@@ -2222,8 +2289,8 @@ def _find_dataclass_factory_collapses(ctx: _LeverageContext, subtrees: Sequence[
         if '.' in base.local_qualname or base.fqn in excluded_base_fqns: continue
         if not index.direct_subclasses.get(base.fqn) or base.short_name in _FACTORY_DIRECT_ONLY_EXCLUDED: continue
         bmro = index.c3_mro(base.fqn)
-        if any(af.rsplit('.', 1)[-1] in _FACTORY_HARD_MRO_EXCLUDED for af in bmro) or any(_base_tail(rb) in _FACTORY_HARD_MRO_EXCLUDED for rb in base.raw_bases): continue
-        if base.fqn in ctx.subclasses_dunder_receivers or base.short_name in ctx.subclasses_dunder_receivers: continue
+        if any(af.rsplit('.', 1)[-1] in (_FACTORY_HARD_MRO_EXCLUDED | _BUILTIN_EXCEPTION_NAMES) for af in bmro) or any(_base_tail(rb) in (_FACTORY_HARD_MRO_EXCLUDED | _BUILTIN_EXCEPTION_NAMES) for rb in base.raw_bases): continue
+        if any(af in ctx.subclasses_dunder_receivers or af.rsplit('.', 1)[-1] in ctx.subclasses_dunder_receivers for af in bmro): continue
         if any((a := index.classes_by_fqn.get(af)) is not None and not a.is_dataclass_class and any(m[0] == '__new__' and m[5] for m in a.members) for af in bmro): continue
         base_has_custom_init = (not any((a := index.classes_by_fqn.get(af)) is not None and a.is_dataclass_class for af in bmro)) and any((a := index.classes_by_fqn.get(af)) is not None and any(m[0] == '__init__' and m[5] for m in a.members) for af in bmro)
         uses_df, blocked = _inspect_enum_collapse_base_mro(ctx, bmro, check_anc_subclasses=False)

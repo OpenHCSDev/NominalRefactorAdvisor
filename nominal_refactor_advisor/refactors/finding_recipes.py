@@ -198,6 +198,7 @@ class KeyedMirrorFindingRecipeSynthesizer(DescentFindingRecipeSynthesizer, Class
     descent_types = (KeyedMirror,)
     recipe_reason = 'Delete the enum and its map; the class family they restate answers every lookup and reverse query.'
 class SourceDesignLeadRecipeSynthesizer(FindingRecipeSynthesizer, NominalBoundaryConcept):
+    prefers_parallel_synthesis: ClassVar[bool] = True
     source_change_reason = 'this finding requires a domain-level source design change before mechanical refactoring'
     def evaluate_recipe_for_finding(self, finding, context=None): return self.rejected_evaluation(self.source_change_reason, (NeededInput.SOURCE_CHANGE,))
 class SemanticMirrorFindingRecipeEvaluator(DelegatedRecipeDeclaration):

@@ -1468,12 +1468,16 @@ class CodemodPlanSequence(SourceRewriteBatchContainer, CodemodPlanRoot):
         dropped: list[DroppedCodemodRecipe] = []
         kept_ops = 0
         kept_recipes = 0
-        for recipe_index, (document, recipe) in enumerate(all_recipes, start=1):
-            if total_recipes > 1: CodemodProgress.phase(f'transactional {recipe_index}/{total_recipes}: {recipe.recipe_id}')
-            single_doc = replace(document, recipes=(recipe,))
+        def _isolate_doc_slice(document: CodemodPlanDocument, chunk: tuple[RefactorRecipe, ...], offset: int) -> None:
+            nonlocal active_snapshot, kept_ops, kept_recipes
+            if not chunk:
+                return
+            if total_recipes > 1:
+                label = chunk[0].recipe_id if len(chunk) == 1 else f'{chunk[0].recipe_id}..{chunk[-1].recipe_id} ({len(chunk)})'
+                CodemodProgress.phase(f'transactional {offset + 1}..{offset + len(chunk)}/{total_recipes}: {label}')
             before_snapshot = active_snapshot
             try:
-                stage = single_doc.simulate(before_snapshot, backend=backend)
+                stage = replace(document, recipes=chunk).simulate(before_snapshot, backend=backend)
                 stage.preflight_report.require_clean()
                 if not stage.is_clean:
                     violations = stage.architecture_guard_report.violations
@@ -1482,11 +1486,23 @@ class CodemodPlanSequence(SourceRewriteBatchContainer, CodemodPlanRoot):
                 candidate_snapshot.module_import_graph.require_no_newly_introduced_cycles(before_snapshot.module_import_graph, changed_file_paths=stage.simulation.rewritten_sources)
                 active_snapshot = candidate_snapshot
                 kept_stages.append(self._stage_report(stage, before_snapshot, active_snapshot))
-                kept_ops += len(recipe.operations)
-                kept_recipes += 1
+                kept_ops += sum((len(r.operations) for r in chunk))
+                kept_recipes += len(chunk)
             except (CodemodOperationPreflightError, ValueError, SyntaxError) as error:
-                if len((reason := ' '.join(str(error).split()))) > 220: reason = reason[:217] + '...'
-                dropped.append(DroppedCodemodRecipe(recipe_id=recipe.recipe_id, operation_count=len(recipe.operations), reason=reason or 'failed verification'))
+                if len(chunk) == 1:
+                    recipe = chunk[0]
+                    if len((reason := ' '.join(str(error).split()))) > 220: reason = reason[:217] + '...'
+                    dropped.append(DroppedCodemodRecipe(recipe_id=recipe.recipe_id, operation_count=len(recipe.operations), reason=reason or 'failed verification'))
+                    return
+                mid = len(chunk) // 2
+                _isolate_doc_slice(document, chunk[:mid], offset)
+                _isolate_doc_slice(document, chunk[mid:], offset + mid)
+
+        doc_offset = 0
+        for document in self.documents:
+            if document.recipes:
+                _isolate_doc_slice(document, tuple(document.recipes), doc_offset)
+                doc_offset += len(document.recipes)
         return self._materialize_sequence_simulation(stage_reports=tuple(kept_stages), base_snapshot=snapshot, final_snapshot=active_snapshot, check_cycles=False, transactional_summary=TransactionalApplySummary.from_outcome(kept_ops=kept_ops, total_ops=total_ops, kept_recipes=kept_recipes, total_recipes=total_recipes, dropped=tuple(dropped)))
 @dataclass(frozen=True)
 class CodemodParseValidationReport(DataclassJsonReport):
@@ -2197,14 +2213,18 @@ class FindingRecipePlanBuilder:
     def _evaluate_scoped_findings(self, scoped: tuple[RefactorFinding, ...], selector_context: CodemodSelectorContext | None) -> tuple[FindingRecipeSynthesisRecord, ...]:
         if not sys.platform.startswith('linux') or selector_context is None or len(scoped) < 4:
             return tuple((FindingRecipeSynthesisAttempt(finding=finding, selector_context=selector_context).evaluate() for finding in scoped))
-        detector_by_id: dict[str, type[FindingRecipeEvaluator]] = {det_id: registered_det for det_id in {finding.detector_id for finding in scoped} if (registered_det := IssueDetector.registered_detector_type_for_id(det_id)) is not None and issubclass(registered_det, FindingRecipeEvaluator)}
         serial_indices: list[int] = []
         parallel_indices: list[int] = []
         parallel_detectors: dict[str, type[FindingRecipeEvaluator]] = {}
         for idx, finding in enumerate(scoped):
-            if (evaluator := detector_by_id.get(finding.detector_id)) is not None:
-                evaluator.register_parallel_synthesis(finding.detector_id, idx, parallel_indices=parallel_indices, serial_indices=serial_indices, parallel_detectors=parallel_detectors)
-            else: parallel_indices.append(idx)
+            if (evaluator_inst := FindingRecipeEvaluator.for_finding(finding)) is not None:
+                ev_cls = type(evaluator_inst)
+                if ev_cls.prefers_parallel_synthesis:
+                    ev_cls.register_parallel_synthesis(finding.detector_id, idx, parallel_indices=parallel_indices, serial_indices=serial_indices, parallel_detectors=parallel_detectors)
+                else:
+                    serial_indices.append(idx)
+            else:
+                serial_indices.append(idx)
         if not (len(parallel_indices) >= 4 and any((evaluator.prefers_parallel_synthesis for evaluator in parallel_detectors.values()))) or (snapshot := selector_context.execution_snapshot())._parent_snapshot is not None:
             return tuple((FindingRecipeSynthesisAttempt(finding=finding, selector_context=selector_context).evaluate() for finding in scoped))
         if RecipeSynthesisWorkerPlan.for_synthesis_batch(len(parallel_indices)).effective_worker_count <= 1:

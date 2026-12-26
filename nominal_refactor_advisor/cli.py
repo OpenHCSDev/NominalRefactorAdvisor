@@ -1459,6 +1459,11 @@ class CodemodSynthesisExecutionCliCommand(NativeSourceCliCommand, CodemodPlanPro
 class CodemodSynthesizePlanCliCommand(CodemodSynthesisExecutionCliCommand):
     command_id = 'codemod_synthesize_plan'
     @classmethod
+    def scan_detector_config(cls, args: argparse.Namespace, config: DetectorConfig) -> DetectorConfig:
+        if cls is CodemodSynthesizePlanCliCommand and not args.codemod_goal_detectors and not args.codemod_fast:
+            return replace(config, included_detector_ids=tuple(sorted(codemod_detector_ids())))
+        return super().scan_detector_config(args, config)
+    @classmethod
     def requested(cls, args: argparse.Namespace) -> bool: return args.codemod_synthesize_plan
     def build_synthesis_execution(self, *, snapshot: CodemodSourceSnapshot, findings: tuple[RefactorFinding, ...], detector_ids: tuple[str, ...], workflow_scan: CodemodWorkflowScan) -> CodemodSynthesisExecution:
         return FindingRecipePlanSynthesisExecution(snapshot=snapshot, execution_request=self.execution_request, plan_out=self.args.codemod_plan_out, workflow_scan=workflow_scan, plan=snapshot.plan_from_findings(findings, detector_ids=detector_ids), owner_picks_template_out=self.args.emit_owner_picks_template)

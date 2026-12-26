@@ -1506,10 +1506,10 @@ def _scan_module_leaf_refs(
     def _emit_span(leaf: str, node: ast.expr | ast.stmt, repl: str) -> None:
         ln, end_ln = node.lineno, node.end_lineno
         col, end_col = node.col_offset, node.end_col_offset
-        if end_ln is None or end_col is None or ln != end_ln:
-            _mark_unsafe(leaf, f'multiline reference to `{leaf}` at line {ln}')
+        if end_ln is None or end_col is None:
+            _mark_unsafe(leaf, f'unlocated reference to `{leaf}` at line {ln}')
             return
-        spans[leaf].append(_TextSpanEdit(ln, col, end_col, repl))
+        spans[leaf].append(_TextSpanEdit(ln, col, end_col, repl, end_lineno=end_ln))
 
     def _visit(node: ast.AST) -> None:
         nonlocal has_runtime_args, has_zero_args, has_value_refs

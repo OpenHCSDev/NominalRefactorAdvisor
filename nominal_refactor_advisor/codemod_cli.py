@@ -1,4 +1,5 @@
 from __future__ import annotations
+from os.path import commonpath
 from nominal_refactor_advisor.ast_projection import visit_children
 import argparse
 import ast
@@ -1631,13 +1632,36 @@ class ChainCodemodVerb(CodemodCliVerb):
         flushed_sources: dict[str, str] = dict(snapshot.sources_by_file_path)
         flushed_deleted: set[str] = set()
         flush_per_round = (apply or bool(getattr(args, 'apply', False))) and fixpoint_mode and (not cls.enforce_net_negative(args))
-        def _scoped_prod_modules(paths_filter: set[str] | frozenset[str] | None = None) -> tuple:
+        index_root = Path(commonpath([str(primary_root), *(mod.file_path for mod in active_snapshot.parsed_modules)])).resolve() if active_snapshot.parsed_modules else primary_root
+        if index_root.is_file():
+            index_root = index_root.parent
+        target_allows_tests = not prod_policy.allows_file_path(primary_root / '__probe__.py') or any(not prod_policy.allows_file_path(primary_root / s / '__probe__.py') for s in subtrees)
+        if primary_root != index_root and primary_root.is_relative_to(index_root):
+            rel_primary = primary_root.relative_to(index_root).as_posix()
+            effective_subtrees: tuple[str, ...] = tuple(f'{rel_primary}/{s.lstrip("/")}' for s in subtrees) if subtrees else (rel_primary,)
+        else:
+            effective_subtrees = subtrees
+
+        def _allows_chain_step_targets(tokens: Sequence[str]) -> bool:
+            for tok in tokens[1:]:
+                if '/' not in tok and not tok.endswith('.py'):
+                    continue
+                cand = Path(tok) if Path(tok).is_absolute() else (index_root / tok)
+                resolved = cand if cand.is_absolute() else cand.resolve()
+                if resolved.suffix == '.py' and resolved.is_relative_to(index_root):
+                    if not resolved.is_relative_to(primary_root):
+                        return False
+                    if not target_allows_tests and not prod_policy.allows_file_path(resolved):
+                        return False
+            return True
+
+        def _scoped_index_modules(paths_filter: set[str] | frozenset[str] | None = None) -> tuple:
             return tuple(
                 mod
                 for mod in active_snapshot.parsed_modules
                 if (paths_filter is None or mod.file_path in paths_filter)
-                and Path(mod.file_path).is_relative_to(primary_root)
-                and prod_policy.allows_file_path(Path(mod.file_path))
+                and Path(mod.file_path).is_relative_to(index_root)
+                and True
             )
 
         round_index: RepositoryQueryIndex | None = None
@@ -1648,10 +1672,10 @@ class ChainCodemodVerb(CodemodCliVerb):
         def _load_current_query_index() -> RepositoryQueryIndex:
             nonlocal round_index
             if round_index is None:
-                base_idx = RepositoryQueryIndex.load(primary_root, include_tests=False, parsed_modules=_scoped_prod_modules(), complete_parsed_modules=True)
+                base_idx = RepositoryQueryIndex.load(index_root, include_tests=True, parsed_modules=_scoped_index_modules(), complete_parsed_modules=True)
                 if cumulative_changed_paths or cumulative_deleted_paths:
-                    changed_mods = _scoped_prod_modules(cumulative_changed_paths)
-                    scoped_del = frozenset(p for p in cumulative_deleted_paths if Path(p).is_relative_to(primary_root))
+                    changed_mods = _scoped_index_modules(cumulative_changed_paths)
+                    scoped_del = frozenset(p for p in cumulative_deleted_paths if Path(p).is_relative_to(index_root))
                     if changed_mods or scoped_del:
                         base_idx = base_idx.with_parsed_modules(changed_mods, deleted_paths=scoped_del)
                 round_index = base_idx
@@ -1659,8 +1683,8 @@ class ChainCodemodVerb(CodemodCliVerb):
                 pending_index_deleted.clear()
                 return round_index
             if pending_index_changed or pending_index_deleted:
-                delta_mods = _scoped_prod_modules(pending_index_changed)
-                scoped_del = frozenset(p for p in pending_index_deleted if Path(p).is_relative_to(primary_root))
+                delta_mods = _scoped_index_modules(pending_index_changed)
+                scoped_del = frozenset(p for p in pending_index_deleted if Path(p).is_relative_to(index_root))
                 if delta_mods or scoped_del:
                     round_index = round_index.with_parsed_modules(delta_mods, deleted_paths=scoped_del)
                 pending_index_changed.clear()
@@ -1679,14 +1703,14 @@ class ChainCodemodVerb(CodemodCliVerb):
                 round_index = _load_current_query_index()
                 plan = LeverageQueryVerb.collect_chain_plan(
                     round_index,
-                    subtrees=subtrees,
+                    subtrees=effective_subtrees,
                     min_net_loc=min_net_loc,
                     limit=round_limit,
                     verbs=chain_verbs,
                     parsed_modules=active_snapshot.parsed_modules,
                     indirection_module_cache=indirection_module_cache,
                 )
-                initial_tokens = [list(step) for step in plan.steps]
+                initial_tokens = [list(step) for step in plan.steps if _allows_chain_step_targets(step)]
                 del plan
                 if not initial_tokens: raise ValueError(f'chain --fixpoint discovered 0 net-negative steps under {primary_root}')
             else: raise ValueError('chain requires at least one --step or --plan entry (or pass --fixpoint)')
@@ -1701,7 +1725,7 @@ class ChainCodemodVerb(CodemodCliVerb):
                     round_index = _load_current_query_index()
                     plan = LeverageQueryVerb.collect_chain_plan(
                         round_index,
-                        subtrees=subtrees,
+                        subtrees=effective_subtrees,
                         min_net_loc=min_net_loc,
                         limit=round_limit,
                         exclude_step_keys=frozenset(attempted_step_keys),
@@ -1709,7 +1733,7 @@ class ChainCodemodVerb(CodemodCliVerb):
                         parsed_modules=active_snapshot.parsed_modules,
                         indirection_module_cache=indirection_module_cache,
                     )
-                    discovered_steps = plan.steps
+                    discovered_steps = tuple(step for step in plan.steps if _allows_chain_step_targets(step))
                     del plan
                     release_process_heap_pages()
                     if not discovered_steps:
