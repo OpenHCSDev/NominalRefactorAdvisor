@@ -35,10 +35,6 @@ class ActivatedCorpus(ABC):
     @abstractmethod
     def activated(self) -> AbstractContextManager[None]: raise NotImplementedError
 
-class HeavyRequestOwner(ABC):
-    @property
-    @abstractmethod
-    def heavy_request(self) -> HeavyRequest: raise NotImplementedError
 
 @cache
 def code_identity() -> str:

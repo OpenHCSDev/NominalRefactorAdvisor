@@ -999,11 +999,9 @@ class ThreadedAbsenceProof:
         all_edits.extend(_geom(fp).nominal_edit(file_path=fp, replacements=tuple(sorted(reps, key=lambda r: (r.start_offset, r.end_offset))), rationale=rationale) for fp, reps in replacements_by_file.items())
         return tuple(all_edits)
 
-@dataclass(frozen=True, kw_only=True)
-class NewNominalFamilyOperationABC(RepositorySourceReprovedOperation, NewNominalFamilyMethodSpecMixin): pass
 
 @dataclass(frozen=True, kw_only=True)
-class ThreadedAbsenceToFamilyOperation(NewNominalFamilyOperationABC):
+class ThreadedAbsenceToFamilyOperation(RepositorySourceReprovedOperation, NewNominalFamilyMethodSpecMixin):
     parameter_name: str
     probe_line: int
     def __post_init__(self) -> None:

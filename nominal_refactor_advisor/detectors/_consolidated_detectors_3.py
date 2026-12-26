@@ -25,7 +25,13 @@ from nominal_refactor_advisor.detectors._base import CandidateFindingRenderer, C
 from nominal_refactor_advisor.detectors._restated_facts import JoinedRestatedFactDetector, RestatedFact, SingleFamilyRestatedFactDetector, _listed
 from nominal_refactor_advisor.false_distinction_observations import EmptySubclassIndex, EmptySubclassSiteFamily, EnumMemberIndex, EnumUseSiteFamily, IdenticalArmsSiteFamily, UndistinguishedTypeArmsSiteFamily
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
-from nominal_refactor_advisor.models import EnvironmentBooleanDriftMetrics, EnvironmentReadKind, FixedKeyEnvironmentAuthorityWrapperMetrics, LocalEnvironmentBooleanParserMetrics, PackageDestinationMetrics, RefactorFinding
+from nominal_refactor_advisor.models import (
+    EnvironmentReadKind,
+    FixedKeyEnvironmentAuthorityWrapperMetrics,
+    LocalEnvironmentBooleanParserMetrics,
+    PackageDestinationMetrics,
+    RefactorFinding,
+)
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.native_syntax import NativePythonSyntaxIndex
 from nominal_refactor_advisor.needed_input import NeededInput
@@ -433,7 +439,7 @@ class EnvironmentBooleanAuthorityDriftDetector(CompactModuleProjectionDetectorMi
     def _findings_from_compact_projections(self, projections: Sequence[_EnvironmentBooleanModuleProjection], config: DetectorConfig) -> list[RefactorFinding]:
         authorities = tuple((auth for proj in projections for auth in proj.authorities))
         authority_symbols = {auth.symbol for auth in authorities}
-        rows: list[tuple[str, int, str, str, EnvironmentBooleanDriftMetrics, str, _DeclaredEnvironmentFlagAuthority | None]] = []
+        rows: list[tuple[str, int, str, str, LocalEnvironmentBooleanParserMetrics | FixedKeyEnvironmentAuthorityWrapperMetrics, str, _DeclaredEnvironmentFlagAuthority | None]] = []
         for proj in projections:
             for site in proj.parser_sites:
                 parser_tokens = _semantic_name_tokens(site.symbol)
@@ -456,7 +462,7 @@ class EnvironmentBooleanAuthorityDriftDetector(CompactModuleProjectionDetectorMi
             findings.append(self.build_finding(f'`{sym}` {detail} for `{env_key}`.', (proj_ev,) if auth_ev is None else (proj_ev, auth_ev), relation_context='AST dataflow links a direct Python environment read or fixed-key wrapper to independently owned boolean flag semantics', metrics=metrics, projection_evidence=proj_ev, authority_evidence=auth_ev))
         return findings
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None = None) -> FindingRecipeEvaluation:
-        if not isinstance((metrics := finding.metrics), EnvironmentBooleanDriftMetrics): return self.rejected_evaluation('environment-boolean drift finding lacks typed drift evidence', (NeededInput.PROOF,))
+        if not isinstance((metrics := finding.metrics), (LocalEnvironmentBooleanParserMetrics, FixedKeyEnvironmentAuthorityWrapperMetrics)): return self.rejected_evaluation('environment-boolean drift finding lacks typed drift evidence', (NeededInput.PROOF,))
         return self.rejected_evaluation(metrics.recipe_rejection_reason(None), (NeededInput.SOURCE_CHANGE,)) if (auth_loc := finding.authority_evidence) is None else self.rejected_evaluation(metrics.recipe_rejection_reason(auth_loc.symbol), (metrics.proven_authority_need,))
 class IdenticalArmsDetector(SingleFamilyRestatedFactDetector, ScopeBranchFindingRecipeSynthesizer):
     operation_type = CollapseIdenticalArmsOperation

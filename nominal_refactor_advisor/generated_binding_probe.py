@@ -81,9 +81,7 @@ class BindingProbeRequest(BindingProbeInputs, ABC):
     @abstractmethod
     def execute(self) -> tuple[GeneratedBindingObservation, ...]: ...
 @dataclass(frozen=True, kw_only=True)
-class FrameProjection: pass
-@dataclass(frozen=True, kw_only=True)
-class ClassFrameProjection(FrameProjection):
+class ClassFrameProjection:
     producer_local: str
     export_local: str
     registration_local: str
@@ -101,7 +99,7 @@ class GeneratedBindingProbeRequest(BindingProbeRequest, ClassFrameProjection):
 class FactoryReturnProbeRequest(BindingProbeRequest):
     def execute(self): return FactoryReturnProbe(request=self).run()
 @dataclass(frozen=True, kw_only=True)
-class LoadedSourceFrameProjection(FrameProjection):
+class LoadedSourceFrameProjection:
     source_local: str
     namespace_local: str
     return_attribute: str

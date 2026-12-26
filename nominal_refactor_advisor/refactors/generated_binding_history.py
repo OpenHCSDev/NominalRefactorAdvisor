@@ -17,7 +17,17 @@ from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.audit.repository import Repository
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
 from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord, PayloadValueCodec, ObjectPayloadValueCodec, RequiredStringPayloadValueCodec, codemod_payload_field
-from nominal_refactor_advisor.generated_binding_probe import BindingProbeInputs, BindingProbeRequest, ClassFrameProjection, FrameProjection, LoadedSourceFrameProjection, FactoryReturnProbeRequest, LoadedSourceProbeRequest, GeneratedBindingObservation, GeneratedBindingProbeRequest, ImportedModuleSource
+from nominal_refactor_advisor.generated_binding_probe import (
+    BindingProbeInputs,
+    BindingProbeRequest,
+    ClassFrameProjection,
+    LoadedSourceFrameProjection,
+    FactoryReturnProbeRequest,
+    LoadedSourceProbeRequest,
+    GeneratedBindingObservation,
+    GeneratedBindingProbeRequest,
+    ImportedModuleSource,
+)
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.runtime_install import RuntimeBuildSettings
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
@@ -68,7 +78,7 @@ class GitBindingWitnessFamily(CodemodPayloadRecord):
         raise NotImplementedError
 
 @dataclass(frozen=True)
-class FrameProjectionCodec[ProjectionT: FrameProjection](PayloadValueCodec[ProjectionT]):
+class FrameProjectionCodec[ProjectionT: ClassFrameProjection | LoadedSourceFrameProjection](PayloadValueCodec[ProjectionT]):
     record_type: type[ProjectionT]
 
     def read(self, payload: Mapping[str, PayloadValue], field_name: str) -> ProjectionT:

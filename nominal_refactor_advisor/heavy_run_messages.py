@@ -15,7 +15,6 @@ from nominal_refactor_advisor.heavy_run_envelope import (
     ExecutionOptions as ExecutionOptions,
     HeavyAnswer as HeavyAnswer,
     HeavyRequest as HeavyRequest,
-    HeavyRequestOwner as HeavyRequestOwner,
     NativeExecutionOptions as NativeExecutionOptions,
     SubmittedInputReceipt as SubmittedInputReceipt,
     ThinCliExecutionOptions as ThinCliExecutionOptions,
@@ -28,6 +27,7 @@ from nominal_refactor_advisor.sdk_environment import with_virtual_env, current_v
 from nominal_refactor_advisor.heavy_run_reservations import AdmissionLane, ResidentDiffLane, ResidentQueryLane
 from nominal_refactor_advisor.submission_inputs import SubmittedDiffInputs, SubmittedSourceCorpus
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+from abc import ABC
 @dataclass(frozen=True, kw_only=True)
 class CapturedSourceRequest(HeavyRequest):
     reader_roots: tuple[Path, ...]
@@ -65,7 +65,7 @@ class DiffAnalysisRequest(AnalysisRequest):
     def invoke(self) -> int:
         with self.diff_inputs.activated(): return super().invoke()
 @dataclass(frozen=True)
-class QueryInvocation(HeavyRequestOwner):
+class QueryInvocation(ABC):
     query_argv: tuple[str, ...]
     primary_root: Path
     reader_roots: tuple[Path, ...]
@@ -83,7 +83,7 @@ class QueryRequest(CapturedSourceRequest):
     def invoke(self) -> int:
         with with_virtual_env(self.virtual_env): return int(import_module('.query', __package__).run_query_argv(self.invocation.query_argv))
 
-class AnalysisInvocation(HeavyRequestOwner):
+class AnalysisInvocation(ABC):
     argv: tuple[str, ...]
     cache_root = AliasProperty[Path]('path_scope.primary_analysis_root')
     @property

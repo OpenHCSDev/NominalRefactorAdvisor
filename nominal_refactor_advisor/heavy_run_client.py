@@ -24,7 +24,7 @@ from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.deadline import ScanDeadlineExceeded, resume_active_scan_deadline_from_queue, suspend_active_scan_deadline_for_queue
 from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress, QueuedProgress
 from nominal_refactor_advisor.heavy_run_lifetime import CoordinatorLifetime
-from nominal_refactor_advisor.heavy_run_envelope import LocalHeavyAnswer, HeavyRequest, HeavyRequestOwner, code_identity
+from nominal_refactor_advisor.heavy_run_envelope import LocalHeavyAnswer, HeavyRequest, code_identity
 from nominal_refactor_advisor.heavy_run_memory_cost import WorkloadMemoryCost, repository_of
 from nominal_refactor_advisor.heavy_run_reservations import AdmissionBudget, AdmissionLane, ForecastAdmissionBudget, HostMemoryReservations
 from nominal_refactor_advisor.local_operation_cancellation import LocalOperationCancellation
@@ -32,6 +32,7 @@ from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.resident_store import ExecutionCancelled, ExecutionCancelToken
 from nominal_refactor_advisor.operation_journal import HeavyOutcome, OperationJournal, SubmittedInputReceipt
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
+from nominal_refactor_advisor.heavy_run_messages import QueryInvocation, AnalysisInvocation
 
 class HeavyRun:
     _depth: ClassVar[ContextVar[int]] = ContextVar('nra_heavy_run_depth', default=0)
@@ -213,7 +214,7 @@ class RunsHere(HeavyOutcome):
                 terminal = journal.change(self.request.operation, lambda receipt: receipt.local_completed(answer))
             return terminal.answer().replay()
 
-def heavy_run[Invocation: HeavyRequestOwner](run: Callable[[Invocation], int]) -> Callable[[Invocation], int]:
+def heavy_run[Invocation: QueryInvocation | AnalysisInvocation](run: Callable[[Invocation], int]) -> Callable[[Invocation], int]:
     @wraps(run)
     def heavy(invocation: Invocation) -> int: return run(invocation) if HeavyRun.holding() else HeavyRunClient.outcome(invocation.heavy_request).result(lambda: run(invocation))
     return heavy

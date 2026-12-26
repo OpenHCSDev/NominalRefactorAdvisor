@@ -281,30 +281,9 @@ class SiblingOverrideStepMetrics(FindingMetrics):
     def has_fewer_sibling_steps_than(self, head_overrider_count: int, head_step_count: int) -> bool:
         return self.overrider_count < head_overrider_count or self.step_count < head_step_count
 
-class AggregateDiffDeltaMixin(ABC):
-
-    @abstractmethod
-    def aggregate_identity_key(self) -> str:
-        """Stable key identifying this aggregate across site insertions and deletions."""
-
-    @abstractmethod
-    def aggregate_site_count(self) -> int | None:
-        """Current site count for regression comparison."""
-
-    def diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...]:
-        return (finding.detector_id, str(finding.pattern_id.value), finding.title, self.aggregate_identity_key())
-
-    def relocated_diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...] | None:
-        return self.diff_delta_key(finding)
-
-    def regressed_against(self, base: FindingMetrics) -> bool:
-        return (count := self.aggregate_site_count()) is not None and base.has_fewer_sites_than(count)
-
-    def has_fewer_sites_than(self, head_site_count: int) -> bool:
-        return (count := self.aggregate_site_count()) is not None and count < head_site_count
 
 @dataclass(frozen=True)
-class AggregateSiteCountMetrics(AggregateDiffDeltaMixin, FindingMetrics):
+class AggregateSiteCountMetrics(FindingMetrics):
     site_count: int
 
     def finding_identity(self, summary: str, evidence: tuple[SourceLocation, ...]) -> tuple[str, ...]:
@@ -320,6 +299,22 @@ class AggregateSiteCountMetrics(AggregateDiffDeltaMixin, FindingMetrics):
 
     def focus_diff_addition(self, head_finding: RefactorFinding, changed_files: frozenset[str]) -> RefactorFinding:
         return _with_focused_diff_evidence(head_finding, (focused := _focused_addition_evidence(head_finding, changed_files)), summary_prefix=f'[+{len(focused)} site(s) in changed file(s); {self.site_count} repo-wide] ' if focused and len(focused) < self.site_count else '')
+
+    @abstractmethod
+    def aggregate_identity_key(self) -> str:
+        """Stable key identifying this aggregate across site insertions and deletions."""
+
+    def diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...]:
+        return (finding.detector_id, str(finding.pattern_id.value), finding.title, self.aggregate_identity_key())
+
+    def relocated_diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...] | None:
+        return self.diff_delta_key(finding)
+
+    def regressed_against(self, base: FindingMetrics) -> bool:
+        return (count := self.aggregate_site_count()) is not None and base.has_fewer_sites_than(count)
+
+    def has_fewer_sites_than(self, head_site_count: int) -> bool:
+        return (count := self.aggregate_site_count()) is not None and count < head_site_count
 
 @dataclass(frozen=True)
 class ForeignTypeSwitchMetrics(AggregateSiteCountMetrics):
@@ -447,17 +442,10 @@ class RepeatedMethodMetrics(BehaviorFindingMetrics):
     def semantic_fact_names(self) -> tuple[str, ...]:
         return self.plan_class_names
 
+
 @dataclass(frozen=True)
-class EnvironmentBooleanDriftMetrics(BehaviorFindingMetrics):
+class LocalEnvironmentBooleanParserMetrics(BehaviorFindingMetrics):
     environment_key: str
-    proven_authority_need: ClassVar[NeededInput]
-
-    @abstractmethod
-    def recipe_rejection_reason(self, authority_symbol: str | None) -> str:
-        raise NotImplementedError
-
-@dataclass(frozen=True)
-class LocalEnvironmentBooleanParserMetrics(EnvironmentBooleanDriftMetrics):
     read_kind: EnvironmentReadKind
     token_values: tuple[str, ...]
     matched_decision: bool
@@ -469,7 +457,8 @@ class LocalEnvironmentBooleanParserMetrics(EnvironmentBooleanDriftMetrics):
         return 'local environment parser has no source-proven declared authority' if authority_symbol is None else f'candidate authority {authority_symbol!r} is shape-correlated, but its token and absent-state semantics are not proven equivalent'
 
 @dataclass(frozen=True)
-class FixedKeyEnvironmentAuthorityWrapperMetrics(EnvironmentBooleanDriftMetrics):
+class FixedKeyEnvironmentAuthorityWrapperMetrics(BehaviorFindingMetrics):
+    environment_key: str
     proven_authority_need = NeededInput.OPERATION
 
     def recipe_rejection_reason(self, authority_symbol):
@@ -519,7 +508,7 @@ class MappingMetrics(FindingMetrics):
         return self.field_names or self.identity_field_names
 
 @dataclass(frozen=True)
-class ConstructorOwnedMappingMetrics(AggregateDiffDeltaMixin, MappingMetrics):
+class ConstructorOwnedMappingMetrics(MappingMetrics):
 
     def semantic_authority_name_candidates(self):
         return (self.mapping_name,)
@@ -529,6 +518,18 @@ class ConstructorOwnedMappingMetrics(AggregateDiffDeltaMixin, MappingMetrics):
 
     def aggregate_site_count(self):
         return self.mapping_site_count
+
+    def diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...]:
+        return (finding.detector_id, str(finding.pattern_id.value), finding.title, self.aggregate_identity_key())
+
+    def relocated_diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...] | None:
+        return self.diff_delta_key(finding)
+
+    def regressed_against(self, base: FindingMetrics) -> bool:
+        return (count := self.aggregate_site_count()) is not None and base.has_fewer_sites_than(count)
+
+    def has_fewer_sites_than(self, head_site_count: int) -> bool:
+        return (count := self.aggregate_site_count()) is not None and count < head_site_count
 
 @dataclass(frozen=True)
 class ConsumerMethodPick(SemanticRecord):

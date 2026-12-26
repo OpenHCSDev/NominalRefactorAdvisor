@@ -2478,13 +2478,6 @@ class EnclosedFunctionMixin:
     @staticmethod
     def is_non_dunder_identifier(name): return name.isidentifier() and (not keyword_module.iskeyword(name)) and (not (name.startswith('__') and name.endswith('__')))
 
-class SourceEditProofABC(ABC):
-    @abstractmethod
-    def rationale(self) -> str:
-        raise NotImplementedError
-    @abstractmethod
-    def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
-        raise NotImplementedError
 
 @dataclass(frozen=True, kw_only=True)
 class PushedBranchCallCaptureMixin:
@@ -2496,8 +2489,12 @@ class ConsumerBranchProofBase(EnclosedFunctionMixin, PushedBranchCallCaptureMixi
     source_path: str
     test_line: int
 @dataclass(frozen=True, kw_only=True)
-class MethodTargetProofABC(ConsumerBranchProofBase, SourceEditProofABC):
+class MethodTargetProofABC(ConsumerBranchProofBase, ABC):
     def rationale(self): return self.method_target.rationale(self)
+
+    @abstractmethod
+    def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
+        raise NotImplementedError
 
 @dataclass(frozen=True, kw_only=True)
 class TypeTestDispatchProof(MethodTargetProofABC):
