@@ -65,18 +65,30 @@ class _LatentRosterContainer(SharedRegistryRootBase, ABC, metaclass=AutoRegister
     @classmethod
     def require_order_soundness(cls, roster_name: str, base: ResolvedClassTarget, concrete: Sequence[CompactIndexedClass], element_symbols: Sequence[str]) -> None: pass
 
-class _OrderedRosterContainer(_LatentRosterContainer):
-    @classmethod
-    def require_order_soundness(cls, roster_name: str, base: ResolvedClassTarget, concrete: Sequence[CompactIndexedClass], element_symbols: Sequence[str]) -> None:
-        NeedsInput.fail_if(list(element_symbols) != [desc.symbol for desc in sorted(concrete, key=lambda item: item.line)], f'`{roster_name}` lists `{base.qualname}` subclasses in an order that differs from their declaration order in {base.file_path}; reorder or use a set/frozenset', NeededInput.SOURCE_CHANGE)
-class _TupleRosterContainer(_OrderedRosterContainer):
+class _TupleRosterContainer(_LatentRosterContainer):
     @classmethod
     def builtin_type(cls): return tuple
     @classmethod
     def wrap(cls, tuple_expr, *, is_already_tuple): return tuple_expr if is_already_tuple else f'tuple({tuple_expr})'
-class _ListRosterContainer(_OrderedRosterContainer):
+
+    @classmethod
+    def require_order_soundness(cls, roster_name: str, base: ResolvedClassTarget, concrete: Sequence[CompactIndexedClass], element_symbols: Sequence[str]) -> None:
+        NeedsInput.fail_if(
+            list(element_symbols) != [desc.symbol for desc in sorted(concrete, key=lambda item: item.line)],
+            f'`{roster_name}` lists `{base.qualname}` subclasses in an order that differs from their declaration order in {base.file_path}; reorder or use a set/frozenset',
+            NeededInput.SOURCE_CHANGE,
+        )
+class _ListRosterContainer(_LatentRosterContainer):
     @classmethod
     def builtin_type(cls): return list
+
+    @classmethod
+    def require_order_soundness(cls, roster_name: str, base: ResolvedClassTarget, concrete: Sequence[CompactIndexedClass], element_symbols: Sequence[str]) -> None:
+        NeedsInput.fail_if(
+            list(element_symbols) != [desc.symbol for desc in sorted(concrete, key=lambda item: item.line)],
+            f'`{roster_name}` lists `{base.qualname}` subclasses in an order that differs from their declaration order in {base.file_path}; reorder or use a set/frozenset',
+            NeededInput.SOURCE_CHANGE,
+        )
 class _SetRosterContainer(_LatentRosterContainer):
     @classmethod
     def builtin_type(cls): return set

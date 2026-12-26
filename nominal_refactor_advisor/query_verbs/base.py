@@ -127,9 +127,6 @@ class _FileTargetQueryVerb(_BatchTargetQueryVerb):
             sample = outside[0]
             raise ValueError(f'Absolute file target(s) {tuple(outside)!r} are outside the implicit query root {implicit_root}; pass --root {sample} (or --root {Path(sample).parent}) to query them')
 
-class _RootOnlyQueryVerb(QueryVerb):
-    @classmethod
-    def build_mcp_argv(cls, *, targets: Sequence[str], root: str) -> list[str]: return [cls.verb_name, root]
 
 class _OptionalTargetQueryVerb(SubtreeScoped):
     @classmethod

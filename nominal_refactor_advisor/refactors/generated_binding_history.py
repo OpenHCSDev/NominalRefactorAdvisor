@@ -180,30 +180,9 @@ class GitGeneratedBindingRuntime(CodemodPayloadRecord):
                 raise NeedsInput(f'Generated binding observation needs a runnable recorded environment: {error}', NeededInput.PROOF) from error
             return GeneratedBindingObservation.read(Path(request.output_path))
 
-class GitObservedBindingSource(CodemodPayloadRecord):
-    name: str
-    family: GitBindingWitnessFamily
-
-    @property
-    @abstractmethod
-    def module(self):
-        return None
-
-    @property
-    @abstractmethod
-    def producer_name(self):
-        return None
-
-    @property
-    @abstractmethod
-    def producer_module(self):
-        return None
-
-    def require_binding(self, runtime):
-        return (NeedsInput.fail_if(len(tuple((observation for observation in runtime.observe(self.module, self.family, self.producer_module) if observation.name == self.name and observation.producer_name == self.producer_name))) != 1, f'Recorded generator does not prove export {self.name!r} from producer {self.producer_name!r}', NeededInput.PROOF), None)[1]
 
 @dataclass(frozen=True, kw_only=True)
-class GitGeneratedClassBindingSource(GitObservedBindingSource):
+class GitGeneratedClassBindingSource(CodemodPayloadRecord):
     published_namespace: GitModuleSource
     producer: GitModuleBindingSource
     family: GitGeneratedBindingFamily
@@ -212,20 +191,37 @@ class GitGeneratedClassBindingSource(GitObservedBindingSource):
     producer_module = AliasProperty[GitModuleSource]('producer.module')
     producer_name = AliasProperty[str]('producer.name')
 
-class NamespaceGeneratorBindingMixin(GitObservedBindingSource):
-    namespace: GitModuleSource
+    def require_binding(self, runtime):
+        return (
+            NeedsInput.fail_if(len(tuple((observation for observation in runtime.observe(self.module, self.family, self.producer_module) if observation.name == self.name and observation.producer_name == self.producer_name))) != 1, f'Recorded generator does not prove export {self.name!r} from producer {self.producer_name!r}', NeededInput.PROOF),
+            None,
+        )[1]
+
+
+@dataclass(frozen=True)
+class GitFactoryReturnBindingSource(CodemodPayloadRecord):
     module = AliasProperty[GitModuleSource]('namespace')
     producer_name = AliasProperty[str]('family.generator.qualname')
     producer_module = AliasProperty[GitModuleSource]('family.generator.module')
-
-@dataclass(frozen=True)
-class GitFactoryReturnBindingSource(NamespaceGeneratorBindingMixin):
     namespace: GitModuleSource
     family: GitBindingWitnessFamily
     name: str
 
+    def require_binding(self, runtime):
+        return (
+            NeedsInput.fail_if(
+                len(tuple((observation for observation in runtime.observe(self.module, self.family, self.producer_module) if observation.name == self.name and observation.producer_name == self.producer_name))) != 1,
+                f'Recorded generator does not prove export {self.name!r} from producer {self.producer_name!r}',
+                NeededInput.PROOF,
+            ),
+            None,
+        )[1]
+
 @dataclass(frozen=True)
-class GitLoadedSourceBindingSource(NamespaceGeneratorBindingMixin):
+class GitLoadedSourceBindingSource(CodemodPayloadRecord):
+    module = AliasProperty[GitModuleSource]('namespace')
+    producer_name = AliasProperty[str]('family.generator.qualname')
+    producer_module = AliasProperty[GitModuleSource]('family.generator.module')
     namespace: GitModuleSource
     family: GitBindingWitnessFamily
     name: str
@@ -234,9 +230,19 @@ class GitLoadedSourceBindingSource(NamespaceGeneratorBindingMixin):
         if self.name != self.family.source.name:
             raise ValueError('Loaded source witness must select its captured function')
 
+    def require_binding(self, runtime):
+        return (
+            NeedsInput.fail_if(
+                len(tuple((observation for observation in runtime.observe(self.module, self.family, self.producer_module) if observation.name == self.name and observation.producer_name == self.producer_name))) != 1,
+                f'Recorded generator does not prove export {self.name!r} from producer {self.producer_name!r}',
+                NeededInput.PROOF,
+            ),
+            None,
+        )[1]
+
 class RecordedObservedBindingMove(CodemodPayloadRecord):
-    before: GitObservedBindingSource
-    after: GitObservedBindingSource
+    before: GitGeneratedClassBindingSource | GitFactoryReturnBindingSource | GitLoadedSourceBindingSource
+    after: GitGeneratedClassBindingSource | GitFactoryReturnBindingSource | GitLoadedSourceBindingSource
 
     def __post_init__(self) -> None:
         if self.before.name != self.after.name:

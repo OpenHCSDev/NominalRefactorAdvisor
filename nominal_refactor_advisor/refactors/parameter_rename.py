@@ -22,11 +22,11 @@ from nominal_refactor_advisor.local_dataflow import FunctionNode
 from nominal_refactor_advisor.native_call import CallAuthority
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.product_flow import CompactFlowContext, CompactFunctionCall, CompactFunctionDeclaration
-from nominal_refactor_advisor.product_flow_authority import CompactFunctionCallResolution
 from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod, AnsweredUse, MethodCall, TypedReceiver
 from nominal_refactor_advisor.refactors.member_rename import AnnotatedRenamePayloadMixin
 from nominal_refactor_advisor.source_execution import SourceInitializerSignatureCall
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
+from nominal_refactor_advisor.product_flow_authority import CompactResolvedFunctionCall, CompactOpenFunctionCall
 
 class ParameterMethodCalls(AnsweredMethod):
     def collect_super_references(self, receiver: TypedReceiver, parents: Mapping[ast.AST, ast.AST], receivers: list[TypedReceiver]) -> None: receivers.append(receiver)
@@ -47,7 +47,7 @@ class ParameterMethodCalls(AnsweredMethod):
                         for call in context.flow.calls: sites.setdefault(call.target_use.source_span, []).append((context, call))
             self._call_sites_by_file[file_path] = {span: tuple(occurrences) for span, occurrences in sites.items()}
         return self._call_sites_by_file[file_path]
-    def call_resolutions_for_target(self, file_path: str, span: SourceByteSpan) -> tuple[CompactFunctionCallResolution, ...]:
+    def call_resolutions_for_target(self, file_path: str, span: SourceByteSpan) -> tuple[CompactResolvedFunctionCall | CompactOpenFunctionCall, ...]:
         repository = self.snapshot.product_flow_repository
         return tuple((repository.resolve_function_call(context, call) for context, call in self.call_sites_for_file(file_path).get(span, ())))
     def declarations_for_targets(self, targets: frozenset[tuple[str, SourceByteSpan]]) -> dict[tuple[str, SourceByteSpan], CompactFunctionDeclaration]:

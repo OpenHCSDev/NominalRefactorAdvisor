@@ -944,17 +944,6 @@ class DynamicTargetLoweringOperation(RepositorySourceReprovedOperation):
         )
 
 
-@dataclass(frozen=True, kw_only=True)
-class SubclassTargetedDynamicLoweringOperation(DynamicTargetLoweringOperation):
-    """Base operation for family collapses declaring `subclasses: tuple[SourceRewriteTarget, ...] = ()`."""
-
-    lower_full_descendant_subtree: ClassVar[bool] = True
-    subclasses: tuple[SourceRewriteTarget, ...] = ()
-
-    def dynamic_subclass_targets(self) -> tuple[SourceRewriteTarget, ...]:
-        return self.subclasses
-
-
 def _collect_transitive_dynamic_dependencies(
     snapshot: CodemodSourceSnapshot,
     seed_file_path: str,
@@ -1072,13 +1061,4 @@ def materialize_dynamic_factory_operation(target_file: str, target_symbol: str =
     )
 
 
-__all__ = (
-    'DynamicTargetLoweringOperation',
-    'MaterializeDynamicFactoryOperation',
-    'SubclassTargetedDynamicLoweringOperation',
-    'diff_to_nominal_edits',
-    'lower_dynamic_classes_in_source',
-    'materialize_dynamic_factory_operation',
-    'prune_unused_factory_imports',
-    'run_with_lowered_dynamic_targets',
-)
+__all__ = ('DynamicTargetLoweringOperation', 'MaterializeDynamicFactoryOperation', 'diff_to_nominal_edits', 'lower_dynamic_classes_in_source', 'materialize_dynamic_factory_operation', 'prune_unused_factory_imports', 'run_with_lowered_dynamic_targets')

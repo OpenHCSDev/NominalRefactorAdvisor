@@ -329,30 +329,9 @@ def _recorded_link_target(path: Path) -> Path:
     except OSError:
         return path
 
-class RecordedRuntime(ABC):
-
-    @abstractmethod
-    def needs_reexec(self):
-        return None
-
-    @abstractmethod
-    def run_recovery_subprocess(self, module_name, entry_name, arguments):
-        return None
-
-    @abstractmethod
-    def render_summary(self, journal, operation):
-        return None
-
-    @abstractmethod
-    def render_completed_summary(self, journal, operation, observed):
-        return None
-
-    @abstractmethod
-    def metadata_fields(self):
-        return None
 
 @dataclass(frozen=True)
-class LiveRecordedRuntime(RecordedRuntime):
+class LiveRecordedRuntime(ABC):
     owner: RuntimeRef
     source: Path
 
@@ -382,7 +361,7 @@ class LiveRecordedRuntime(RecordedRuntime):
         return {'runtime': str(self.owner.root), 'source_directory': str(self.source)}
 
 @dataclass(frozen=True)
-class MissingRecordedRuntime(RecordedRuntime):
+class MissingRecordedRuntime(ABC):
     recorded_runtime: Path
     recorded_source: Path
 
@@ -425,7 +404,7 @@ class OperationJournal:
     def source(self, operation: OperationIdentity) -> Path:
         return (self.directory(operation) / 'source').resolve(strict=True)
 
-    def recorded_runtime(self, operation: OperationIdentity) -> RecordedRuntime:
+    def recorded_runtime(self, operation: OperationIdentity) -> LiveRecordedRuntime | MissingRecordedRuntime:
         if not (op_dir := self.directory(operation)).is_dir():
             raise FileNotFoundError(op_dir)
         try:

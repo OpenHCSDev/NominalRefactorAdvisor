@@ -48,7 +48,6 @@ from nominal_refactor_advisor.semantic_algebra import ObjectFamilyShape
 from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
 from nominal_refactor_advisor.semantic_match import single_item
-from nominal_refactor_advisor.source_identity import ModuleNameSite
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_expression import CompactValueExpression
@@ -57,7 +56,11 @@ from typing import ClassVar
 from nominal_refactor_advisor.stage_proof import StageProof
 
 @dataclass(frozen=True)
-class LayeringViolationCandidate(ModuleNameSite):
+class LayeringViolationCandidate:
+    module: str
+    name: str
+    file_path: str
+    lineno: int
     reads: tuple[LayerRead, ...]
     home: str | None
     def home_layer_sentence(self): return f'; its home is the `{self.home}` layer.' if self.home is not None else '; no layer below every reader loads every one of them.'

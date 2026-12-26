@@ -12,19 +12,18 @@ from nominal_refactor_advisor.ast_tools import rewrite_ast, ParsedModule, statem
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex, IndexedClass, ModuleClassReferenceResolver
 from nominal_refactor_advisor.class_index import ClassLineBindingSnapshots, CompactModuleClassProjectionFamily, ModuleNominalBindingAuthority, build_compact_class_family_index
-from nominal_refactor_advisor.class_method_facets import ClassMethodPromotionSafetyProfile
+from nominal_refactor_advisor.class_method_facets import class_method_promotion_safety_profile_from_method
 from nominal_refactor_advisor.codemod_declaration_source import ClassBodySourceAuthority
 from nominal_refactor_advisor.codemod_imports import ImportFromSource, ImportLayout
 from nominal_refactor_advisor.codemod_native_requirements import DeclaredNativeUseInvariants, NativeDefinitionUseRequirement, NativeInvocationUseRequirement, NativeUseRequirement, NativeUseResolution
 from nominal_refactor_advisor.codemod_payload import codemod_payload_field
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightError, CodemodOperationPreflightReport
-from nominal_refactor_advisor.codemod_reproof import DerivationBackedReprovedOperationABC
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_source_edits import Include, NominalSourceEdit, SourceNodeSpan, SourceTextGeometry, SourceTextSpan, SourceTextSpanReplacement
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.declaration_binding_transfer import DeclarationModuleBindingEnvironment, DeclarationModuleBindingTransfer
-from nominal_refactor_advisor.descent import Descent, FamilyRoot, Mirror
+from nominal_refactor_advisor.descent import Descent, FamilyRoot
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection, ImportFromModuleName, LEXICAL_SCOPE_BINDING_AUTHORITY
@@ -33,6 +32,7 @@ from nominal_refactor_advisor.registry_identity import REGISTRY_ATTRIBUTE_NAME, 
 from nominal_refactor_advisor.type_keyed_behavior import TypeKeyedBehaviorProjectionComponent, TypeKeyedBehaviorProjectionComponentBuilder
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.codemod_payload import SinglePayloadRecordValueCodecABC, SinglePayloadRecordValueCodecABCKind
+from nominal_refactor_advisor.semantic_descent import AuthorityClaim, SemanticAuthorityKind
 
 @dataclass(frozen=True)
 class _TypeKeyedBehaviorMethodDescent:
@@ -43,7 +43,7 @@ class _TypeKeyedBehaviorMethodDescent:
     class_family_index: ClassFamilyIndex
     projection_class: IndexedClass
     def transformed_source(self) -> str:
-        if (safety := ClassMethodPromotionSafetyProfile.from_method(self.projection_method, self.source_module.fact(ClassLineBindingSnapshots).snapshots[self.projection_class.node.lineno], LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(self.projection_class.node.body), source_lines=tuple(self.source_module.source.splitlines()))).hazards:
+        if (safety := class_method_promotion_safety_profile_from_method(self.projection_method, self.source_module.fact(ClassLineBindingSnapshots).snapshots[self.projection_class.node.lineno], LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(self.projection_class.node.body), source_lines=tuple(self.source_module.source.splitlines()))).hazards:
             raise ValueError(f"projected method {self.projection_method.name!r} has ownership dependencies: {', '.join(safety.hazards)}")
         if (method := copy.deepcopy(self.projection_method)).decorator_list: raise ValueError(f'projected method {method.name!r} has decorators that may change ownership')
         if len((positional_parameters := (*method.args.posonlyargs, *method.args.args))) < 2: raise ValueError(f'projected method {method.name!r} lacks receiver and subject parameters')
@@ -273,7 +273,7 @@ class _TypeKeyedBehaviorSourceDerivation:
         return any((span.start_offset <= start_offset and end_offset <= span.end_offset for span in spans))
 
 @dataclass(frozen=True, kw_only=True)
-class TypedMirror(Mirror, Descent, DerivationBackedReprovedOperationABC):
+class TypedMirror(Descent):
     supported_execution: DeclaredNativeUseInvariants = codemod_payload_field(SinglePayloadRecordValueCodecABC(kind=SinglePayloadRecordValueCodecABCKind.PAYLOAD_RECORD_VALUE_CODEC, record_type=DeclaredNativeUseInvariants), default_factory=DeclaredNativeUseInvariants)
     def preflight_reports(self, context: CodemodSelectorContext) -> tuple[CodemodOperationPreflightReport, ...]:
         try: resolutions = self.required_reproof(lambda: self.source_derivation(context.execution_snapshot()).native_use_resolutions)
@@ -290,3 +290,5 @@ class TypedMirror(Mirror, Descent, DerivationBackedReprovedOperationABC):
         return _TypeKeyedBehaviorSourceDerivation.required(snapshot, snapshot.source_index.symbol_for_target(target), operation=self)
     def synthesis_proof(self, snapshot: CodemodSourceSnapshot) -> None: self.source_derivation(snapshot)
     def family_root(self, snapshot: CodemodSourceSnapshot) -> FamilyRoot: return FamilyRoot((root := self.required_derivation(snapshot).component.target_root).file_path, root.qualname)
+
+    def claims(self, snapshot: CodemodSourceSnapshot) -> tuple[AuthorityClaim, ...]: return (AuthorityClaim(claimed_symbol=(root := self.family_root(snapshot)).qualname, authority_kind=SemanticAuthorityKind.CLASS_FAMILY, file_path=root.file_path, qualname=root.qualname),)

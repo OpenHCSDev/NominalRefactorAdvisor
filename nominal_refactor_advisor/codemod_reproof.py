@@ -4,7 +4,7 @@ from nominal_refactor_advisor.captured_reference import CapturedReferenceRejecti
 from abc import abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import ClassVar, TypeVar, Any
+from typing import ClassVar, TypeVar
 from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGuardRule
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
@@ -100,13 +100,3 @@ class SourceReprovedOperation(RefactorRecipeOperation):
 @dataclass(frozen=True, kw_only=True)
 class RepositorySourceReprovedOperation(SourceReprovedOperation):
     source_dependency_scope: ClassVar[CodemodSourceDependencyScope] = CodemodSourceDependencyScope.REPOSITORY
-
-@dataclass(frozen=True, kw_only=True)
-class DerivationBackedReprovedOperationABC(RepositorySourceReprovedOperation):
-
-    @abstractmethod
-    def required_derivation(self, snapshot: CodemodSourceSnapshot) -> Any:
-        raise NotImplementedError
-
-    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
-        return self.required_derivation(snapshot).source_edits()

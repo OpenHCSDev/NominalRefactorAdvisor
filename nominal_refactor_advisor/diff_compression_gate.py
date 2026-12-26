@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.report_text import LineReport
 import ast
 from collections import Counter
 import subprocess
@@ -15,6 +14,7 @@ from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 from nominal_refactor_advisor.source_identity import PythonSourcePathDiscovery, PythonSourcePathPolicy
+from abc import ABC
 _ADDITIVE_SPLIT_GAMING_PATTERNS: frozenset[PatternId] = frozenset({PatternId.BASE_CLASSVAR_DISCRIMINANT_OR_NOOP_OPTOUT, PatternId.SIBLING_OVERRIDE_STEP, PatternId.SINGLE_CONSUMER_MIXIN, PatternId.OWN_STATE_BRANCH_ANSWER, PatternId.CONSTANT_SUBTYPE_ANSWER})
 
 def _logical_loc(source: str) -> int:
@@ -229,7 +229,7 @@ class RepoProdLocDelta:
         return self.added_lines - self.deleted_lines
 
 @dataclass(frozen=True)
-class CrossRepoProdNetLoc(LineReport):
+class CrossRepoProdNetLoc(ABC):
     primary_loc_delta: int
     sibling_deltas: tuple[RepoProdLocDelta, ...]
 
@@ -301,7 +301,7 @@ def compute_cross_repo_prod_net_loc(primary_loc_delta: int, context_roots: Seque
     return None if not distinct_siblings else CrossRepoProdNetLoc(primary_loc_delta=primary_loc_delta, sibling_deltas=tuple((_git_repo_prod_loc_delta(root) for root in distinct_siblings)))
 
 @dataclass(frozen=True, slots=True)
-class CompressionGateVerdict(LineReport):
+class CompressionGateVerdict(ABC):
     passed: bool
     required_min_loc_reduction: int
     size_delta: ChangedCodeSizeDelta
@@ -433,7 +433,7 @@ class AutoFixPlanCoverage:
         return f"BULK PLAN (1 command -> -{self.remaining_autofix_count} findings{(f' across {file_count} file(s)' if file_count > 0 else '')}): `{self.bulk_plan_command()}`"
 
 @dataclass(frozen=True)
-class YieldGateVerdict(LineReport):
+class YieldGateVerdict(ABC):
     passed: bool
     min_gone: int
     actual_gone: int

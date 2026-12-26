@@ -806,7 +806,7 @@ class SemanticAuthorityProjectionRelation(SemanticAuthorityReference, SemanticPr
         return (self.authority_id, self.projection_id)
 
     @abstractmethod
-    def certificate(self, graph_space: SemanticDescentGraphSpace) -> SemanticDescentCertificate:
+    def certificate(self, graph_space: SemanticDescentGraphSpace) -> DescentCertificate | SemanticDerivationCertificate:
         """Build the certificate owned by this relation leaf."""
 
     @abstractmethod
@@ -1027,15 +1027,11 @@ def _projection_class_symbol_fact_matcher_matches(*, _f_projection: Presentation
 def _projection_class_symbol_fact_matcher_matches_for_indexed_class(indexed_class, *, _f_projection: PresentationProjection, _f_class_index: ClassFamilyIndex, _f_authority_catalog: SemanticAuthorityCatalog, _f_fact_authority_index: SemanticFactAuthorityIndex):
     return tuple((_item for authority_id in _f_class_index.ancestor_symbols(indexed_class.symbol) if not (authority_id not in _f_authority_catalog.by_id or not _f_authority_catalog.authority(authority_id).kind.is_class_family_like) if (fact_id := f'{authority_id}:{indexed_class.symbol}') in _f_fact_authority_index.by_id for _item in (SemanticFactTokenMatch(authority_id=authority_id, fact_id=fact_id, token_value=token_value) for token_value in normalized_name_variants(indexed_class.simple_name))))
 
-@dataclass(frozen=True)
-class SemanticDescentCertificate:
-    edge: SemanticAuthorityProjectionRelation
-    status: ClassVar[DescentStatus]
-    report_status = AliasProperty('status')
 
 @dataclass(frozen=True)
-class DescentCertificate(SemanticDescentCertificate):
+class DescentCertificate:
     edge: MirrorEdge
+    report_status = AliasProperty('status')
     missing_derivation_path: str
     status = DescentStatus.MIRRORED_WITHOUT_DESCENT
 
@@ -1048,8 +1044,9 @@ class DescentCertificate(SemanticDescentCertificate):
         return cls.mirrored_without_descent(edge, candidate.missing_derivation_path)
 
 @dataclass(frozen=True)
-class SemanticDerivationCertificate(SemanticDescentCertificate):
+class SemanticDerivationCertificate:
     edge: SemanticDerivationEdge
+    report_status = AliasProperty('status')
     status = DescentStatus.DESCENDS_TO_AUTHORITY
     proof_edges = AliasProperty[tuple[AuthorityProofEdge, ...]]('edge.proof_edges')
 
@@ -1262,17 +1259,6 @@ class SemanticDescentGraphReport(SemanticRecord):
         resolved_certificates = sorted_tuple((ResolvedDescentCertificate.from_graph(graph, certificate) for certificate in graph.missing_descent_certificates), key=lambda item: (-item.certificate.edge.match.fact_count, item.authority.name, item.projection.label))
         return cls(authority_count=len(graph.authorities), fact_count=len(graph.facts), projection_count=len(graph.projections), relation_count=len(graph.relations), missing_descent_count=len(graph.missing_descent_relations), authorities_by_kind=tuple((SemanticDescentAuthorityKindCount(authority_kind, count) for authority_kind, count in sorted(Counter((authority.kind for authority in graph.authorities)).items()))), projections_by_kind=tuple((SemanticDescentProjectionKindCount(projection_kind, count) for projection_kind, count in sorted(Counter((projection.kind for projection in graph.projections)).items()))), top_certificates=tuple((SemanticDescentCertificateSummary.from_resolved_certificate(resolved) for resolved in resolved_certificates[:certificate_limit])))
 
-@dataclass(frozen=True)
-class SemanticDescentGraphPayloadReport(SemanticRecord):
-    active_graph_source: str
-    repository_graph: SemanticDescentGraphReport
-    finding_backed_graph: SemanticDescentGraphReport | None = None
-
-    @classmethod
-    def from_graphs(cls, repository_graph: SemanticDescentGraph, *, finding_backed_graph: SemanticDescentGraph | None=None, certificate_limit: int=10) -> SemanticDescentGraphPayloadReport:
-        repository_report = SemanticDescentGraphReport.from_graph(repository_graph, certificate_limit=certificate_limit)
-        finding_backed_report = None if finding_backed_graph is None else SemanticDescentGraphReport.from_graph(finding_backed_graph, certificate_limit=certificate_limit)
-        return cls(active_graph_source='finding_backed' if not repository_report.missing_descent_count and finding_backed_report is not None and finding_backed_report.missing_descent_count else 'repository', repository_graph=repository_report, finding_backed_graph=finding_backed_report)
 
 def semantic_descent_finding_authority_id(finding: RefactorFinding) -> str:
     return f'finding:{finding.stable_id}:authority'

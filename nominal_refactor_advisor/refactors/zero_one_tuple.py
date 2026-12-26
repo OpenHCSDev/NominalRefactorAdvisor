@@ -5,7 +5,6 @@ import keyword as keyword_module
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import ClassVar
 
 from nominal_refactor_advisor.ast_field_decoders import ParameterAnnotations, declared_annotations, variadic_parameters
 from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference
@@ -172,13 +171,9 @@ def _collect_zero_one_returns(function: FunctionNode) -> tuple[_ZeroOneReturnRew
     NeedsInput.fail_if({rw.arity() for rw in rewrites} != {0, 1}, f'`{function.name}` does not return both `()` and `(x,)`', NeededInput.PROOF)
     return tuple(rewrites)
 
-class _ZeroOneConsumer(ABC):
-    requires_iter: ClassVar[bool]
-    @abstractmethod
-    def pushed_loop(self) -> _PushedForLoopConsumer | None: raise NotImplementedError
 
 @dataclass(frozen=True)
-class _IterableProtocolConsumer(_ZeroOneConsumer):
+class _IterableProtocolConsumer(ABC):
     file_path: str
     line: int
     @classmethod
@@ -186,7 +181,7 @@ class _IterableProtocolConsumer(_ZeroOneConsumer):
     requires_iter = True
     def pushed_loop(self): return None
 @dataclass(frozen=True)
-class _PushedForLoopConsumer(_ZeroOneConsumer):
+class _PushedForLoopConsumer(ABC):
     file_path: str
     for_stmt: ast.For
     call_expr: ast.expr
@@ -252,7 +247,7 @@ def _is_iterable_protocol_context(caller_node_index: ModuleNodeIndex, parent: as
         if parent.args == [consumer_expr]: return isinstance(parent.func, ast.Name) and parent.func.id in _PURE_ITER_BUILTINS or (isinstance(parent.func, ast.Attribute) and parent.func.attr == 'extend')
     return False
 
-def _classify_consumer_use(caller_mod: ParsedModule, caller_node_index: ModuleNodeIndex, call_node: ast.Call, *, is_async: bool, function_name: str, source_path: str) -> _ZeroOneConsumer:
+def _classify_consumer_use(caller_mod: ParsedModule, caller_node_index: ModuleNodeIndex, call_node: ast.Call, *, is_async: bool, function_name: str, source_path: str) -> _IterableProtocolConsumer | _PushedForLoopConsumer:
     parent = caller_node_index.parents.get(call_node)
     consumer_expr: ast.expr = call_node
     if is_async:
@@ -381,13 +376,13 @@ def _resolved_non_reaching_receiver(
     else: return False
     return False if qualified in reaching_symbols else qualified in classes or qualified in scanned_module_names or qualified.split('.', 1)[0] not in scanned_top_level_packages
 
-def _collect_closed_consumers(snapshot: CodemodSourceSnapshot, source_path: str, enclosure: FunctionEnclosure, function: FunctionNode, hierarchy: _ResolvedZeroOneHierarchy) -> tuple[_ZeroOneConsumer, ...]:
+def _collect_closed_consumers(snapshot: CodemodSourceSnapshot, source_path: str, enclosure: FunctionEnclosure, function: FunctionNode, hierarchy: _ResolvedZeroOneHierarchy) -> tuple[_IterableProtocolConsumer | _PushedForLoopConsumer, ...]:
     is_private = function.name.startswith('_')
     is_async = isinstance(function, ast.AsyncFunctionDef)
     bindings = snapshot.module_binding_proof
     source_module = snapshot.parsed_module_for_source_path(source_path)
     owner_symbol = enclosure.declaring_class_symbol(snapshot)
-    consumers: list[_ZeroOneConsumer] = []
+    consumers: list[_IterableProtocolConsumer | _PushedForLoopConsumer] = []
     if owner_symbol is None:
         NeedsInput.fail_if(enclosure.enclosing_function_chain(), f'`{function.name}` is nested inside another function; cannot prove closed callers', NeededInput.PROOF)
         NeedsInput.fail_if(_module_exports_name(source_module.module, function.name), f'`{function.name}` is listed in `__all__`; callers are not closed', NeededInput.PROOF)

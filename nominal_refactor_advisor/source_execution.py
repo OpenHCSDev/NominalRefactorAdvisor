@@ -81,10 +81,6 @@ class SourceNativeProductionABC(ABC):
     @abstractmethod
     def _require_native_production(self, value: NativeProducedValue) -> None: raise NotImplementedError
 
-class SourceNativeOperandInventoryABC(SourceNativeProductionABC):
-    @property
-    @abstractmethod
-    def source_completion_prefix(self) -> AdmittedExecutionPrefixABC: raise NotImplementedError
 
 @dataclass(frozen=True, eq=False)
 class SourceDefinitionEntry(SourceActivationAuthorityABC, SourceNativeFrameResolver, Generic[SourceDefinitionNodeT]):
@@ -301,10 +297,7 @@ class SourceFunctionCall(SignatureCallAuthorityABC, SourceFunctionActivationABC)
     def require_closed(self) -> None: self.activation.require_closed()
     def result(self) -> CapturedReferenceResolution: return self.activation.result()
 
-class SourceDefinitionDecoratorApplicationABC(
-    SourceDefinitionResultABC,
-    SourceNativeOperandInventoryABC,
-):
+class SourceDefinitionDecoratorApplicationABC(SourceDefinitionResultABC, SourceNativeProductionABC):
     creation: SourceDefinitionEntry
     index: int
     execution = AliasProperty['SourceExecutionABC']('creation.execution')
@@ -447,7 +440,7 @@ class SourceCreatedClassCapture(
     SourceDefinitionCapture,
     NativeTypeCapture,
     OpaqueCapturedObjectOperations,
-    SourceNativeOperandInventoryABC,
+    SourceNativeProductionABC,
 ):
     entry: SourceClassEntry
     violation = CapturedReferenceViolation.UNPROVED_ACCESS
@@ -1068,7 +1061,7 @@ class SourceDeletionReturn(SourceBindingReturnABC):
         return receipt
     def require_native_installation(self, prefix: AdmittedExecutionPrefixABC) -> NativeBindingTransfer: return self.return_continuation(prefix).binding_for(SourceByteSpan.require_node(self.operation.node), cast(str, self.binding.target.bound_name))
 
-class SourceNativeExpressionABC(SourceNativePrefixStorageABC, SourceNativeOperandInventoryABC):
+class SourceNativeExpressionABC(SourceNativePrefixStorageABC):
     native_bindings: ClassVar[tuple[NativeBindingTransfer, ...]] = ()
     def _call_native_value_resolution(self, value: NativeKeywordCallValue) -> CapturedReferenceResolution:
         node = self.source_read.source_operation(self.execution.source).node
@@ -1138,9 +1131,13 @@ class SourceNativeExpressionABC(SourceNativePrefixStorageABC, SourceNativeOperan
     @property
     def native_lookup_prefix(self) -> AdmittedExecutionPrefixABC: return self.execution.required_prefix(self.source_read.context, self.source_read.use.position)
 
+    @property
+    @abstractmethod
+    def source_completion_prefix(self) -> AdmittedExecutionPrefixABC: raise NotImplementedError
+
 @dataclass(frozen=True, eq=False)
 class SourceNativeOperandJoin(SourceNativeExpressionABC):
-    parent: SourceNativeOperandInventoryABC
+    parent: SourceDefinitionDecoratorApplicationABC | SourceCreatedClassCapture | SourceNativeExpressionABC
     read: CompactFlowValue
     source_read = AliasProperty[CompactFlowValue]('read')
     execution = AliasProperty['SourceExecutionABC']('parent.execution')
@@ -1216,15 +1213,9 @@ class SourceFunctionReturn(SourceEventReturnABC, SourceNativeExpressionABC):
         self.return_continuation(prefix)
         return self.require_join(self.receipt.value)
 
-class SourceAssignmentValueABC(SourceNativeExpressionABC):
-    binding: CompactEvaluatedAssignment
-    @property
-    def source_read(self): return CompactFlowValue(self.native_frame_context, self.binding.value_use)
-    @property
-    def source_value(self): return self.execution.kernel.assignment_value(self.native_frame_context, self.binding)
 
 @dataclass(frozen=True, eq=False)
-class SourceItemStoreReturn(SourceStackEffectReturnABC, SourceAssignmentValueABC):
+class SourceItemStoreReturn(SourceStackEffectReturnABC):
     execution: SourceExecutionABC
     binding: CompactEvaluatedAssignment
     event = AliasProperty[CompactEvaluatedAssignment]('binding')
@@ -1240,7 +1231,7 @@ class SourceItemStoreReturn(SourceStackEffectReturnABC, SourceAssignmentValueABC
         return effect.instruction_offset
 
 @dataclass(frozen=True, eq=False)
-class SourceAssignmentStore(SourceBindingReturnABC, SourceAssignmentValueABC):
+class SourceAssignmentStore(SourceBindingReturnABC, SourceNativeExpressionABC):
     binding: CompactEvaluatedAssignment
     @property
     def production(self) -> NativeValueStore:
@@ -1263,6 +1254,12 @@ class SourceAssignmentStore(SourceBindingReturnABC, SourceAssignmentValueABC):
         receipt = self.production
         self.require_join(receipt.value)
         return receipt
+
+    @property
+    def source_read(self): return CompactFlowValue(self.native_frame_context, self.binding.value_use)
+
+    @property
+    def source_value(self): return self.execution.kernel.assignment_value(self.native_frame_context, self.binding)
 
 @dataclass(frozen=True)
 class SourceExecutionKernel(CapturedReferenceKernel, CompactDefinitionResolverABC[CapturedReferenceResolution]):

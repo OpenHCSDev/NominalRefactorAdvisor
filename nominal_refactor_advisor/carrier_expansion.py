@@ -12,16 +12,15 @@ from nominal_refactor_advisor.value_expression import LexicalValueReference
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 @dataclass(frozen=True, kw_only=True)
-class ResolvedFieldBindingCall:
+class DeclaredCarrierExpansion(CarrierCollapseCallEdge):
     resolved_call: CompactResolvedFunctionCall
     field_bindings: tuple[CarrierCollapseFieldBinding, ...]
-    @property
-    def carrier_source_participant_symbols(self): return ()
-@dataclass(frozen=True, kw_only=True)
-class DeclaredCarrierExpansion(ResolvedFieldBindingCall, CarrierCollapseCallEdge):
     carrier_class_symbol: str
     carrier_reference: LexicalValueReference
     def carrier_value_reference(self, carrier_parameter_names): return self.carrier_reference
+
+    @property
+    def carrier_source_participant_symbols(self): return ()
 @dataclass(frozen=True)
 class ForwardedCarrierExpansion(CarrierCollapseCallEdge):
     resolved_call: CompactResolvedFunctionCall

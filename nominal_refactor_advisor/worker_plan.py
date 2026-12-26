@@ -256,19 +256,15 @@ def _fork_map_batches(
         ordered[start:start + len(batch_results)] = batch_results
     return ordered
 
-@dataclass(frozen=True)
-class ProcessTreeMemory:
-    proportional_kib: int
-    @classmethod
-    def read(cls, pid: int) -> ProcessTreeMemory:
-        try: pids = (pid, *(process.pid for process in ProcessIdentity.for_pid(pid).descendants()))
-        except NoSuchProcess: return cls(0)
-        total = 0
-        for current in pids:
-            try: rollup = Path(f'/proc/{current}/smaps_rollup').read_text(encoding='ascii')
-            except (FileNotFoundError, ProcessLookupError): continue
-            total += next((int(line.split()[1]) for line in rollup.splitlines() if line.startswith('Pss:')))
-        return cls(total)
+def process_tree_memory_read(pid: int) -> int:
+    try: pids = (pid, *(process.pid for process in ProcessIdentity.for_pid(pid).descendants()))
+    except NoSuchProcess: return (0)
+    total = 0
+    for current in pids:
+        try: rollup = Path(f'/proc/{current}/smaps_rollup').read_text(encoding='ascii')
+        except (FileNotFoundError, ProcessLookupError): continue
+        total += next((int(line.split()[1]) for line in rollup.splitlines() if line.startswith('Pss:')))
+    return (total)
 
 @dataclass(frozen=True)
 class NraHostProcesses:
@@ -358,7 +354,7 @@ class AnalysisMemoryBudget(ABC):
 
 def _shared_host_memory_available_kib(self, host_available_kib: int) -> int: return host_available_kib * (processes := NraHostProcesses.read()).own_resident_kib() // max(1, processes.resident_kib())
 SharedHostMemoryBudget = partial(AnalysisMemoryBudget, _fn_available_kib=_shared_host_memory_available_kib)
-def _admittedjobmemorybudget_available_kib(self, host_available_kib): return 0 if os.getpid() != self._state[1] else min(host_available_kib, max(0, self._state[0] - ProcessTreeMemory.read(self._state[1]).proportional_kib))
+def _admittedjobmemorybudget_available_kib(self, host_available_kib): return 0 if os.getpid() != self._state[1] else min(host_available_kib, max(0, self._state[0] - process_tree_memory_read(self._state[1])))
 def AdmittedJobMemoryBudget(peak_kib: int, owner_pid: int) -> AnalysisMemoryBudget: return AnalysisMemoryBudget(_state=(peak_kib, owner_pid), _fn_available_kib=_admittedjobmemorybudget_available_kib)
 
 class WorkerMemoryBudget:

@@ -673,16 +673,17 @@ class KeywordNameDecoder(CollectionDecoder):
     def single(cls, subject_source): return f'CallKeyword.decoded({subject_source}).names'
 _TRY_NODE_NAMES = frozenset(('Try', 'TryStar'))
 _IMPORT_NODE_NAMES = frozenset(('Import', 'ImportFrom'))
-class ExceptHandlerDecoder(OptionalAstFieldDecoder):
-    @classmethod
-    def collected_classes(cls): return frozenset(('ExceptHandler',))
-    @classmethod
-    def collects(cls, c, a): return c.attr == 'handlers' and bool((oc := a.classes_of(c.value, c))) and (oc <= _TRY_NODE_NAMES)
-class CaptureNameDecoder(ExceptHandlerDecoder):
+class CaptureNameDecoder(OptionalAstFieldDecoder):
     fields = {ast.ExceptHandler: 'name', ast.MatchAs: 'name', ast.MatchStar: 'name', ast.MatchMapping: 'rest'}
     owners = (ast_field_decoders.capture_names,)
     @classmethod
     def single(cls, s): return f'capture_names({s})'
+
+    @classmethod
+    def collected_classes(cls): return frozenset(('ExceptHandler',))
+
+    @classmethod
+    def collects(cls, c, a): return c.attr == 'handlers' and bool((oc := a.classes_of(c.value, c))) and (oc <= _TRY_NODE_NAMES)
 
 class DeclaredAnnotationDecoder(CollectionDecoder):
     fields = {ast.arg: 'annotation', ast.FunctionDef: 'returns', ast.AsyncFunctionDef: 'returns'}
@@ -751,11 +752,17 @@ class ImportModuleDecoder(OptionalAstFieldDecoder):
     owners = (ast_field_decoders.import_modules,)
     @classmethod
     def single(cls, s): return f'import_modules({s})'
-class ExceptionTypeDecoder(ExceptHandlerDecoder):
+class ExceptionTypeDecoder(OptionalAstFieldDecoder):
     fields = {ast.ExceptHandler: 'type'}
     owners = (ast_field_decoders.exception_types,)
     @classmethod
     def single(cls, s): return f'exception_types({s})'
+
+    @classmethod
+    def collected_classes(cls): return frozenset(('ExceptHandler',))
+
+    @classmethod
+    def collects(cls, c, a): return c.attr == 'handlers' and bool((oc := a.classes_of(c.value, c))) and (oc <= _TRY_NODE_NAMES)
 class MatchGuardDecoder(OptionalAstFieldDecoder):
     fields = {ast.match_case: 'guard'}
     owners = (ast_field_decoders.match_guards,)

@@ -12,7 +12,7 @@ from typing import Callable, ClassVar, TypeAlias
 from nominal_refactor_advisor.ast_field_decoders import TYPE_PARAMETERS
 from nominal_refactor_advisor.ast_projection import ExpressionReference, NoStatementValue, StatementValue, StatementValueQuestion, SuppliedValue
 from nominal_refactor_advisor.annotation_semantics import StringizedAnnotationSurface
-from nominal_refactor_advisor.assignment_projection import NamedAssignmentSelection, SingleAssignmentAndValueNameProjection
+from nominal_refactor_advisor.assignment_projection import named_assignment_selection_statements, SingleAssignmentAndValueNameProjection
 from nominal_refactor_advisor.lexical_scopes import ClassNamespaceScope, FunctionBindingProjection as FunctionBindingProjection, LexicalNameResolution, LexicalScopeContext as LexicalScopeContext, ModuleNamespaceScope, TypeParameterScope
 from nominal_refactor_advisor.lexical_bindings import FunctionAnnotationVisitor, ImportBoundNameProjection, LEXICAL_SCOPE_BINDING_AUTHORITY, ScopeBindingCollector, _store_names
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
@@ -411,7 +411,7 @@ class FunctionParameterBinding(FunctionBindingABC, ParameterBindingSelection):
 
 class LocalBindingSelection(FunctionBindingsABC):
     @cached_property
-    def assignments_by_name(self) -> dict[str, ast.stmt]: return {SingleAssignmentAndValueNameProjection(statement).required_name: statement for statement in NamedAssignmentSelection(tuple(sorted(self.selected_names()))).statements(self.node.body)}
+    def assignments_by_name(self) -> dict[str, ast.stmt]: return {SingleAssignmentAndValueNameProjection(statement).required_name: statement for statement in named_assignment_selection_statements((tuple(sorted(self.selected_names()))), self.node.body)}
     def without_binding(self) -> ast.FunctionDef | ast.AsyncFunctionDef:
         selected = frozenset(self.assignments_by_name.values())
         body: list[ast.stmt] = []

@@ -80,14 +80,16 @@ def deleted_targets_with_their_imports(context: CodemodSelectorContext, target_i
     return (*deletions, *prune_imports_for_removed_statements(context.execution_snapshot(), removed, rationale_for_name=lambda bound_name: f'Remove import {bound_name!r} whose only reader was deleted.'))
 
 @dataclass(frozen=True, kw_only=True)
-class TargetDeletionOperationABC(RefactorRecipeOperation):
-    def source_edits(self, context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]: return deleted_targets_with_their_imports(context, (self.target.required_target_id(context.source_index),), rationale=self.rationale)
-    def declared_architecture_guard_rules(self, context: CodemodSelectorContext) -> tuple[ArchitectureGuardRule, ...]: return self.deletion_guard_rules(context)
-    @abstractmethod
-    def deletion_guard_rules(self, context: CodemodSelectorContext) -> tuple[ArchitectureGuardRule, ...]: raise NotImplementedError
-@dataclass(frozen=True, kw_only=True)
-class DeleteTargetOperation(TargetDeletionOperationABC):
+class DeleteTargetOperation(RefactorRecipeOperation):
     def deletion_guard_rules(self, context): return ()
+
+    def source_edits(self, context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]: return deleted_targets_with_their_imports(
+        context,
+        (self.target.required_target_id(context.source_index),),
+        rationale=self.rationale,
+    )
+
+    def declared_architecture_guard_rules(self, context: CodemodSelectorContext) -> tuple[ArchitectureGuardRule, ...]: return self.deletion_guard_rules(context)
 _SAFE_DECLARATION_DECORATORS = frozenset({'dataclass', 'final', 'runtime_checkable', 'total_ordering', 'unique', 'verify', 'lru_cache', 'cache', 'overload', 'deprecated', 'override'})
 _SAFE_CLASS_METACLASSES = frozenset({'ABCMeta', 'type'})
 _UNSAFE_REGISTRATION_METACLASSES = frozenset({'AutoRegisterMeta', 'AutoRegistry', 'KeyedAutoRegistry', 'DeclaredFamily', 'FamilyMember', 'DeclaredChoice', 'TitledChoice', 'ForeignAdapter', 'ForeignValueAdapter'})
@@ -286,7 +288,7 @@ class DeleteUnusedDeclarationOperation(DeleteTargetOperation):
         return (*super().source_edits(context), *extra_all_edits)
 
 @dataclass(frozen=True, kw_only=True)
-class EraseDeadCompatibilityOperation(TargetDeletionOperationABC):
+class EraseDeadCompatibilityOperation(RefactorRecipeOperation):
     source_dependency_scope: ClassVar[CodemodSourceDependencyScope] = CodemodSourceDependencyScope.REPOSITORY
     forbidden_attribute_names: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec(), default=())
     forbidden_call_names: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec(), default=())
@@ -294,6 +296,14 @@ class EraseDeadCompatibilityOperation(TargetDeletionOperationABC):
         _target_identifier, target = self.target_digest(context)
         call_names = self.forbidden_call_names or (target.qualname.rsplit('.', maxsplit=1)[-1],)
         return (ArchitectureGuardRule(rule_id=f'{target.qualname}-no-residual-compatibility-uses', constraints=tuple((constraint for constraint in (ForbiddenAttributeArchitectureGuardConstraint(self.forbidden_attribute_names), ForbiddenCallArchitectureGuardConstraint(call_names)) if constraint.names)), reason=self.rationale or 'Erase the dead compatibility path and reject residual uses.'),)
+
+    def source_edits(self, context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]: return deleted_targets_with_their_imports(
+        context,
+        (self.target.required_target_id(context.source_index),),
+        rationale=self.rationale,
+    )
+
+    def declared_architecture_guard_rules(self, context: CodemodSelectorContext) -> tuple[ArchitectureGuardRule, ...]: return self.deletion_guard_rules(context)
 
 @dataclass(frozen=True, kw_only=True)
 class DeleteSelectedTargetsOperation(RefactorRecipeOperation):

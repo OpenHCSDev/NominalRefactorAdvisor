@@ -376,11 +376,6 @@ class PerFileModuleMeasure(PerFileMeasure, WholeModule):
     def count(cls, repo, source, filename):
         return cls.module_occurrences(cls.tree(source, filename)) if cls.admits(repo, filename) else 0
 
-class OncePerSite:
-
-    @staticmethod
-    def occurrences(node):
-        return 1
 
 class PerFileOccurrenceMeasure(PerFileMeasure, OccurrenceMeasure):
     pass

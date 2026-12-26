@@ -137,25 +137,26 @@ class Tally:
     def headline(self) -> float: return sum(self.density(measure) for measure in Headline.members())
     def as_record(self, measures: tuple[type[Measure], ...]) -> dict[str, int]: return {measure.family_name: self.counts[measure] for measure in measures} | {"code_lines": self.code_lines}
 
-@dataclass(frozen=True)
-class ParseOutcome(ABC):
-    path: str
-    code_lines: int
-    def measured(self): return ()
-    def unparsed(self): return ()
-    def record_measure_attribution(self, origin, foundation, attribution, args, path): return None
 
 @dataclass(frozen=True)
-class Measured(ParseOutcome):
+class Measured(ABC):
+    path: str
+    code_lines: int
     tally: Tally
     def measured(self) -> tuple[Measured, ...]: return (self,)
     def record_measure_attribution(self, origin, foundation, attribution, args, path): attribution.record(origin, origin.kind(args.refactor_branches), self, foundation)
 
+    def unparsed(self): return ()
+
 @dataclass(frozen=True)
-class Unparsed(ParseOutcome):
+class Unparsed(ABC):
+    path: str
+    code_lines: int
     error: str
     def unparsed(self) -> tuple[Unparsed, ...]: return (self,)
     def record_measure_attribution(self, origin, foundation, attribution, args, path): attribution.unparsed.append(path)
+
+    def measured(self): return ()
 
 def code_lines(text: str) -> int: return sum((1 for line in text.splitlines() if line.strip() and (not line.lstrip().startswith('#'))))
 
@@ -170,7 +171,7 @@ class NodeTable:
         for measure in measures:
             for node_type in measure.node_types: table[node_type].append(measure)
         return cls(measures, {node_type: tuple(found) for node_type, found in table.items()})
-    def measure(self, owners: MechanismOwners, path: str, text: str) -> ParseOutcome:
+    def measure(self, owners: MechanismOwners, path: str, text: str) -> Measured | Unparsed:
         lines = code_lines(text)
         try: tree = ast.parse(text)
         except SyntaxError as error: return Unparsed(path, lines, str(error))

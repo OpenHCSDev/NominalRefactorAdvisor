@@ -98,11 +98,6 @@ class PromotedGuardedImportReport:
     module_name: str
     import_names: tuple[str, ...]
 
-@dataclass(frozen=True, kw_only=True)
-class SourceTopLevelSymbolClosureMoveCarrier:
-    source_path: str
-    destination_path: str
-    rationale: str = ''
 
 @dataclass(frozen=True, kw_only=True)
 class SourceTopLevelSymbolClosureMoveRequest:
@@ -182,7 +177,10 @@ def _source_export_prune_blocker(context: CodemodSelectorContext, source_path: s
     return ''
 
 @dataclass(frozen=True, kw_only=True)
-class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier):
+class SourceTopLevelSymbolClosureMovePlan:
+    source_path: str
+    destination_path: str
+    rationale: str = ''
     source_blocks: tuple[MovedTopLevelDeclarationSource, ...]
     dependency_report: ModuleMoveDependencyReport
     source_binding_import_sources: tuple[str, ...]

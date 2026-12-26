@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from itertools import groupby
 from typing import cast
-from nominal_refactor_advisor.assignment_projection import NamedAssignmentSelection, AssignmentStatementNameProjection
+from nominal_refactor_advisor.assignment_projection import named_assignment_selection_statements, AssignmentStatementNameProjection
 from nominal_refactor_advisor.ast_tools import is_docstring_statement
 from nominal_refactor_advisor.codemod_source_edits import SourceNodeSpan, Include, SourceTextGeometry, SourceTextSpan, SourceTextSpanReplacement
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
@@ -78,7 +78,7 @@ class AttachedCommentDeletionSource(StatementDeletionSource):
         return line
 @dataclass(frozen=True)
 class AssignmentDeletionSource(StatementDeletionSource):
-    def replacements(self, names): return self.replacements_for_statements(NamedAssignmentSelection(names).statements(self.node.body))
+    def replacements(self, names): return self.replacements_for_statements(named_assignment_selection_statements((names), self.node.body))
 
 @dataclass(frozen=True)
 class AssignmentSource(SourceTextGeometry):
@@ -103,7 +103,7 @@ class AssignmentReplacementSource(SourceTextGeometry):
     node: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
     file_path: str
     def replacement(self, name: str, replacement: AssignmentSource) -> SourceTextSpanReplacement:
-        statement, = NamedAssignmentSelection((name,)).statements(self.node.body)
+        statement, = named_assignment_selection_statements(((name,)), self.node.body)
         if self.span_contains_comment((span := SourceTextSpan(*self.required_node_offsets(statement)))): raise ValueError('Assignment replacement would discard comments')
         return SourceTextSpanReplacement.from_offsets(start_offset=span.start_offset, end_offset=span.end_offset, replacement_source=replacement.replacement_source((line := self.lines[statement.lineno - 1])[:len(line) - len(line.lstrip())]))
 

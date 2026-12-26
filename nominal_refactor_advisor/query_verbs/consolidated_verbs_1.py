@@ -815,22 +815,37 @@ class _NeverHitGhostRow(_GhostPathRow):
     def age_text(self): return '0 hits'
     def _telemetry_json(self): return {'hit_count': 0, 'last_hit_ts': 0.0, 'days_since_hit': None}
 @dataclass(frozen=True, slots=True)
-class _ObservedGhostRow(_GhostPathRow):
+class _StaleGhostRow(_GhostPathRow):
     hit: GhostHitRecord
     days_since_hit: float
-    def sort_key(self): return (self.sort_rank, -self.days_since_hit, self.path_id)
-    def age_text(self): return f"{self.days_since_hit:.1f}d ago ({('never' if self.hit.last_hit_ts <= 0.0 else datetime.fromtimestamp(self.hit.last_hit_ts, tz=timezone.utc).strftime('%Y-%m-%d %H:%M UTC'))}, hits={self.hit.hit_count})"
-    def _telemetry_json(self): return {'hit_count': self.hit.hit_count, 'last_hit_ts': self.hit.last_hit_ts, 'days_since_hit': round(self.days_since_hit, 3)}
-@dataclass(frozen=True, slots=True)
-class _StaleGhostRow(_ObservedGhostRow):
     status_label: ClassVar[str] = 'STALE'
     sort_rank: ClassVar[int] = 0
+
+    def sort_key(self): return (self.sort_rank, -self.days_since_hit, self.path_id)
+
+    def age_text(self): return f"{self.days_since_hit:.1f}d ago ({('never' if self.hit.last_hit_ts <= 0.0 else datetime.fromtimestamp(
+        self.hit.last_hit_ts,
+        tz=timezone.utc,
+    ).strftime('%Y-%m-%d %H:%M UTC'))}, hits={self.hit.hit_count})"
+
+    def _telemetry_json(self): return {'hit_count': self.hit.hit_count, 'last_hit_ts': self.hit.last_hit_ts, 'days_since_hit': round(self.days_since_hit, 3)}
 @dataclass(frozen=True, slots=True)
-class _ActiveGhostRow(_ObservedGhostRow):
+class _ActiveGhostRow(_GhostPathRow):
+    hit: GhostHitRecord
+    days_since_hit: float
     status_label: ClassVar[str] = 'ACTIVE'
     sort_rank: ClassVar[int] = 2
     def included(self, *, include_hit): return include_hit
-def _observed_row(*, path_id: str, kind: str, location: str, hit: GhostHitRecord, now: float, unused_days: float) -> _ObservedGhostRow: return (_StaleGhostRow if (days := max(0.0, (now - hit.last_hit_ts) / _SECONDS_PER_DAY)) >= unused_days else _ActiveGhostRow)(path_id=path_id, kind=kind, location=location, hit=hit, days_since_hit=days)
+
+    def sort_key(self): return (self.sort_rank, -self.days_since_hit, self.path_id)
+
+    def age_text(self): return f"{self.days_since_hit:.1f}d ago ({('never' if self.hit.last_hit_ts <= 0.0 else datetime.fromtimestamp(
+        self.hit.last_hit_ts,
+        tz=timezone.utc,
+    ).strftime('%Y-%m-%d %H:%M UTC'))}, hits={self.hit.hit_count})"
+
+    def _telemetry_json(self): return {'hit_count': self.hit.hit_count, 'last_hit_ts': self.hit.last_hit_ts, 'days_since_hit': round(self.days_since_hit, 3)}
+def _observed_row(*, path_id: str, kind: str, location: str, hit: GhostHitRecord, now: float, unused_days: float) -> _StaleGhostRow | _ActiveGhostRow: return (_StaleGhostRow if (days := max(0.0, (now - hit.last_hit_ts) / _SECONDS_PER_DAY)) >= unused_days else _ActiveGhostRow)(path_id=path_id, kind=kind, location=location, hit=hit, days_since_hit=days)
 class GhostPathsQueryVerb(SubtreeScopedQueryVerb):
     verb_name = 'ghost-paths'
     help_text = 'List entry points, CLI subcommands, and instrumented fallback branches unused for >= --unused-days N days (or never hit) from local ghost-path telemetry'

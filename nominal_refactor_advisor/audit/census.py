@@ -3,7 +3,16 @@ from nominal_refactor_advisor.codemod_payload import PayloadObject
 from nominal_refactor_advisor.audit.repository import Repository
 from dataclasses import dataclass, field
 from typing import ClassVar, Iterable
-from nominal_refactor_advisor.audit.measures import Headline, MechanismOwners, Measured, NodeCount, NodeTable, ParseOutcome, Tally, Unparsed, interpreter
+from nominal_refactor_advisor.audit.measures import (
+    Headline,
+    MechanismOwners,
+    Measured,
+    NodeCount,
+    NodeTable,
+    Tally,
+    Unparsed,
+    interpreter,
+)
 
 def Undeclared() -> MechanismOwners:
     return MechanismOwners(_fn_owns_mechanism=lambda path: False)
@@ -27,7 +36,7 @@ class Census:
     unparsed: tuple[Unparsed, ...]
 
     @classmethod
-    def of(cls, table: NodeTable, outcomes: Iterable[ParseOutcome]) -> Census:
+    def of(cls, table: NodeTable, outcomes: Iterable[Measured | Unparsed]) -> Census:
         outcomes = tuple(outcomes)
         return cls(table, tuple((m for o in outcomes for m in o.measured())), tuple((u for o in outcomes for u in o.unparsed())))
 

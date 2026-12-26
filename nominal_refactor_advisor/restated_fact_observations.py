@@ -78,13 +78,6 @@ def restating_site(parsed_module: ParsedModule, node: ast.expr | ast.stmt | ast.
 def site_family(name: str, sites_fn: Callable[[ParsedModule], Iterable[RestatingSite]], *, item_type: type[RestatingSiteModule]=RestatingSiteModule, module_name: str | None=None, focused_report_local_only: bool=True, presence_only: bool=False, report_presence_predicate: Callable[[tuple[object, ...], object], bool] | None=None, source_collector: Callable[..., Any] | None=None, cache_payload_max_bytes: int | None=None, isolate_build_shard: bool=False) -> CollectedFamilySpec[RestatingSiteModule]:
     return CollectedFamilySpec(name=name, module_name=module_name or sites_fn.__module__, item_type=item_type, sites_fn=sites_fn, focused_report_local_only=focused_report_local_only, report_presence_predicate=_site_items_have_sites if presence_only else report_presence_predicate, source_collector=source_collector, cache_payload_max_bytes=cache_payload_max_bytes, isolate_build_shard=isolate_build_shard, firstlineno=getattr(getattr(sites_fn, '__code__', None), 'co_firstlineno', 0))
 
-class ModuleBuiltSiteFamily(RestatingSiteFamily[RestatingSiteModuleT]):
-    _registry_skip = True
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]: return iter(())
-    @classmethod
-    @abstractmethod
-    def build_module(cls, parsed_module: ParsedModule, sites: tuple[RestatingSite, ...]) -> RestatingSiteModuleT: raise NotImplementedError
 
 class NestedClassSiteFamily(RestatingSiteFamily[RestatingSiteModuleT]):
     _registry_skip = True

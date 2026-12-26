@@ -14,9 +14,11 @@ from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.ast_projection import ExpressionReference, iter_ast_preorder
 from nominal_refactor_advisor.codemod_paths import SourcePathCandidateSet, SourcePathResolutionAuthority
-from nominal_refactor_advisor.codemod_payload import DiscriminatedPayloadRecord, PayloadValueCodec, ResolvableCodemodPayloadRecord
+from nominal_refactor_advisor.codemod_payload import DiscriminatedPayloadRecord, PayloadValueCodec
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.source_index import SourceIndex
+from abc import ABC
+from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
 
 @dataclass(frozen=True)
 class ArchitectureGuardMatch:
@@ -173,7 +175,7 @@ class ForbiddenDispatchArchitectureGuardConstraint(ArchitectureGuardConstraint):
         return tuple(_forbidden_dispatch_collector(module, self))
 
 @dataclass(frozen=True)
-class ArchitectureGuardTargetScope(ResolvableCodemodPayloadRecord[SourceIndex, 'ResolvedArchitectureGuardTargetScope']):
+class ArchitectureGuardTargetScope(CodemodPayloadRecord, ABC):
     file_path: str
     target_qualname: str | None = None
 
@@ -192,7 +194,7 @@ class ResolvedArchitectureGuardTargetScope:
         return self.file_path == file_path and (self.target_qualname is None or self.target_qualname == target_qualname)
 
 @dataclass(frozen=True)
-class ArchitectureGuardRule(ResolvableCodemodPayloadRecord[SourceIndex, 'ArchitectureGuardRuleResolution']):
+class ArchitectureGuardRule(CodemodPayloadRecord, ABC):
     rule_id: str
     constraints: tuple[ArchitectureGuardConstraint, ...] = ()
     scopes: tuple[ArchitectureGuardTargetScope, ...] = ()

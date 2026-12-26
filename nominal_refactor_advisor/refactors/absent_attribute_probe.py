@@ -14,7 +14,15 @@ from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.direct_attribute_access import _NONE_WORD_RE, _AttributeProbeOperation, _AttributeProbeProof, _ResolvedAttributeCall, _class_def_for_symbol, _class_provably_lacks_attribute, _collect_attribute_calls, name_is_shadowed_in_scope
+from nominal_refactor_advisor.refactors.direct_attribute_access import (
+    _NONE_WORD_RE,
+    _AttributeProbeOperation,
+    _ResolvedAttributeCall,
+    _class_def_for_symbol,
+    _class_provably_lacks_attribute,
+    _collect_attribute_calls,
+    name_is_shadowed_in_scope,
+)
 from nominal_refactor_advisor.refactors.latent_roster import is_effectively_abstract_class
 from nominal_refactor_advisor.type_checker_session import InferredReceiverType
 _ABSENT_SUMMARY_GROUP_RE = re.compile('^`([^`]+)` in ')
@@ -67,7 +75,11 @@ def _format_default_replacement(geometry: SourceTextGeometry, default_expr: ast.
     return text if isinstance(default_expr, (ast.Name, ast.Attribute, ast.Call, ast.Subscript, ast.Constant)) else f'({text})'
 
 @dataclass(frozen=True)
-class FoldAbsentAttributeProbeProof(_AttributeProbeProof):
+class FoldAbsentAttributeProbeProof:
+    file_path: str
+    receiver_source: str
+    replacements: tuple[SourceTextSpanReplacement, ...]
+    attributes: tuple[str, ...]
     @classmethod
     def proved(cls, snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget, receiver_source: str, site_lines: tuple[int, ...]) -> FoldAbsentAttributeProbeProof:
         NeedsInput.fail_if(not site_lines, 'absent attribute probe folding requires at least one site line', NeededInput.PROOF)
@@ -111,6 +123,8 @@ class FoldAbsentAttributeProbeProof(_AttributeProbeProof):
             raise NeedsInput(f'absent probe `{call.builtin_name}` on `{receiver_source}` has no foldable fallback value', NeededInput.SOURCE_CHANGE)
         return (call_offsets[0], call_offsets[1], _format_default_replacement(geometry, default_expr))
     def rationale(self) -> str: return f"Fold provably-absent attribute probe(s) ({', '.join((repr(name) for name in self.attributes))}) on `{self.receiver_source}` whose closed receiver family never binds or stores the attribute."
+
+    def edits(self, snapshot, rationale): return (SourceTextGeometry(snapshot.sources_by_file_path[self.file_path]).nominal_edit(file_path=self.file_path, replacements=self.replacements, rationale=rationale),)
 @dataclass(frozen=True, kw_only=True)
 class FoldAbsentAttributeProbeOperation(_AttributeProbeOperation):
     operation_key_value: ClassVar[str] = 'fold_absent_attribute_probe'

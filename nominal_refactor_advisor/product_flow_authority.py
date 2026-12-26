@@ -94,7 +94,7 @@ class CompactCallTargetResolution(ABC):
     def initializer_signature_call(self, environment: NativeReferenceEnvironment, context: CompactFlowContext, call: CompactFunctionCall) -> SourceInitializerSignatureCall | None:
         environment.call_authority(context, call).initializer_signature_projection()
         return None
-    def resolve_call(self, context: CompactFlowContext, call: CompactFunctionCall) -> CompactFunctionCallResolution: return CompactOpenFunctionCall(context, call, self)
+    def resolve_call(self, context: CompactFlowContext, call: CompactFunctionCall) -> CompactResolvedFunctionCall | CompactOpenFunctionCall: return CompactOpenFunctionCall(context, call, self)
     def resolve_construction(self, repository: ProductFlowRepository, context: CompactFlowContext, call: CompactFunctionCall) -> CompactResolvedProductConstruction | None: return None
 
 @dataclass(frozen=True)
@@ -130,7 +130,7 @@ class ResolvedCompactFunctionTarget(CompactCallTargetResolution):
     @property
     def possible_symbols(self) -> tuple[str, ...]: return (self.resolved_declaration.identity.symbol,)
     def through_descriptor(self, access: CompactDescriptorAccess) -> CompactCallTargetResolution: return replace(self, descriptor_access=access)
-    def resolve_call(self, context: CompactFlowContext, call: CompactFunctionCall) -> CompactFunctionCallResolution: return CompactResolvedFunctionCall(context, call, self)
+    def resolve_call(self, context: CompactFlowContext, call: CompactFunctionCall) -> CompactResolvedFunctionCall | CompactOpenFunctionCall: return CompactResolvedFunctionCall(context, call, self)
     @property
     def call_signature(self) -> CompactFunctionSignature:
         if (signature := self.declaration.signature_for_access(self.descriptor_access)) is None: raise ValueError('Descriptor access does not establish a callable signature')
@@ -184,24 +184,9 @@ class _ProductMemberAnswers(ClassMemberAnswersABC[_CompactClassMemberResolution]
 
 _PRODUCT_MEMBER_ANSWERS = _ProductMemberAnswers()
 
-class CompactFunctionCallResolution(ABC):
-    context: CompactFlowContext
-    call: CompactFunctionCall
-    @property
-    @abstractmethod
-    def target_resolution(self) -> CompactCallTargetResolution: raise NotImplementedError
-    @property
-    @abstractmethod
-    def resolved_call(self) -> CompactResolvedFunctionCall | None: raise NotImplementedError
-    @cached_property
-    def argument_origin_resolutions(self) -> tuple[CompactValueOriginResolution, ...]: return tuple((value.origin_in(self.context.flow) for value in self.call.arguments.values))
-    @cached_property
-    def possible_argument_origins(self) -> frozenset[LexicalValueReference]: return frozenset((origin for resolution in self.argument_origin_resolutions for origin in resolution.possible_origins))
-    @cached_property
-    def exact_argument_origins(self) -> frozenset[LexicalValueReference]: return frozenset((exact_origin for resolution in self.argument_origin_resolutions if (exact_origin := resolution.exact_origin) is not None))
 
 @dataclass(frozen=True)
-class CompactResolvedFunctionCall(CompactFunctionCallResolution):
+class CompactResolvedFunctionCall(ABC):
     context: CompactFlowContext
     call: CompactFunctionCall
     resolved_target: ResolvedCompactFunctionTarget
@@ -214,13 +199,31 @@ class CompactResolvedFunctionCall(CompactFunctionCallResolution):
     def binding(self): return self.resolved_target.bind_arguments(self.call.arguments)
     @property
     def resolved_call(self): return self
+
+    @cached_property
+    def argument_origin_resolutions(self) -> tuple[CompactValueOriginResolution, ...]: return tuple((value.origin_in(self.context.flow) for value in self.call.arguments.values))
+
+    @cached_property
+    def possible_argument_origins(self) -> frozenset[LexicalValueReference]: return frozenset((origin for resolution in self.argument_origin_resolutions for origin in resolution.possible_origins))
+
+    @cached_property
+    def exact_argument_origins(self) -> frozenset[LexicalValueReference]: return frozenset((exact_origin for resolution in self.argument_origin_resolutions if (exact_origin := resolution.exact_origin) is not None))
 @dataclass(frozen=True)
-class CompactOpenFunctionCall(CompactFunctionCallResolution):
+class CompactOpenFunctionCall(ABC):
     context: CompactFlowContext
     call: CompactFunctionCall
     open_target_resolution: CompactCallTargetResolution
     target_resolution = AliasProperty[CompactCallTargetResolution]('open_target_resolution')
     resolved_call = ConstantProperty[None](None)
+
+    @cached_property
+    def argument_origin_resolutions(self) -> tuple[CompactValueOriginResolution, ...]: return tuple((value.origin_in(self.context.flow) for value in self.call.arguments.values))
+
+    @cached_property
+    def possible_argument_origins(self) -> frozenset[LexicalValueReference]: return frozenset((origin for resolution in self.argument_origin_resolutions for origin in resolution.possible_origins))
+
+    @cached_property
+    def exact_argument_origins(self) -> frozenset[LexicalValueReference]: return frozenset((exact_origin for resolution in self.argument_origin_resolutions if (exact_origin := resolution.exact_origin) is not None))
 @dataclass(frozen=True)
 class CompactCallableEscape:
     context: CompactFlowContext
@@ -467,11 +470,11 @@ class ProductFlowRepository(
                 if not remaining: break
         return remaining
     def _class_for_reference(self, context: CompactFlowContext, reference: LexicalValueReference, *, line: int) -> CompactIndexedClass | None: return context._class_for_reference(reference, self, line)
-    def iter_function_call_resolutions(self, *, file_paths: frozenset[str] | None=None) -> Iterator[CompactFunctionCallResolution]:
+    def iter_function_call_resolutions(self, *, file_paths: frozenset[str] | None=None) -> Iterator[CompactResolvedFunctionCall | CompactOpenFunctionCall]:
         for context in self.iter_flow_contexts(file_paths=file_paths):
             for call in context.flow.calls: yield self.resolve_function_call(context, call)
     @cached_property
-    def function_call_resolutions(self) -> tuple[CompactFunctionCallResolution, ...]: return tuple(self.iter_function_call_resolutions())
+    def function_call_resolutions(self) -> tuple[CompactResolvedFunctionCall | CompactOpenFunctionCall, ...]: return tuple(self.iter_function_call_resolutions())
     @cached_property
     def resolved_function_calls(self) -> tuple[CompactResolvedFunctionCall, ...]: return tuple((resolved for resolution in self.function_call_resolutions if (resolved := resolution.resolved_call) is not None))
     # Builtins and standard calls that return attributes chosen by a value.
@@ -576,7 +579,7 @@ class ProductFlowRepository(
     def callable_escapes(self) -> tuple[CompactCallableEscape, ...]: return tuple((self.resolve_callable_escape(context, use) for context in self.flow_contexts for use in context.flow.callable_reference_uses))
     @cached_property
     def resolved_product_constructions(self) -> tuple[CompactResolvedProductConstruction, ...]: return () if not self.product_authorities_by_symbol else tuple((resolved for call in self.function_call_resolutions if (resolved := call.target_resolution.resolve_construction(self, call.context, call.call)) is not None))
-    def resolve_function_call(self, context: CompactFlowContext, call: CompactFunctionCall) -> CompactFunctionCallResolution: return call.target_use.resolve(self, context).resolve_call(context, call)
+    def resolve_function_call(self, context: CompactFlowContext, call: CompactFunctionCall) -> CompactResolvedFunctionCall | CompactOpenFunctionCall: return call.target_use.resolve(self, context).resolve_call(context, call)
     def resolve_callable_escape(self, context: CompactFlowContext, use: CompactCallableReferenceUse) -> CompactCallableEscape: return CompactCallableEscape(context, use, use.resolve(self, context))
     def resolve_function_target(self, context: CompactFlowContext, target: CompactCallTargetReference, position: CompactFlowPosition) -> CompactCallTargetResolution: return target.resolve(self, context, position)
     def local_source_binding_for(self, context: CompactFlowContext, name: str, position: CompactFlowPosition) -> CompactMutation | None: return None if (context.owner_symbol, name) in self._cross_scope_binding_writes.known else context.flow.owner.local_binding_source_for(context.flow, name, position)

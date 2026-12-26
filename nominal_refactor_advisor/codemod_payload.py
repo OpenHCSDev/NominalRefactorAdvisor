@@ -79,11 +79,6 @@ class CodemodPayloadRecord(DataclassPayloadProjection):
         cls.require_supported_payload_fields(payload)
         return cls.from_payload_fields(payload)
 
-class ResolvableCodemodPayloadRecord(CodemodPayloadRecord, Generic[ResolveInputT, ResolveOutputT], ABC):
-
-    @abstractmethod
-    def resolve(self, target: ResolveInputT) -> ResolveOutputT:
-        raise NotImplementedError
 
 @dataclass(frozen=True, kw_only=True)
 class PayloadValueCodec(Generic[PayloadValueT], ABC):
@@ -205,9 +200,24 @@ class DiscriminatedPayloadRecord(CodemodPayloadRecord):
         record_type.require_supported_payload_fields(payload)
         return record_type.from_payload_fields(payload)
 
+
 @dataclass(frozen=True)
-class _MissingDefaultStringPayloadValueCodec(StringPayloadValueCodec[StringPayloadValueT], Generic[StringPayloadValueT]):
-    missing_value: StringPayloadValueT
+class DefaultedStringPayloadValueCodec(StringPayloadValueCodec[StringPayloadValueT]):
+    missing_value: str
+
+    def value_when_missing(self, field_name):
+        return self.missing_value
+
+    def serialize_missing(self):
+        return None
+
+
+@dataclass(frozen=True)
+class EmptyDefaultStringPayloadValueCodec(StringPayloadValueCodec[StringPayloadValueT]):
+    missing_value: str = ''
+
+    def validate_present_value(self, value, field_name):
+        return None
 
     def value_when_missing(self, field_name):
         return self.missing_value
@@ -216,22 +226,16 @@ class _MissingDefaultStringPayloadValueCodec(StringPayloadValueCodec[StringPaylo
         return None
 
 @dataclass(frozen=True)
-class DefaultedStringPayloadValueCodec(_MissingDefaultStringPayloadValueCodec[str]):
-    pass
-
-
-@dataclass(frozen=True)
-class EmptyDefaultStringPayloadValueCodec(_MissingDefaultStringPayloadValueCodec[StringPayloadValueT]):
-    missing_value: str = ''
+class OptionalStringPayloadValueCodec(StringPayloadValueCodec[StringPayloadValueT]):
+    missing_value: str | None = None
 
     def validate_present_value(self, value, field_name):
         return None
 
-@dataclass(frozen=True)
-class OptionalStringPayloadValueCodec(_MissingDefaultStringPayloadValueCodec[StringPayloadValueT]):
-    missing_value: str | None = None
+    def value_when_missing(self, field_name):
+        return self.missing_value
 
-    def validate_present_value(self, value, field_name):
+    def serialize_missing(self):
         return None
 
 class _StrEnumPayloadValueCodec(PayloadValueCodec[PayloadValueT], Generic[StrEnumT, PayloadValueT]):

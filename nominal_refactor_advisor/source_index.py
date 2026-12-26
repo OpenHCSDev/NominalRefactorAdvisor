@@ -38,18 +38,14 @@ AstTargetNodeMap: TypeAlias = dict[str, AstTargetNode]
 StableIdPart: TypeAlias = str | int | bool | None | tuple[str, ...]
 TupleIndexItems: TypeAlias = dict[IndexKeyT, tuple[IndexValueT, ...]]
 
-@dataclass(frozen=True)
-class StableIdAuthority:
+def _stable_id_authority_build(namespace, parts):
+    return hashlib.blake2s('|'.join((namespace, *(str(part) for part in parts))).encode('utf-8'), digest_size=5).hexdigest()
 
-    def build(self, namespace, parts):
-        return hashlib.blake2s('|'.join((namespace, *(str(part) for part in parts))).encode('utf-8'), digest_size=5).hexdigest()
+def _stable_id_authority_file_id(file_path):
+    return _stable_id_authority_build('file', (file_path,))
 
-    def file_id(self, file_path):
-        return self.build('file', (file_path,))
-
-    def ast_target_id(self, *, file_path, node_kind, qualname, line, end_line):
-        return self.build('ast-target', (file_path, node_kind.value, qualname, line, end_line))
-STABLE_ID_AUTHORITY = StableIdAuthority()
+def _stable_id_authority_ast_target_id(*, file_path, node_kind, qualname, line, end_line):
+    return _stable_id_authority_build('ast-target', (file_path, node_kind.value, qualname, line, end_line))
 
 class AstTargetNodeKind(AttributedStrEnum):
     MODULE = ('module', (ast.Module,))
@@ -88,7 +84,7 @@ class SourceFileDigest:
 
     @classmethod
     def from_module(cls, module):
-        return cls(file_id=STABLE_ID_AUTHORITY.file_id(module.file_path), module_path_identity=module.module_path_identity)
+        return cls(file_id=_stable_id_authority_file_id(module.file_path), module_path_identity=module.module_path_identity)
     file_path = property(lambda self: self.module_path_identity.file_path)
     module_name = property(lambda self: self.module_path_identity.import_name)
     is_package_init = property(lambda self: self.module_path_identity.is_package_init)
@@ -475,7 +471,7 @@ def ast_target_digests_authority_artifacts(module: ParsedModule, file_digest: So
             bases: tuple[str, ...] = ()
         else:
             params, bases = ((), _surface_name_projection_project(node.bases, expand_subscripts=True))
-        tid = STABLE_ID_AUTHORITY.ast_target_id(file_path=file_path, node_kind=kind, qualname=qualname, line=line, end_line=end_line)
+        tid = _stable_id_authority_ast_target_id(file_path=file_path, node_kind=kind, qualname=qualname, line=line, end_line=end_line)
         t = AstTargetDigest(target_id=tid, file_id=file_id, file_path=file_path, node_kind=kind, name=node.name, qualname=qualname, line=line, end_line=end_line, parameters=params, decorators=_surface_name_projection_project(node.decorator_list, expand_calls=True), base_names=bases)
         targets.append(t)
         node_index.add(tid, t, node)
@@ -513,7 +509,7 @@ def ast_target_digests_authority_artifacts(module: ParsedModule, file_digest: So
 def ast_target_digests_authority_module_target_digest(module: ParsedModule, file_digest: SourceFileDigest) -> AstTargetDigest:
     node_kind = AstTargetNodeKind.MODULE
     end_line = max(1, len(module.source.splitlines()))
-    return AstTargetDigest(target_id=STABLE_ID_AUTHORITY.ast_target_id(file_path=file_digest.file_path, node_kind=node_kind, qualname=module.module_name, line=1, end_line=end_line), file_id=file_digest.file_id, file_path=file_digest.file_path, node_kind=node_kind, name=module.module_name, qualname=module.module_name, line=1, end_line=end_line)
+    return AstTargetDigest(target_id=_stable_id_authority_ast_target_id(file_path=file_digest.file_path, node_kind=node_kind, qualname=module.module_name, line=1, end_line=end_line), file_id=file_digest.file_id, file_path=file_digest.file_path, node_kind=node_kind, name=module.module_name, qualname=module.module_name, line=1, end_line=end_line)
 
 def _module_ast_target_artifacts_fact(parsed_module) -> AstTargetBuildArtifacts:
     return ast_target_digests_authority_artifacts(parsed_module, SourceFileDigest.from_module(parsed_module))
@@ -603,7 +599,7 @@ class SourceIndexBuildAuthority:
                     if cached and cached[0].file_id != file_digest.file_id:
                         file_id = file_digest.file_id
                         file_path = file_digest.file_path
-                        targets.extend((AstTargetDigest(target_id=STABLE_ID_AUTHORITY.ast_target_id(file_path=file_path, node_kind=item.node_kind, qualname=item.qualname, line=item.line, end_line=item.end_line), file_id=file_id, file_path=file_path, node_kind=item.node_kind, name=item.name, qualname=item.qualname, line=item.line, end_line=item.end_line, parameters=item.parameters, decorators=item.decorators, base_names=item.base_names) for item in cached))
+                        targets.extend((AstTargetDigest(target_id=_stable_id_authority_ast_target_id(file_path=file_path, node_kind=item.node_kind, qualname=item.qualname, line=item.line, end_line=item.end_line), file_id=file_id, file_path=file_path, node_kind=item.node_kind, name=item.name, qualname=item.qualname, line=item.line, end_line=item.end_line, parameters=item.parameters, decorators=item.decorators, base_names=item.base_names) for item in cached))
                     else:
                         targets.extend(cached)
                 if cold_parsed > 0:

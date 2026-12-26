@@ -16,7 +16,7 @@ from nominal_refactor_advisor.ast_projection import EFFECTFUL_EXPRESSION_NODES, 
 from nominal_refactor_advisor.ast_tools import rewrite_ast, ROOT_NAME_PROJECTION, root_agnostic_expression_fingerprint, statements_without_docstring, walk_function_body_nodes
 from nominal_refactor_advisor.class_families.parsed_index import IndexedClass
 from nominal_refactor_advisor.class_index import ClassBodyModuleScope, reads_class_cell_or_private_name
-from nominal_refactor_advisor.class_method_facets import ClassMethodReceiverRequirements
+from nominal_refactor_advisor.class_method_facets import class_method_receiver_requirements_receiver_name
 from nominal_refactor_advisor.class_references import ClassReferenceRole
 from nominal_refactor_advisor.declaration_dependencies import ModuleLexicalDependencyProjection
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
@@ -27,7 +27,6 @@ from nominal_refactor_advisor.refactors.class_overlap import ClassReferenceSites
 from nominal_refactor_advisor.refactors.finding_recipes import SourceContextFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.function_projection_targets import ResolvedFunctionProjectionTarget
 from nominal_refactor_advisor.refactors.dataclass_projection import DataclassAuthorityReferenceProof, DataclassPayloadAuthorityTarget
-from nominal_refactor_advisor.refactors.authority_extraction import SourceDerivedAuthorityProjectionOperation
 from nominal_refactor_advisor.refactors.class_creation import MroWalk
 from nominal_refactor_advisor.refactors.restated_overrides import MemberDeletionCreationProof, NamespaceReaders, RestatedOverrideDeletion
 from nominal_refactor_advisor.local_dataflow import FunctionNode, names_stored_in
@@ -45,17 +44,18 @@ from nominal_refactor_advisor.finding_recipe_actions import FindingRecipeActionK
 from nominal_refactor_advisor.foreign_family import FunctionDefinition, NestedScope, ast_within
 from nominal_refactor_advisor.models import MappingMetrics, RefactorFinding
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
-from nominal_refactor_advisor.owner_candidates import OwnerCandidate, OwnerCost, OwnerReceiptKind, SymbolOwnerCandidateABC, ranked
+from nominal_refactor_advisor.owner_candidates import OwnerCandidate, OwnerCost, OwnerReceiptKind, ranked
 from nominal_refactor_advisor.receipts import Receipt
 from nominal_refactor_advisor.refactor_concepts import ConstructorKwargCarrierProjectionConcept, ConstructorKwargCollapseConcept, RefactorConcept
 from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
-from nominal_refactor_advisor.semantic_match import AstNameTemplateMatch, Maybe, single_item
+from nominal_refactor_advisor.semantic_match import AstTemplateNameBinding, ast_name_template_match_from_expression_pairs, Maybe, single_item
 from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeKind
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty, CollectionAttributeProjection
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 from nominal_refactor_advisor.semantic_descent import AuthorityClaim
 from dataclasses import field
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 
 def _repeated_builder_value_source(geometry: SourceTextGeometry, value: ast.expr) -> str | None:
     return geometry.segment_for_node(value)
@@ -121,7 +121,7 @@ class RepeatedBuilderCallSite:
         return None if not self.participant.target.node_kind.is_method or self.participant.owner_qualname is None else context.required_class_family_index.symbol_for(file_path=self.participant.source_path, qualname=self.participant.owner_qualname)
 
 @dataclass(frozen=True, kw_only=True)
-class ExistingMethodOwner(SymbolOwnerCandidateABC):
+class ExistingMethodOwner(OwnerCandidate):
     declaration: IndexedClass = field()
     method: ast.FunctionDef = field()
     constructor: NominalConstructorCall = field()
@@ -185,6 +185,10 @@ class ExistingMethodOwner(SymbolOwnerCandidateABC):
         owner_symbols = tuple((call_site.owner_class_symbol(context) for call_site in call_sites))
         return False if any((symbol is None for symbol in owner_symbols)) else all((frozenset((symbol for symbol in (owner_symbol, *class_index.ancestor_symbols(owner_symbol)) for declaration in (class_index.class_for(symbol),) if declaration is not None if any((isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef) and statement.name == self.method.name for statement in declaration.node.body)))) == frozenset((self.declaration.symbol,)) for owner_symbol in owner_symbols if owner_symbol is not None))
 
+    @property
+    def subject(self) -> tuple[str, ...]:
+        return (self.symbol,)
+
 @dataclass(frozen=True)
 class ConsumerFamilyBuilderInvocationSignature:
     receiver_name: str
@@ -195,11 +199,11 @@ class ConsumerFamilyBuilderCallProjection:
     call_site: RepeatedBuilderCallSite
     receiver_name: str
     parameter_names: tuple[str, ...]
-    match: AstNameTemplateMatch
+    match: tuple[AstTemplateNameBinding, ...]
 
     @classmethod
     def from_candidate(cls, candidate: ExistingMethodOwner, signature: ConsumerFamilyBuilderInvocationSignature, call_site: RepeatedBuilderCallSite) -> Self | None:
-        if (receiver_name := ClassMethodReceiverRequirements.receiver_name(call_site.participant.node)) is None or candidate.constructor.keyword_names != tuple((keyword.arg for keyword in call_site.call.keywords)) or (match := AstNameTemplateMatch.from_expression_pairs(tuple((candidate.constructor.required_keyword_argument(field_name).value for field_name in candidate.constructor.keyword_names)), tuple((keyword.value for keyword in call_site.call.keywords)), (signature.receiver_name, *signature.parameter_names))) is None or any((match.value_for(parameter_name) is None for parameter_name in signature.parameter_names)):
+        if (receiver_name := class_method_receiver_requirements_receiver_name(call_site.participant.node)) is None or candidate.constructor.keyword_names != tuple((keyword.arg for keyword in call_site.call.keywords)) or (match := ast_name_template_match_from_expression_pairs(tuple((candidate.constructor.required_keyword_argument(field_name).value for field_name in candidate.constructor.keyword_names)), tuple((keyword.value for keyword in call_site.call.keywords)), (signature.receiver_name, *signature.parameter_names))) is None or any((match.value_for(parameter_name) is None for parameter_name in signature.parameter_names)):
             return None
         return None if (matched_receiver := match.value_for(signature.receiver_name)) is not None and (not (isinstance(matched_receiver, ast.Name) and matched_receiver.id == receiver_name)) else cls(call_site=call_site, receiver_name=receiver_name, parameter_names=signature.parameter_names, match=match)
 
@@ -1104,8 +1108,9 @@ class SiblingReceiptTemplateDerivation(ClassFamilyRepeatedBuilderDerivationABC):
         return tuple(edits)
 
 @dataclass(frozen=True, kw_only=True)
-class DeriveRepeatedBuilderAuthorityOperation(SourceDerivedAuthorityProjectionOperation):
+class DeriveRepeatedBuilderAuthorityOperation(RepositorySourceReprovedOperation):
 
+    projection_target: SourceRewriteTarget
     def required_derivation(self, context: CodemodSelectorContext) -> RepeatedBuilderSourceDerivation:
         if context.class_family_index is None:
             context = context.execution_snapshot()

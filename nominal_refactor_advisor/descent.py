@@ -548,16 +548,12 @@ class FamilyRoot:
     file_path: str
     qualname: str
 
-class Mirror(Descent):
-    def claims(self, snapshot: CodemodSourceSnapshot) -> tuple[AuthorityClaim, ...]: return (AuthorityClaim(claimed_symbol=(root := self.family_root(snapshot)).qualname, authority_kind=SemanticAuthorityKind.CLASS_FAMILY, file_path=root.file_path, qualname=root.qualname),)
-    @abstractmethod
-    def family_root(self, snapshot: CodemodSourceSnapshot) -> FamilyRoot: raise NotImplementedError
 
 def _scope_names(scope: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> frozenset[str]:
     arguments = scope.args
     return frozenset({argument.arg for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, *(argument for argument in (arguments.vararg, arguments.kwarg) if argument))}) | LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(scope.body if isinstance(scope.body, list) else [scope.body])
 
-class KeyedMirror(Mirror, Enumerated):
+class KeyedMirror(Enumerated):
     family_method = 'family'
     def family_root(self, snapshot: CodemodSourceSnapshot) -> FamilyRoot: return FamilyRoot((keyed := self.keyed(snapshot, self.enum(snapshot))).module.file_path, keyed.root)
     def mirrored(self, snapshot: CodemodSourceSnapshot, module: ParsedModule, root: str, values: Iterable[str], site: str) -> Family:
@@ -630,6 +626,8 @@ class KeyedMirror(Mirror, Enumerated):
             values[next(iter(members))] = value.id
         NeedsInput.fail_if(not (isinstance((value_annotation := ast.parse(component.value_annotation_source, mode='eval').body), ast.Subscript) and _is_name(value_annotation.value, 'type') and isinstance(value_annotation.slice, ast.Name)), f'{site}: map values are not declared as type[Root]', NeededInput.PROOF)
         return KeyedMap(enum.module, owner, method, values, value_annotation.slice.id, components)
+
+    def claims(self, snapshot: CodemodSourceSnapshot) -> tuple[AuthorityClaim, ...]: return (AuthorityClaim(claimed_symbol=(root := self.family_root(snapshot)).qualname, authority_kind=SemanticAuthorityKind.CLASS_FAMILY, file_path=root.file_path, qualname=root.qualname),)
 class CasesFold(Cases):
     def claims(self, snapshot: CodemodSourceSnapshot) -> tuple[AuthorityClaim, ...]: return (AuthorityClaim(claimed_symbol=(holder := self.holder(snapshot, self.enum(snapshot))).name, authority_kind=SemanticAuthorityKind.CLASS_FAMILY, file_path=holder.module.file_path, qualname=holder.name),)
     def holder(self, snapshot: CodemodSourceSnapshot, enum: EnumDeclaration) -> Holder:

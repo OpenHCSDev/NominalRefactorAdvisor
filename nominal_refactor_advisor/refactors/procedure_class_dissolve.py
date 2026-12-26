@@ -826,13 +826,19 @@ def _try_plan_zero_field_class(
                     return None
                 if isinstance(gpar, ast.Assign) and len(gpar.targets) == 1 and isinstance(gpar.targets[0], ast.Name) and not has_cached_prop:
                     sc = _enclosing_scope(gpar)
-                    singleton_vars_by_scope.setdefault(id(sc), set()).add(gpar.targets[0].id)
+                    sv_nm = gpar.targets[0].id
+                    if isinstance(sc, ast.Module) and (_snapshot_files_by_token(snapshot).get(sv_nm, frozenset()) - {file_path}):
+                        return None
+                    singleton_vars_by_scope.setdefault(id(sc), set()).add(sv_nm)
                     sl, el = statement_start_line(gpar), gpar.end_lineno or gpar.lineno
                     reps.append((t_offs[sl - 1], t_offs[el], ''))
                     continue
                 if isinstance(gpar, ast.AnnAssign) and isinstance(gpar.target, ast.Name) and isinstance(gpar.annotation, ast.Name) and gpar.annotation.id == cname and not has_cached_prop:
                     sc = _enclosing_scope(gpar)
-                    singleton_vars_by_scope.setdefault(id(sc), set()).add(gpar.target.id)
+                    sv_nm = gpar.target.id
+                    if isinstance(sc, ast.Module) and (_snapshot_files_by_token(snapshot).get(sv_nm, frozenset()) - {file_path}):
+                        return None
+                    singleton_vars_by_scope.setdefault(id(sc), set()).add(sv_nm)
                     sl, el = statement_start_line(gpar), gpar.end_lineno or gpar.lineno
                     reps.append((t_offs[sl - 1], t_offs[el], ''))
                     excl_ids.add(id(gpar.annotation))
@@ -1345,10 +1351,9 @@ def _try_plan_single_field_scalar_box(
 
         # Verify module-level box constants are never imported externally and only used safely in t_mod
         if mod_const_boxes:
-            if consumer_fps and t_mod is mod:
-                for cfp in consumer_fps:
-                    if any(mc in parsed_by_fp[cfp].source for mc in mod_const_boxes):
-                        return None
+            for mc in mod_const_boxes:
+                if _snapshot_files_by_token(snapshot).get(mc, frozenset()) - {file_path}:
+                    return None
             for n in ast.walk(t_mod):
                 if id(n) in excl_ids or not isinstance(n, ast.Name) or n.id not in mod_const_boxes or isinstance(n.ctx, ast.Store):
                     continue

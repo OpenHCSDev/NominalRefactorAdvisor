@@ -10,10 +10,13 @@ from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority, CompactNominalBinding, ModuleNominalBindingSnapshotPolicy
 from nominal_refactor_advisor.codemod_foreign_adapter_source import AdapterPropertyBodies
-from nominal_refactor_advisor.codemod_foreign_family_source import ImportedClassReference, SourceRewriteAuthority
+from nominal_refactor_advisor.codemod_foreign_family_source import ImportedClassReference
 from nominal_refactor_advisor.codemod_source_edits import SourceTextSpan, SourceTextSpanReplacement
 from nominal_refactor_advisor.declared_family import ForeignAdapter
 from nominal_refactor_advisor.observation_shapes import ForeignFamilySiteModule, StaticProjectionSiteShape
+from abc import ABC
+from nominal_refactor_advisor.codemod_foreign_family_source import RewrittenLineFit
+from nominal_refactor_advisor.codemod_source_edits import SourceTextGeometry
 
 @cache
 def _adapter_family_property_sets(families: tuple[type[ForeignAdapter], ...]) -> tuple[tuple[type[ForeignAdapter], frozenset[str]], ...]: return tuple(((family, frozenset(AdapterPropertyBodies(family).property_names)) for family in families))
@@ -90,7 +93,10 @@ class StaticProjectionSites:
         return tuple(dict.fromkeys((statement for name, statement in self.import_statements.items() if name not in used)))
 
 @dataclass(frozen=True)
-class StaticProjectionAuthority(SourceRewriteAuthority):
+class StaticProjectionAuthority(ABC):
+    parsed_module: ParsedModule
+    geometry: SourceTextGeometry
+    line_length: int
     projection: StaticProjection
     family: ImportedClassReference
     @cached_property
@@ -132,6 +138,9 @@ class StaticProjectionAuthority(SourceRewriteAuthority):
         qualified = {f'{self.parsed_module.module_name}.{name}': name for name in self.found.retired_names}
         return frozenset({qualified[binding.qualified_name] for other in self.other_modules for binding in named_bindings(other).values() if binding.qualified_name in qualified} | {node.id for other in self.other_modules if self.parsed_module.module_name in star_imported_modules(other) for node in ast.walk(other.module) if isinstance(node, ast.Name) and node.id in self.found.retired_names})
     other_modules: tuple[ParsedModule, ...] = ()
+
+    @cached_property
+    def fit(self) -> RewrittenLineFit: return RewrittenLineFit(self.geometry, self.line_length)
 
 def _module_may_bind_loaded_projection(parsed_module: ParsedModule, families: tuple[type[ForeignAdapter], ...]) -> bool:
     own_module = sys.modules.get(parsed_module.module_name)

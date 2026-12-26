@@ -7,7 +7,6 @@ from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
-from functools import cached_property
 from os import PathLike, fspath
 from pathlib import Path, PurePath
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
@@ -31,27 +30,6 @@ class SourceRoot:
     def admit(cls, root):
         return cls(root, root.resolve(strict=True), root.stat().st_mode)
 
-@dataclass(frozen=True)
-class ModuleNameSite:
-    module: str
-    name: str
-    file_path: str
-    lineno: int
-
-class SourceFileIdentity(ABC):
-    path: Path
-
-    @property
-    def is_package_init(self):
-        return source_path_is_package_init(self.path)
-
-    @cached_property
-    def file_path(self):
-        return source_path_text(self.path)
-
-    @cached_property
-    def resolved_file_path(self):
-        return resolved_source_path_text(self.path)
 
 def source_path_is_package_init(path: str | PathLike[str]) -> bool:
     return PurePath(source_path_text(path)).name in (PACKAGE_INIT_FILE_NAME, PACKAGE_STUB_FILE_NAME)

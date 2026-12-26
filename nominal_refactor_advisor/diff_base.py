@@ -56,7 +56,7 @@ from nominal_refactor_advisor.query_stale_references import DeletedMemberRead, S
 from nominal_refactor_advisor.query_summary_cache import CapturedSourceQuerySource
 from nominal_refactor_advisor.query_verbs.construction_protocols import SkippedSetupCall, construction_protocols
 from nominal_refactor_advisor.refactor_frontier import RefactorPlanFrontier, codemod_detector_ids
-from nominal_refactor_advisor.relocation_hints import MemberReaderIndex
+from nominal_refactor_advisor.relocation_hints import member_reader_index_from_modules
 from nominal_refactor_advisor.remembered_facts import remembered_facts_written
 from nominal_refactor_advisor.repeated_measurement import repeated_measurements_written
 from nominal_refactor_advisor.resident_store import ExecutionWorkingDirectory, ResidentRepoStore
@@ -230,7 +230,7 @@ def collect_type_widening_records(*, repo_root: Path, head_modules: Sequence[Par
                 records.append(TypeWideningRecord(rel_path=rel_path, line=head_line, symbol_key=sym_key, slot_label=slot_label, before_type=base_ann, after_type=head_ann))
     if not records:
         return ()
-    reader_index = MemberReaderIndex.from_modules(head_modules)
+    reader_index = member_reader_index_from_modules(head_modules)
     enriched: list[TypeWideningRecord] = []
     for rec in records:
         member_name = rec.symbol_key.rpartition('.')[2]
@@ -811,24 +811,9 @@ def _format_callout_preview(items: Sequence[str], *, limit: int=8) -> str:
     preview = ', '.join(items[:limit])
     return f'{preview} (+{len(items) - limit} more)' if len(items) > limit else preview
 
-@dataclass(frozen=True)
-class SiblingSweepCallout(ABC):
-
-    @property
-    @abstractmethod
-    def blocks_fail_on_new(self) -> bool:
-        """Whether this partial-sweep callout blocks `--diff-base --fail-on-new` by default."""
-
-    @property
-    def severity_prefix(self) -> str:
-        return '[BLOCKING] ' if self.blocks_fail_on_new else '[advisory] '
-
-    @abstractmethod
-    def render_callout_lines(self) -> tuple[str, ...]:
-        ...
 
 @dataclass(frozen=True)
-class PartialFamilySweepCallout(SiblingSweepCallout):
+class PartialFamilySweepCallout(ABC):
     base_name: str
     base_location: str
     touched_sibling_count: int
@@ -853,8 +838,12 @@ class PartialFamilySweepCallout(SiblingSweepCallout):
             lines.append("  - unchanged implementations matching the touched family's head or baseline AST: " + _format_callout_preview(self.remaining_implementation_copies))
         return tuple(lines)
 
+    @property
+    def severity_prefix(self) -> str:
+        return '[BLOCKING] ' if self.blocks_fail_on_new else '[advisory] '
+
 @dataclass(frozen=True)
-class PartialBaseClusterCallout(SiblingSweepCallout):
+class PartialBaseClusterCallout(ABC):
     shared_bases: tuple[str, ...]
     touched_count: int
     total_count: int
@@ -868,8 +857,12 @@ class PartialBaseClusterCallout(SiblingSweepCallout):
     def render_callout_lines(self):
         return (f"- {self.severity_prefix}Base cluster `[{', '.join(self.shared_bases)}]`: touched {self.touched_count}/{self.total_count} concrete class(es)", f'  - untouched cluster peers: {_format_callout_preview(self.untouched_peers)}')
 
+    @property
+    def severity_prefix(self) -> str:
+        return '[BLOCKING] ' if self.blocks_fail_on_new else '[advisory] '
+
 @dataclass(frozen=True)
-class PartialTemplateHelperSweepCallout(SiblingSweepCallout):
+class PartialTemplateHelperSweepCallout(ABC):
     package_name: str
     added_helpers: tuple[str, ...]
     untouched_template_sites: tuple[str, ...]
@@ -877,6 +870,10 @@ class PartialTemplateHelperSweepCallout(SiblingSweepCallout):
 
     def render_callout_lines(self):
         return (f"- {self.severity_prefix}Package `{self.package_name}` added template helper(s) [{', '.join((f'`{h}`' for h in self.added_helpers[:4]))}] while {len(self.untouched_template_sites)} untouched sibling site(s) still hold inline templates", '  - untouched inline template sites: ' + _format_callout_preview(self.untouched_template_sites))
+
+    @property
+    def severity_prefix(self) -> str:
+        return '[BLOCKING] ' if self.blocks_fail_on_new else '[advisory] '
 
 def _concrete_non_test_descendants(base_symbol: str, class_index: CompactClassFamilyIndex) -> tuple[CompactIndexedClass, ...]:
     result: list[CompactIndexedClass] = [decl for desc in class_index.descendant_symbols(base_symbol) if not ((decl := class_index.classes_by_symbol.get(desc)) is None or class_index.is_effectively_abstract(desc) or PythonSourcePathPolicy.is_test_path(Path(decl.file_path)))]
@@ -1143,7 +1140,7 @@ class _FamilyImplementationIndex:
             digests[key] = None if method_node is None or _no_op(method_node) else _ast_node_digest(method_node)
         return digests[key]
 
-def _build_partial_family_sweep_callouts(head_modules: ParsedModuleSet, base_modules: ParsedModuleSet, *, repo_root: Path, changed_lines_by_file: dict[str, frozenset[int]], whole_files: frozenset[str], changed_file_set: frozenset[str], class_index_holder: _HeadClassFamilyIndexHolder, relocated: _RelocatedSymbols | None=None) -> tuple[SiblingSweepCallout, ...]:
+def _build_partial_family_sweep_callouts(head_modules: ParsedModuleSet, base_modules: ParsedModuleSet, *, repo_root: Path, changed_lines_by_file: dict[str, frozenset[int]], whole_files: frozenset[str], changed_file_set: frozenset[str], class_index_holder: _HeadClassFamilyIndexHolder, relocated: _RelocatedSymbols | None=None) -> tuple[PartialFamilySweepCallout | PartialBaseClusterCallout | PartialTemplateHelperSweepCallout, ...]:
     template_callouts = _build_partial_template_helper_callouts(head_modules, base_modules, repo_root=repo_root, changed_file_set=changed_file_set, class_index_holder=class_index_holder, relocated=relocated)
     if not head_modules or not _has_touched_non_test_class(head_modules, repo_root=repo_root, changed_lines_by_file=changed_lines_by_file, whole_files=whole_files):
         return template_callouts
@@ -1199,7 +1196,7 @@ def _build_partial_family_sweep_callouts(head_modules: ParsedModuleSet, base_mod
             names = frozenset((m.name for m in cls_decl.callable_member_declarations))
             declared_by_sym[s] = names
             concrete_declared_by_sym[s] = names.difference(cls_decl.abstract_method_names)
-    callouts: list[SiblingSweepCallout] = []
+    callouts: list[PartialFamilySweepCallout | PartialBaseClusterCallout | PartialTemplateHelperSweepCallout] = []
     head_implementations = _FamilyImplementationIndex(head_modules)
     base_implementations = _FamilyImplementationIndex(base_modules)
     for base_sym, base_cls in sorted(candidate_bases.items(), key=lambda item: (item[1].file_path, item[1].line, item[0])):
@@ -1471,7 +1468,7 @@ class DiffBaseReport:
     structural_delta: StructuralCouplingDelta = field(default_factory=StructuralCouplingDelta)
     touched_symbol_existing: tuple[RefactorFinding, ...] = ()
     touched_family_contexts: tuple[TouchedClassFamilyContext, ...] = ()
-    partial_family_callouts: tuple[SiblingSweepCallout, ...] = ()
+    partial_family_callouts: tuple[PartialFamilySweepCallout | PartialBaseClusterCallout | PartialTemplateHelperSweepCallout, ...] = ()
     omitted_changed_files: tuple[str, ...] = ()
     partial_class_survivors: tuple[RefactorFinding, ...] = ()
     unlocked_cascade_findings: tuple[RefactorFinding, ...] = ()
@@ -1492,7 +1489,7 @@ class DiffBaseReport:
     next_related_batch: RelatedUneditedBatchCallout | None = None
 
     @property
-    def blocking_partial_family_callouts(self) -> tuple[SiblingSweepCallout, ...]:
+    def blocking_partial_family_callouts(self) -> tuple[PartialFamilySweepCallout | PartialBaseClusterCallout | PartialTemplateHelperSweepCallout, ...]:
         return tuple((callout for callout in self.partial_family_callouts if callout.blocks_fail_on_new))
 
     def is_clean_pass(self) -> bool:

@@ -39,43 +39,8 @@ class TokenDelimiterScanState:
 _OPEN_DELIMITERS = frozenset({'(', '[', '{'})
 _CLOSE_DELIMITERS = frozenset({')', ']', '}'})
 
-class SourceTokenDelimiter:
-
-    def __init__(self, tok: str) -> None:
-        self.tok = tok
-
-    @classmethod
-    def for_op(cls, token: tokenize.TokenInfo) -> SourceTokenDelimiter | None:
-        return cls(token.string) if token.type == tokenize.OP and token.string in ('(', '[', '{', ')', ']', '}', ':') else None
-
-    def advance_reverse_call_parens(self, depth: int) -> tuple[int, bool]:
-        if self.tok == '(':
-            return ((d := (depth - 1)), d == 0)
-        if self.tok == ')':
-            return (depth + 1, False)
-        return (depth, False)
-
-    def advance_signature_scan(self, state: TokenDelimiterScanState) -> bool:
-        if self.tok in _OPEN_DELIMITERS:
-            state.depth += 1
-            state.seen_open = True
-            return False
-        if self.tok in _CLOSE_DELIMITERS:
-            state.depth -= 1
-            return False
-        return self.tok == ':' and state.seen_open and (state.depth == 0)
-
-    def advance_enclosing_scan(self, state: TokenDelimiterScanState, tok_end: int, rel_end: int) -> bool:
-        if self.tok in _OPEN_DELIMITERS:
-            state.depth += 1
-            return False
-        if self.tok in _CLOSE_DELIMITERS:
-            if state.depth == 0:
-                state.stopped = True
-                return False
-            state.depth -= 1
-            return tok_end > rel_end and state.depth == 0
-        return False
+def source_token_delimiter_for_op(token: tokenize.TokenInfo) -> str | None:
+    return (token.string) if token.type == tokenize.OP and token.string in ('(', '[', '{', ')', ']', '}', ':') else None
 
 @dataclass(frozen=True, kw_only=True)
 class SourceNodeDecoratorPolicy(Case):
@@ -252,17 +217,11 @@ class SourceEditWindowABC(SourceIntervalProjectionABC):
     def physical_edit(self):
         return None
 
+
 @dataclass(frozen=True, kw_only=True)
-class SingleFileNominalSourceEditABC(NominalSourceEdit):
+class PhysicalSourceEdit(SourceEditWindowABC, NominalSourceEdit):
+
     file_path: str
-
-    @property
-    def affected_file_paths(self):
-        return (self.file_path,)
-
-@dataclass(frozen=True, kw_only=True)
-class PhysicalSourceEdit(SourceEditWindowABC, SingleFileNominalSourceEditABC):
-
     @property
     @abstractmethod
     def start_line(self) -> int:
@@ -341,6 +300,10 @@ class PhysicalSourceEdit(SourceEditWindowABC, SingleFileNominalSourceEditABC):
         if self.insertion_anchor_line < 0 or self.insertion_anchor_line != other.insertion_anchor_line:
             return False
         return bool(self.declared_member_names and other.declared_member_names and (not frozenset(self.declared_member_names).isdisjoint(other.declared_member_names)))
+
+    @property
+    def affected_file_paths(self):
+        return (self.file_path,)
 
 @dataclass(frozen=True)
 class CoalescedSourceWindow(SourceEditWindowABC):
@@ -591,18 +554,12 @@ class SourceInsertion(KeyedSourceEditCoalescence, PhysicalSourceEdit):
     def inserts_at_same_line(self, left):
         return left.insertion_line == self.insertion_line
 
+
 @dataclass(frozen=True, kw_only=True)
-class OperationFileChangeMixin:
+class SourceFileCreation(NominalSourceEdit):
     operation_type: type[SourceRewritePlanItem]
     file_path: str
     rationale: str = ''
-
-    @property
-    def operation_key(self):
-        return self.operation_type.operation_key()
-
-@dataclass(frozen=True, kw_only=True)
-class SourceFileCreation(OperationFileChangeMixin, SingleFileNominalSourceEditABC):
     source: str = ''
 
     @classmethod
@@ -632,13 +589,30 @@ class SourceFileCreation(OperationFileChangeMixin, SingleFileNominalSourceEditAB
             raise ValueError(f'Virtual source for {self.file_path!r} disagrees with its creation')
         return (SourceInsertion(file_path=self.file_path, insertion_line=1, inserted_lines=(), rationale=self.rationale or f'Create source file {self.file_path!r}.', contributors=self.contributors, origins=self.origins),)
 
-@dataclass(frozen=True, kw_only=True)
-class SourceFileDeletion(OperationFileChangeMixin):
-    pass
+    @property
+    def affected_file_paths(self):
+        return (self.file_path,)
+
+    @property
+    def operation_key(self):
+        return self.operation_type.operation_key()
 
 @dataclass(frozen=True, kw_only=True)
-class TextFileChange(OperationFileChangeMixin, ABC):
+class SourceFileDeletion:
+    operation_type: type[SourceRewritePlanItem]
+    file_path: str
+    rationale: str = ''
 
+    @property
+    def operation_key(self):
+        return self.operation_type.operation_key()
+
+@dataclass(frozen=True, kw_only=True)
+class TextFileChange(ABC):
+
+    operation_type: type[SourceRewritePlanItem]
+    file_path: str
+    rationale: str = ''
     @classmethod
     @abstractmethod
     def folded(cls, changes: tuple[Self, ...]) -> tuple[TextFileRewrite, ...]:
@@ -654,6 +628,10 @@ class TextFileChange(OperationFileChangeMixin, ABC):
             kind, = kinds
             rewrites.extend(kind.folded(file_changes))
         return tuple(rewrites)
+
+    @property
+    def operation_key(self):
+        return self.operation_type.operation_key()
 
 @dataclass(frozen=True, kw_only=True)
 class TextFileEdit(TextFileChange):
@@ -1095,7 +1073,7 @@ class SourceTextGeometry(SourceLineSegmentAuthority):
         start, end = self.required_node_offsets(node)
         depth = 0
         for token in reversed(self.tokens_in_span(SourceTextSpan(start, end))):
-            if (delimiter := SourceTokenDelimiter.for_op(token)) is None:
+            if (delimiter := source_token_delimiter_for_op(token)) is None:
                 continue
             depth, matched = delimiter.advance_reverse_call_parens(depth)
             if matched:

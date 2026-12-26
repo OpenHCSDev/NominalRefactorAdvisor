@@ -21,7 +21,14 @@ from nominal_refactor_advisor.amortization import IntrospectionSource, NoTrace
 from nominal_refactor_advisor.worker_plan import DetectorAnalysisWorkerPlan, fork_run_tasks
 from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGuardSuite
 from nominal_refactor_advisor.codemod_source_edits import FileText
-from nominal_refactor_advisor.codemod_workflow import CodemodRefactorGoalRunner, CodemodRefactorTrajectoryBudget, CodemodWorkflowScan, CodemodWorkflowStopReason, FindingCoverage, ProvedWorkflowScan, _enlarge_pipe
+from nominal_refactor_advisor.codemod_workflow import (
+    CodemodRefactorGoalRunner,
+    CodemodRefactorTrajectoryBudget,
+    CodemodWorkflowScan,
+    CodemodWorkflowStopReason,
+    ProvedWorkflowScan,
+    _enlarge_pipe,
+)
 from nominal_refactor_advisor.class_index import CompactModuleClassProjectionFamily, register_base_modules_for_class_digests
 from nominal_refactor_advisor.class_identity_observations import DeclaredIdentities, IdentitySpellingFamily, InstalledDeclaredIdentityFamily
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
@@ -45,6 +52,7 @@ from nominal_refactor_advisor.refactor_concepts import RefactorConcept
 from nominal_refactor_advisor.package_walks import ModuleWalks
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.type_checker_session import SourceTexts, TypeCheckerSession
+from nominal_refactor_advisor.codemod_workflow import EveryDetectorCoverage, NamedDetectorCoverage
 
 @dataclass(frozen=True)
 class StateScore(SemanticRecord):
@@ -175,7 +183,7 @@ class EndState:
     sources: Mapping[str, str]
     text_files: Mapping[str, FileText]
     findings: tuple[RefactorFinding, ...]
-    coverage: FindingCoverage
+    coverage: EveryDetectorCoverage | NamedDetectorCoverage
 
     @classmethod
     def of(cls, start: CodemodWorkflowScan, end: CodemodWorkflowScan) -> EndState:
@@ -496,7 +504,7 @@ class _DeltaEndState:
     changed_text_files: Mapping[str, FileText]
     removed_text_files: tuple[str, ...]
     finding_refs: tuple[int | RefactorFinding, ...]
-    coverage: FindingCoverage
+    coverage: EveryDetectorCoverage | NamedDetectorCoverage
 
     @classmethod
     def encode(cls, start: CodemodWorkflowScan, end: EndState) -> _DeltaEndState:

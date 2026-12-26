@@ -175,19 +175,6 @@ class ProjectStaticCallsToAdapterOperation(SourceReprovedOperation):
         imports = () if not replacements or parsed_module.module_name == reference.module_name else self.required_import_mutations(target.file_path, import_source=reference.import_source, default_rationale=f'Import {reference.class_name}.')
         retired = (ModuleImportMutation.remove_bound_names(file_path=target.file_path, names=authority.retired_names, rationale=self.rationale_text(f'Drop the unused {self.projector} import.')),)
         return (*authority.geometry.physical_edits(file_path=target.file_path, replacements=replacements, rationale=self.rationale or f'Read {reference.class_name} properties in place of {self.projector} calls.'), *imports, *(retired if authority.retired_names else ()))
-class _Forwarder(ABC):
-    method: ast.FunctionDef | ast.AsyncFunctionDef
-    imports: tuple[ast.Import | ast.ImportFrom, ...]
-    returns: bool
-    answered_type: ClassVar[type[AnsweredMethod]] = AnsweredMethod
-    @property
-    @abstractmethod
-    def free_names(self): return None
-    @abstractmethod
-    def value_used(self, use, parents): return None
-    @abstractmethod
-    def inlined(self, use, receiver, file_path, *, pure_local_names=frozenset()): return None
-    def enrich_bound_method_refusal(self, reason, snapshot, source_class): return reason
 
 def _forwards_to_classmethod(snapshot: CodemodSourceSnapshot, source_class: ResolvedClassTarget, call: ast.Call, cls_param: str) -> bool:
     if not (isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name) and (call.func.value.id == cls_param)): return False
@@ -400,7 +387,8 @@ def _named_class_finder(module: ast.Module, qualname: str) -> ast.ClassDef | Non
     return found
 
 @dataclass(frozen=True)
-class _ForwarderBody(_Forwarder, _FixedForwarderBindings):
+class _ForwarderBody(ABC, _FixedForwarderBindings):
+    answered_type: ClassVar[type[AnsweredMethod]] = AnsweredMethod
     method: ast.FunctionDef | ast.AsyncFunctionDef
     call: ast.Call
     returns: bool
@@ -576,7 +564,8 @@ def _name_id_probe(_root):
         case ast.Name() as node: _s_identifier = node.id
     return _s_identifier
 
-class _SelfExpressionForwarder(_Forwarder):
+class _SelfExpressionForwarder(ABC):
+    answered_type: ClassVar[type[AnsweredMethod]] = AnsweredMethod
     method: ast.FunctionDef
     value: ast.expr
     imports: tuple[ast.Import | ast.ImportFrom, ...] = ()
@@ -594,6 +583,15 @@ class _SelfExpressionForwarder(_Forwarder):
     def _substitute_self(self, receiver: ast.expr) -> str:
         self_name = self.method.args.args[0].arg
         return ast.unparse(rewrite_ast(copy.deepcopy(self.value), lambda n: receiver if isinstance(n, ast.Name) and n.id == self_name else None))
+
+    @property
+    @abstractmethod
+    def free_names(self): return None
+
+    @abstractmethod
+    def inlined(self, use, receiver, file_path, *, pure_local_names=frozenset()): return None
+
+    def enrich_bound_method_refusal(self, reason, snapshot, source_class): return reason
 
 @dataclass(frozen=True)
 class _PropertyForwarderBody(_SelfExpressionForwarder):
@@ -751,17 +749,17 @@ def docstring(node: ast.Constant, parents: Mapping[ast.AST, ast.AST]) -> bool:
     statement = parents.get(node)
     return any((first is statement for block in ast_within((parents.get(statement) if isinstance(statement, ast.Expr) else None,), StatementBlock) for first in block.body[:1]))
 
-def _forwarded_names_tables(snapshot: CodemodSourceSnapshot, source_path: str, forwarder: _Forwarder | _StandaloneForwarderBody | _SingleExprStandaloneBody) -> tuple[ModuleSymbolTable, ...]:
+def _forwarded_names_tables(snapshot: CodemodSourceSnapshot, source_path: str, forwarder: _ForwarderBody | _SelfExpressionForwarder | _StandaloneForwarderBody | _SingleExprStandaloneBody) -> tuple[ModuleSymbolTable, ...]:
     source = snapshot.sources_by_file_path[source_path]
     return (ModuleSymbolTable(file_path=source_path, source=source, module=ast.Module(body=list(forwarder.imports), type_ignores=[])), ModuleSymbolTable(file_path=source_path, source=source, module=snapshot.module_nodes_by_file_path[source_path]))
 
-def _forwarded_names_imports_into(snapshot: CodemodSourceSnapshot, source_path: str, forwarder: _Forwarder | _StandaloneForwarderBody | _SingleExprStandaloneBody, file_path: str) -> tuple[ModuleImportMutation, ...]:
+def _forwarded_names_imports_into(snapshot: CodemodSourceSnapshot, source_path: str, forwarder: _ForwarderBody | _SelfExpressionForwarder | _StandaloneForwarderBody | _SingleExprStandaloneBody, file_path: str) -> tuple[ModuleImportMutation, ...]:
     graph = snapshot.module_import_graph
     unshadowed = frozenset(dir(builtins)) - LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(snapshot.module_nodes_by_file_path[source_path].body)
     consumer = ModuleSymbolTable.indexed(snapshot, file_path)
     return tuple((ModuleImportMutation.from_source(file_path=file_path, import_source=import_source, rationale=f'The inlined call reads {name!r}.') for name in sorted(forwarder.free_names - unshadowed) for import_source in _forwarded_names_imports_for(snapshot, source_path, forwarder, graph, consumer, name)))
 
-def _forwarded_names_imports_for(snapshot: CodemodSourceSnapshot, source_path: str, forwarder: _Forwarder | _StandaloneForwarderBody | _SingleExprStandaloneBody, graph: SourceModuleImportGraph, consumer: ModuleSymbolTable, name: str) -> Iterator[str]:
+def _forwarded_names_imports_for(snapshot: CodemodSourceSnapshot, source_path: str, forwarder: _ForwarderBody | _SelfExpressionForwarder | _StandaloneForwarderBody | _SingleExprStandaloneBody, graph: SourceModuleImportGraph, consumer: ModuleSymbolTable, name: str) -> Iterator[str]:
     for table in _forwarded_names_tables(snapshot, source_path, forwarder):
         if (resolved := table.import_binding_for_dependency(name, import_graph=graph, permits_guarded_import=False)) is None: continue
         binding, identity = resolved

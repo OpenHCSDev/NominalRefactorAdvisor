@@ -31,7 +31,7 @@ from nominal_refactor_advisor.runtime_layout import RuntimeRef
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.heavy_run_progress import BuildingSeedProgress, FailedSeedProgress, HeavyRunProgress, ReadySeedProgress, WaitingOnSeedProgress
 from nominal_refactor_advisor.type_checker_session import AnchorBaselineMeta, PendingTypeErrorsChild, SourceState, TextState, TypeErrors, _repo_relative_path
-from nominal_refactor_advisor.worker_plan import ProcessTreeMemory
+from nominal_refactor_advisor.worker_plan import process_tree_memory_read
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 logger = logging.getLogger(__name__)
 _WARM_IDLE_SECONDS = 600.0
@@ -500,7 +500,7 @@ class SeedingWarmBuild(ForkPointBuild):
         ready_writer.close()
         logger.info('type errors: started baseline %s (pid %d)', seed.key.fork_point[:8], pid)
         return cls(seed.key, pid, ready_reader, started)
-    def memory_kib(self) -> int: return ProcessTreeMemory.read(self.pid).proportional_kib
+    def memory_kib(self) -> int: return process_tree_memory_read(self.pid)
     def compared(self, key: ForkPointKey, head: SourceState, base: SourceState, *, baseline_inputs: PythonModuleInputs | None=None) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]: raise RuntimeError('A seeding fork point cannot answer before its readiness event')
     def append_waitable(self, waitables: list[Connection]) -> None: waitables.append(self.ready_pipe)
     def advance_ready(self) -> ForkPointBuild:

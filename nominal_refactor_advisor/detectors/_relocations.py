@@ -35,7 +35,7 @@ from nominal_refactor_advisor.refactors.own_state_branch_answer import OwnStateB
 from nominal_refactor_advisor.refactors.threaded_absence import ThreadedAbsenceProof, ThreadedAbsenceToFamilyOperation
 from nominal_refactor_advisor.refactors.type_test_dispatch import InstanceDispatchKind, TypeTestDispatchProof
 from nominal_refactor_advisor.refactors.zero_one_tuple import ZeroOneTupleProof, ZeroOneTupleToFamilyOperation
-from nominal_refactor_advisor.relocation_hints import MemberReaderIndex
+from nominal_refactor_advisor.relocation_hints import member_reader_index_from_modules
 from nominal_refactor_advisor.relocation_observations import BranchRead, ChurchDispatchRole, ChurchDispatchSiteFamily, ChurchFamilySummary, ClassShape, ClassShapeFamily, ConstantAnswerSiteFamily, ConsumerShapeFamily, ConsumerShapesModule, IteratedAbsenceSiteFamily, LambdaCall, LambdaFoldSiteFamily, MemberUse, OptionalFieldTrampolineSiteFamily, OwnStateBoolSiteFamily, RestatingSiteFamily, RestatingSiteModule, ThreadedAbsenceSiteFamily, ZeroOneIterableClassFamily, ZeroOneIterableClassInfo, ZeroOneTupleSiteFamily
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
@@ -176,11 +176,8 @@ class RelocationDetector(JoinedRestatedFactDetector[RelocationIndex, RestatingSi
         for site in sites: groups[self.group_of(site, context)].append(site)
         return [self.build_finding(f'{self.describe(ordered, context)} {self.restated.fact} Owner: {self.owner(ordered, context)} Factoring: {self.restated.factoring} {self.restated.recipe_status}', self.evidence(ordered, context), metrics=self.metrics_for(ordered, context)) for _k, group in sorted(groups.items()) if self.admits((ordered := sorted(group, key=attrgetter('file_path', 'lineno'))), context)]
 
-class FamilyMemberRelocationDetector(RelocationDetector):
-    def group_of(self, site, context): return (context.family(site.detail[0], site.group), site.group, '')
-    def owner(self, sites, context): return f'{self.restated.owner} Declared first by: {context.family(sites[0].detail[0], sites[0].group)}.'
 
-class ConstantSubtypeAnswerDetector(FamilyMemberRelocationDetector, ConstantSubtypeAnswerFindingRecipeSynthesizer):
+class ConstantSubtypeAnswerDetector(RelocationDetector, ConstantSubtypeAnswerFindingRecipeSynthesizer):
     module_projection_families = (ConstantAnswerSiteFamily, CompactModuleClassProjectionFamily, ClassShapeFamily, ConsumerShapeFamily, HiddenImportModuleFamily)
     supports_focused_report_scope = True
     focused_site_family = ConstantAnswerSiteFamily
@@ -201,6 +198,10 @@ class ConstantSubtypeAnswerDetector(FamilyMemberRelocationDetector, ConstantSubt
     def describe(self, sites: Sequence[RestatingSite], context: RelocationIndex) -> str:
         return f"""`{sites[0].group}` is answered by a constant in {len(sites)} members of one family ({_listed((f"{s.detail[0].rsplit('.', 1)[-1]}={s.detail[1]}" for s in sites))}); {self.consumers(sites, context).text('branch test(s) read the name')}"""
     def evidence(self, sites: Sequence[RestatingSite], context: RelocationIndex) -> tuple[SourceLocation, ...]: return (*super().evidence(sites, context), *self.consumers(sites, context).locations())
+
+    def group_of(self, site, context): return (context.family(site.detail[0], site.group), site.group, '')
+
+    def owner(self, sites, context): return f'{self.restated.owner} Declared first by: {context.family(sites[0].detail[0], sites[0].group)}.'
 
 class OwnStateBranchAnswerDetector(RelocationDetector, FindingEvidenceActionKeysMixin, PrewarmTypeCheckerMixin, FindingRecipeSynthesizer, ClassFamilyAuthorityConcept):
     module_projection_families = (OwnStateBoolSiteFamily, CompactModuleClassProjectionFamily, ClassShapeFamily, ConsumerShapeFamily)
@@ -261,7 +262,7 @@ class OwnStateBranchAnswerDetector(RelocationDetector, FindingEvidenceActionKeys
             return self.prove_operation_for_finding(finding, snapshot, op, OwnStateBranchAnswerProof.proved(snapshot, record_target, metrics.member_name, pick.name, pick.judgement, resolved_consumers).rationale())
         except ValueError as error: return self.stopped_evaluation(error)
 
-class LambdaFoldDetector(FamilyMemberRelocationDetector):
+class LambdaFoldDetector(RelocationDetector):
     module_projection_families = (LambdaFoldSiteFamily, CompactModuleClassProjectionFamily, ClassShapeFamily, ConsumerShapeFamily)
     supports_focused_report_scope = True
     focused_site_family = LambdaFoldSiteFamily
@@ -276,6 +277,10 @@ class LambdaFoldDetector(FamilyMemberRelocationDetector):
     def admits(self, sites: Sequence[RestatingSite], context: RelocationIndex) -> bool: return len({s.detail[1] for s in sites}) >= 2 and not context.all_church_in_family(sites) and bool(self.calls(sites, context).counted)
     def describe(self, sites: Sequence[RestatingSite], context: RelocationIndex) -> str: return f"""`{sites[0].group}` folds over its callables ({_listed((f"{s.detail[0].rsplit('.', 1)[-1]} calls `{s.detail[1]}`" for s in sites))}); {self.calls(sites, context).text('call(s) pass lambdas')}"""
     def evidence(self, sites: Sequence[RestatingSite], context: RelocationIndex) -> tuple[SourceLocation, ...]: return (*super().evidence(sites, context), *self.calls(sites, context).locations())
+
+    def group_of(self, site, context): return (context.family(site.detail[0], site.group), site.group, '')
+
+    def owner(self, sites, context): return f'{self.restated.owner} Declared first by: {context.family(sites[0].detail[0], sites[0].group)}.'
 
 @dataclass(frozen=True)
 class _ZeroOneOverrideContext:
@@ -374,7 +379,7 @@ class ThreadedAbsenceDetector(JoinedRestatedFactDetector[frozenset[str], Restati
             return self.prove_operation_for_finding(finding, snapshot, op, proof.rationale())
         except ValueError as error: return self.stopped_evaluation(error)
 
-class ChurchEncodedDispatchDetector(FamilyMemberRelocationDetector):
+class ChurchEncodedDispatchDetector(RelocationDetector):
     module_projection_families = (ChurchDispatchSiteFamily, CompactModuleClassProjectionFamily, ClassShapeFamily, ConsumerShapeFamily)
     supports_focused_report_scope = True
     @classmethod
@@ -404,6 +409,10 @@ class ChurchEncodedDispatchDetector(FamilyMemberRelocationDetector):
     def describe(self, sites: Sequence[RestatingSite], context: RelocationIndex) -> str:
         return f"`{sites[0].group}` Church-encodes dispatch across {len(sites)} members of one family ({_listed((ChurchDispatchRole.__registry__[s.detail[1]].describe(s.detail[0].rsplit('.', 1)[-1], s.detail[2]) for s in sites))})."
 
+    def group_of(self, site, context): return (context.family(site.detail[0], site.group), site.group, '')
+
+    def owner(self, sites, context): return f'{self.restated.owner} Declared first by: {context.family(sites[0].detail[0], sites[0].group)}.'
+
 class OptionalFieldTrampolineDetector(SingleFamilyRestatedFactDetector):
     module_projection_family = OptionalFieldTrampolineSiteFamily
     restated = RestatedFact(fact='The class still stores a flat `T | None` attribute and hides the absence check behind a caller-supplied callback parameter (`resolve_*(cb)` / `with_*(fn)` / `render_content(on_a=..., on_b=...)`), relocating the `None` probe without splitting the state.', owner="The owner is either the upper-layer package that exclusively consumes the optional attribute (relocate the field there) or the class's nominal state family (separate present and absent subclasses decided once at construction).", factoring="First check who reads the optional attribute(s): if all external callers live in upper-layer package(s), relocate the field and method there instead of dressing up the lower-layer record. Otherwise split the flat `T | None` class into explicit nominal state subclasses, move the caller's domain operation onto those subclasses as a polymorphic method, and delete the callback trampoline.")
@@ -411,7 +420,7 @@ class OptionalFieldTrampolineDetector(SingleFamilyRestatedFactDetector):
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         if not (local_sites := [s for m in modules if includes_path(m.path) for item in collect_family_items(m, type(self).module_projection_family) for s in item.sites]): return []
         if not (findings := self.findings_from_sites(local_sites, None)): return findings
-        reader_index = MemberReaderIndex.from_modules(modules)
+        reader_index = member_reader_index_from_modules(modules)
         mod_by_path = {str(m.path): m.module_name for m in modules}
         sites_by_key = {(s.file_path, s.lineno, s.symbol): s for s in local_sites}
         enriched: list[RefactorFinding] = []

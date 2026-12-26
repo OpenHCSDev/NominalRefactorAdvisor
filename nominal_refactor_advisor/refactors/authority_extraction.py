@@ -1,19 +1,15 @@
 from __future__ import annotations
-from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 import ast
 from dataclasses import dataclass
 from functools import cached_property
 from nominal_refactor_advisor.codemod import RecipeCallReplacement
 from nominal_refactor_advisor.codemod_imports import ModuleImportInsertionPoint
-from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation, SourceReprovedOperation
+from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_source_edits import PhysicalSourceEdit, SourceInsertion, SourceSpanDeletion, SourceTargetEditor
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.semantic_descent import AuthorityClaim, SemanticAuthorityKind
-@dataclass(frozen=True, kw_only=True)
-class SourceDerivedAuthorityProjectionOperation(RepositorySourceReprovedOperation):
-    projection_target: SourceRewriteTarget
 
 @dataclass(frozen=True, kw_only=True)
 class AuthoritySourceOperation(SourceReprovedOperation):

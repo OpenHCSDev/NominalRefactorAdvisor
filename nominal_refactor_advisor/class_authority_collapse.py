@@ -6,7 +6,7 @@ from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex, IndexedClass, ModuleClassReferenceResolver
 from nominal_refactor_advisor.class_index import ClassBodyModuleScope, ClassBodyNormalForm, ModuleNominalBindingSnapshot, module_star_import_origins
-from nominal_refactor_advisor.class_method_facets import ClassMethodPromotionSafetyProfile
+from nominal_refactor_advisor.class_method_facets import class_method_promotion_safety_profile_from_method
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
 from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY, ImportBoundNameProjection
@@ -28,7 +28,7 @@ class ClassMethodBehaviorAuthority:
     normal_form: ClassBodyNormalForm = field(compare=False)
     @classmethod
     def from_declaration(cls, context: ClassBehaviorProofContext, method: ast.FunctionDef | ast.AsyncFunctionDef) -> ClassMethodBehaviorAuthority:
-        if (safety_profile := ClassMethodPromotionSafetyProfile.from_method(method, context.binding_snapshot, context.class_bound_names, source_lines=context.source_lines)).hazards:
+        if (safety_profile := class_method_promotion_safety_profile_from_method(method, context.binding_snapshot, context.class_bound_names, source_lines=context.source_lines)).hazards:
             raise ValueError(f'Method {context.owner.qualname}.{method.name} has ownership-sensitive behavior: {tuple((hazard.value for hazard in safety_profile.hazards))!r}')
         for node in ast.walk(method):
             if node is method: continue

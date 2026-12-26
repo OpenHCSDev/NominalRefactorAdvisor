@@ -6,7 +6,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from nominal_refactor_advisor.ast_field_decoders import PositionedAstNode, declared_annotations, end_column_offsets, end_line_numbers, optional_values, variadic_parameters
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
-from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import SubclassTargetedDynamicLoweringOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
@@ -22,6 +21,8 @@ from nominal_refactor_advisor.refactors.hollow_enum_collapse import CollapseHoll
 from nominal_refactor_advisor.refactors.horizontal_collapse import _active_targets_in_module, _all_mro_non_init_method_names, _annotation_is_classvar_or_initvar, _coalesce_line_span_edits, _collect_enum_compat_df_apis, _CollapsedClassTarget, _dataclass_field_is_kw_only, _dataclass_params_for_class, _dataclass_rhs_flags, _extra_imports_for_expr_sources, _find_declared_family_usage_hit, _has_dataclass_decorator, _node_accesses_subclasses_dunder, _normalize_type_expr, _ParamSpec, _prune_all_exports_edits, _prune_dropped_imports_and_add_canonical, _source_segment_single_line, _TextSpanEdit
 from nominal_refactor_advisor.refactors.record_contracts import RecordContractIndex
 from nominal_refactor_advisor.semantic_match import as_ast, base_simple_name as _base_simple_name, is_load_context, name_id
+from typing import ClassVar
+from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import DynamicTargetLoweringOperation
 
 _MAX_STATEFUL_LEAF_EXTRA_FIELDS = 6
 _MAX_BODY_METHOD_STMTS = 45
@@ -555,7 +556,9 @@ def _render_owner_forwarding_lines(*, body_indent: str, kind_field_name: str, ki
     return out
 
 @dataclass(frozen=True, kw_only=True)
-class CollapseStatefulLeavesToEnumOperation(SubclassTargetedDynamicLoweringOperation):
+class CollapseStatefulLeavesToEnumOperation(DynamicTargetLoweringOperation):
+    lower_full_descendant_subtree: ClassVar[bool] = True
+    subclasses: tuple[SourceRewriteTarget, ...] = ()
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         base = OverlapClass.require(snapshot, self.target)
         parsed_by_path = {m.file_path: m for m in snapshot.parsed_modules}
@@ -966,6 +969,9 @@ class CollapseStatefulLeavesToEnumOperation(SubclassTargetedDynamicLoweringOpera
         if base_extra_imports and not handled_base_imports:
             edits.append(_append_import_lines_edit(base.file_path, base_parsed.source, base_tree, base_bindings.import_nodes, tuple(base_extra_imports), frozenset(deleted_lines_by_file.get(base.file_path, ())), rationale))
         return tuple(edits)
+
+    def dynamic_subclass_targets(self) -> tuple[SourceRewriteTarget, ...]:
+        return self.subclasses
 
 def partition_all_stateful_thin_leaf_groups_ast(base_node: ast.ClassDef, base_source: str, leaf_nodes_and_sources: Sequence[tuple[ast.ClassDef, str]], *, ancestor_default_attrs: frozenset[str] = frozenset(), uses_df: bool = False) -> tuple[tuple[tuple[int, ...], bool], ...]:
     uses_df = uses_df or any(ast.unparse(b).split('[', 1)[0].rsplit('.', 1)[-1] in ('DeclaredFamily', 'FamilyMember') for b in base_node.bases)

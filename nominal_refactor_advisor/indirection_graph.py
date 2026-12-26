@@ -185,8 +185,8 @@ class IndirectionEdge(ABC):
 
     def next_chain_node(
         self,
-        nodes: Mapping[str, CallableIndirectionNode],
-    ) -> CallableIndirectionNode | None:
+        nodes: Mapping[str, FunctionIndirectionNode | MethodIndirectionNode],
+    ) -> FunctionIndirectionNode | MethodIndirectionNode | None:
         if not self.target_fqn:
             return None
         return nodes.get(self.target_fqn)
@@ -221,8 +221,8 @@ class IndirectionEdge(ABC):
         self,
         *,
         hop_idx: int,
-        node: CallableIndirectionNode,
-        remaining_nodes: Sequence[CallableIndirectionNode],
+        node: FunctionIndirectionNode | MethodIndirectionNode,
+        remaining_nodes: Sequence[FunctionIndirectionNode | MethodIndirectionNode],
         cur_expr: ast.expr,
         receiver_expr: ast.expr | None,
         class_expr: ast.expr | None,
@@ -325,8 +325,8 @@ class AttrAliasEdge(IndirectionEdge):
 
     def next_chain_node(
         self,
-        nodes: Mapping[str, CallableIndirectionNode],
-    ) -> CallableIndirectionNode | None:
+        nodes: Mapping[str, FunctionIndirectionNode | MethodIndirectionNode],
+    ) -> FunctionIndirectionNode | MethodIndirectionNode | None:
         return None
 
     def append_method_escape_protections(
@@ -347,8 +347,8 @@ class AttrAliasEdge(IndirectionEdge):
         self,
         *,
         hop_idx: int,
-        node: CallableIndirectionNode,
-        remaining_nodes: Sequence[CallableIndirectionNode],
+        node: FunctionIndirectionNode | MethodIndirectionNode,
+        remaining_nodes: Sequence[FunctionIndirectionNode | MethodIndirectionNode],
         cur_expr: ast.expr,
         receiver_expr: ast.expr | None,
         class_expr: ast.expr | None,
@@ -426,8 +426,8 @@ class ModuleRelayEdge(IndirectionEdge):
 
 
 @dataclass(frozen=True, kw_only=True)
-class CallableIndirectionNode(CompactModuleIdentity, ABC):
-    """One callable declaration participating in the indirection graph."""
+class FunctionIndirectionNode(CompactModuleIdentity, ABC):
+    """Top-level module function participating in the indirection graph."""
 
     edge: IndirectionEdge
     body_expr: ast.expr
@@ -447,50 +447,6 @@ class CallableIndirectionNode(CompactModuleIdentity, ABC):
     escape_count: int
     fn_ast: ast.FunctionDef | ast.AsyncFunctionDef
     free_names: frozenset[str]
-
-    @property
-    def is_protected(self) -> bool:
-        return bool(self.protections)
-
-    @abstractmethod
-    def dynamic_string_guard_names(self) -> tuple[str, ...]: ...
-
-    @abstractmethod
-    def call_sites_from(
-        self,
-        func_call_sites: Mapping[str, Sequence[_IndexedCallSite]],
-        method_call_sites: Mapping[str, Sequence[_IndexedCallSite]],
-    ) -> Sequence[_IndexedCallSite]: ...
-
-    @abstractmethod
-    def accepts_site_expr(self, site_expr: ast.expr) -> bool: ...
-
-    @abstractmethod
-    def delegate_facade_group(self) -> tuple[str, str, bool] | None: ...
-
-    @abstractmethod
-    def resolve_hop_receivers(
-        self,
-        *,
-        hop_idx: int,
-        cur_expr: ast.Call,
-        receiver_expr: ast.expr | None,
-        class_expr: ast.expr | None,
-        is_static: bool,
-        is_cls: bool,
-    ) -> tuple[bool, ast.expr | None, ast.expr | None]: ...
-
-    @abstractmethod
-    def find_ast_in_module(self, module: ast.Module) -> ast.FunctionDef | ast.AsyncFunctionDef | None: ...
-
-    def declaring_class_symbols(self) -> frozenset[str]:
-        return frozenset()
-
-
-@dataclass(frozen=True, kw_only=True)
-class FunctionIndirectionNode(CallableIndirectionNode):
-    """Top-level module function participating in the indirection graph."""
-
     def dynamic_string_guard_names(self) -> tuple[str, ...]:
         return (self.member_name,)
 
@@ -526,11 +482,36 @@ class FunctionIndirectionNode(CallableIndirectionNode):
                     return stmt
         return None
 
+    @property
+    def is_protected(self) -> bool:
+        return bool(self.protections)
+
+    def declaring_class_symbols(self) -> frozenset[str]:
+        return frozenset()
+
 
 @dataclass(frozen=True, kw_only=True)
-class MethodIndirectionNode(CallableIndirectionNode):
+class MethodIndirectionNode(CompactModuleIdentity, ABC):
     """Class method or property participating in the indirection graph."""
 
+    edge: IndirectionEdge
+    body_expr: ast.expr
+    returns_value: bool
+    rel_path: str
+    local_qualname: str
+    fqn: str
+    member_name: str
+    start_line: int
+    end_line: int
+    loc: int
+    char_count: int
+    is_async: bool
+    decorators: tuple[str, ...]
+    protections: tuple[BoundaryProtection, ...]
+    direct_caller_count: int
+    escape_count: int
+    fn_ast: ast.FunctionDef | ast.AsyncFunctionDef
+    free_names: frozenset[str]
     class_fqn: str
     def dynamic_string_guard_names(self) -> tuple[str, ...]:
         return ()
@@ -585,6 +566,10 @@ class MethodIndirectionNode(CallableIndirectionNode):
                                 return cstmt
         return None
 
+    @property
+    def is_protected(self) -> bool:
+        return bool(self.protections)
+
 
 @dataclass(frozen=True, slots=True)
 class ChainCostEstimate:
@@ -620,7 +605,7 @@ class ChainCostEstimate:
 class ContractibleChain:
     """One maximal (or single-hop) contractible callable indirection chain."""
 
-    nodes: tuple[CallableIndirectionNode, ...]
+    nodes: tuple[FunctionIndirectionNode | MethodIndirectionNode, ...]
     sink_display: str
     sink_fqn: str
     cost: ChainCostEstimate
@@ -631,7 +616,7 @@ class ContractibleChain:
         return len(self.nodes)
 
     @property
-    def root(self) -> CallableIndirectionNode:
+    def root(self) -> FunctionIndirectionNode | MethodIndirectionNode:
         return self.nodes[0]
 
     @property
@@ -677,9 +662,9 @@ class DelegateFacadeCluster(CompactModuleIdentity):
     class_fqn: str
     delegate_attr: str
     delegate_is_cached_property: bool
-    nodes: tuple[CallableIndirectionNode, ...]
-    contractible_nodes: tuple[CallableIndirectionNode, ...]
-    protected_nodes: tuple[CallableIndirectionNode, ...]
+    nodes: tuple[FunctionIndirectionNode | MethodIndirectionNode, ...]
+    contractible_nodes: tuple[FunctionIndirectionNode | MethodIndirectionNode, ...]
+    protected_nodes: tuple[FunctionIndirectionNode | MethodIndirectionNode, ...]
     estimated_net_loc: int
     estimated_net_chars: int
 
@@ -694,7 +679,7 @@ class IndirectionGraphReport:
 
     root: Path
     module_count: int = 0
-    nodes: Mapping[str, CallableIndirectionNode] = field(default_factory=dict)
+    nodes: Mapping[str, FunctionIndirectionNode | MethodIndirectionNode] = field(default_factory=dict)
     sccs: tuple[tuple[str, ...], ...] = ()
     chains: tuple[ContractibleChain, ...] = ()
     delegate_facades: tuple[DelegateFacadeCluster, ...] = ()
@@ -1183,7 +1168,7 @@ def substitute_callable_expr(
 
 
 def compose_chain_call_expr(
-    chain_nodes: Sequence[CallableIndirectionNode],
+    chain_nodes: Sequence[FunctionIndirectionNode | MethodIndirectionNode],
     call_expr: ast.expr,
     *,
     receiver_expr: ast.expr | None = None,
@@ -1324,52 +1309,12 @@ class _IndexedCallSite:
 
 
 @dataclass(frozen=True, kw_only=True)
-class _RawCandidate(ABC):
-    """Classified pre-protection candidate split nominally into function vs method."""
-
+class _RawFunctionCandidate(ABC):
     edge: IndirectionEdge
     body_expr: ast.expr
     returns_value: bool
     pmod: _ParsedModuleContext
     fn: ast.FunctionDef | ast.AsyncFunctionDef
-
-    @abstractmethod
-    def register_lookup(
-        self,
-        fqn: str,
-        candidate_func_fqns: set[str],
-        candidate_method_names: set[str],
-        method_by_name: dict[str, list[str]],
-    ) -> None: ...
-
-    @abstractmethod
-    def register_candidate_class(self, candidate_classes: set[str]) -> None: ...
-
-    @abstractmethod
-    def build_node(
-        self,
-        *,
-        fqn: str,
-        index: RepositoryQueryIndex,
-        entry_points: ProjectEntryPoints,
-        non_doc_strings: Mapping[str, Sequence[str]],
-        dynamic_attr_strings: set[str],
-        reexported_fqns: set[str],
-        sib_fqns: set[str],
-        sib_names: set[str],
-        cycle_nodes: set[str],
-        sub_override_by_class: Mapping[str, Mapping[str, tuple[str, str]]],
-        opaque_base_by_class: Mapping[str, str | None],
-        protocol_classes: set[str],
-        func_call_sites: Mapping[str, Sequence[_IndexedCallSite]],
-        func_escapes: Mapping[str, int],
-        method_call_sites: Mapping[str, Sequence[_IndexedCallSite]],
-        method_escapes: Mapping[str, int],
-    ) -> CallableIndirectionNode: ...
-
-
-@dataclass(frozen=True, kw_only=True)
-class _RawFunctionCandidate(_RawCandidate):
     def register_lookup(
         self,
         fqn: str,
@@ -1401,7 +1346,7 @@ class _RawFunctionCandidate(_RawCandidate):
         func_escapes: Mapping[str, int],
         method_call_sites: Mapping[str, Sequence[_IndexedCallSite]],
         method_escapes: Mapping[str, int],
-    ) -> CallableIndirectionNode:
+    ) -> FunctionIndirectionNode | MethodIndirectionNode:
         fn = self.fn
         pmod = self.pmod
         start_ln = _decl_start_line(fn)
@@ -1447,7 +1392,12 @@ class _RawFunctionCandidate(_RawCandidate):
 
 
 @dataclass(frozen=True, kw_only=True)
-class _RawMethodCandidate(_RawCandidate):
+class _RawMethodCandidate(ABC):
+    edge: IndirectionEdge
+    body_expr: ast.expr
+    returns_value: bool
+    pmod: _ParsedModuleContext
+    fn: ast.FunctionDef | ast.AsyncFunctionDef
     class_node: ast.ClassDef
 
     def register_lookup(
@@ -1482,7 +1432,7 @@ class _RawMethodCandidate(_RawCandidate):
         func_escapes: Mapping[str, int],
         method_call_sites: Mapping[str, Sequence[_IndexedCallSite]],
         method_escapes: Mapping[str, int],
-    ) -> CallableIndirectionNode:
+    ) -> FunctionIndirectionNode | MethodIndirectionNode:
         fn = self.fn
         pmod = self.pmod
         cfqn = f'{pmod.module_name}.{self.class_node.name}'
@@ -1755,7 +1705,7 @@ def _precompute_class_mro_guards(
 
 def _assemble_nodes(
     *,
-    raw_candidates: Mapping[str, _RawCandidate],
+    raw_candidates: Mapping[str, _RawFunctionCandidate | _RawMethodCandidate],
     index: RepositoryQueryIndex,
     entry_points: ProjectEntryPoints,
     non_doc_strings: Mapping[str, Sequence[str]],
@@ -1768,7 +1718,7 @@ def _assemble_nodes(
     func_escapes: Mapping[str, int],
     method_call_sites: Mapping[str, Sequence[_IndexedCallSite]],
     method_escapes: Mapping[str, int],
-) -> dict[str, CallableIndirectionNode]:
+) -> dict[str, FunctionIndirectionNode | MethodIndirectionNode]:
     candidate_classes: set[str] = set()
     for cand in raw_candidates.values():
         cand.register_candidate_class(candidate_classes)
@@ -1799,7 +1749,7 @@ def _assemble_nodes(
 
 def _collect_all_references(
     *,
-    raw_candidates: Mapping[str, _RawCandidate],
+    raw_candidates: Mapping[str, _RawFunctionCandidate | _RawMethodCandidate],
     parsed_mods: Mapping[str, _ParsedModuleContext],
     index: RepositoryQueryIndex,
 ) -> tuple[
@@ -1904,7 +1854,7 @@ def indirection_graph_analyze_target(
             if mro_rec is not None and (mmod := resolved_mod_by_name.get(mro_rec.owner_module)) is not None:
                 _ensure_parsed(mmod)
 
-    raw_candidates: dict[str, _RawCandidate] = {}
+    raw_candidates: dict[str, _RawFunctionCandidate | _RawMethodCandidate] = {}
     start_fqn = f'{start_mod.import_name}.{qualname}'
     pending_fqns: list[str] = [start_fqn]
     visited_fqns: set[str] = set()
@@ -1929,7 +1879,7 @@ def indirection_graph_analyze_target(
         if pmod is None:
             continue
 
-        raw_cand: _RawCandidate | None = None
+        raw_cand: _RawFunctionCandidate | _RawMethodCandidate | None = None
         if '.' not in local_q:
             for stmt in pmod.tree.body:
                 match stmt:
@@ -2168,7 +2118,7 @@ def analyze(
             for sym in sm.symbols:
                 sib_names.add(sym.local_qualname)
 
-    nodes: dict[str, CallableIndirectionNode] = {}
+    nodes: dict[str, FunctionIndirectionNode | MethodIndirectionNode] = {}
     sccs: tuple[tuple[str, ...], ...] = ()
     chains: tuple[ContractibleChain, ...] = ()
     delegate_facades: tuple[DelegateFacadeCluster, ...] = ()
@@ -2177,7 +2127,7 @@ def analyze(
             tuple(index.classes_by_fqn.keys()), index, parsed_mods
         )
 
-        raw_candidates: dict[str, _RawCandidate] = {}
+        raw_candidates: dict[str, _RawFunctionCandidate | _RawMethodCandidate] = {}
         for mod_name, pmod in parsed_mods.items():
             if not _in_subtrees(pmod.rel_path, norm_subtrees):
                 continue
@@ -2767,7 +2717,7 @@ def _indirection_graph_module_reaches(
 
 def _build_and_cost_chains(
     *,
-    nodes: Mapping[str, CallableIndirectionNode],
+    nodes: Mapping[str, FunctionIndirectionNode | MethodIndirectionNode],
     parsed_mods: Mapping[str, _ParsedModuleContext],
     func_call_sites: Mapping[str, Sequence[_IndexedCallSite]],
     method_call_sites: Mapping[str, Sequence[_IndexedCallSite]],
@@ -2816,7 +2766,7 @@ def _build_and_cost_chains(
     return tuple(chains)
 
 def _score_chain(
-    chain_nodes: Sequence[CallableIndirectionNode],
+    chain_nodes: Sequence[FunctionIndirectionNode | MethodIndirectionNode],
     *,
     parsed_mods: Mapping[str, _ParsedModuleContext],
     func_call_sites: Mapping[str, Sequence[_IndexedCallSite]],
@@ -2924,11 +2874,11 @@ def _score_chain(
     )
 
 def _build_delegate_facades(
-    nodes: Mapping[str, CallableIndirectionNode],
+    nodes: Mapping[str, FunctionIndirectionNode | MethodIndirectionNode],
     chains: Sequence[ContractibleChain],
 ) -> tuple[DelegateFacadeCluster, ...]:
     chain_by_root = {c.root.fqn: c for c in chains}
-    grouped: dict[tuple[str, str, bool], list[CallableIndirectionNode]] = defaultdict(list)
+    grouped: dict[tuple[str, str, bool], list[FunctionIndirectionNode | MethodIndirectionNode]] = defaultdict(list)
     for node in nodes.values():
         if (group_key := node.delegate_facade_group()) is not None:
             grouped[group_key].append(node)
@@ -3306,10 +3256,10 @@ def _collect_module_relays(
 
 
 def _follow_unprotected_chain(
-    root: CallableIndirectionNode,
-    nodes: Mapping[str, CallableIndirectionNode],
-) -> tuple[CallableIndirectionNode, ...]:
-    path: list[CallableIndirectionNode] = [root]
+    root: FunctionIndirectionNode | MethodIndirectionNode,
+    nodes: Mapping[str, FunctionIndirectionNode | MethodIndirectionNode],
+) -> tuple[FunctionIndirectionNode | MethodIndirectionNode, ...]:
+    path: list[FunctionIndirectionNode | MethodIndirectionNode] = [root]
     seen = {root.fqn}
     cur = root
     while not cur.is_protected:

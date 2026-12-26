@@ -21,11 +21,8 @@ from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, Sou
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
 from nominal_refactor_advisor.enum_semantics import PYTHON_ENUM_BASE_AUTHORITY
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
-@dataclass(frozen=True)
-class ClassDeclarationPromotionClass:
-    node: ast.ClassDef
-    @property
-    def is_enum_class(self): return PYTHON_ENUM_BASE_AUTHORITY.matches_any(_class_base_source_names(self.node))
+def class_declaration_promotion_class_is_enum_class(self: ast.ClassDef):
+    return PYTHON_ENUM_BASE_AUTHORITY.matches_any(_class_base_source_names(self))
 
 @dataclass(frozen=True)
 class CarrierFieldProjection(CodemodPayloadRecord):

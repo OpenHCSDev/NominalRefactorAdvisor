@@ -16,7 +16,7 @@ from nominal_refactor_advisor.codemod_declaration_source import ClassBodyTailSou
 from nominal_refactor_advisor.codemod_native_requirements import DeclaredNativeUseInvariants, NativeDefinitionUseRequirement, NativeUseRequirement
 from nominal_refactor_advisor.codemod_payload import codemod_payload_field
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
-from nominal_refactor_advisor.codemod_reproof import DerivationBackedReprovedOperationABC, SourceReprovedOperation
+from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodPlanDocumentSimulation, CodemodSourceSnapshot, FindingRecipeEvaluation, FindingRecipeProofObstacle, RefactorRecipe, RejectedRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
@@ -46,6 +46,7 @@ from nominal_refactor_advisor.value_expression import CompactValueExpression, Le
 from pathlib import Path
 from typing import ClassVar, TypeAlias
 from nominal_refactor_advisor.codemod_payload import SinglePayloadRecordValueCodecABC, SinglePayloadRecordValueCodecABCKind
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 
 RegistryAssignment: TypeAlias = ast.Assign | ast.AnnAssign
 def _assignment_target(statement: RegistryAssignment) -> ast.expr:
@@ -550,12 +551,15 @@ class AutoRegisterMroOrderingDerivation:
         key_function = keyword.value
         return None if not (keyword.arg == 'key' and isinstance(key_function, ast.Lambda) and isinstance(key_function.body, ast.Attribute) and isinstance(key_function.body.value, ast.Name) and (len(key_function.args.args) == 1) and (key_function.body.value.id == key_function.args.args[0].arg)) else key_function.body.attr
 @dataclass(frozen=True, kw_only=True)
-class DeriveAutoRegisterMroOrderingOperation(DerivationBackedReprovedOperationABC):
+class DeriveAutoRegisterMroOrderingOperation(RepositorySourceReprovedOperation):
     def current_source_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]:
         _target_identifier, root_target, _root_node = self.target_node_from_context(context)
         if not root_target.node_kind.is_class: raise ValueError('MRO ordering authority target must be a class')
         return (AuthorityClaim(claimed_symbol=(authority_name := AutoRegisterMroOrderingDerivation.resolution_class_name_for(root_target.name)), authority_kind=SemanticAuthorityKind.CLASS_FAMILY, file_path=root_target.file_path, qualname=authority_name),)
     def required_derivation(self, context: CodemodSelectorContext) -> AutoRegisterMroOrderingDerivation: return AutoRegisterMroOrderingDerivation.discover(context, self.target)
+
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
+        return self.required_derivation(snapshot).source_edits()
 class ManualClassRegistrationFindingRecipeSynthesizer(SourceContextFindingRecipeSynthesizer, AutoRegisterClassRegistryConcept):
     def synthesize_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
         try: parts = self.recipe_parts_for_finding(finding, context)

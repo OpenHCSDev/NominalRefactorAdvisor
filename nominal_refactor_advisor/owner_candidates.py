@@ -135,33 +135,29 @@ class BlockOwnerCandidate(OwnerCandidate):
     def with_kept_copy_refusal(self, refusal):
         return replace(self, receipts=(*self.receipts, refusal))
 
-@dataclass(frozen=True, kw_only=True)
-class SymbolOwnerCandidateABC(OwnerCandidate):
-
-    @property
-    @abstractmethod
-    def symbol(self) -> str:
-        raise NotImplementedError
-
-    @property
-    def subject(self) -> tuple[str, ...]:
-        return (self.symbol,)
-
 
 @dataclass(frozen=True, kw_only=True)
-class SharedBaseOwner(SymbolOwnerCandidateABC, BlockOwnerCandidate):
+class SharedBaseOwner(BlockOwnerCandidate):
 
     symbol: str = ''
     def describe(self):
         return f'shared base `{self.symbol}`'
 
+    @property
+    def subject(self) -> tuple[str, ...]:
+        return (self.symbol,)
+
 @dataclass(frozen=True, kw_only=True)
-class ExistingClassOwner(SymbolOwnerCandidateABC, BlockOwnerCandidate):
+class ExistingClassOwner(BlockOwnerCandidate):
     symbol: str = ''
     held: tuple[str, ...] = ()
 
     def describe(self):
         return f'existing class `{self.symbol}`'
+
+    @property
+    def subject(self) -> tuple[str, ...]:
+        return (self.symbol,)
 
 @dataclass(frozen=True, kw_only=True)
 class ComposeExistingOwner(BlockOwnerCandidate):

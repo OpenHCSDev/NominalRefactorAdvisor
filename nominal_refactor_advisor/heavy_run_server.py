@@ -54,7 +54,7 @@ from nominal_refactor_advisor.heavy_run_lifetime import CoordinatorDraining, Coo
 from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress, ResidentAdmissionUnavailableBlocker, ResidentBudgetMemoryBlocker, ResidentQueueBlocker, ResidentQueuedProgress, ResidentReserveMemoryBlocker, ResidentSecondSlotMemoryBlocker, ResidentSlotHolder, ResidentSlotsBusyBlocker
 from nominal_refactor_advisor.heavy_run_memory_cost import WorkloadMemoryCost
 from nominal_refactor_advisor.heavy_run_reservations import HostMemory, HostMemoryReservations, ResidentDiffLane
-from nominal_refactor_advisor.worker_plan import ProcessTreeMemory
+from nominal_refactor_advisor.worker_plan import process_tree_memory_read
 from nominal_refactor_advisor.heavy_run_zygote import InterruptJob, RunJob, StopZygote, Zygote, ZygoteCommand, ZygoteReply, _FORK_RESIDENT_OP, _REAP_RESIDENT_OP, _STILL_RUNNING_CODE, run_zygote
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.operation_journal import OperationJournal
@@ -306,7 +306,7 @@ class _ResidentSlot:
     interrupted_at: float = 0.0
     active_memory_cost: WorkloadMemoryCost | None = None
     execution_timeout_seconds: float | None = None
-    def current_pss_kib(self) -> int: return 0 if self.backend.dead else ProcessTreeMemory.read(self.backend.pid).proportional_kib
+    def current_pss_kib(self) -> int: return 0 if self.backend.dead else process_tree_memory_read(self.backend.pid)
     def record_completed_peak(self) -> None:
         if self.active_memory_cost is None or (observed_pss_kib := self.current_pss_kib()) <= 0: return
         try: self.active_memory_cost.remember_peak(observed_pss_kib)
@@ -545,7 +545,7 @@ class _ResidentPool(_WorkerTarget):
     def cancel_newest_for_emergency(self, memory: HostMemory) -> bool:
         if any((slot.is_busy and (not slot.backend.dead) and (slot.interrupted_at > 0.0) for slot in self._slots)) or not (busy := [slot for slot in self._slots if slot.is_busy and (not slot.backend.dead) and (slot.interrupted_at == 0.0)]):
             return False
-        pss_by_pid = {slot.backend.pid: ProcessTreeMemory.read(slot.backend.pid).proportional_kib for slot in busy}
+        pss_by_pid = {slot.backend.pid: process_tree_memory_read(slot.backend.pid) for slot in busy}
         victim = max(busy, key=lambda slot: (pss_by_pid.get(slot.backend.pid, 0), slot.started_at))
         victim.mark_interrupted()
         victim_job_id = victim.active_job_id()

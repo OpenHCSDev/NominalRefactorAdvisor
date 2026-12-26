@@ -108,26 +108,12 @@ from nominal_refactor_advisor.refactors.parameter_rename import RenameFunctionPa
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
 
-class _SkippedCodemodClassification:
-    verb_name: str
-    needed_inputs: tuple[NeededInput, ...]
 
-    @property
-    def primary_need(self):
-        return self.needed_inputs[0] if self.needed_inputs else NeededInput.UNTYPED
+@dataclass(frozen=True)
+class SkippedCodemodStep:
     bucket = AliasProperty[str]('primary_need.bucket')
     supplied_by = AliasProperty[str]('primary_need.supplied_by')
     unlock_action = AliasProperty[str]('primary_need.action')
-
-    @property
-    def needed_input_values(self):
-        return tuple((need.value for need in self.needed_inputs)) or (NeededInput.UNTYPED.value,)
-
-    def _classification_dict(self):
-        return {'verb_name': self.verb_name, 'bucket': self.bucket, 'needed_inputs': list(self.needed_input_values), 'supplied_by': self.supplied_by}
-
-@dataclass(frozen=True)
-class SkippedCodemodStep(_SkippedCodemodClassification):
     step_index: int
     verb_name: str
     error_type: str
@@ -137,8 +123,22 @@ class SkippedCodemodStep(_SkippedCodemodClassification):
     def to_dict(self):
         return {'step_index': self.step_index, 'error_type': self.error_type, 'error': self.error, **self._classification_dict()}
 
+    @property
+    def primary_need(self):
+        return self.needed_inputs[0] if self.needed_inputs else NeededInput.UNTYPED
+
+    @property
+    def needed_input_values(self):
+        return tuple((need.value for need in self.needed_inputs)) or (NeededInput.UNTYPED.value,)
+
+    def _classification_dict(self):
+        return {'verb_name': self.verb_name, 'bucket': self.bucket, 'needed_inputs': list(self.needed_input_values), 'supplied_by': self.supplied_by}
+
 @dataclass(frozen=True)
-class SkippedCodemodGroup(_SkippedCodemodClassification):
+class SkippedCodemodGroup:
+    bucket = AliasProperty[str]('primary_need.bucket')
+    supplied_by = AliasProperty[str]('primary_need.supplied_by')
+    unlock_action = AliasProperty[str]('primary_need.action')
     verb_name: str
     needed_inputs: tuple[NeededInput, ...]
     step_indices: tuple[int, ...]
@@ -158,6 +158,17 @@ class SkippedCodemodGroup(_SkippedCodemodClassification):
         groups = [cls(verb_name=verb_name, needed_inputs=needs, step_indices=tuple((step.step_index for step in members))) for (_bucket, needs, verb_name), members in grouped.items()]
         groups.sort(key=lambda g: (-g.step_count, g.bucket, g.verb_name, g.needed_input_values))
         return tuple(groups)
+
+    @property
+    def primary_need(self):
+        return self.needed_inputs[0] if self.needed_inputs else NeededInput.UNTYPED
+
+    @property
+    def needed_input_values(self):
+        return tuple((need.value for need in self.needed_inputs)) or (NeededInput.UNTYPED.value,)
+
+    def _classification_dict(self):
+        return {'verb_name': self.verb_name, 'bucket': self.bucket, 'needed_inputs': list(self.needed_input_values), 'supplied_by': self.supplied_by}
 
 def _release_superseded_snapshot_caches(previous: CodemodSourceSnapshot, current: CodemodSourceSnapshot, *, anchor_snapshot: CodemodSourceSnapshot | None=None, reclaim_heap: bool=False) -> None:
     had_heavy_flow = previous.has_heavy_product_flow() or current.has_heavy_product_flow()
@@ -1226,17 +1237,8 @@ class ExtractCodemodVerb(ExtractArguments, SingleOperationCodemodVerb):
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
         return extract_symbol_closure_operation(args.source, args.destination, _split_symbol_list(args.roots), stop_at=_split_symbol_list(args.stop), max_symbols=args.max_symbols, preserve_exports=bool(args.preserve_exports), prune_source_exports=not bool(args.no_prune_source_exports), destination_docstring=args.docstring, wire_package_init=bool(args.wire_package_init), import_destination_from_source=bool(args.import_destination_from_source), existing_destination_owner=bool(args.existing_destination_owner), extract_base_below_subclasses=bool(args.extract_base_below_subclasses), registration_anchors=tuple(args.registration_anchors), allow_source_module_observers=tuple(args.allow_source_module_observers))
 
-class _MovedModuleStringAuditMixin:
 
-    @classmethod
-    def moved_module_mapping(cls, *, args: argparse.Namespace, snapshot: CodemodSourceSnapshot, result: CodemodExecutionResult, roots: Sequence[str]) -> dict[str, str]:
-        return {}
-
-    @classmethod
-    def post_execution_string_outcome(cls, *, args: argparse.Namespace, snapshot: CodemodSourceSnapshot, result: CodemodExecutionResult, roots: Sequence[str]) -> StringRewriteOutcome:
-        return StringRewriteOutcome() if not (deleted := result.deleted_file_paths) else rewrite_and_audit_moved_module_strings(cls.moved_module_mapping(args=args, snapshot=snapshot, result=result, roots=roots), roots=roots, rewritten_text_by_path=result.simulation.simulation.rewritten_sources, deleted_paths=frozenset(deleted), rewrite_strings=bool(args.rewrite_strings), rewrite_configs=bool(args.rewrite_configs), apply=result.applied)
-
-class MoveCodemodVerb(_MovedModuleStringAuditMixin, MoveArguments, SingleOperationCodemodVerb):
+class MoveCodemodVerb(MoveArguments, SingleOperationCodemodVerb):
 
     @classmethod
     def moved_module_mapping(cls, *, args: argparse.Namespace, snapshot: CodemodSourceSnapshot, result: CodemodExecutionResult, roots: Sequence[str]) -> dict[str, str]:
@@ -1248,7 +1250,19 @@ class MoveCodemodVerb(_MovedModuleStringAuditMixin, MoveArguments, SingleOperati
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
         return WholeModuleRelocationOperationABC.for_destination(target=SourceRewriteTarget(file_path=_resolved_posix(args.source)), destination_path=_resolved_posix(args.destination), allow_existing_destination=bool(args.into_existing))
 
-class MovePackageCodemodVerb(_MovedModuleStringAuditMixin, MovePackageArguments, CodemodCliVerb):
+    @classmethod
+    def post_execution_string_outcome(cls, *, args: argparse.Namespace, snapshot: CodemodSourceSnapshot, result: CodemodExecutionResult, roots: Sequence[str]) -> StringRewriteOutcome:
+        return StringRewriteOutcome() if not (deleted := result.deleted_file_paths) else rewrite_and_audit_moved_module_strings(
+            cls.moved_module_mapping(args=args, snapshot=snapshot, result=result, roots=roots),
+            roots=roots,
+            rewritten_text_by_path=result.simulation.simulation.rewritten_sources,
+            deleted_paths=frozenset(deleted),
+            rewrite_strings=bool(args.rewrite_strings),
+            rewrite_configs=bool(args.rewrite_configs),
+            apply=result.applied,
+        )
+
+class MovePackageCodemodVerb(MovePackageArguments, CodemodCliVerb):
 
     @classmethod
     def moved_module_mapping(cls, *, args: argparse.Namespace, snapshot: CodemodSourceSnapshot, result: CodemodExecutionResult, roots: Sequence[str]) -> dict[str, str]:
@@ -1274,6 +1288,18 @@ class MovePackageCodemodVerb(_MovedModuleStringAuditMixin, MovePackageArguments,
     @classmethod
     def build_operations(cls, args: argparse.Namespace, snapshot: CodemodSourceSnapshot) -> tuple[RefactorRecipeOperation, ...]:
         return relocate_package_operations(args.source_dir, args.destination_dir, snapshot, allow_existing_destination=bool(args.into_existing))
+
+    @classmethod
+    def post_execution_string_outcome(cls, *, args: argparse.Namespace, snapshot: CodemodSourceSnapshot, result: CodemodExecutionResult, roots: Sequence[str]) -> StringRewriteOutcome:
+        return StringRewriteOutcome() if not (deleted := result.deleted_file_paths) else rewrite_and_audit_moved_module_strings(
+            cls.moved_module_mapping(args=args, snapshot=snapshot, result=result, roots=roots),
+            roots=roots,
+            rewritten_text_by_path=result.simulation.simulation.rewritten_sources,
+            deleted_paths=frozenset(deleted),
+            rewrite_strings=bool(args.rewrite_strings),
+            rewrite_configs=bool(args.rewrite_configs),
+            apply=result.applied,
+        )
 
 def _build_dissolve_op(args: argparse.Namespace) -> RefactorRecipeOperation:
     if args.into_existing:

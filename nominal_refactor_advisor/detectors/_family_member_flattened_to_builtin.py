@@ -10,8 +10,9 @@ from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProje
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import DetailNamedSite, RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.restated_fact_observations import ModuleBuiltSiteFamily, RestatingSiteModule
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteModule
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModuleT
 Literal = bool | int | float | str | None
 _COERCIONS: dict[str, type] = {'bool': bool, 'int': int, 'float': float, 'str': str}
 _MISSING = object()
@@ -121,11 +122,15 @@ def _build_flattening_module(parsed_module: ParsedModule) -> FlatteningModule:
     _walk(parsed_module.module.body, ())
     return FlatteningModule(module_name=mod_name, sites=tuple(literals), kinds=tuple(kinds), fields=tuple(fields), coercions=tuple(coercions))
 
-class FlatteningProjectionFamily(ModuleBuiltSiteFamily[FlatteningModule]):
+class FlatteningProjectionFamily(RestatingSiteFamily[RestatingSiteModuleT]):
+    _registry_skip = True
     item_type = FlatteningModule
     focused_report_local_only = False
     @classmethod
     def build_module(cls, parsed_module, sites): return _build_flattening_module(parsed_module)
+
+    @classmethod
+    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]: return iter(())
 
 def _has_coercion_collision(sites: Sequence[FamilyLiteralSite]) -> bool:
     if len({type(s.value) for s in sites}) <= 1: return False

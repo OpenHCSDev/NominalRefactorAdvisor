@@ -663,17 +663,10 @@ class HiddenImportCycleMetrics(DeclaredBasePickMetrics):
         short = self.hub.rpartition('.')[2]
         return None if (name := reserve_fresh_declaration_name(f"{_default_pascal_name(short, 'Hub')}Contract", used_names)) is None else DefaultBasePickSpec(owner=self.hub, name=name, judgement=_clean_pick_docstring(f'Contract base for {short}.'))
 
-class ConsumerBasePickMetrics(DeclaredBasePickMetrics):
-    consumer_symbol: str
-
-    def base_pick_owner_name(self, authority_evidence):
-        return self.consumer_symbol
-
-    base_pick_owner_label = 'consumer'
-
 
 @dataclass(frozen=True)
-class OwnTypeTestMetrics(ConsumerBasePickMetrics):
+class OwnTypeTestMetrics(DeclaredBasePickMetrics):
+    base_pick_owner_label = 'consumer'
     consumer_symbol: str
     test_line: int
     tested_symbols: tuple[str, ...] = ()
@@ -694,6 +687,9 @@ class OwnTypeTestMetrics(ConsumerBasePickMetrics):
         owner_short = prefix.rpartition('.')[2]
         return None if (name := reserve_fresh_declaration_name(preferred, used_names, alternatives=(f"{preferred}_for_{_default_snake_name(owner_short, 'owner')}",) if owner_short else ())) is None else DefaultBasePickSpec(owner=self.consumer_symbol, name=name, judgement=_clean_pick_docstring(f'Dispatch behavior for {short}.'))
 
+    def base_pick_owner_name(self, authority_evidence):
+        return self.consumer_symbol
+
 @dataclass(frozen=True)
 class SilentExceptionFallbackMetrics(FindingMetrics):
     handler_signature: str
@@ -706,7 +702,8 @@ class SilentExceptionFallbackMetrics(FindingMetrics):
 
 
 @dataclass(frozen=True)
-class ConstantSubtypeAnswerMetrics(ConsumerBasePickMetrics):
+class ConstantSubtypeAnswerMetrics(DeclaredBasePickMetrics):
+    base_pick_owner_label = 'consumer'
     member_name: str
     declaring_family: str
     consumer_symbol: str
@@ -732,6 +729,9 @@ class ConstantSubtypeAnswerMetrics(ConsumerBasePickMetrics):
 
     def regressed_against(self, base):
         return base.has_fewer_consumer_locations_than(len(self.consumer_locations))
+
+    def base_pick_owner_name(self, authority_evidence):
+        return self.consumer_symbol
 
 @dataclass(frozen=True)
 class OwnStateBranchAnswerMetrics(DeclaredBasePickMetrics):
@@ -761,7 +761,8 @@ class OwnStateBranchAnswerMetrics(DeclaredBasePickMetrics):
         return base.has_fewer_consumer_locations_than(len(self.consumer_locations))
 
 @dataclass(frozen=True)
-class ForeignAbsenceProbeMetrics(ConsumerBasePickMetrics):
+class ForeignAbsenceProbeMetrics(DeclaredBasePickMetrics):
+    base_pick_owner_label = 'consumer'
     consumer_symbol: str
     subject_source: str
     probe_lines: tuple[int, ...]
@@ -777,6 +778,9 @@ class ForeignAbsenceProbeMetrics(ConsumerBasePickMetrics):
     def default_base_pick_spec(self, authority_evidence: SourceLocation | None, used_names: set[str]) -> DefaultBasePickSpec | None:
         method_name = reserve_fresh_declaration_name(f"for_{_default_snake_name(self.subject_source.rpartition('.')[2] or self.subject_source, 'field')}_{_default_snake_name(self.consumer_symbol.rpartition('.')[2], 'use')}", used_names)
         return None if method_name is None else DefaultBasePickSpec(owner=self.consumer_symbol, name=method_name, judgement=_clean_pick_docstring(f'Handle {self.subject_source} presence for {self.consumer_symbol}.'))
+
+    def base_pick_owner_name(self, authority_evidence):
+        return self.consumer_symbol
 
 @dataclass(frozen=True)
 class ThreadedAbsenceMetrics(DeclaredBasePickMetrics):
@@ -901,17 +905,6 @@ class ParameterThreadMetrics(FindingMetrics):
     def semantic_fact_names(self) -> tuple[str, ...]:
         return self.shared_parameter_names
 
-@dataclass(frozen=True, kw_only=True)
-class FindingSemantics(SemanticRecord):
-    pattern_id: PatternId
-    title: str
-    why: str
-    capability_gap: str
-    relation_context: str
-    confidence: ConfidenceLevel = MEDIUM_CONFIDENCE
-    certification: CertificationLevel = STRONG_HEURISTIC
-    capability_tags: tuple[CapabilityTag, ...] = field(default_factory=tuple)
-    observation_tags: tuple[ObservationTag, ...] = field(default_factory=tuple)
 
 class FindingBuildContextKwargs(TypedDict, total=False):
     compression_certificate: CompressionCertificate | None
@@ -955,13 +948,22 @@ class FindingObligationClass(SemanticRecord):
     declaration: NominalDeclarationIdentity
 
     @classmethod
-    def from_semantics(cls, semantics: FindingSemantics, *, declaration: type[RequiredRelationDeclaration]) -> FindingObligationClass:
+    def from_semantics(cls, semantics: RefactorFinding | FindingSpec, *, declaration: type[RequiredRelationDeclaration]) -> FindingObligationClass:
         if semantics.pattern_id is not (pattern_id := declaration.required_relation_pattern_id()):
             raise ValueError(f'{declaration.required_relation_identity()} owns {pattern_id.name}, but the finding reports {semantics.pattern_id.name}.')
         return cls(declaration=declaration.required_relation_identity())
 
 @dataclass(frozen=True)
-class RefactorFinding(FindingSemantics):
+class RefactorFinding(SemanticRecord):
+    pattern_id: PatternId = field(kw_only=True)
+    title: str = field(kw_only=True)
+    why: str = field(kw_only=True)
+    capability_gap: str = field(kw_only=True)
+    relation_context: str = field(kw_only=True)
+    confidence: ConfidenceLevel = field(default=MEDIUM_CONFIDENCE, kw_only=True)
+    certification: CertificationLevel = field(default=STRONG_HEURISTIC, kw_only=True)
+    capability_tags: tuple[CapabilityTag, ...] = field(kw_only=True, default_factory=tuple)
+    observation_tags: tuple[ObservationTag, ...] = field(kw_only=True, default_factory=tuple)
     detector_id: str
     summary: str
     evidence: tuple[SourceLocation, ...] = field(default_factory=tuple)
@@ -1025,8 +1027,17 @@ class RefactorFinding(FindingSemantics):
         return replace(self, evidence=tuple((replace(item, file_path=normalize(item.file_path)) for item in self.evidence)), projection_evidence=None if self.projection_evidence is None else replace(self.projection_evidence, file_path=normalize(self.projection_evidence.file_path)), authority_evidence=None if self.authority_evidence is None else replace(self.authority_evidence, file_path=normalize(self.authority_evidence.file_path)))
 
 @dataclass(frozen=True)
-class FindingSpec(FindingSemantics):
+class FindingSpec(SemanticRecord):
 
+    pattern_id: PatternId = field(kw_only=True)
+    title: str = field(kw_only=True)
+    why: str = field(kw_only=True)
+    capability_gap: str = field(kw_only=True)
+    relation_context: str = field(kw_only=True)
+    confidence: ConfidenceLevel = field(default=MEDIUM_CONFIDENCE, kw_only=True)
+    certification: CertificationLevel = field(default=STRONG_HEURISTIC, kw_only=True)
+    capability_tags: tuple[CapabilityTag, ...] = field(kw_only=True, default_factory=tuple)
+    observation_tags: tuple[ObservationTag, ...] = field(kw_only=True, default_factory=tuple)
     def build(self, detector_id, summary, evidence, /, context=None, **overrides):
         return FindingBuildContext.merge(context, **overrides).finding(self, detector_id, summary, evidence)
 

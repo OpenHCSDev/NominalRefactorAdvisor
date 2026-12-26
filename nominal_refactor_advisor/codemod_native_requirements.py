@@ -5,7 +5,7 @@ from functools import cached_property
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.captured_reference import OpenCapturedReference
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
-from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord, ResolvableCodemodPayloadRecord
+from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
 from nominal_refactor_advisor.codemod_source_edits import CodemodSourceRevision
@@ -17,6 +17,7 @@ from nominal_refactor_advisor.product_flow import CompactDefinitionTarget, Compa
 from nominal_refactor_advisor.product_flow_authority import SourceProductFlowRepository
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
+from abc import ABC
 
 @dataclass(frozen=True)
 class NativeUseReceipt(CodemodPayloadRecord):
@@ -32,7 +33,7 @@ class NativeUseReceipt(CodemodPayloadRecord):
             raise ValueError('Native-use requirements need distinct declared expectations')
 
 @dataclass(frozen=True)
-class DeclaredNativeUseInvariants(ResolvableCodemodPayloadRecord['tuple[NativeUseRequirement, ...]', 'tuple[NativeUseResolution, ...]']):
+class DeclaredNativeUseInvariants(CodemodPayloadRecord, ABC):
     requirements: tuple[NativeUseReceipt, ...] = ()
     rationale: str = ''
 

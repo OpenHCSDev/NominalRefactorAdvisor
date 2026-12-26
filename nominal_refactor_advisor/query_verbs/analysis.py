@@ -100,13 +100,9 @@ class _DisjointRelation(_ConvergenceRelation):
     @classmethod
     def included_under(cls, *, convergent_only): return not convergent_only
 
-@dataclass(frozen=True)
-class _ClusterRow(QueryReportRow, ABC):
-    @abstractmethod
-    def member_keys(self): return None
 
 @dataclass(frozen=True)
-class _ParallelMethodCluster(_ClusterRow):
+class _ParallelMethodCluster(QueryReportRow, ABC):
     method: str
     params: tuple[str, ...]
     member_count: int
@@ -135,7 +131,7 @@ class _ScopeMotifProfile:
         return self.rel_file != other.rel_file and kernel in shared_loop_ops and (len(shared_loop_ops) >= _MIN_SHARED_LOOP_OPS)
 
 @dataclass(frozen=True)
-class _MotifClusterRow(_ClusterRow):
+class _MotifClusterRow(QueryReportRow, ABC):
     relation: str
     relation_detail: str
     is_convergent: bool

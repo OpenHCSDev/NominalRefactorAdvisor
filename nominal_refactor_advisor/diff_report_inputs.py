@@ -52,13 +52,11 @@ class DiffCaptureProvenance:
     submission_capture: str = 'Heavy CLI captures Git facts and consumer sources before enqueue; direct API captures Git facts at entry. The report does not embed the consumer corpus.'
     replay_archive: str = 'Not recorded: source and dependency bytes are not embedded; environment is report-process metadata.'
 
-@dataclass(frozen=True, kw_only=True)
-class AnalysisTargetFields:
-    analysis_roots: tuple[str, ...]
-    config: DetectorConfig
 
 @dataclass(frozen=True, kw_only=True)
-class DiffReportContext(SubmittedDiffSelectionFields, _DiscoveredDiffScope, AnalysisTargetFields):
+class DiffReportContext(SubmittedDiffSelectionFields, _DiscoveredDiffScope):
+    analysis_roots: tuple[str, ...]
+    config: DetectorConfig
     environment: ReportEnvironment
     submitted_git_ref: SubmittedGitRef
 

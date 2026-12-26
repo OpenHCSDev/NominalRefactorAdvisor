@@ -93,7 +93,7 @@ def build_refactor_execution_plan(findings: list[RefactorFinding], root: Path) -
     if not findings:
         return RefactorExecutionPlanReport(classes=(), edges=(), total_finding_count=0, connected_component_count=0)
     relation_graph = _FindingRelationGraph.from_findings(tuple(findings), root)
-    return RefactorExecutionPlanReport(classes=(execution_classes := tuple((_execution_class_from_input(row) for row in sorted([_execution_class_input_authority_input(_f_cluster=cluster, _f_root=root, _f_relation_graph=relation_graph) for cluster in ExecutionPartitionPlanner(root).clusters(findings)], key=lambda row: (row.subsystem, row.finding_ids))))), edges=relation_graph.edges, total_finding_count=len(findings), connected_component_count=len(execution_classes))
+    return RefactorExecutionPlanReport(classes=(execution_classes := tuple((_execution_class_from_input(row) for row in sorted([_execution_class_input_authority_input(_f_cluster=cluster, _f_root=root, _f_relation_graph=relation_graph) for cluster in _execution_partition_planner_clusters((root), findings)], key=lambda row: (row.subsystem, row.finding_ids))))), edges=relation_graph.edges, total_finding_count=len(findings), connected_component_count=len(execution_classes))
 
 def build_refactor_execution_plan_from_groups(finding_groups: Sequence[Sequence[RefactorFinding]], root: Path) -> RefactorExecutionPlanReport:
     clusters = tuple((_FindingCluster.from_findings(finding_tuple, root) for group in finding_groups for finding_tuple in (sorted_tuple(group, key=lambda finding: finding.stable_id),) if finding_tuple))
@@ -298,25 +298,20 @@ class ExecutionPartitionAxis(SemanticRecord):
     def subsystem_label(self):
         return f'{self.evidence_file.as_posix()}::pattern_{self.pattern.value}'
 
-@dataclass(frozen=True)
-class ExecutionPartitionPlanner(SemanticRecord):
-    root: Path
+def _execution_partition_planner_clusters(self: Path, findings: list[RefactorFinding]) -> list[_FindingCluster]:
+    grouped: dict[ExecutionPartitionAxis, list[RefactorFinding]] = defaultdict(list)
+    for finding in findings:
+        grouped[_execution_partition_planner_axis_for(self, finding)].append(finding)
+    return sorted((_execution_partition_planner_cluster_for_axis(axis, group_findings) for axis, group_findings in grouped.items()), key=lambda cluster: (cluster.subsystem, len(cluster.findings)))
 
-    def clusters(self, findings: list[RefactorFinding]) -> list[_FindingCluster]:
-        grouped: dict[ExecutionPartitionAxis, list[RefactorFinding]] = defaultdict(list)
-        for finding in findings:
-            grouped[self.axis_for(finding)].append(finding)
-        return sorted((self.cluster_for_axis(axis, group_findings) for axis, group_findings in grouped.items()), key=lambda cluster: (cluster.subsystem, len(cluster.findings)))
+def _execution_partition_planner_cluster_for_axis(axis: ExecutionPartitionAxis, findings: Sequence[RefactorFinding]) -> _FindingCluster:
+    return _FindingCluster(subsystem=axis.subsystem_label, findings=(finding_tuple := sorted_tuple(findings, key=lambda finding: (finding.pattern_id, finding.title, finding.stable_id))), evidence=_finding_projection_combined_evidence(finding_tuple))
 
-    @staticmethod
-    def cluster_for_axis(axis: ExecutionPartitionAxis, findings: Sequence[RefactorFinding]) -> _FindingCluster:
-        return _FindingCluster(subsystem=axis.subsystem_label, findings=(finding_tuple := sorted_tuple(findings, key=lambda finding: (finding.pattern_id, finding.title, finding.stable_id))), evidence=_finding_projection_combined_evidence(finding_tuple))
+def _execution_partition_planner_axis_for(self: Path, finding: RefactorFinding) -> ExecutionPartitionAxis:
+    return ExecutionPartitionAxis(pattern=finding.pattern_id, evidence_file=_execution_partition_planner_primary_evidence_file(self, finding))
 
-    def axis_for(self, finding: RefactorFinding) -> ExecutionPartitionAxis:
-        return ExecutionPartitionAxis(pattern=finding.pattern_id, evidence_file=self.primary_evidence_file(finding))
-
-    def primary_evidence_file(self, finding: RefactorFinding) -> Path:
-        return Path(self.root.name) if not (paths := tuple(sorted((_safe_relative(path, self.root) for path in _evidence_paths(finding))))) else paths[0]
+def _execution_partition_planner_primary_evidence_file(self: Path, finding: RefactorFinding) -> Path:
+    return Path(self.name) if not (paths := tuple(sorted((_safe_relative(path, self) for path in _evidence_paths(finding))))) else paths[0]
 
 def _symbol_roots(finding: RefactorFinding) -> set[str]:
     return {root for item in finding.evidence if (root := item.symbol.replace(':', '.').split('.', maxsplit=1)[0]) and (not root.startswith('<'))}

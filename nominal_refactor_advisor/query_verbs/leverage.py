@@ -40,7 +40,7 @@ from nominal_refactor_advisor.query_records import QueryClassRecord, QueryModule
 from nominal_refactor_advisor.query_report_rows import QueryPayload
 from nominal_refactor_advisor.query_verbs.analysis import ParallelPathsQueryVerb, _AnyModuleEdgeScope, _MotifClusterRow, _ParallelMethodCluster, _find_parallel_method_contracts, _find_parallel_motif_clusters
 from nominal_refactor_advisor.query_verbs.audit import AdoptionCells, AdoptionMatrixQueryVerb, ZeroCallerCapabilityMethod
-from nominal_refactor_advisor.query_verbs.base import PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVerb
+from nominal_refactor_advisor.query_verbs.base import PlanEmittingQueryMixin, SubtreeScoped
 from nominal_refactor_advisor.query_verbs.family_shared_work import SingledispatchMatrixRow, find_singledispatch_matrices
 from nominal_refactor_advisor.query_verbs.mro import MroQueryVerb
 from nominal_refactor_advisor.query_verbs.shared_members import MemberKind, MethodKind, SharedDeclarations
@@ -2611,7 +2611,7 @@ class ClassDenominatorLedger(QueryPayload):
         )
 
 
-class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVerb):
+class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped):
     verb_name = 'leverage'
     help_text = 'First-contact meta-query ranking net-negative code/class deletion levers (bounded fast map by default on large repos >400 modules; pass --full for deep cross-module analyses, --fast-only to force fast mode, --timing for ranked phase timings)'
 

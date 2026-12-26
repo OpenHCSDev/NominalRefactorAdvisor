@@ -29,7 +29,7 @@ class CompactFunctionParameter(ABC):
     @staticmethod
     def from_source(source: FunctionParameterSource) -> CompactFunctionParameter: return source.answer(PARAMETER_RECORD)
     @staticmethod
-    def declared_by(argument: ast.arg, kind: CompactParameterKind) -> UndefaultedFunctionParameter:
+    def declared_by(argument: ast.arg, kind: CompactParameterKind) -> UndefaultedAnnotatedParameter | UndefaultedUnannotatedParameter:
         match argument:
             case ast.arg(annotation=ast.expr() as annotation): return UndefaultedAnnotatedParameter(argument.arg, kind, ast.unparse(annotation))
         return UndefaultedUnannotatedParameter(argument.arg, kind)
@@ -37,7 +37,7 @@ class CompactFunctionParameter(ABC):
     @abstractmethod
     def defaulted(self) -> DefaultedFunctionParameter: raise NotImplementedError
     @abstractmethod
-    def undefaulted(self) -> UndefaultedFunctionParameter: raise NotImplementedError
+    def undefaulted(self) -> UndefaultedAnnotatedParameter | UndefaultedUnannotatedParameter: raise NotImplementedError
     @property
     @abstractmethod
     def undefaulted_names(self) -> frozenset[str]: raise NotImplementedError
@@ -53,10 +53,6 @@ class DefaultedFunctionParameter(CompactFunctionParameter, ABC):
     @property
     def undefaulted_names(self): return frozenset()
 @dataclass(frozen=True, slots=True)
-class UndefaultedFunctionParameter(CompactFunctionParameter, ABC):
-    @property
-    def undefaulted_names(self): return frozenset({self.name})
-@dataclass(frozen=True, slots=True)
 class AnnotatedParameter(CompactFunctionParameter, ABC):
     annotation_expression: str
     def defaulted(self): return DefaultedAnnotatedParameter(self.name, self.kind, self.annotation_expression)
@@ -65,21 +61,26 @@ class AnnotatedParameter(CompactFunctionParameter, ABC):
     def plain_undefaulted_names(self): return frozenset()
     @property
     def annotations_by_name(self): return {self.name: self.annotation_expression}
-@dataclass(frozen=True, slots=True)
-class UnannotatedParameter(CompactFunctionParameter, ABC):
-    def defaulted(self): return DefaultedUnannotatedParameter(self.name, self.kind)
-    def undefaulted(self): return UndefaultedUnannotatedParameter(self.name, self.kind)
-    plain_undefaulted_names = AliasProperty[frozenset[str]]('undefaulted_names')
-    @property
-    def annotations_by_name(self): return {}
 @dataclass(frozen=True)
 class DefaultedAnnotatedParameter(DefaultedFunctionParameter, AnnotatedParameter): pass
 @dataclass(frozen=True, slots=True)
-class DefaultedUnannotatedParameter(DefaultedFunctionParameter, UnannotatedParameter): pass
+class DefaultedUnannotatedParameter(DefaultedFunctionParameter): pass
 @dataclass(frozen=True, slots=True)
-class UndefaultedAnnotatedParameter(UndefaultedFunctionParameter, AnnotatedParameter): pass
+class UndefaultedAnnotatedParameter(AnnotatedParameter):
+    @property
+    def undefaulted_names(self): return frozenset({self.name})
 @dataclass(frozen=True, slots=True)
-class UndefaultedUnannotatedParameter(UndefaultedFunctionParameter, UnannotatedParameter): pass
+class UndefaultedUnannotatedParameter(CompactFunctionParameter, ABC):
+    plain_undefaulted_names = AliasProperty[frozenset[str]]('undefaulted_names')
+    @property
+    def undefaulted_names(self): return frozenset({self.name})
+
+    def defaulted(self): return DefaultedUnannotatedParameter(self.name, self.kind)
+
+    def undefaulted(self): return UndefaultedUnannotatedParameter(self.name, self.kind)
+
+    @property
+    def annotations_by_name(self): return {}
 def ParameterRecord() -> ParameterDefaultQuestion[CompactFunctionParameter]: return ParameterDefaultQuestion[CompactFunctionParameter](_fn_defaulted=lambda source: CompactFunctionParameter.declared_by(source.argument, source.kind).defaulted(), _fn_undefaulted=lambda source: CompactFunctionParameter.declared_by(source.argument, source.kind))
 PARAMETER_RECORD = ParameterRecord()
 @dataclass(frozen=True, slots=True)

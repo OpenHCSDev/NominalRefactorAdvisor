@@ -24,13 +24,8 @@ class SourceLineReference:
     def of_frame(cls, frame: FrameType) -> Self:
         return cls(frame.f_code.co_filename, frame.f_lineno)
 
-@dataclass(frozen=True, slots=True)
-class EvidenceSymbol(SemanticRecord):
-    value: str
-
-    @property
-    def subject(self):
-        return self.value.split(':', 1)[0]
+def _evidence_symbol_subject(self: str):
+    return self.split(':', 1)[0]
 
 @dataclass(frozen=True, slots=True)
 class SourceLocation(SourceLineReference, SemanticRecord):
@@ -38,7 +33,7 @@ class SourceLocation(SourceLineReference, SemanticRecord):
 
     @property
     def subject_symbol(self):
-        return EvidenceSymbol(self.symbol).subject
+        return _evidence_symbol_subject((self.symbol))
 
     @property
     def subject_key(self):

@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.report_text import HeadlineReport
 from collections.abc import Mapping, Iterable, Sequence
 from nominal_refactor_advisor.stratum_contract import StratumGraph
 import ast
@@ -15,6 +14,7 @@ from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_ast_probes import _bare_name_id, _is_property_decorator
 from nominal_refactor_advisor.symbol_graph import SymbolDependencyGraph
+from abc import ABC
 _SEAM_BASE_NAMES = frozenset({'Protocol', 'ABC', 'ABCMeta'})
 _SEAM_SUFFIXES = ('Adapter', 'Hook', 'Bridge', 'Port', 'Protocol', 'Proxy', 'Shim', 'Wrapper')
 
@@ -47,7 +47,7 @@ def _graph_maps(graph: SourceModuleImportGraph, repo_root: Path) -> tuple[dict[s
     return (mod_to_path, path_to_mod, fwd, {m: frozenset(callers) for m, callers in rev_sets.items()})
 
 @dataclass(frozen=True)
-class CoRelocationCluster(HeadlineReport):
+class CoRelocationCluster(ABC):
     source_package: str
     target_package: str
     moved_count: int
@@ -242,7 +242,7 @@ def _collect_indirection_seams(tree: ast.Module) -> tuple[set[str], set[str]]:
     return (class_seams, func_seams | {f'{cn}.{mn}' for cn, mn in cand_methods if mn not in non_fwd})
 
 @dataclass(frozen=True)
-class SeamGrowthComparison(HeadlineReport):
+class SeamGrowthComparison(ABC):
     caller_path: str
     cut_edge_count: int
     cut_targets: tuple[str, ...]

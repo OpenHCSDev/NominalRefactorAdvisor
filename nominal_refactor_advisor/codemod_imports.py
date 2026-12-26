@@ -12,7 +12,17 @@ from nominal_refactor_advisor.ast_field_decoders import end_column_offsets
 from nominal_refactor_advisor.ast_projection import ast_line_span, iter_ast_preorder
 from nominal_refactor_advisor.codemod_import_scopes import ImportStatement, ModuleImportScope, TypeCheckingGuardProjection
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.codemod_source_edits import KeyedSourceEditCoalescence, PhysicalSourceEdit, PhysicalSourceEditConflictError, SingleFileNominalSourceEditABC, SourceInsertion, SourceLineSpan, SourceSpanDeletion, SourceSpanReplacement, SourceTextGeometry, SourceTextSpan
+from nominal_refactor_advisor.codemod_source_edits import (
+    KeyedSourceEditCoalescence,
+    PhysicalSourceEdit,
+    PhysicalSourceEditConflictError,
+    SourceInsertion,
+    SourceLineSpan,
+    SourceSpanDeletion,
+    SourceSpanReplacement,
+    SourceTextGeometry,
+    SourceTextSpan,
+)
 from nominal_refactor_advisor.codemod_spacing import DestinationInsertionSpacing, SourceInsertionLayer
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
@@ -206,7 +216,8 @@ def _obsolete_names_in_tree(root: ast.AST, replaced_spans: tuple[_AstNodeSpan, .
     return frozenset(_partitioner_removed_names - _partitioner_outside_names - introduced_names)
 
 @dataclass(frozen=True, kw_only=True)
-class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEditABC):
+class ModuleImportMutation(KeyedSourceEditCoalescence):
+    file_path: str
     additions: tuple[RequestedImportStatement, ...] = ()
     removals: tuple[ImportNameRemoval, ...] = ()
     bound_name_removals: tuple[ImportBoundNameRemoval, ...] = ()

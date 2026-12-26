@@ -50,30 +50,27 @@ class MethodPromotionInspection:
     admitted_decorators: frozenset[str]
     admit_mro_pickle_hooks: bool = False
 
-@dataclass(frozen=True)
-class ClassMethodReceiverRequirements:
-    member_names: frozenset[str]
-    @classmethod
-    def from_method(cls, method: ast.FunctionDef | ast.AsyncFunctionDef) -> ClassMethodReceiverRequirements:
-        if (receiver_name := cls.receiver_name(method)) is None: return cls(frozenset())
-        aliases = cls.receiver_aliases(method, receiver_name)
-        return cls(frozenset((node.attr for node in ast.walk(method) if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and (node.value.id in aliases))))
-    @staticmethod
-    def receiver_aliases(method: ast.FunctionDef | ast.AsyncFunctionDef, receiver_name: str) -> frozenset[str]:
-        alias_targets_by_source: dict[str, set[str]] = defaultdict(set)
-        for node in ast.walk(method):
-            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Name): alias_targets_by_source[node.value.id].update((target.id for target in node.targets if isinstance(target, ast.Name)))
-            elif isinstance(node, ast.AnnAssign | ast.NamedExpr) and isinstance(node.target, ast.Name) and isinstance(node.value, ast.Name): alias_targets_by_source[node.value.id].add(node.target.id)
-        aliases = {receiver_name}
-        pending = deque((receiver_name,))
-        while pending:
-            for target_name in alias_targets_by_source[pending.popleft()]:
-                if target_name in aliases: continue
-                aliases.add(target_name)
-                pending.append(target_name)
-        return frozenset(aliases)
-    @staticmethod
-    def receiver_name(method: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None: return None if any((isinstance(decorator, ast.Name) and decorator.id == 'staticmethod' for decorator in method.decorator_list)) else positional_parameters[0].arg if (positional_parameters := (*method.args.posonlyargs, *method.args.args)) else None
+def class_method_receiver_requirements_from_method(method: ast.FunctionDef | ast.AsyncFunctionDef) -> frozenset[str]:
+    if (receiver_name := class_method_receiver_requirements_receiver_name(method)) is None: return (frozenset())
+    aliases = class_method_receiver_requirements_receiver_aliases(method, receiver_name)
+    return (frozenset((node.attr for node in ast.walk(method) if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and (node.value.id in aliases))))
+
+def class_method_receiver_requirements_receiver_aliases(method: ast.FunctionDef | ast.AsyncFunctionDef, receiver_name: str) -> frozenset[str]:
+    alias_targets_by_source: dict[str, set[str]] = defaultdict(set)
+    for node in ast.walk(method):
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Name): alias_targets_by_source[node.value.id].update((target.id for target in node.targets if isinstance(target, ast.Name)))
+        elif isinstance(node, ast.AnnAssign | ast.NamedExpr) and isinstance(node.target, ast.Name) and isinstance(node.value, ast.Name): alias_targets_by_source[node.value.id].add(node.target.id)
+    aliases = {receiver_name}
+    pending = deque((receiver_name,))
+    while pending:
+        for target_name in alias_targets_by_source[pending.popleft()]:
+            if target_name in aliases: continue
+            aliases.add(target_name)
+            pending.append(target_name)
+    return frozenset(aliases)
+
+def class_method_receiver_requirements_receiver_name(method: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
+    return None if any((isinstance(decorator, ast.Name) and decorator.id == 'staticmethod' for decorator in method.decorator_list)) else positional_parameters[0].arg if (positional_parameters := (*method.args.posonlyargs, *method.args.args)) else None
 
 @dataclass(frozen=True, slots=True)
 class ClassMethodReceiverSteps:
@@ -81,7 +78,7 @@ class ClassMethodReceiverSteps:
     calls: tuple[str, ...]
     @classmethod
     def from_method(cls, method: ast.FunctionDef | ast.AsyncFunctionDef) -> ClassMethodReceiverSteps:
-        if (receiver_name := ClassMethodReceiverRequirements.receiver_name(method)) is None: return cls(frozenset(), ())
+        if (receiver_name := class_method_receiver_requirements_receiver_name(method)) is None: return cls(frozenset(), ())
         alias_targets_by_source: dict[str, set[str]] = defaultdict(set)
         attribute_reads: list[tuple[str, str]] = []
         call_callees: list[ast.Attribute] = []
@@ -192,14 +189,12 @@ class MethodPromotionHazard(AttributedStrEnum):
     promotion_requirement: str
     def is_present(self, inspection: MethodPromotionInspection) -> bool: return self.predicate(inspection)
 
-@dataclass(frozen=True)
-class ClassMethodPromotionSafetyProfile:
-    hazards: tuple[ClassScopeDependency | MethodPromotionHazard, ...]
-    def failure_at(self, *, qualname: str, file_path: str, line: int) -> str: return f"Class method {qualname} at {file_path}:{line} needs promotion evidence: {'; '.join((f'{hazard.value}: {hazard.promotion_requirement}' for hazard in self.hazards))}"
-    @classmethod
-    def from_method(cls, method: ast.FunctionDef | ast.AsyncFunctionDef, binding_snapshot: object, class_bound_names: frozenset[str]=frozenset(), *, source_lines: tuple[str, ...], admitted_decorators: frozenset[str]=PROMOTABLE_METHOD_DECORATOR_IDENTITIES, admit_zero_arg_super: bool=False, admit_mro_pickle_hooks: bool=False) -> ClassMethodPromotionSafetyProfile:
-        inspection = MethodPromotionInspection(method, binding_snapshot, class_bound_names, source_lines, admitted_decorators, admit_mro_pickle_hooks)
-        return cls(ClassScopeDependency.from_node(method, admit_zero_arg_super=admit_zero_arg_super) + tuple((hazard for hazard in MethodPromotionHazard if hazard.is_present(inspection))))
+def class_method_promotion_safety_profile_failure_at(self: tuple[ClassScopeDependency | MethodPromotionHazard, ...], *, qualname: str, file_path: str, line: int) -> str:
+    return f"Class method {qualname} at {file_path}:{line} needs promotion evidence: {'; '.join((f'{hazard.value}: {hazard.promotion_requirement}' for hazard in self))}"
+
+def class_method_promotion_safety_profile_from_method(method: ast.FunctionDef | ast.AsyncFunctionDef, binding_snapshot: object, class_bound_names: frozenset[str] = frozenset(), *, source_lines: tuple[str, ...], admitted_decorators: frozenset[str] = PROMOTABLE_METHOD_DECORATOR_IDENTITIES, admit_zero_arg_super: bool = False, admit_mro_pickle_hooks: bool = False) -> tuple[ClassScopeDependency | MethodPromotionHazard, ...]:
+    inspection = MethodPromotionInspection(method, binding_snapshot, class_bound_names, source_lines, admitted_decorators, admit_mro_pickle_hooks)
+    return (ClassScopeDependency.from_node(method, admit_zero_arg_super=admit_zero_arg_super) + tuple((hazard for hazard in MethodPromotionHazard if hazard.is_present(inspection))))
 
 @dataclass(frozen=True)
 class CompactClassMethod:
@@ -252,7 +247,7 @@ def _compact_class_method_coordinates(node: ast.AST, path: tuple[object, ...]=()
 def _compact_class_method(class_symbol: str, method: ast.FunctionDef | ast.AsyncFunctionDef, source_lines: tuple[str, ...], binding_snapshot: object, class_bound_names: frozenset[str], *, include_family_semantics: bool, body: list[ast.stmt]) -> CompactClassMethod:
     start_line = statement_start_line(method)
     is_tiny_role = len(body) <= 2
-    safety_profile = ClassMethodPromotionSafetyProfile.from_method(method, binding_snapshot, class_bound_names, source_lines=source_lines) if is_tiny_role else None
+    safety_profile = class_method_promotion_safety_profile_from_method(method, binding_snapshot, class_bound_names, source_lines=source_lines) if is_tiny_role else None
     receiver_steps = ClassMethodReceiverSteps.from_method(method)
     return CompactClassMethod(class_symbol=class_symbol, method_name=method.name, line=start_line, line_count=max(1, (method.end_lineno or method.lineno) - start_line + 1), body_statement_count=len(body), statement_sources=tuple((ast.unparse(statement) for statement in body)) if include_family_semantics and len(body) >= 3 else (), exact_source_digest=hashlib.blake2s(''.join(source_lines[start_line - 1:method.end_lineno or method.lineno]).encode('utf-8'), digest_size=16).hexdigest() if is_tiny_role else None, promotion_hazards=() if safety_profile is None else safety_profile.hazards, receiver_member_names=receiver_steps.members if is_tiny_role else frozenset(), receiver_steps=receiver_steps)
 

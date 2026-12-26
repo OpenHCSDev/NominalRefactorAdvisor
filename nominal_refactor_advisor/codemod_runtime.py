@@ -75,7 +75,6 @@ from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflight
 from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.runtime_dependency_sources import distribution_name
-from nominal_refactor_advisor.source_identity import ModuleNameSite
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from functools import partial
 from dataclasses import KW_ONLY
@@ -194,7 +193,11 @@ def _iter_consumer_python_files(roots: tuple[Path, ...]) -> Iterator[Path]:
                         yield entry
 
 @dataclass(frozen=True)
-class CrossRepoConsumerReference(ModuleNameSite):
+class CrossRepoConsumerReference:
+    module: str
+    name: str
+    file_path: str
+    lineno: int
     consumer_repo: str
     reason: str
     with_hint: str
@@ -1516,18 +1519,9 @@ class NominalEditBatch:
                 detached.__dict__[cached_attr] = self.__dict__[cached_attr]
         return detached
 
-@dataclass(frozen=True)
-class SourceRewriteBatchContainer(CodemodPayloadRecord):
-
-    @abstractmethod
-    def source_rewrite_batch(self, snapshot: CodemodSourceSnapshot) -> tuple[PlannedSourceRewrite, ...]:
-        raise NotImplementedError
-
-    def referenced_source_targets(self):
-        return self.records_of_type(SourceRewriteTarget)
 
 @dataclass(frozen=True)
-class RefactorRecipe(SourceRewriteBatchContainer):
+class RefactorRecipe(CodemodPayloadRecord):
     recipe_id: str
     operations: tuple[RefactorRecipeOperation, ...] = ()
     guard_suite: ArchitectureGuardSuite = codemod_payload_field(ArchitectureGuardSuitePayloadValueCodec(), field_name=ARCHITECTURE_GUARDS_PAYLOAD_FIELD, default_factory=ArchitectureGuardSuite)
@@ -1610,6 +1604,9 @@ class RefactorRecipe(SourceRewriteBatchContainer):
     def simulate(self, snapshot: CodemodSourceSnapshot, *, backend: CodemodBackend | None=None, guard_suite: ArchitectureGuardSuite | None=None) -> RefactorRecipeSimulation:
         return RefactorRecipeSimulation(recipe=(document_simulation := CodemodPlanDocument(recipes=(self,), guard_suite=self.active_guard_suite(guard_suite)).simulate(snapshot, backend=backend)).document.recipes[0], preflight_report=document_simulation.preflight_report, simulation=document_simulation.simulation, architecture_guard_report=document_simulation.architecture_guard_report)
 
+    def referenced_source_targets(self):
+        return self.records_of_type(SourceRewriteTarget)
+
 class CodemodPlanRoot:
 
     @classmethod
@@ -1630,7 +1627,7 @@ class CodemodPlanRoot:
         raise NotImplementedError
 
 @dataclass(frozen=True)
-class CodemodPlanDocument(SourceRewriteBatchContainer, CodemodPlanRoot):
+class CodemodPlanDocument(CodemodPayloadRecord, CodemodPlanRoot):
     recipes: tuple[RefactorRecipe, ...] = ()
     guard_suite: ArchitectureGuardSuite = codemod_payload_field(ArchitectureGuardSuitePayloadValueCodec(), field_name=ARCHITECTURE_GUARDS_PAYLOAD_FIELD, default_factory=ArchitectureGuardSuite)
 
@@ -1700,6 +1697,9 @@ class CodemodPlanDocument(SourceRewriteBatchContainer, CodemodPlanRoot):
     @ScanCache.scope()
     def simulate(self, snapshot: CodemodSourceSnapshot, *, backend: CodemodBackend | None=None) -> CodemodPlanDocumentSimulation:
         return self.preflight(snapshot).simulate(backend=backend)
+
+    def referenced_source_targets(self):
+        return self.records_of_type(SourceRewriteTarget)
 
 @dataclass(frozen=True)
 class CodemodPlanDocumentPreflight:
@@ -1876,7 +1876,7 @@ class _SynthesizedClassPlanEnvelope(CodemodPayloadRecord):
         return cls.from_payload_fields(cls.payload_fields(value))
 
 @dataclass(frozen=True)
-class CodemodPlanSequence(SourceRewriteBatchContainer, CodemodPlanRoot):
+class CodemodPlanSequence(CodemodPayloadRecord, CodemodPlanRoot):
     documents: tuple[CodemodPlanDocument, ...] = codemod_payload_field(PayloadRecordArrayValueCodec(CodemodPlanDocument), field_name='stages', default=())
 
     @classmethod
@@ -2030,6 +2030,9 @@ class CodemodPlanSequence(SourceRewriteBatchContainer, CodemodPlanRoot):
                 _isolate_doc_slice(document, tuple(document.recipes), doc_offset)
                 doc_offset += len(document.recipes)
         return self._materialize_sequence_simulation(stage_reports=tuple(kept_stages), base_snapshot=snapshot, final_snapshot=active_snapshot, check_cycles=False, transactional_summary=TransactionalApplySummary.from_outcome(kept_ops=kept_ops, total_ops=total_ops, kept_recipes=kept_recipes, total_recipes=total_recipes, dropped=tuple(dropped)))
+
+    def referenced_source_targets(self):
+        return self.records_of_type(SourceRewriteTarget)
 
 @dataclass(frozen=True)
 class CodemodParseValidationReport:
@@ -2573,9 +2576,6 @@ class FindingRecipeSynthesisReport:
     def planning_horizon(self) -> FindingRecipePlanningHorizon:
         return FindingRecipePlanningHorizon.join((record.planning_horizon for record in self.records))
 
-@dataclass(frozen=True, kw_only=True)
-class FindingRecipeSynthesisBoundary:
-    report: FindingRecipeSynthesisReport = field(default_factory=FindingRecipeSynthesisReport)
 
 @dataclass(frozen=True, kw_only=True)
 class FindingRecipeEvaluation(ABC):
@@ -2814,7 +2814,8 @@ class FindingRecipeSynthesisAttempt:
         return FindingRecipeSynthesisRecord(finding=self.finding, action_keys=action_keys, evaluation=evaluation)
 
 @dataclass(frozen=True)
-class FindingRecipePlan(FindingRecipeSynthesisBoundary):
+class FindingRecipePlan:
+    report: FindingRecipeSynthesisReport = field(kw_only=True, default_factory=FindingRecipeSynthesisReport)
     document: CodemodPlanDocument
     trajectory_frontier: FindingRecipeTrajectoryFrontier
 

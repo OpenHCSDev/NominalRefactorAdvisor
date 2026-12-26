@@ -22,7 +22,7 @@ from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOpe
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, PhysicalSourceEdit, SourceInsertion, SourceLineSpan, SourceSpanDeletion, SourceTextGeometry, SourceTextSpan, SourceTextSpanReplacement, SourceTokenDelimiter, TokenDelimiterScanState
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, PhysicalSourceEdit, SourceInsertion, SourceLineSpan, SourceSpanDeletion, SourceTextGeometry, SourceTextSpan, SourceTextSpanReplacement, source_token_delimiter_for_op, TokenDelimiterScanState
 from nominal_refactor_advisor.codemod_spacing import SourceInsertionBoundary, SourceInsertionLayer
 from nominal_refactor_advisor.declared_receivers import DeclaredClassObject, DeclaredInstance
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
@@ -371,12 +371,21 @@ class TernaryDispatchSite(NodeOffsetsMixin, DispatchSite):
         ) and (default_body[0].value is not None) else None
 
 @dataclass(frozen=True)
-class PrefixGuardedTernaryDispatchSite(PrefixGuardedTernarySiteMixin, _GuardedNoTautologicalUnwrap, TernaryDispatchSite):
+class PrefixGuardedAndTernaryDispatchSite(
+    PrefixGuardedAndTernaryRenderMixin,
+    PrefixGuardedTernarySiteMixin,
+    _GuardedNoTautologicalUnwrap,
+    TernaryDispatchSite,
+):
     def trailing_return_merge_parts(self, subject_dump, kind): return None
 @dataclass(frozen=True)
-class PrefixGuardedAndTernaryDispatchSite(PrefixGuardedAndTernaryRenderMixin, PrefixGuardedTernaryDispatchSite): pass
-@dataclass(frozen=True)
-class PrefixGuardedOrTernaryDispatchSite(PrefixGuardedOrTernaryRenderMixin, PrefixGuardedTernaryDispatchSite): pass
+class PrefixGuardedOrTernaryDispatchSite(
+    PrefixGuardedOrTernaryRenderMixin,
+    PrefixGuardedTernarySiteMixin,
+    _GuardedNoTautologicalUnwrap,
+    TernaryDispatchSite,
+):
+    def trailing_return_merge_parts(self, subject_dump, kind): return None
 
 @dataclass(frozen=True)
 class BooleanPredicateDispatchSite(DispatchSite):
@@ -443,7 +452,7 @@ class BoolOpSuffixDispatchSite(BooleanPredicateDispatchSite):
         scan_state = TokenDelimiterScanState()
         for tok in tokenize.generate_tokens(io.StringIO(tail).readline):
             tok_end = line_offsets[tok.end[0] - 1] + tok.end[1]
-            if (delim := SourceTokenDelimiter.for_op(tok)) is not None:
+            if (delim := source_token_delimiter_for_op(tok)) is not None:
                 if delim.advance_enclosing_scan(scan_state, tok_end, rel_end):
                     return (start, start + tok_end)
                 if scan_state.stopped:

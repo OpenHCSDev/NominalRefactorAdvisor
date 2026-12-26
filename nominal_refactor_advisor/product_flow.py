@@ -68,10 +68,10 @@ class CompactFunctionBindingKind(AttributedStrEnum):
     CLASS_METHOD = ('class_method', 1, True, CompactTransparentSignatureDecorator.CLASS_METHOD, CompactDescriptorAccess.CLASS, 1, None)
     STATIC_METHOD = ('static_method', 0, True, CompactTransparentSignatureDecorator.STATIC_METHOD, CompactDescriptorAccess.DIRECT, 0, 0)
     implicit_parameter_count = AliasProperty('_implicit_parameter_count')
-    def matches_declaration(self, owner_class: FunctionOwnerClass, decorators: tuple[CompactValueExpression, ...]) -> bool:
+    def matches_declaration(self, owner_class: NoOwnerClass | OwnerClass, decorators: tuple[CompactValueExpression, ...]) -> bool:
         return False if not owner_class.admits(self) else self._binding_decorator.matches_any(decorators) if self._binding_decorator is not None else True if not self._class_owned else not any((decorator.matches_any(decorators) for decorator in (CompactTransparentSignatureDecorator.CLASS_METHOD, CompactTransparentSignatureDecorator.STATIC_METHOD)))
     @classmethod
-    def from_declaration(cls, owner_class: FunctionOwnerClass, decorators: tuple[CompactValueExpression, ...]) -> Self: return next((member for member in cls if member.matches_declaration(owner_class, decorators)))
+    def from_declaration(cls, owner_class: NoOwnerClass | OwnerClass, decorators: tuple[CompactValueExpression, ...]) -> Self: return next((member for member in cls if member.matches_declaration(owner_class, decorators)))
 
 @dataclass(frozen=True, kw_only=True)
 class CompactFlowOwnerKind(Case):
@@ -623,21 +623,24 @@ def _exactcompactbindingmutation_value_origin(self, flow: CompactFunctionFlow, r
     if (visit := CompactBindingVisit(flow, mutation)) in visited_bindings: return OpenCompactValueOrigin(possible_origins, CompactValueOriginViolation.CYCLIC_ALIAS)
     return OpenCompactValueOrigin(possible_origins, CompactValueOriginViolation.INTERVENING_REBINDING) if (alias := flow.exact_alias_for(mutation)) is None else flow._value_origin_for(alias.source, alias.source_position, visited_bindings | {visit}).through_alias(reference.attribute_path, mutation)
 def ExactCompactBindingMutation(selected_mutation: CompactMutation) -> CompactBindingSource: return CompactBindingSource(_state=(selected_mutation,), _fn_mutation=_exactcompactbindingmutation_mutation, _fn_resolve_binding=_exactcompactbindingmutation_resolve_binding, _fn_value_origin=_exactcompactbindingmutation_value_origin)
-class UnresolvedCompactBindingSource(CompactBindingSource):
-    __slots__ = ()
-    @property
-    @abstractmethod
-    def target_lookup_violation(self) -> CompactFunctionTargetResolutionViolation: raise NotImplementedError
-    def resolve_binding(self, resolver: CompactBindingResolverABC[TargetResolutionT], context: CompactFlowContext, reference: LexicalValueReference, use_position: CompactFlowPosition | None, pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]]) -> TargetResolutionT:
-        return resolver._possible_binding_resolution(context, reference, self.target_lookup_violation, pending_bindings)
 
 @dataclass(frozen=True, slots=True)
-class OpenCompactBindingMutation(UnresolvedCompactBindingSource):
+class OpenCompactBindingMutation(CompactBindingSource):
     failure: CompactFunctionTargetResolutionViolation
     target_lookup_violation = AliasProperty[CompactFunctionTargetResolutionViolation]('failure')
     def value_origin(self, flow, reference, visited_bindings): return OpenCompactValueOrigin(flow._possible_alias_origins(reference, flow.mutations_by_root_name[reference.root_name]), CompactValueOriginViolation.AMBIGUOUS_BINDING)
+
+    def resolve_binding(
+        self,
+        resolver: CompactBindingResolverABC[TargetResolutionT],
+        context: CompactFlowContext,
+        reference: LexicalValueReference,
+        use_position: CompactFlowPosition | None,
+        pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]],
+    ) -> TargetResolutionT:
+        return resolver._possible_binding_resolution(context, reference, self.target_lookup_violation, pending_bindings)
 @dataclass(frozen=True, slots=True)
-class InitialCompactParameterBinding(UnresolvedCompactBindingSource):
+class InitialCompactParameterBinding(CompactBindingSource):
     parameter: CompactFunctionParameter
     target_lookup_violation = CompactFunctionTargetResolutionViolation.DYNAMIC_BINDING
     @property
@@ -705,13 +708,6 @@ class CompactResolvableValue(ValueExpressionShapeABC):
     @abstractmethod
     def resolve_value(self, resolver: CompactValueResolverABC[ResolutionContextT, TargetResolutionT], context: ResolutionContextT) -> TargetResolutionT: raise NotImplementedError
 
-class CompactSequenceKeySource(ValueExpressionShapeABC):
-    __slots__ = ()
-    @property
-    @abstractmethod
-    def key_items(self) -> tuple[CompactValueUse, ...]: ...
-    @property
-    def iterated_pair_keys(self) -> frozenset[str]: return frozenset((key for item in self.key_items if (key := item.value.pair_key) is not None))
 
 @dataclass(frozen=True, slots=True, eq=False)
 class CompactMappingLiteralValue(DataclassGraphValue, OpaqueValueExpression):
@@ -719,12 +715,15 @@ class CompactMappingLiteralValue(DataclassGraphValue, OpaqueValueExpression):
     @property
     def iterated_mapping_keys(self): return frozenset((key for item in self.known_keys if (key := item.value.constant_string) is not None))
 @dataclass(frozen=True, slots=True, eq=False)
-class CompactIterableLiteralValue(DataclassGraphValue, CompactSequenceKeySource, OpaqueValueExpression):
+class CompactIterableLiteralValue(DataclassGraphValue, OpaqueValueExpression):
     known_items: tuple[CompactValueUse, ...]
     key_items = AliasProperty[tuple['CompactValueUse', ...]]('known_items')
 
+    @property
+    def iterated_pair_keys(self) -> frozenset[str]: return frozenset((key for item in self.key_items if (key := item.value.pair_key) is not None))
+
 @dataclass(frozen=True, eq=False, slots=True)
-class CompactTupleValue(DataclassGraphValue, CompactSequenceKeySource, NonLexicalValueShape, CompactResolvableValue):
+class CompactTupleValue(DataclassGraphValue, NonLexicalValueShape, CompactResolvableValue):
     inputs: tuple[CompactValueUse, ...]
     key_items = AliasProperty[tuple['CompactValueUse', ...]]('inputs')
     @property
@@ -733,6 +732,9 @@ class CompactTupleValue(DataclassGraphValue, CompactSequenceKeySource, NonLexica
         first, second = self.inputs
         return second.value.pair_key_from(first.value)
     def resolve_value(self, resolver: CompactValueResolverABC[ResolutionContextT, TargetResolutionT], context: ResolutionContextT) -> TargetResolutionT: return resolver._tuple_value_resolution(self, context)
+
+    @property
+    def iterated_pair_keys(self) -> frozenset[str]: return frozenset((key for item in self.key_items if (key := item.value.pair_key) is not None))
 
 @dataclass(frozen=True, slots=True, eq=False)
 class AttributeResultValue(DataclassGraphValue, NonLexicalValueShape, CompactResolvableValue):
@@ -921,23 +923,9 @@ class CompactNamespaceFlowOwner(CompactFlowOwner):
     def resolve_frame(self, resolver: object[TargetResolutionT], context: CompactFlowContext, position: CompactFlowPosition | None) -> TargetResolutionT: return resolver._namespace_flow_frame(context, position)
     def __post_init__(self) -> None: self.kind.require_namespace_flow_owner()
 
-class FunctionOwnerClass(ABC):
-    __slots__ = ()
-    @abstractmethod
-    def admits(self, binding_kind: CompactFunctionBindingKind) -> bool: raise NotImplementedError
-    @abstractmethod
-    def is_class(self, class_qualname: str) -> bool: raise NotImplementedError
-    @abstractmethod
-    def require_qualname(self) -> str: raise NotImplementedError
-    @abstractmethod
-    def preserves_alias_call_binding(self, alias: CompactExactValueAlias, owner: CompactFlowOwner, declaring_module_name: str, module_name: str) -> bool: raise NotImplementedError
-    @abstractmethod
-    def boundary_exposure_in(self, authority: ProductFlowRepository, declaration: CompactFunctionDeclaration) -> CompactPublicNameExposure: raise NotImplementedError
-    @abstractmethod
-    def leaves_method_family_incomplete(self, authority: ProductFlowRepository, declaration: CompactFunctionDeclaration, participant_symbols: frozenset[str]) -> bool: raise NotImplementedError
 
 @dataclass(frozen=True, slots=True)
-class NoOwnerClass(FunctionOwnerClass):
+class NoOwnerClass(ABC):
     def admits(self, binding_kind: CompactFunctionBindingKind) -> bool: return not binding_kind._class_owned
     def is_class(self, class_qualname: str) -> bool: return False
     def require_qualname(self) -> str: raise ValueError('A free function has no owning class')
@@ -946,7 +934,7 @@ class NoOwnerClass(FunctionOwnerClass):
     def leaves_method_family_incomplete(self, authority: ProductFlowRepository, declaration: CompactFunctionDeclaration, participant_symbols: frozenset[str]) -> bool: return False
 
 @dataclass(frozen=True, slots=True)
-class OwnerClass(FunctionOwnerClass):
+class OwnerClass(ABC):
     qualname: str
     def admits(self, binding_kind): return binding_kind._class_owned
     def is_class(self, class_qualname): return self.qualname == class_qualname
@@ -959,7 +947,7 @@ class OwnerClass(FunctionOwnerClass):
 class CompactFunctionDeclaration(StoredDataclassState, CompactDefinitionFlowOwner):
     identity: CompactFunctionIdentity
     execution: NativeFunctionExecution
-    owner_class: FunctionOwnerClass
+    owner_class: NoOwnerClass | OwnerClass
     signature: CompactFunctionSignature
     decorators: tuple[CompactValueExpression, ...] = ()
     return_annotation_expression: str | None = None

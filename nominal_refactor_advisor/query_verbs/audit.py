@@ -11,7 +11,7 @@ from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import UseAccess, QueryClassRecord, QueryModuleRecord, _is_receiver_param_name, is_public_concrete_callable
 from nominal_refactor_advisor.query_report_rows import CapabilityReportRow, QueryReportRow
-from nominal_refactor_advisor.query_verbs.base import UnscopedQueryVerb, _RootOnlyQueryVerb
+from nominal_refactor_advisor.query_verbs.base import UnscopedQueryVerb
 from nominal_refactor_advisor.query_verbs.structure import SymbolQueryVerb
 from nominal_refactor_advisor.role_suffixes import EXTERNAL_NON_FAMILY_BASES, is_non_dunder_method
 from typing import ClassVar
@@ -204,7 +204,7 @@ class CapabilityRestatements:
             found.extend((site for cap_fqn, sites in by_capability.items() if len(sites) >= min(2, self.method_counts[cap_fqn]) for site in sites))
         return tuple(found)
 
-class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
+class AdoptionMatrixQueryVerb(UnscopedQueryVerb):
     verb_name = 'adoption-matrix'
     help_text = 'Capability x Consumer adoption skew matrix and 0-caller suitcase capability methods'
     unscoped_because = 'Its consumers are chosen with `--consumer-subtree`, which says what each prefix means for this report.'

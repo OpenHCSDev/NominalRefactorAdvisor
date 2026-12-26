@@ -46,18 +46,12 @@ class RewrittenLineFit:
         return formatted if self.fits(prefix, (formatted := PythonExpressionSourceFormatter(self.line_length - (len(prefix) - len(indentation))).replacement_source(ast.parse(candidate, mode='eval').body, line_prefix=indentation)), tail) else candidate
     def fits(self, prefix: str, text: str, tail: str) -> bool: return all((len(line) <= self.line_length for line in f'{prefix}{text}{tail}'.split('\n')))
 
+
 @dataclass(frozen=True)
-class SourceRewriteAuthority(ABC):
+class FunctionRewriteAuthority(ABC):
     parsed_module: ParsedModule
     geometry: SourceTextGeometry
     line_length: int
-    @cached_property
-    def fit(self) -> RewrittenLineFit: return RewrittenLineFit(self.geometry, self.line_length)
-    @abstractmethod
-    def replacements(self) -> tuple[SourceTextSpanReplacement, ...]: raise NotImplementedError
-
-@dataclass(frozen=True)
-class FunctionRewriteAuthority(SourceRewriteAuthority):
     declaration: ast.stmt
     rewrite_name: ClassVar[str]
     @cached_property
@@ -66,6 +60,12 @@ class FunctionRewriteAuthority(SourceRewriteAuthority):
         if len((matches := tuple((candidate for candidate in ast_within(ast.walk(self.parsed_module.module), FunctionDefinition) if (candidate.lineno, candidate.col_offset) == position)))) != 1:
             raise ValueError(f'{self.rewrite_name} requires a function declaration target')
         return matches[0]
+
+    @cached_property
+    def fit(self) -> RewrittenLineFit: return RewrittenLineFit(self.geometry, self.line_length)
+
+    @abstractmethod
+    def replacements(self) -> tuple[SourceTextSpanReplacement, ...]: raise NotImplementedError
 
 @dataclass(frozen=True)
 class FilterSiteABC(ABC):

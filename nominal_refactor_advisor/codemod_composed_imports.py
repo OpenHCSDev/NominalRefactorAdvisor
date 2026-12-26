@@ -12,14 +12,17 @@ from nominal_refactor_advisor.foreign_family import ast_within
 from nominal_refactor_advisor.module_node_index import ModuleImportFromTargets, ModuleImportStatements
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.restated_fact_observations import ModuleReferenceFamily
-from nominal_refactor_advisor.source_identity import ModuleNameSite
 from functools import partial
 
 def _unresolved_import_sentence(item: UnresolvedImport) -> str:
     return f'{item.file_path}:{item.lineno} importing {item.name!r} from {item.module}'
 
 @dataclass(frozen=True)
-class UnresolvedImport(ModuleNameSite):
+class UnresolvedImport:
+    module: str
+    name: str
+    file_path: str
+    lineno: int
     _: KW_ONLY
     _fn_sentence: Callable[[UnresolvedImport], str] = field(default=_unresolved_import_sentence)
 

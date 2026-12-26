@@ -58,16 +58,8 @@ PredicateTerm = TermKindSpec('PredicateTerm', None, 'inspect the predicate decla
 LiteralTerm = TermKindSpec('LiteralTerm', 'IMPL-1', 'a family whose members own the case; the literals go', lambda t: isinstance(t, ast.Compare) and len(t.comparators) == 1 and ((isinstance(t.comparators[0], ast.Constant) and isinstance(t.comparators[0].value, (str, int, float))) or (len(t.ops) == 1 and isinstance(t.ops[0], (ast.In, ast.NotIn)) and isinstance(t.comparators[0], (ast.Set, ast.Tuple, ast.List)))))
 RuleTerm = TermKindSpec('RuleTerm', 'IMPL-14', 'a rule family; the failed rule names itself', lambda _t: True)
 
-@dataclass(frozen=True)
-class ChainProfile:
-    kinds: tuple[tuple[str, int], ...]
-    @classmethod
-    def of(cls, chain): return cls(tuple(((kind.family_name, count) for kind, count in sorted(collections.Counter((TermKind.of(term) for term in chain.values)).items(), key=lambda item: (-item[1], item[0].declared_position())))))
-    @property
-    def dominant(self): return TermKind.decode(self.kinds[0][0])
-    @property
-    def lead(self): return self.dominant.pattern or 'OPEN: inspect predicate ownership'
-    def render(self): return ', '.join((f'{name} {count}' for name, count in self.kinds))
+def _chain_profile_of(chain):
+    return (tuple(((kind.family_name, count) for kind, count in sorted(collections.Counter((TermKind.of(term) for term in chain.values)).items(), key=lambda item: (-item[1], item[0].declared_position())))))
 
 @dataclass
 class FunctionFacts:
@@ -326,12 +318,12 @@ class LongCondition(PerNodeFinding, LocatedTextFinding, Listed):
     terms_threshold: ClassVar[int] = 6
     location: str
     terms: int
-    profile: ChainProfile
+    profile: tuple[tuple[str, int], ...]
     text: str
     @classmethod
     def from_node(cls, node: ast.AST, module: ParsedModule) -> Iterator[Self]:
         match node:
-            case ast.BoolOp(values=values, lineno=line) if len(values) >= cls.terms_threshold: yield cls(f'{module.file_path}:{line}', len(values), ChainProfile.of(node), ' '.join(ast.unparse(node).split())[:90])
+            case ast.BoolOp(values=values, lineno=line) if len(values) >= cls.terms_threshold: yield cls(f'{module.file_path}:{line}', len(values), _chain_profile_of(node), ' '.join(ast.unparse(node).split())[:90])
     def rank(self) -> int: return self.terms
     def line(self) -> str: return f'{self.terms:>3} terms  {self.location}  [{self.profile.render()}] -> lead: {self.profile.lead}'
     @classmethod

@@ -21,17 +21,8 @@ class OwnerDefaultConstant:
     param_name: str
     literal_value: ScalarLiteralValue
     literal_repr: str
-@dataclass(frozen=True)
-class OwnerDefaultLiteralOverrideSite:
-    call_file_path: str
-    caller_symbol: str
-    call_line: int
-    call_col: int
-    owner_default: OwnerDefaultConstant
-    arg_value: ScalarLiteralValue
-    arg_repr: str
-    @property
-    def matches_owner_default(self): return _scalar_values_equal(self.arg_value, self.owner_default.literal_value)
+def owner_default_literal_override_site_matches_owner_default(*, _f_call_file_path: str, _f_caller_symbol: str, _f_call_line: int, _f_call_col: int, _f_owner_default: OwnerDefaultConstant, _f_arg_value: ScalarLiteralValue, _f_arg_repr: str):
+    return _scalar_values_equal(_f_arg_value, _f_owner_default.literal_value)
 
 def _is_test_path(file_path: str) -> bool: return True if 'tests' in (parts := set((path := Path(file_path)).parts)) or 'test' in parts else (name := path.name).startswith('test_') or name.endswith('_test.py')
 
@@ -158,4 +149,4 @@ class DropRedundantOwnerDefaultArgOperation(RepositorySourceReprovedOperation):
         call_start, call_end = geometry.required_node_offsets(call_node)
         ast.parse(call_source[call_start:start_offset] + replacement + call_source[end_offset:call_end], mode='eval')
         return (geometry.nominal_edit(file_path=self.site.file_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start_offset, end_offset=end_offset, replacement_source=replacement),), rationale=self.rationale_text(f'Drop redundant `{self.site.param_name}={arg_repr}` matching `{owner.qualname}.{self.site.constant_name}`.')),)
-__all__ = ('DropRedundantOwnerDefaultArgOperation', 'OwnerDefaultCallSiteSpec', 'OwnerDefaultConstant', 'OwnerDefaultLiteralOverrideFindingRecipeSynthesizer', 'OwnerDefaultLiteralOverrideSite')
+__all__ = ('DropRedundantOwnerDefaultArgOperation', 'OwnerDefaultCallSiteSpec', 'OwnerDefaultConstant', 'OwnerDefaultLiteralOverrideFindingRecipeSynthesizer')

@@ -32,24 +32,21 @@ class AssignmentStatementNameProjection:
     @property
     def binds_only_names(self): return bool(self.targets) and all((AssignmentTargetNameProjection(target).binds_only_names for target in self.targets))
 
-@dataclass(frozen=True)
-class NamedAssignmentSelection:
-    names: tuple[str, ...]
-    def statements(self, body: Iterable[ast.stmt]) -> tuple[ast.stmt, ...]:
-        requested = frozenset(self.names)
-        selected = []
-        occurrences = dict.fromkeys(requested, 0)
-        for statement in body:
-            if not (matched := (requested & (names := frozenset((projection := AssignmentStatementNameProjection(statement)).names)))): continue
-            if names - requested: raise ValueError(f'Selected assignment statement also declares unselected names {tuple(sorted(names - requested))!r}')
-            if not projection.binds_only_names: raise ValueError('Selected assignment also writes a non-name target')
-            for name in matched: occurrences[name] += 1
-            selected.append(statement)
-        missing = tuple(sorted((name for name, count in occurrences.items() if count == 0)))
-        repeated = tuple(sorted((name for name, count in occurrences.items() if count > 1)))
-        if missing: raise ValueError(f'No assignment statements found for {missing!r}')
-        if repeated: raise ValueError(f'Assignment selection is ambiguous for {repeated!r}')
-        return tuple(selected)
+def named_assignment_selection_statements(self: tuple[str, ...], body: Iterable[ast.stmt]) -> tuple[ast.stmt, ...]:
+    requested = frozenset(self)
+    selected = []
+    occurrences = dict.fromkeys(requested, 0)
+    for statement in body:
+        if not (matched := (requested & (names := frozenset((projection := AssignmentStatementNameProjection(statement)).names)))): continue
+        if names - requested: raise ValueError(f'Selected assignment statement also declares unselected names {tuple(sorted(names - requested))!r}')
+        if not projection.binds_only_names: raise ValueError('Selected assignment also writes a non-name target')
+        for name in matched: occurrences[name] += 1
+        selected.append(statement)
+    missing = tuple(sorted((name for name, count in occurrences.items() if count == 0)))
+    repeated = tuple(sorted((name for name, count in occurrences.items() if count > 1)))
+    if missing: raise ValueError(f'No assignment statements found for {missing!r}')
+    if repeated: raise ValueError(f'Assignment selection is ambiguous for {repeated!r}')
+    return tuple(selected)
 
 @dataclass(frozen=True)
 class SingleAssignmentAndValueNameProjection(AssignmentStatementNameProjection):

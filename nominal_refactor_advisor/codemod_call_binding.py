@@ -14,8 +14,15 @@ from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.native_compilation import NativeFunctionExecution
 from nominal_refactor_advisor.product_flow import CompactFunctionDeclaration
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
-from nominal_refactor_advisor.product_flow_authority import PLAIN_CALLABLE_SIGNATURE_AUTHORITY, CallableSignatureAuthority, CompactFunctionCallIdentity, CompactFunctionCallResolution, ProductFlowRepository, SourceProductFlowRepository
+from nominal_refactor_advisor.product_flow_authority import (
+    PLAIN_CALLABLE_SIGNATURE_AUTHORITY,
+    CallableSignatureAuthority,
+    CompactFunctionCallIdentity,
+    ProductFlowRepository,
+    SourceProductFlowRepository,
+)
 from nominal_refactor_advisor.semantic_match import as_ast, name_id
+from nominal_refactor_advisor.product_flow_authority import CompactResolvedFunctionCall, CompactOpenFunctionCall
 
 @dataclass(frozen=True)
 class ChangedSourceSignature:
@@ -570,7 +577,7 @@ class ChangedCallBindingProof:
     def _is_pre_declaration_module_call(module_name: str, owner_symbol: str, call_line: int, same_module_earliest_line: Mapping[str, int]) -> bool:
         return False if (earliest_line := same_module_earliest_line.get(module_name)) is None else owner_symbol == module_name and call_line < earliest_line
 
-    def _require_non_escaping_method_fallback(self, module: ParsedModule, resolution: CompactFunctionCallResolution, non_escaping_method_names: frozenset[str], call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]], error: Exception) -> tuple[CompactFunctionDeclaration, ...]:
+    def _require_non_escaping_method_fallback(self, module: ParsedModule, resolution: CompactResolvedFunctionCall | CompactOpenFunctionCall, non_escaping_method_names: frozenset[str], call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]], error: Exception) -> tuple[CompactFunctionDeclaration, ...]:
         if (resolved := resolution.resolved_call) is not None:
             if (declaration := resolved.resolved_target.declaration).binding_kind.implicit_parameter_count == 1 and declaration.identity.symbol.rsplit('.', 1)[-1] in non_escaping_method_names and resolved.call_signature.bind(resolution.call.arguments.positional, resolution.call.arguments.keywords).is_exact:
                 return (declaration,)
@@ -587,7 +594,7 @@ class ChangedCallBindingProof:
         raise ValueError(f'{resolution.context.file_path}:{resolution.call.line}: {error}') from error
 
     @staticmethod
-    def _call_node_for_resolution(module: ParsedModule, resolution: CompactFunctionCallResolution, call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]]) -> ast.Call | None:
+    def _call_node_for_resolution(module: ParsedModule, resolution: CompactResolvedFunctionCall | CompactOpenFunctionCall, call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]]) -> ast.Call | None:
         if (call_map := call_nodes_cache.get(module.file_path)) is None:
             call_map = _module_calls_by_line(module.module)
             call_nodes_cache[module.file_path] = call_map
@@ -598,7 +605,7 @@ class ChangedCallBindingProof:
     def _is_super_call_node(call_node: ast.Call, bound_names: frozenset[str], changed_leaf_names: frozenset[str]) -> bool:
         return False if 'super' in bound_names or 'super' in changed_leaf_names else (name := next(ast_within((call_node.func,), ast.Name), None)) is not None and name.id == 'super'
 
-    def _resolve_super_method_declarations(self, module: ParsedModule, resolution: CompactFunctionCallResolution, changed_leaf_names: frozenset[str], bound_names_cache: dict[str, frozenset[str]], call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]]) -> tuple[CompactFunctionDeclaration, ...]:
+    def _resolve_super_method_declarations(self, module: ParsedModule, resolution: CompactResolvedFunctionCall | CompactOpenFunctionCall, changed_leaf_names: frozenset[str], bound_names_cache: dict[str, frozenset[str]], call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]]) -> tuple[CompactFunctionDeclaration, ...]:
         if (call_node := self._call_node_for_resolution(module, resolution, call_nodes_cache)) is None or (attr := next(ast_within((call_node.func,), ast.Attribute), None)) is None or (receiver_call := next(ast_within((attr.value,), ast.Call), None)) is None:
             return ()
         if (bound_names := bound_names_cache.get(module.file_path)) is None:
@@ -646,7 +653,7 @@ class ChangedCallBindingProof:
                     return frozenset()
         return changed_leaf_names
 
-    def _is_provably_unrelated_non_escaping_method_call(self, module: ParsedModule, resolution: CompactFunctionCallResolution, non_escaping_method_names: frozenset[str], call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]]) -> bool:
+    def _is_provably_unrelated_non_escaping_method_call(self, module: ParsedModule, resolution: CompactResolvedFunctionCall | CompactOpenFunctionCall, non_escaping_method_names: frozenset[str], call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]]) -> bool:
         if not non_escaping_method_names:
             return False
         if (exact := self._call_node_for_resolution(module, resolution, call_nodes_cache)) is not None:

@@ -1757,24 +1757,9 @@ class SemanticMirrorBuilderOutcome:
     rejection_reason: str
     rejection_needs: tuple[NeededInput, ...]
 
-class OutcomeBackedSemanticMirrorRecipeBuilder:
-
-    @property
-    @abstractmethod
-    def _outcome(self) -> SemanticMirrorBuilderOutcome:
-        raise NotImplementedError
-
-    def recipe(self) -> RefactorRecipe | None:
-        return self._outcome.recipe
-
-    def rejection_reason(self) -> str:
-        return self._outcome.rejection_reason
-
-    def rejection_needs(self) -> tuple[NeededInput, ...]:
-        return self._outcome.rejection_needs
 
 @dataclass(frozen=True, kw_only=True)
-class MappingReadDecodeRecipeBuilder(OutcomeBackedSemanticMirrorRecipeBuilder, MappingSemanticMirrorRecipeBuilder, NominalBoundaryConcept):
+class MappingReadDecodeRecipeBuilder(MappingSemanticMirrorRecipeBuilder, NominalBoundaryConcept):
 
     @classmethod
     def for_finding(cls, finding: RefactorFinding, context: CodemodSelectorContext) -> Self | None:
@@ -1800,4 +1785,13 @@ class MappingReadDecodeRecipeBuilder(OutcomeBackedSemanticMirrorRecipeBuilder, M
         except ValueError as error:
             return SemanticMirrorBuilderOutcome(recipe=None, rejection_reason=str(error), rejection_needs=NeedsInput.needs_of(error) or (NeededInput.PROOF,))
         return SemanticMirrorBuilderOutcome(recipe=recipe, rejection_reason='mapping read decode has an executable boundary-decode recipe', rejection_needs=())
-__all__ = ('DecodeMappingReadOperation', 'ExtractUnmodeledRecordOperation', 'MappingReadDecodeRecipeBuilder', 'MappingReadSiteSpec', 'dataclass_field_properties', 'OutcomeBackedSemanticMirrorRecipeBuilder', 'SemanticMirrorBuilderOutcome', 'UnmodeledRecordShapeFindingRecipeSynthesizer')
+
+    def recipe(self) -> RefactorRecipe | None:
+        return self._outcome.recipe
+
+    def rejection_reason(self) -> str:
+        return self._outcome.rejection_reason
+
+    def rejection_needs(self) -> tuple[NeededInput, ...]:
+        return self._outcome.rejection_needs
+__all__ = ('DecodeMappingReadOperation', 'ExtractUnmodeledRecordOperation', 'MappingReadDecodeRecipeBuilder', 'MappingReadSiteSpec', 'dataclass_field_properties', 'SemanticMirrorBuilderOutcome', 'UnmodeledRecordShapeFindingRecipeSynthesizer')

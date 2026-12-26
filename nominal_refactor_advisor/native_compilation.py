@@ -1118,17 +1118,6 @@ class NativeScopeObservation(NativeDeclarationObservation):
         continuation = self.value_stream.return_receipt(frame)
         return NativeScopeReceipts(frame, () if (constant := self.entry_window.receipt(frame)) is None else (constant,), self.value_stream.receipts(frame, continuation), continuation)
 
-class NativeScopeInventoryABC(ABC):
-    __slots__ = ()
-    @property
-    @abstractmethod
-    def scopes(self) -> tuple[NativeScopeReceipts, ...]: raise NotImplementedError
-    @property
-    def constant_stores(self) -> tuple[NativeConstantStore, ...]: return tuple((store for scope in self.scopes for store in scope.constant_stores))
-    @property
-    def value_stores(self) -> tuple[NativeValueStore, ...]: return tuple((store for scope in self.scopes for store in scope.value_stores))
-    @property
-    def returns(self) -> tuple[NativeReturn, ...]: return tuple((scope.continuation for scope in self.scopes if scope.continuation is not None))
 
 def _code_has_declaration_child(code: CodeType) -> bool: return any((isinstance(value, CodeType) and (not value.co_name.startswith('<') or _code_has_declaration_child(value)) for value in code.co_consts))
 
@@ -1151,7 +1140,7 @@ def _fullscopeinventory_start_scope(cls, parent: CodeType, primitive_operations:
 FullScopeInventory = NativeInventoryPolicy(_fn_includes_scope=lambda has_children, requires_prefix: True, _fn_start_scope=_fullscopeinventory_start_scope)
 DeclarationInventory = NativeInventoryPolicy(_fn_includes_scope=lambda has_children, requires_prefix: has_children or requires_prefix, _fn_has_tracked_children=lambda code: _code_has_declaration_child(code), _fn_start_scope=lambda cls, parent, primitive_operations, observations: NativeDeclarationObservation(parent, primitive_operations))
 @dataclass(eq=False, slots=True)
-class NativeCreationInventory(NativeScopeInventoryABC):
+class NativeCreationInventory(ABC):
     root_code: CodeType
     emissions: tuple[NativeCodeEmission, ...]
     builder_loads: tuple[NativeInstructionSite, ...]
@@ -1221,6 +1210,15 @@ class NativeCreationInventory(NativeScopeInventoryABC):
         results.update({span: ExactNativeClassCapture(compilation, span, cast(ExactNativeFunctionExecution, body.receipt), NativeCaptureSite(body.frame_origin, builder.instruction.offset), prologue) for span, (builder, body, prologue) in captures.items()})
         return results
 
+    @property
+    def constant_stores(self) -> tuple[NativeConstantStore, ...]: return tuple((store for scope in self.scopes for store in scope.constant_stores))
+
+    @property
+    def value_stores(self) -> tuple[NativeValueStore, ...]: return tuple((store for scope in self.scopes for store in scope.value_stores))
+
+    @property
+    def returns(self) -> tuple[NativeReturn, ...]: return tuple((scope.continuation for scope in self.scopes if scope.continuation is not None))
+
 @dataclass(frozen=True, slots=True)
 class NativeCompilationOutcome(ABC):
     compilation: NativeCompilationIdentity
@@ -1246,7 +1244,7 @@ class NativeCompilationOutcome(ABC):
 
 _RejectedNativeCompilation = partial(NativeCompilationOutcome, _fn_class_capture_for=lambda self, source_span: OpenNativeClassCapture(self.compilation, source_span, NativeExecutionUnavailable.COMPILATION_REJECTED), _fn_execution_for=lambda self, source_span: OpenNativeFunctionExecution(self.compilation, source_span, NativeExecutionUnavailable.COMPILATION_REJECTED))
 @dataclass(frozen=True)
-class _NativeExecutionIndex(NativeScopeInventoryABC, NativeCompilationOutcome):
+class _NativeExecutionIndex(NativeCompilationOutcome):
     declarations: IdentityHandleMultiplicityProjection[SourceByteSpan, ExactNativeFunctionExecution]
     has_incomplete_ranges: bool
     class_captures: dict[SourceByteSpan, NativeClassCapture]
@@ -1300,6 +1298,15 @@ class _NativeExecutionIndex(NativeScopeInventoryABC, NativeCompilationOutcome):
     def execution_for(self, source_span: SourceByteSpan) -> NativeFunctionExecution: return OpenNativeFunctionExecution(self.compilation, source_span, reason) if (reason := self.unavailability_for(source_span)) is not None else self.declarations.unambiguous_declarations_by_handle[source_span]
     def unavailability_for(self, source_span: SourceByteSpan) -> NativeExecutionUnavailable | None:
         return NativeExecutionUnavailable.INCOMPLETE_SOURCE_RANGES if self.has_incomplete_ranges else NativeExecutionUnavailable.AMBIGUOUS_SOURCE_SPAN if source_span in self.declarations.ambiguous_handles else NativeExecutionUnavailable.NO_EMITTED_CODE if source_span not in self.declarations.unambiguous_declarations_by_handle else None
+
+    @property
+    def constant_stores(self) -> tuple[NativeConstantStore, ...]: return tuple((store for scope in self.scopes for store in scope.constant_stores))
+
+    @property
+    def value_stores(self) -> tuple[NativeValueStore, ...]: return tuple((store for scope in self.scopes for store in scope.value_stores))
+
+    @property
+    def returns(self) -> tuple[NativeReturn, ...]: return tuple((scope.continuation for scope in self.scopes if scope.continuation is not None))
 
 @dataclass(eq=False)
 class NativeCodeEmission:

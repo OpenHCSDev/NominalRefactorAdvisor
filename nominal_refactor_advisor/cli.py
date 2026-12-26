@@ -30,7 +30,7 @@ from typing import ClassVar, Self, TypeAlias, cast
 from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.agent_tasks import CHANGE, GATE, UNDERSTAND, render_sections
 from nominal_refactor_advisor.amortization import IntrospectionSource
-from nominal_refactor_advisor.analysis import analyze_path, CachedPathAnalysisRequest, CompactPathAnalysisResult, DetectorTypePartition, EvidenceLocalPartialDetectorSelection, FastCacheReusePolicy, FastCachedPathAnalysisAuthority, PersistedAnalysisResult, SemanticDescentGraphAnalysisSource, SemanticDescentGraphCacheContext, analyze_compact_roots_with_cache, analyze_lean_export, analyze_module_detector_types_with_cache, analyze_modules, analyze_modules_with_cache, default_detector_types_for_analysis, sort
+from nominal_refactor_advisor.analysis import analyze_path, CachedPathAnalysisRequest, CompactPathAnalysisResult, DetectorTypePartition, evidence_local_partial_detector_selection_from_detector_types, FastCacheReusePolicy, FastCachedPathAnalysisAuthority, PersistedAnalysisResult, SemanticDescentGraphAnalysisSource, SemanticDescentGraphCacheContext, analyze_compact_roots_with_cache, analyze_lean_export, analyze_module_detector_types_with_cache, analyze_modules, analyze_modules_with_cache, default_detector_types_for_analysis, sort
 from nominal_refactor_advisor.analysis_cache import AnalysisCacheIdentity, AnalysisCacheStatus, AnalysisExecutionPlanCacheIdentity, AnalysisFindingCache, AnalysisFindingSummaryCachePayload, Hit
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, InvocationScope
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet, PythonModuleInputs, PythonSourcePathPolicy, flush_family_sqlite_stores, parse_python_module_roots, parse_python_modules, python_source_paths_for_roots, release_process_heap_pages
@@ -78,7 +78,7 @@ from nominal_refactor_advisor.refactor_search import ScoredMove, SearchBudget, S
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeClassPlanReport, FindingRecipeSynthesizer, codemod_class_plan_from_findings
 from nominal_refactor_advisor.resident_store import ExecutionArgv, ExecutionWorkingDirectory
 from nominal_refactor_advisor.scan_cache import ScanCache
-from nominal_refactor_advisor.semantic_descent import AuthorityClaimResolution, AuthorityDiscoveryRequired, FindingDescentCertificateAuthority, PresentationProjectionKind, RepositoryBackedDescentCertificateSelection, ResolvedDescentCertificate, SemanticAuthorityKind, SemanticDescentGraph, SemanticDescentGraphPayloadReport, build_finding_backed_semantic_descent_graph
+from nominal_refactor_advisor.semantic_descent import AuthorityClaimResolution, AuthorityDiscoveryRequired, FindingDescentCertificateAuthority, PresentationProjectionKind, RepositoryBackedDescentCertificateSelection, ResolvedDescentCertificate, SemanticAuthorityKind, SemanticDescentGraph, build_finding_backed_semantic_descent_graph
 from nominal_refactor_advisor.source_index import AstTargetDigestFamily, SourceIndex, build_source_index
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum, CertificationLevel, ConfidenceLevel
@@ -177,13 +177,8 @@ class CalibrationTarget(SemanticRecord):
         raw_path = Path(_m_str(row.get('path'), 'target.path'))
         return cls(name=_m_str(row.get('name'), 'target.name'), path=str(raw_path if raw_path.is_absolute() else manifest_dir / raw_path), expected_detectors=tuple((DetectorExpectation.from_manifest(item) for item in _m_seq(row.get('expected_detectors', ()), 'expected_detectors'))), forbidden_detectors=sorted_tuple((_m_str(item, 'forbidden_detectors item') for item in _m_seq(row.get('forbidden_detectors', ()), 'forbidden_detectors'))), max_production_findings=None if (v := row.get('max_production_findings')) is None else _m_int(v, 'max_production_findings'), max_test_only_findings=None if (v := row.get('max_test_only_findings')) is None else _m_int(v, 'max_test_only_findings'), require_payoff_guard=_m_bool(row.get('require_payoff_guard', True), 'require_payoff_guard'), max_scan_seconds=_m_float(row.get('max_scan_seconds', _DEFAULT_CALIBRATION_SCAN_BUDGET_SECONDS), 'max_scan_seconds'), min_certified_description_length_savings=_m_int(row.get('min_certified_description_length_savings', 0), 'min_certified_description_length_savings'), min_backend_lower_bound_removable_loc=_m_int(row.get('min_backend_lower_bound_removable_loc', 0), 'min_backend_lower_bound_removable_loc'))
 
-@dataclass(frozen=True)
-class CalibrationManifest(SemanticRecord):
-    targets: tuple[CalibrationTarget, ...]
-
-    @classmethod
-    def from_file(cls, manifest_path: Path) -> CalibrationManifest:
-        return cls(targets=tuple((CalibrationTarget.from_manifest(item, manifest_dir=manifest_path.resolve().parent) for item in _m_seq(_m_map(ast.literal_eval(manifest_path.read_text(encoding='utf-8')), 'calibration manifest').get('targets'), 'targets'))))
+def _calibration_manifest_from_file(manifest_path: Path) -> tuple[CalibrationTarget, ...]:
+    return (tuple((CalibrationTarget.from_manifest(item, manifest_dir=manifest_path.resolve().parent) for item in _m_seq(_m_map(ast.literal_eval(manifest_path.read_text(encoding='utf-8')), 'calibration manifest').get('targets'), 'targets'))))
 
 @dataclass(frozen=True)
 class CalibrationTargetResult:
@@ -251,9 +246,9 @@ def run_calibration_target(target: CalibrationTarget, *, config: DetectorConfig 
     return CalibrationTargetResult(target=target, scan=ScanEconomicsProof.from_findings_and_plans(label=target.name, path=path, elapsed_seconds=perf_counter() - started, scan_budget_seconds=target.max_scan_seconds, findings=findings, plans=build_refactor_plans(findings, path)), finding_summary=FindingSummary.from_findings(findings))
 
 def run_calibration_manifest(manifest_path: Path, *, config: DetectorConfig | None=None, cache_dir: Path | None=None, use_parse_cache: bool=True) -> CalibrationReport:
-    manifest = CalibrationManifest.from_file(manifest_path)
+    manifest = _calibration_manifest_from_file(manifest_path)
     detector_config = config or DetectorConfig()
-    return CalibrationReport(manifest_path=str(manifest_path), target_results=tuple((run_calibration_target(target, config=detector_config, cache_dir=cache_dir, use_parse_cache=use_parse_cache) for target in manifest.targets)))
+    return CalibrationReport(manifest_path=str(manifest_path), target_results=tuple((run_calibration_target(target, config=detector_config, cache_dir=cache_dir, use_parse_cache=use_parse_cache) for target in manifest)))
 
 def format_calibration_markdown(report: CalibrationReport) -> str:
     lines = ['Calibration:', f"   - Overall: {('pass' if report.passes else 'fail')}"]
@@ -633,20 +628,6 @@ class DetectorRefactorCapability:
     def recipe_synthesis_concept(self) -> NominalDeclarationIdentity | None:
         return None if not DetectorContributionRole.RECIPE_SYNTHESIS_CAPABILITY.applies_to(self.detector_type) else NominalDeclarationIdentity.from_declaration(RefactorConcept.leaf_concept_for_declaration(self.detector_type))
 
-@dataclass(frozen=True)
-class DetectorRefactorCapabilityReport:
-    capabilities: tuple[DetectorRefactorCapability, ...]
-
-    @classmethod
-    def from_registered_detectors(cls) -> DetectorRefactorCapabilityReport:
-        return cls(tuple((DetectorRefactorCapability(detector_type) for detector_type in IssueDetector.registered_detector_types())))
-
-    def contribution_count(self, role: DetectorContributionRole) -> int:
-        return sum((capability.contribution_for(role) is not None for capability in self.capabilities))
-
-    @cached_property
-    def contribution_summary(self) -> tuple[DetectorContributionSummary, ...]:
-        return tuple((DetectorContributionSummary(role=role, description=role.description, contract=NominalDeclarationIdentity.from_declaration(role.contract_type), detector_count=self.contribution_count(role)) for role in DetectorContributionRole))
 
 def finding_recipe_plan_summary_recipe_line(recipe: RefactorRecipe) -> str:
     targets: dict[str, list[str]] = {}
@@ -1027,14 +1008,6 @@ def single_root_mode_authority_require(parser: argparse.ArgumentParser, roots: t
     if len(roots) > 1:
         parser.error(f'{option_name} accepts exactly one path root')
 
-class CliExecutionOptions(ABC):
-
-    def resolve(self, invocation: CliCommand) -> SubmittedCliExecutionOptions:
-        raise NotImplementedError
-
-    def select_command(self, invocation: CliCommand) -> type[CliCommand] | None:
-        raise NotImplementedError
-
 
 class NativeSourceCliCommand:
 
@@ -1044,7 +1017,7 @@ class NativeSourceCliCommand:
 
 
 @dataclass(frozen=True)
-class ParsedCliExecutionOptions(CliExecutionOptions):
+class ParsedCliExecutionOptions(ABC):
 
     def select_command(self, invocation: CliCommand) -> type[CliCommand] | None:
         return CliCommand.selected_type(invocation.parser, invocation.args)
@@ -1067,7 +1040,7 @@ class ParsedCliExecutionOptions(CliExecutionOptions):
         return (selected or NativeSourceCliCommand).execution_options_type()(config, policy, mode, sequence, include_overlap, ParseCacheDirectory(parse_cache_dir=resolved_cache_dir, use_parse_cache=args.use_parse_cache), args.analysis_workers, selected, RepositoryChangeBudget.from_git_diff(root, compare_ref=args.compare_ref) if args.include_change_budget else None, None if args.codemod_owner_picks is None else OwnerPicks.read(args.codemod_owner_picks))
 
 @dataclass(frozen=True)
-class SubmittedCliExecutionOptions(CliExecutionOptions, ExecutionOptions):
+class SubmittedCliExecutionOptions(ExecutionOptions):
     detector_config: DetectorConfig
     source_policy: PythonSourcePathPolicy
     execution_mode: CodemodExecutionMode
@@ -1095,10 +1068,10 @@ class SubmittedNativeCliExecutionOptions(NativeExecutionOptions, SubmittedCliExe
 @dataclass(frozen=True)
 class CliCommand(ParsedAnalysisInvocation, metaclass=AutoRegisterMeta):
     parser: argparse.ArgumentParser
-    options: CliExecutionOptions = field(default_factory=ParsedCliExecutionOptions, kw_only=True)
+    options: ParsedCliExecutionOptions | SubmittedCliExecutionOptions = field(default_factory=ParsedCliExecutionOptions, kw_only=True)
 
     @classmethod
-    def from_argv(cls, argv: tuple[str, ...], *, execution_options: CliExecutionOptions=ParsedCliExecutionOptions()) -> Self:
+    def from_argv(cls, argv: tuple[str, ...], *, execution_options: ParsedCliExecutionOptions | SubmittedCliExecutionOptions=ParsedCliExecutionOptions()) -> Self:
         parser = argparse.ArgumentParser(usage='nra query <verb> [TARGET] [ROOT] | nra fix [--frontier] [--apply] [--drop-failing] [FILE:LINE|PATH] | nra codemod <verb> ... | nra [OPTIONS] PATH [PATH ...]', formatter_class=argparse.RawDescriptionHelpFormatter, description='NominalRefactorAdvisor — prove structural collapses and delete code at scale.\n  1. FIND THE BIGGEST -LOC LEVERS (static, cached, sub-second; <15ms via nra-mcp):\n     nra query leverage . --emit-chain | nra codemod chain --plan -   # rank top -LOC collapses & run chain\n     nra query parallel-paths . --emit-chain [--with SIBLING]         # hole diffs, DTO overlaps, converter chains\n     nra query shared-members . [--with SIBLING]             # duplicate member blocks -> extract-mixin\n     nra query symbol <Name> . --source                      # declaration, callers, member coverage\n     nra query mro <Class> . | stale-members .               # full MRO/overrides | instant dead reads\n  2. COLLAPSE & REFACTOR ATOMICALLY (proved across every caller/importer, zero shims):\n     nra fix --frontier --apply --drop-failing .             # apply whole-repo refactor frontier in one shot\n     nra codemod chain --plan plan.json --apply --skip-unproved\n     nra codemod <collapse-converter-chain|collapse-hollow-to-enum|push-enum-switch|delete-member> ... --apply\n     nra codemod <collapse-*|extract-mixin|move|extract|merge-parallel-classes> ... --apply\n  3. VERIFY STRUCTURAL COMPRESSION BEFORE MERGE:\n     nra --diff-base origin/main --fail-on-new --require-compression .\nAttached as MCP? `nra-mcp` exposes `nra_query`, `nra_query_batch`, `nra_codemod`, `nra_check`.\n\n' + render_sections((UNDERSTAND, CHANGE, GATE)) + '\n\nMore: `nra query --help`, `nra codemod --help`, `nra fix --help`, or VERB --help.')
         for spec in _CLI_ARGUMENT_SPECS:
             spec.add_to_parser(parser)
@@ -1278,25 +1251,8 @@ class CliEarlyExitCommand(CliCommand):
     def run_before_scan(cls, invocation: CliCommand) -> int | None:
         return cls.request_invocation(invocation).run()
 
-class CliReportCommand(CliEarlyExitCommand):
 
-    @property
-    @abstractmethod
-    def report(self) -> object:
-        raise NotImplementedError
-
-    @property
-    @abstractmethod
-    def markdown(self) -> str:
-        raise NotImplementedError
-    exit_code = ConstantProperty[int](0)
-
-    def run(self) -> int:
-        with self.installed_module_cache():
-            print(repr(asdict(self.report)) if False else self.markdown)
-            return self.exit_code
-
-class CalibrationCliCommand(CliReportCommand):
+class CalibrationCliCommand(CliEarlyExitCommand):
     command_id = 'calibrate'
     cache_root = AliasProperty[Path]('args.calibrate.parent')
 
@@ -1316,7 +1272,12 @@ class CalibrationCliCommand(CliReportCommand):
     def exit_code(self) -> int:
         return 1 if self.args.fail_on_calibration_regression and (not self.report.passes) else 0
 
-class DiffBaseCliCommand(NativeSourceCliCommand, CliReportCommand, DiffRequestInvocation):
+    def run(self) -> int:
+        with self.installed_module_cache():
+            print(repr(asdict(self.report)) if False else self.markdown)
+            return self.exit_code
+
+class DiffBaseCliCommand(NativeSourceCliCommand, CliEarlyExitCommand, DiffRequestInvocation):
     command_id = 'diff_base'
 
     @classmethod
@@ -1348,7 +1309,7 @@ class DiffBaseCliCommand(NativeSourceCliCommand, CliReportCommand, DiffRequestIn
             write_clean_diff_base_receipt(self.report, self.requested_paths)
         return code
 
-class ClassZeroCliCommand(CliReportCommand):
+class ClassZeroCliCommand(CliEarlyExitCommand):
     command_id = 'class_zero'
 
     @classmethod
@@ -1374,7 +1335,13 @@ class ClassZeroCliCommand(CliReportCommand):
     def exit_code(self) -> int:
         return 1 if self.args.expect_zero and self.report.survivors else 0
 
-class SingleRootReportCliCommand(CliReportCommand):
+    def run(self) -> int:
+        with self.installed_module_cache():
+            print(repr(asdict(self.report)) if False else self.markdown)
+            return self.exit_code
+
+class SingleRootReportCliCommand(CliEarlyExitCommand):
+    exit_code = ConstantProperty[int](0)
     command_id: ClassVar[str]
     expands_sibling_context: ClassVar[bool] = False
 
@@ -1387,6 +1354,21 @@ class SingleRootReportCliCommand(CliReportCommand):
         selected_roots = self.path_scope.selected_report_roots
         single_root_mode_authority_require(self.parser, selected_roots, '--' + self.command_id.replace('_', '-'))
         return selected_roots[0]
+
+    @property
+    @abstractmethod
+    def report(self) -> object:
+        raise NotImplementedError
+
+    @property
+    @abstractmethod
+    def markdown(self) -> str:
+        raise NotImplementedError
+
+    def run(self) -> int:
+        with self.installed_module_cache():
+            print(repr(asdict(self.report)) if False else self.markdown)
+            return self.exit_code
 
 class ScanPredictionCliCommand(SingleRootReportCliCommand):
     command_id = 'predict_scan'
@@ -1929,7 +1911,7 @@ class ColdScanAnalysis:
             pass
         else:
             detector_types = default_detector_types_for_analysis()
-            analyzed = len(EvidenceLocalPartialDetectorSelection.from_detector_types(detector_types).rerun_detector_family)
+            analyzed = len(evidence_local_partial_detector_selection_from_detector_types(detector_types))
             pass
         filtered = self.path_scope.filter_findings(result.findings)
         if parse_modules_if_needed:
@@ -2236,7 +2218,7 @@ def run_fix_argv(argv: tuple[str, ...]) -> int:
         return _main_without_deadline(CliCommand.from_argv(tuple(scan_argv)))
 
 @ScanCache.scope()
-def main(*, hard_exit_on_deadline: bool=False, execution_options: CliExecutionOptions=ParsedCliExecutionOptions()) -> int:
+def main(*, hard_exit_on_deadline: bool=False, execution_options: ParsedCliExecutionOptions | SubmittedCliExecutionOptions=ParsedCliExecutionOptions()) -> int:
     if (query_argv := ExecutionArgv.subcommand_tail('query')) is not None:
         return run_query_argv(query_argv, use_heavy_run=True)
     if (codemod_argv := ExecutionArgv.subcommand_tail('codemod')) is not None:

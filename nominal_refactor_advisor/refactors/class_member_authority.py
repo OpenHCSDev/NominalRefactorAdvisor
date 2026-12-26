@@ -15,7 +15,7 @@ from nominal_refactor_advisor.ast_tools import (
 from nominal_refactor_advisor.class_families.parsed_index import IndexedClass
 from nominal_refactor_advisor.class_index import ABSTRACT_METHOD_DECORATOR, ClassLineBindingSnapshots, CLASS_METHOD_OWNERSHIP_HOOK_NAMES
 from nominal_refactor_advisor.class_member_lookup import ClassMemberLookupProof, ClassNamespaceDelta
-from nominal_refactor_advisor.class_method_facets import ClassMethodPromotionSafetyProfile, ClassMethodReceiverRequirements
+from nominal_refactor_advisor.class_method_facets import class_method_promotion_safety_profile_failure_at, class_method_promotion_safety_profile_from_method, class_method_receiver_requirements_from_method
 from nominal_refactor_advisor.class_namespace import PROMOTABLE_METHOD_DECORATOR_IDENTITIES
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
 from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
@@ -101,7 +101,7 @@ class ClassMemberPromotionTargets(CodemodSourceSnapshot):
             binding_snapshot = self.parsed_module_for_source_path(class_target.file_path).fact(ClassLineBindingSnapshots).snapshots[class_target.node.lineno]
             class_bound_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(class_target.node.body)
             for statement in ast_within(class_target.node.body, FunctionDefinition):
-                if statement.name in method_names and (profile := ClassMethodPromotionSafetyProfile.from_method(statement, binding_snapshot, class_bound_names, source_lines=source_lines, admit_mro_pickle_hooks=ClassMemberMoveProofContext.is_plain_mro_class(class_target))).hazards:
+                if statement.name in method_names and (profile := class_method_promotion_safety_profile_from_method(statement, binding_snapshot, class_bound_names, source_lines=source_lines, admit_mro_pickle_hooks=ClassMemberMoveProofContext.is_plain_mro_class(class_target))).hazards:
                     return profile.failure_at(qualname=f'{class_target.qualname}.{statement.name}', file_path=class_target.file_path, line=statement.lineno)
         return 'Method promotion requires one exact declaration source per method role' if not self.methods_match_exactly(method_names) else None
     def methods_match_exactly(self, method_names: tuple[str, ...]) -> bool:
@@ -113,7 +113,7 @@ class ClassMemberPromotionTargets(CodemodSourceSnapshot):
             if len(frozenset(shapes)) != 1: return False
         return True
     def receiver_member_names(self, method_names: tuple[str, ...]) -> frozenset[str]:
-        return frozenset((member_name for class_target in self.targets for statement in class_target.node.body if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef) and statement.name in method_names for member_name in ClassMethodReceiverRequirements.from_method(statement).member_names))
+        return frozenset((member_name for class_target in self.targets for statement in class_target.node.body if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef) and statement.name in method_names for member_name in class_method_receiver_requirements_from_method(statement)))
     def source_for(self, file_path: str) -> str: return self.sources_by_file_path[file_path]
 
 @dataclass(frozen=True)
@@ -254,14 +254,9 @@ class _ExactDataclassFieldAuthoritySourceRewrite(NamedClassMemberAuthoritySource
     def source_edits(self): return DataclassFieldPromotionReplacementPlan(base_name=self.base_name, member_names=self.component.field_names, statement_type=ClassDeclarationPromotionStatement, rationale=self.rationale, decorator_source=self.component.decorator_source).source_edits(self.targets)
 ComponentT = TypeVar('ComponentT')
 
-@dataclass(frozen=True, kw_only=True)
-class ClassMemberAuthoritySourceRewriteOperationABC(RepositorySourceReprovedOperation):
-    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]: return self._source_rewrite(snapshot).source_edits()
-    @abstractmethod
-    def _source_rewrite(self, snapshot: CodemodSourceSnapshot) -> ClassMemberAuthoritySourceRewriteABC: raise NotImplementedError
 
 @dataclass(frozen=True, kw_only=True)
-class FactorNamedClassMemberAuthorityOperationABC(ClassMemberAuthoritySourceRewriteOperationABC, Generic[ComponentT]):
+class FactorNamedClassMemberAuthorityOperationABC(RepositorySourceReprovedOperation, Generic[ComponentT]):
     base_name: str
     def __post_init__(self) -> None:
         if not self.base_name.isidentifier() or keyword_module.iskeyword(self.base_name): raise ValueError('Class-member authority name must be an identifier')
@@ -273,6 +268,8 @@ class FactorNamedClassMemberAuthorityOperationABC(ClassMemberAuthoritySourceRewr
     def required_component_for_target(self, snapshot: CodemodSourceSnapshot, target: AstTargetDigest) -> ComponentT: raise NotImplementedError
     @abstractmethod
     def _build_source_rewrite(self, snapshot: CodemodSourceSnapshot, component: ComponentT) -> NamedClassMemberAuthoritySourceRewriteABC: raise NotImplementedError
+
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]: return self._source_rewrite(snapshot).source_edits()
 
 @dataclass(frozen=True, kw_only=True)
 class FactorExactDataclassFieldAuthorityOperation(FactorNamedClassMemberAuthorityOperationABC[ExactDataclassFieldAuthorityComponent]):
@@ -341,13 +338,15 @@ def __existingdataclassfieldauthoritysourcerewrite_source_edits(self): return (*
 def _ExistingDataclassFieldAuthoritySourceRewrite(targets: ExistingDataclassFieldAuthorityTargets, rationale: str) -> ClassMemberAuthoritySourceRewriteABC: return ClassMemberAuthoritySourceRewriteABC(_state=(targets, rationale), _fn_source_edits=__existingdataclassfieldauthoritysourcerewrite_source_edits)
 
 @dataclass(frozen=True, kw_only=True)
-class PromoteExactDataclassFieldsToExistingAuthorityOperation(ClassMemberAuthoritySourceRewriteOperationABC):
+class PromoteExactDataclassFieldsToExistingAuthorityOperation(RepositorySourceReprovedOperation):
     evidence_field_name: str
     def __post_init__(self) -> None: ExactDataclassFieldEvidence(self.evidence_field_name)
     def _source_rewrite(self, snapshot: CodemodSourceSnapshot) -> ClassMemberAuthoritySourceRewriteABC:
         _target_id, target, node = self.target_node_from_context(snapshot)
         if not isinstance(node, ast.ClassDef): raise ValueError('Existing field authority target must be a class')
         return _ExistingDataclassFieldAuthoritySourceRewrite(targets=ExistingDataclassFieldAuthorityTargets.required(snapshot, ExactDataclassFieldEvidence(self.evidence_field_name).required_component(snapshot, target), ResolvedClassTarget.from_digest(target, node)), rationale=self.rationale)
+
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]: return self._source_rewrite(snapshot).source_edits()
 @dataclass(frozen=True)
 class _ExactMethodRoleSourceRewrite(NamedClassMemberAuthoritySourceRewriteABC):
     component: ExactMethodRoleComponent
@@ -363,18 +362,20 @@ class FactorExactMethodRoleOperation(FactorNamedClassMemberAuthorityOperationABC
         return snapshot.exact_method_role_component_builder.required_component_for_method(file_path=target.file_path, method_qualname=target.qualname)
 
 @dataclass(frozen=True, kw_only=True)
-class PromoteExactLeafMethodsToAncestorOperation(ClassMemberAuthoritySourceRewriteOperationABC):
+class PromoteExactLeafMethodsToAncestorOperation(RepositorySourceReprovedOperation):
     def _source_rewrite(self, snapshot: CodemodSourceSnapshot) -> ClassMemberAuthoritySourceRewriteABC:
         _target_identifier, authority_target, _authority_node = self.target_node_from_context(snapshot)
         if not authority_target.node_kind.is_class: raise ValueError('exact method authority target must be a class')
         if (failure := (targets := ExactLeafMethodAncestorPromotionTargets.resolve(snapshot, snapshot.exact_leaf_method_component_builder.required_proven_component(snapshot.source_index.symbol_for_target(authority_target)))).validation_failure()) is not None:
             raise ValueError(failure)
         return _ExactLeafMethodAncestorPromotionSourceRewrite(targets=targets, rationale=self.rationale)
+
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]: return self._source_rewrite(snapshot).source_edits()
 def __parallelmirroredleaffamilysourcerewrite_source_edits(self): return tuple((edit for role, role_targets in zip(self._state[0].component.roles, self._state[0].role_classes, strict=True) for edit in LayoutNeutralClassMemberPromotionReplacementPlan(base_name=role.authority_name, member_names=self._state[0].component.contract_method_names, statement_type=ClassMethodPromotionStatement, rationale=self._state[1]).source_edits(role_targets)))
 def _ParallelMirroredLeafFamilySourceRewrite(targets: ParallelMirroredLeafFamilyTargets, rationale: str) -> ClassMemberAuthoritySourceRewriteABC: return ClassMemberAuthoritySourceRewriteABC(_state=(targets, rationale), _fn_source_edits=__parallelmirroredleaffamilysourcerewrite_source_edits)
 
 @dataclass(frozen=True, kw_only=True)
-class FactorParallelMirroredLeafFamilyOperation(ClassMemberAuthoritySourceRewriteOperationABC):
+class FactorParallelMirroredLeafFamilyOperation(RepositorySourceReprovedOperation):
     def current_source_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]:
         component = self.required_targets(context.execution_snapshot()).component
         return tuple((AuthorityClaim(claimed_symbol=role.authority_name, authority_kind=SemanticAuthorityKind.CLASS_FAMILY, file_path=component.file_path, qualname=role.authority_name) for role in component.roles))
@@ -382,6 +383,8 @@ class FactorParallelMirroredLeafFamilyOperation(ClassMemberAuthoritySourceRewrit
         _target_identifier, root_target, _root_node = self.target_node_from_context(snapshot)
         return ParallelMirroredLeafFamilyTargets.required_for_root_target(snapshot, root_target)
     def _source_rewrite(self, snapshot: CodemodSourceSnapshot) -> ClassMemberAuthoritySourceRewriteABC: return _ParallelMirroredLeafFamilySourceRewrite(targets=self.required_targets(snapshot), rationale=self.rationale)
+
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]: return self._source_rewrite(snapshot).source_edits()
 
 @dataclass(frozen=True)
 class ClassMemberPromotionStatement(ABC):
@@ -439,8 +442,8 @@ class ClassMethodPromotionStatement(ClassMemberPromotionStatement):
     def require_safe_move(self, context: ClassMemberMoveProofContext) -> None:
         super().require_safe_move(context)
         if not isinstance(self.statement, (ast.FunctionDef, ast.AsyncFunctionDef)): raise ValueError('Class method projection does not contain a method')
-        if (hazards := tuple(dict.fromkeys((hazard for binding_snapshot in context.binding_snapshots for hazard in ClassMethodPromotionSafetyProfile.from_method(self.statement, binding_snapshot, context.class_bound_names, source_lines=context.source_lines, admitted_decorators=context.admitted_decorators, admit_zero_arg_super=context.admit_zero_arg_super, admit_mro_pickle_hooks=context.admit_mro_pickle_hooks).hazards)))):
-            raise ValueError(ClassMethodPromotionSafetyProfile(hazards).failure_at(qualname=f'{context.source_class.qualname}.{self.statement.name}', file_path=context.source_class.file_path, line=self.statement.lineno))
+        if (hazards := tuple(dict.fromkeys((hazard for binding_snapshot in context.binding_snapshots for hazard in class_method_promotion_safety_profile_from_method(self.statement, binding_snapshot, context.class_bound_names, source_lines=context.source_lines, admitted_decorators=context.admitted_decorators, admit_zero_arg_super=context.admit_zero_arg_super, admit_mro_pickle_hooks=context.admit_mro_pickle_hooks))))):
+            raise ValueError(class_method_promotion_safety_profile_failure_at((hazards), qualname=f'{context.source_class.qualname}.{self.statement.name}', file_path=context.source_class.file_path, line=self.statement.lineno))
 @dataclass(frozen=True)
 class ClassMemberMoveProofContext(SourceTextGeometry):
     source_class: ResolvedClassTarget

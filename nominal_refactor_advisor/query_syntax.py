@@ -36,12 +36,6 @@ class QuerySyntaxInput(ABC):
     def recover_tree(self, source_text, syntax_bytes_for): return None
     def decode_tree(self, syntax): return decode_pickle_record(syntax, ast.Module, self.cache_key)
 
-class QuerySourceSnapshot(ABC):
-    source_text: QuerySourceText
-    @property
-    @abstractmethod
-    def syntax_input(self): return None
-    def recover_snapshot_tree(self, syntax_bytes_for): return self.syntax_input.recover_tree(self.source_text, syntax_bytes_for)
 @dataclass(frozen=True)
 class _SourceSyntaxStamp:
     mtime_ns: int

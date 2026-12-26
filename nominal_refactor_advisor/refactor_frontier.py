@@ -1,7 +1,6 @@
 from __future__ import annotations
 from nominal_refactor_advisor.case_root import SemanticRecord
 from dataclasses import field
-from nominal_refactor_advisor.report_text import HeadlineReport
 from dataclasses import replace, dataclass
 from functools import cached_property, cache
 from collections.abc import Callable, Sequence
@@ -99,7 +98,7 @@ class RefactorFrontierExecution(SemanticRecord):
         return tuple(lines)
 
 @dataclass(frozen=True)
-class RefactorPlanSlice(SemanticRecord, HeadlineReport):
+class RefactorPlanSlice(SemanticRecord):
     slice_id: str
     plans: tuple[RefactorPlan, ...]
     files: tuple[str, ...]
@@ -123,7 +122,7 @@ class RefactorPlanSlice(SemanticRecord, HeadlineReport):
         return f"`{self.slice_id}` [{(f'{len(self.files)} file(s)' if self.files else '0 files')}] {self.plans[0].momentum_headline()}{(f' (+{len(self.plans) - 1} coupled plan(s))' if len(self.plans) > 1 else '')}"
 
 @dataclass(frozen=True)
-class HorizontalUnificationCandidate(SemanticRecord, HeadlineReport):
+class HorizontalUnificationCandidate(SemanticRecord):
     kind: str
     title: str
     estimated_removable_loc: int

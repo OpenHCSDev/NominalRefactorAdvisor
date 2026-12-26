@@ -190,7 +190,7 @@ TypeCheckerTimingLedger._active = ContextVar('type_checker_timing_ledger', defau
 @dataclass(frozen=True, kw_only=True)
 class ScannedBuildRequest(ABC):
 
-    def settled(self, sources: SourceTexts, path_by_module: Mapping[str, str], text_by_module: Mapping[str, str]) -> ScannedBuild:
+    def settled(self, sources: SourceTexts, path_by_module: Mapping[str, str], text_by_module: Mapping[str, str]) -> WholeScanBuild | ImportClosureBuild:
         if self._fn_settled is not None:
             return self._fn_settled(sources, path_by_module, text_by_module)
         raise NotImplementedError
@@ -203,7 +203,7 @@ def WholeScanRequest() -> ScannedBuildRequest:
 class AskedFilesRequest(ScannedBuildRequest):
     paths: frozenset[str]
 
-    def settled(self, sources: SourceTexts, path_by_module: Mapping[str, str], text_by_module: Mapping[str, str]) -> ScannedBuild:
+    def settled(self, sources: SourceTexts, path_by_module: Mapping[str, str], text_by_module: Mapping[str, str]) -> WholeScanBuild | ImportClosureBuild:
         closure = ImportClosureBuild({module.module_name: module for module in sources.modules})
         module_by_path = {path: module for module, path in path_by_module.items()}
         closure.grow((module_by_path[path] for path in self.paths if path in module_by_path), path_by_module, text_by_module)
@@ -1132,28 +1132,8 @@ class MypyImportReach(ParsedModuleFact):
                 _collect_imported_reach(module_ast, bound_targets, modules, packages)
         return cls(frozenset(modules), frozenset(packages))
 
-class ScannedBuild(ABC):
 
-    def covers_whole_scan(self) -> bool:
-        return False
-
-    @abstractmethod
-    def holds(self, module_name: str) -> bool:
-        raise NotImplementedError
-
-    @abstractmethod
-    def delta(self, changed: list[tuple[str, str]], removed: list[tuple[str, str]], asked: Sequence[str], entered: Sequence[str], path_by_module: Mapping[str, str], text_by_module: Mapping[str, str]) -> tuple[list[tuple[str, str]], list[tuple[str, str]], list[str]]:
-        raise NotImplementedError
-
-    @abstractmethod
-    def unbuilt(self, module_names: Iterable[str]) -> list[str]:
-        raise NotImplementedError
-
-    @abstractmethod
-    def describe(self, scanned: int) -> str:
-        raise NotImplementedError
-
-class WholeScanBuild(ScannedBuild):
+class WholeScanBuild(ABC):
 
     def covers_whole_scan(self):
         return True
@@ -1171,7 +1151,7 @@ class WholeScanBuild(ScannedBuild):
         return f'{scanned} module(s)'
 
 @dataclass
-class ImportClosureBuild(ScannedBuild):
+class ImportClosureBuild(ABC):
     parsed_by_module: dict[str, ParsedModule]
     built: set[str] = field(default_factory=set)
 
@@ -1216,7 +1196,7 @@ class ImportClosureBuild(ScannedBuild):
             read.update((name for name in new for package in reach.packages if name.startswith(package + '.')))
         return sorted(read)
 
-    def settled(self, scanned: int) -> ScannedBuild:
+    def settled(self, scanned: int) -> WholeScanBuild | ImportClosureBuild:
         return self if 0 < len(self.built) < scanned else WholeScanBuild()
 
     def holds(self, module_name: str) -> bool:
@@ -1235,6 +1215,9 @@ class ImportClosureBuild(ScannedBuild):
 
     def describe(self, scanned: int) -> str:
         return f'{len(self.built)} built, the import closure of those asked about, of {scanned} module(s)'
+
+    def covers_whole_scan(self) -> bool:
+        return False
 
 @ScanCache.cached
 def _incremental_type_checker_slot() -> list[FineGrainedTypeChecker | None]:
@@ -1497,7 +1480,7 @@ class _FineGrainedSessionDiskCache:
 
 class FineGrainedTypeChecker(TypeCheckerSession):
 
-    def __init__(self, manager: FineGrainedBuildManager, compiler_sources: CompilerNamespaceSources, options: Options, format_type_bare: object, mypy_types: ModuleType, subexpressions: Callable[[MypyFile], list[Expression]], module_prefix: Callable[[dict[str, State], str], str | None], hash_digest: Callable[[bytes], str], text_by_module: dict[str, str], path_by_module: dict[str, str], shared: dict[str, str], build_scope: ScannedBuild, cache_tempdir: tempfile.TemporaryDirectory[str] | None=None, lazy_export: bool=False, exported_types_cache: _ExportedTypeDiskCache | None=None) -> None:
+    def __init__(self, manager: FineGrainedBuildManager, compiler_sources: CompilerNamespaceSources, options: Options, format_type_bare: object, mypy_types: ModuleType, subexpressions: Callable[[MypyFile], list[Expression]], module_prefix: Callable[[dict[str, State], str], str | None], hash_digest: Callable[[bytes], str], text_by_module: dict[str, str], path_by_module: dict[str, str], shared: dict[str, str], build_scope: WholeScanBuild | ImportClosureBuild, cache_tempdir: tempfile.TemporaryDirectory[str] | None=None, lazy_export: bool=False, exported_types_cache: _ExportedTypeDiskCache | None=None) -> None:
         self._manager = manager
         self._compiler_sources = compiler_sources
         self._fscache = compiler_sources.filesystem

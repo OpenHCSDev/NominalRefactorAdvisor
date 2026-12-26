@@ -26,7 +26,7 @@ from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress, Queued
 from nominal_refactor_advisor.fork_point_types import ForkPointBuild, ForkPointKey, ForkPointSeed, ForkPointTypes, PendingTypeComparison, WarmBuildPool, WarmBuildSeedRequired, WarmBuildSlot
 from nominal_refactor_advisor.result_reuse import ProducedReuse, ResultReuse
 from nominal_refactor_advisor.type_checker_session import SourceState, TextState, TypeErrors
-from nominal_refactor_advisor.worker_plan import ProcessTreeMemory, WorkerMemoryBudget
+from nominal_refactor_advisor.worker_plan import process_tree_memory_read, WorkerMemoryBudget
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 def resident_kib(pid: int) -> int:
@@ -186,7 +186,7 @@ class JobAdmission[Request]:
         baselines: dict[int, BaselineMemoryObservation[Request]] = {}
         jobs: list[JobMemoryObservation[Request]] = []
         for running in self.running.values():
-            job = JobMemoryObservation(running, ProcessTreeMemory.read(running.pid).proportional_kib)
+            job = JobMemoryObservation(running, process_tree_memory_read(running.pid))
             jobs.append(job)
             for key, lease in running.leases.items():
                 if (identity := id(lease.slot)) not in baselines: baselines[identity] = BaselineMemoryObservation(lease.slot.build.memory_kib())

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from functools import cache, cached_property, partial
 from typing import ClassVar, Self
 from nominal_refactor_advisor.python_module_identity import PythonImportNamespace
-from nominal_refactor_advisor.query_syntax import QuerySourceSnapshot, QuerySourceText, QuerySyntaxInput
+from nominal_refactor_advisor.query_syntax import QuerySourceText, QuerySyntaxInput
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 @cache
@@ -122,25 +122,12 @@ class ModuleSummaryInput(SummaryInput):
         if hashlib.sha256(syntax).hexdigest() != self.syntax_digest:
             raise ValueError('Compiled module syntax certificate digest mismatch')
 
+
 @dataclass(frozen=True)
-class PositionedModuleSummary(QuerySourceSnapshot):
+class PendingModuleSummary(ABC):
     inputs: SummaryInput
     source_text: QuerySourceText
     syntax_input = AliasProperty[QuerySyntaxInput]('inputs')
-
-    def pending(self):
-        return ()
-
-    @abstractmethod
-    def finish(self, compiled):
-        return None
-
-    @abstractmethod
-    def deliver_to(self, compiled, on_summary):
-        return None
-
-@dataclass(frozen=True)
-class PendingModuleSummary(PositionedModuleSummary):
     parsed_source_count: ClassVar[int] = 0
 
     @abstractmethod
@@ -161,6 +148,8 @@ class PendingModuleSummary(PositionedModuleSummary):
     def deliver_to(self, compiled: Mapping[SummaryInput, ModuleSummary], on_summary: Callable[[ModuleSummary], None]) -> None:
         if (summary := compiled.get(self.inputs)) is not None:
             on_summary(summary)
+
+    def recover_snapshot_tree(self, syntax_bytes_for): return self.syntax_input.recover_tree(self.source_text, syntax_bytes_for)
 
 @dataclass(frozen=True)
 class ModuleSummaryRequest(PendingModuleSummary):
@@ -212,7 +201,10 @@ def CompiledModuleSummary(summary: ModuleSummary, syntax: bytes) -> ModuleCompil
     return ModuleCompilationOutcome(_state=(summary, syntax), _fn_record_into=_compiled_module_summary_record_into)
 
 @dataclass(frozen=True)
-class ModuleSummary(PositionedModuleSummary):
+class ModuleSummary(ABC):
+    inputs: SummaryInput
+    source_text: QuerySourceText
+    syntax_input = AliasProperty[QuerySyntaxInput]('inputs')
     record_factory: partial[QueryModuleRecord]
     references: tuple[ReferenceSiteTuple, ...]
     field_accesses: tuple[FieldAccessTuple, ...]
@@ -226,3 +218,8 @@ class ModuleSummary(PositionedModuleSummary):
 
     def at_source(self, source_path, *, mtime_ns, byte_size):
         return self.record_factory(source_path=source_path, mtime_ns=mtime_ns, byte_size=byte_size)
+
+    def pending(self):
+        return ()
+
+    def recover_snapshot_tree(self, syntax_bytes_for): return self.syntax_input.recover_tree(self.source_text, syntax_bytes_for)

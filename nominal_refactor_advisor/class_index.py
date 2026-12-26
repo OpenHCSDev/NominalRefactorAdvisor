@@ -47,7 +47,7 @@ from nominal_refactor_advisor.source_entry import SourceModuleEntryPremise
 from nominal_refactor_advisor.value_expression import LexicalValueReference, MappingKeyResolverABC
 from nominal_refactor_advisor.declaration_dependencies import ModuleLexicalDependencyProjection
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, CollectionAttributeProjection, ConstantProperty
-from nominal_refactor_advisor.enum_semantics import PYTHON_ENUM_BASE_AUTHORITY, NoEnumDeclaration, PythonEnumDeclarationFacet
+from nominal_refactor_advisor.enum_semantics import PYTHON_ENUM_BASE_AUTHORITY, NoEnumDeclaration
 from nominal_refactor_advisor.export_tools import PYTHON_PUBLIC_EXPORT_ASSIGNMENT
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection, LEXICAL_SCOPE_BINDING_AUTHORITY, ScopeBindingCollector
 from nominal_refactor_advisor.native_declarations import DataclassRuntimeDeclaration as DataclassRuntimeDeclaration, NativeDeclaration, QualifiedDeclaration
@@ -62,6 +62,7 @@ from nominal_refactor_advisor.source_geometry import ClassHeaderSourceSpan as Cl
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 from nominal_refactor_advisor.read_sources import ReadSource
 from dataclasses import KW_ONLY
+from nominal_refactor_advisor.enum_semantics import PythonEnumDeclarationAuthority
 
 class CompactProductAuthorityViolation(AttributedStrEnum):
     explanation: str
@@ -509,14 +510,13 @@ class CompactProductAuthority:
     @property
     def field_names(self): return tuple((field.name for field in self.fields))
 @dataclass(frozen=True)
-class CompactProductAuthorityResolution(ABC):
+class OpenCompactProductAuthority(ABC):
     class_symbol: str
     authority = ConstantProperty[CompactProductAuthority | None](None)
-@dataclass(frozen=True)
-class OpenCompactProductAuthority(CompactProductAuthorityResolution):
     failures: tuple[CompactProductAuthorityFailure, ...]
 @dataclass(frozen=True)
-class ResolvedCompactProductAuthority(CompactProductAuthorityResolution):
+class ResolvedCompactProductAuthority(ABC):
+    class_symbol: str
     resolved_authority: CompactProductAuthority
     authority = AliasProperty[CompactProductAuthority]('resolved_authority')
 @dataclass(frozen=True)
@@ -542,7 +542,7 @@ class CompactClassBindingFacets:
     base_references_are_complete: bool
     class_decorators_are_promotion_safe: bool
     dataclass_declaration: CompactDataclassFacet
-    enum_declaration: PythonEnumDeclarationFacet
+    enum_declaration: NoEnumDeclaration | PythonEnumDeclarationAuthority
     @property
     def product_base_bindings_are_exact(self): return not NominalReferences.of((reference for reference in self.base_references if ClassSymbolResolutionAuthority.establishes_nominal_family('.'.join(reference.source_parts)))).unbound
 @dataclass(frozen=True)
@@ -627,7 +627,7 @@ class CompactIndexedClass(ClassDeclaration):
     keyed_registry_lookup_method_names: tuple[str, ...] = ()
     keyed_registry_reverse_lookup_method_names: tuple[str, ...] = ()
     predicate_selected_methods: tuple[tuple[int, str, str, str], ...] = ()
-    enum_declaration: PythonEnumDeclarationFacet = NoEnumDeclaration()
+    enum_declaration: NoEnumDeclaration | PythonEnumDeclarationAuthority = NoEnumDeclaration()
     body_declarations: tuple[ClassBodyDeclarationDigest, ...] = ()
     _body_declaration_names: frozenset[str] | None = field(default=None, init=False, repr=False, compare=False, hash=False)
     @property
@@ -706,13 +706,14 @@ class StarNameSettlement(ABC):
     _fn_sort_into: object = None
     def or_settled_by(self, origin, authority, name): return self
     def sort_into(self, key, settled, unsettled): return self._fn_sort_into(self, key, settled, unsettled) if self._fn_sort_into is not None else (unsettled.append(key), None)[1]
-class UntouchedSettlement(StarNameSettlement):
-    def or_settled_by(self, origin, authority, name): return origin.settlement_in(authority, name, self)
 @dataclass(frozen=True)
-class NameUntouched(UntouchedSettlement):
+class NameUntouched(StarNameSettlement):
     own_binding: str
     def sort_into(self, key, settled, unsettled): return (settled.append((key, self.own_binding)), None)[1]
-class NameUnbound(UntouchedSettlement): pass
+
+    def or_settled_by(self, origin, authority, name): return origin.settlement_in(authority, name, self)
+class NameUnbound(StarNameSettlement):
+    def or_settled_by(self, origin, authority, name): return origin.settlement_in(authority, name, self)
 def NameUncertain() -> StarNameSettlement: return StarNameSettlement(_variant='NameUncertain')
 def NameSettled(binding: str) -> StarNameSettlement: return StarNameSettlement(_state=(binding,), _variant='NameSettled', _fn_sort_into=lambda self, key, settled, unsettled: (settled.append((key, self._state[0])), None)[1])
 
@@ -737,7 +738,7 @@ class CompactModuleStarImportOrigin(ABC):
     _fn_within: object = None
     _fn_leaves_open: object = None
     def exposure_in(self, authority: RepositoryPublicExposureAuthority, binding_name: str) -> CompactPublicNameExposure: return self._fn_exposure_in(authority, binding_name)
-    def settlement_in(self, authority: CompactRepositoryPublicExposureIndex, name: str, untouched: UntouchedSettlement) -> StarNameSettlement: return self._fn_settlement_in(authority, name, untouched)
+    def settlement_in(self, authority: CompactRepositoryPublicExposureIndex, name: str, untouched: NameUntouched | NameUnbound) -> StarNameSettlement: return self._fn_settlement_in(authority, name, untouched)
     def within(self, module_names: Collection[str]) -> bool: return self._fn_within(module_names)
     def leaves_open(self, consumer: CompactModuleClassProjection, name: str) -> bool: return self._fn_leaves_open(consumer, name)
     def for_origin_scope_binding_resolution(self, root_name, reference: LexicalValueReference):
@@ -748,7 +749,7 @@ class ResolvedStarImportOrigin(CompactModuleStarImportOrigin):
     module_name: str
     resolved_module_name = AliasProperty[str]('module_name')
     def exposure_in(self, authority: RepositoryPublicExposureAuthority, binding_name: str) -> CompactPublicNameExposure: return authority.exposure_for(self.module_name, binding_name)
-    def settlement_in(self, authority: CompactRepositoryPublicExposureIndex, name: str, untouched: UntouchedSettlement) -> StarNameSettlement:
+    def settlement_in(self, authority: CompactRepositoryPublicExposureIndex, name: str, untouched: NameUntouched | NameUnbound) -> StarNameSettlement:
         return NameSettled(dict(authority.projections_by_module_name[self.module_name].import_aliases).get(name, f'{self.module_name}.{name}')) if (exposure := self.exposure_in(authority, name)).proves_public_exposure else NameUncertain() if exposure.introduces_uncertainty else untouched
     def within(self, module_names: Collection[str]) -> bool: return self.module_name in module_names
     def leaves_open(self, consumer: CompactModuleClassProjection, name: str) -> bool: return False
@@ -1185,7 +1186,7 @@ class _ProductLineageComposer:
         lineage = _CompactProductLineage(effective_fields=tuple(fields_by_name.values()), failures=tuple(dict.fromkeys(failures)))
         self.lineages[class_symbol] = lineage
         return lineage
-    def resolve(self, class_symbol: str, indexed_class: CompactIndexedClass, declaration: CompactDataclassDeclaration) -> CompactProductAuthorityResolution:
+    def resolve(self, class_symbol: str, indexed_class: CompactIndexedClass, declaration: CompactDataclassDeclaration) -> OpenCompactProductAuthority | ResolvedCompactProductAuthority:
         lineage = self.compose(class_symbol, declaration, frozenset())
         role_failures = tuple((CompactProductAuthorityFailure(class_symbol=class_symbol, file_path=field.file_path, line=field.line, violation=violation) for field in lineage.effective_fields if (violation := field.role.authority_violation) is not None))
         return OpenCompactProductAuthority(class_symbol, failures) if (failures := tuple(dict.fromkeys((*lineage.failures, *role_failures)))) else ResolvedCompactProductAuthority(class_symbol, CompactProductAuthority(class_symbol=class_symbol, effective_fields=lineage.effective_fields, file_path=indexed_class.file_path, line=indexed_class.line))
@@ -2002,7 +2003,7 @@ _EMPTY_STR_MAPPING: Mapping[str, str] = MappingProxyType({})
 def _compact_class_binding_facets(node: ast.ClassDef, module_binding_snapshot: ModuleNominalBindingSnapshot, module_name: str, qualname: str, *, include_body_facets: bool, type_checking_import_aliases: Mapping[str, str]=_EMPTY_STR_MAPPING, module_type_variable_names: frozenset[str]=frozenset(), module_literal_constants: frozenset[str]=frozenset()) -> CompactClassBindingFacets:
     if include_body_facets:
         try:
-            enum_declaration: PythonEnumDeclarationFacet = PYTHON_ENUM_BASE_AUTHORITY.declaration_from_node(node, identity=f'{module_name}.{qualname}', qualified_reference=lambda reference, shadowed_names: _class_scope_qualified_import_name(module_binding_snapshot, {}, reference, shadowed_names))
+            enum_declaration: NoEnumDeclaration | PythonEnumDeclarationAuthority = PYTHON_ENUM_BASE_AUTHORITY.declaration_from_node(node, identity=f'{module_name}.{qualname}', qualified_reference=lambda reference, shadowed_names: _class_scope_qualified_import_name(module_binding_snapshot, {}, reference, shadowed_names))
         except ValueError: enum_declaration = NoEnumDeclaration()
     else: enum_declaration = NoEnumDeclaration()
     return CompactClassBindingFacets(base_references=(base_references := _compact_base_references(node, module_binding_snapshot)), base_references_are_complete=len(base_references) == len(node.bases), class_decorators_are_promotion_safe=all((ClassMethodPromotionSafeDecorator.for_qualified_name(_class_scope_qualified_import_name(module_binding_snapshot, {}, decorator.func if isinstance(decorator, ast.Call) else decorator, frozenset())) is not None for decorator in node.decorator_list)), dataclass_declaration=_dataclass_declaration(module_binding_snapshot, module_name, qualname, node, type_checking_import_aliases=type_checking_import_aliases, module_type_variable_names=module_type_variable_names, module_literal_constants=module_literal_constants) if include_body_facets else NoDataclassDeclaration(), enum_declaration=enum_declaration)

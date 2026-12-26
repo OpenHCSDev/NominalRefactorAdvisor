@@ -6,7 +6,7 @@ from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Self
-from nominal_refactor_advisor.assignment_projection import NamedAssignmentSelection
+from nominal_refactor_advisor.assignment_projection import named_assignment_selection_statements
 from nominal_refactor_advisor.ast_projection import CallKeyword
 from nominal_refactor_advisor.ast_tools import ParsedModule, SourceModule
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
@@ -163,7 +163,7 @@ class DirectClassDeclarationAuthority:
     source_segments: SourceLineSegmentAuthority
     node: ast.ClassDef
     def annotated_field(self, name: str) -> ast.AnnAssign:
-        statement, = NamedAssignmentSelection((name,)).statements(self.node.body)
+        statement, = named_assignment_selection_statements(((name,)), self.node.body)
         if not isinstance(statement, ast.AnnAssign) or not isinstance(statement.target, ast.Name): raise ValueError(f'Class member {name!r} is not one direct annotated field')
         return statement
     def declarations_by_name(self) -> dict[str, str]:

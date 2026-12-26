@@ -1,6 +1,5 @@
 from __future__ import annotations
 from nominal_refactor_advisor.query_compilation import ForeignSyntaxSkip, ModuleSummary
-from nominal_refactor_advisor.query_compilation import PositionedModuleSummary
 import ast
 import contextlib
 import hashlib
@@ -31,8 +30,9 @@ from nominal_refactor_advisor.query_external import ExternalModuleClasses, Exter
 from nominal_refactor_advisor.resident_store import ResidentRepoStore
 from nominal_refactor_advisor.query_records import AccessMode, WriteAccess, CallSiteTuple, ClassMemberTuple, FieldAccessTuple, QueryClassRecord, QueryModuleRecord, QuerySymbolRecord, ReferenceSiteTuple, ResolvedFieldAccessTuple, SELF_TYPE_SENTINEL, _CALLABLE_MEMBER_KINDS, iterated_type, mapping_value_type, _CLASS_FACTORY_METHOD_PREFIXES, _EXTERNAL_BASE_SKIP_NAMES, _FAMILY_ITER_METHOD_NAMES, _declared_words, _suggest_close_names
 from nominal_refactor_advisor.query_summary_cache import CapturedSourceQuerySource, _CachedModuleSummaries, _CapturedQuerySource, _CapturedSourceTextBase, _DiskQuerySource, _ModuleSummaries, _QuerySource, _RecordedQuerySource
-from nominal_refactor_advisor.query_syntax import QuerySourceText, QuerySourceSnapshot
+from nominal_refactor_advisor.query_syntax import QuerySourceText
 from nominal_refactor_advisor.source_identity import PythonSourcePathDiscovery, PythonSourcePathPolicy, SourceRoot
+from nominal_refactor_advisor.query_compilation import PendingModuleSummary
 
 class _ContainerHop(ABC, metaclass=AutoRegisterMeta):
     __registry__: ClassVar[dict[str, type[_ContainerHop]]]
@@ -369,7 +369,7 @@ class RepositoryQueryIndex:
         with suspend_cyclic_gc():
             bound_records: list[QueryModuleRecord] = []
             bound_summaries: dict[str, ModuleSummary] = {}
-            pending_pairs: list[tuple[_QuerySource, PositionedModuleSummary]] = []
+            pending_pairs: list[tuple[_QuerySource, PendingModuleSummary | ModuleSummary]] = []
             pre_mod: list[bytes] = []
             pre_refs: dict[str, bytes] = {}
             pre_fields: dict[str, bytes] = {}
@@ -868,12 +868,12 @@ class RepositoryQueryIndex:
             parsed += sib.parsed_count
             load_s += sib.load_seconds
         return type(self)(root=self.root, include_tests=self.include_tests, modules=tuple(merged_modules), cache_hit_count=cache_hits, parsed_count=parsed, load_seconds=load_s, _summaries=merged_summaries, _summary_authority=self._summary_authority, _source_bases=tuple(source_bases))
-    def module_source_snapshot(self, module_name: str) -> QuerySourceSnapshot: return self._summaries[self.module_source_path(module_name)]
-    def external_module_source_snapshot(self, module_name: str) -> QuerySourceSnapshot: return self._external_module_sources[module_name]
-    def module_source_tree(self, source: QuerySourceSnapshot) -> ast.Module: return self._summary_authority.tree_for(source)
+    def module_source_snapshot(self, module_name: str) -> PendingModuleSummary | ModuleSummary | ExternalModuleClasses: return self._summaries[self.module_source_path(module_name)]
+    def external_module_source_snapshot(self, module_name: str) -> PendingModuleSummary | ModuleSummary | ExternalModuleClasses: return self._external_module_sources[module_name]
+    def module_source_tree(self, source: PendingModuleSummary | ModuleSummary | ExternalModuleClasses) -> ast.Module: return self._summary_authority.tree_for(source)
     @cached_property
     def _member_source_spans_memo(self) -> dict[str, dict[int, tuple[int, int]]]: return {}
-    def member_source_span(self, source: QuerySourceSnapshot, member_line: int) -> tuple[int, int]:
+    def member_source_span(self, source: PendingModuleSummary | ModuleSummary | ExternalModuleClasses, member_line: int) -> tuple[int, int]:
         if (key := source.syntax_input.cache_key) not in self._member_source_spans_memo: self._member_source_spans_memo[key] = member_source_spans(self.module_source_tree(source), source.source_text.text)
         return self._member_source_spans_memo[key][member_line]
     _MAX_RETAINED_PARSED_SOURCES: ClassVar[int] = 64

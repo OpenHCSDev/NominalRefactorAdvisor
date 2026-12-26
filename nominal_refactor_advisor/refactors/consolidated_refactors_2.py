@@ -30,7 +30,12 @@ from nominal_refactor_advisor.refactors.autoregister import AutoRegisterClassReg
 from nominal_refactor_advisor.refactors.class_member_authority import ClassMemberMoveProofContext, ClassMemberPromotionStatement
 from nominal_refactor_advisor.refactors.dataclass_projection import DataclassAuthorityMappingRecipeBuilder, DataclassPayloadAuthorityTarget, DataclassProjectionBoundary, DataclassesModuleReference, SourceDerivedDataclassProjection, SourceDerivedDataclassProjectionOperation, SourceDerivedDataclassProjectionRecipeParts, DataclassFieldNameValuePairsProjectionTarget, ReorderedDataclassPayloadProjection
 from nominal_refactor_advisor.refactors.function_projection_targets import DictProjectionTarget, FunctionReturnProjectionTarget, ResolvedFunctionProjectionTarget, ReturnDictFieldValueExtractor, assigned_dict_statement_at_line, from_assigned_dict_location, from_statement_node, return_dict_projection_target_authority_from_function_location
-from nominal_refactor_advisor.refactors.mapping_read_decode import OutcomeBackedSemanticMirrorRecipeBuilder, SemanticMirrorBuilderOutcome, _immutable_constant_repr, _import_edit_for_class, _name_conflicts_in_module
+from nominal_refactor_advisor.refactors.mapping_read_decode import (
+    SemanticMirrorBuilderOutcome,
+    _immutable_constant_repr,
+    _import_edit_for_class,
+    _name_conflicts_in_module,
+)
 from nominal_refactor_advisor.refactors.semantic_mirror import RegistrationSemanticMirrorRecipeBuilder, SemanticMirrorImportBoundary, SemanticMirrorOperationTargets, SemanticMirrorRecipeSeedLocations
 from nominal_refactor_advisor.semantic_algebra import DirectedGraph
 from nominal_refactor_advisor.semantic_descent import AutoRegisterClassAuthority, SemanticAuthorityKind
@@ -618,7 +623,7 @@ class DeriveFamilyCollectionOperation(RepositorySourceReprovedOperation):
         edits.extend((import_edit for req_file, req_name in family.required_imports() if (import_edit := _import_edit_for_class(snapshot, proj_file, req_file, req_name, rationale)) is not None))
         return tuple(edits)
 @dataclass(frozen=True, kw_only=True)
-class FamilyCollectionMirrorRecipeBuilder(OutcomeBackedSemanticMirrorRecipeBuilder, RegistrationSemanticMirrorRecipeBuilder, AutoRegisterClassRegistryConcept):
+class FamilyCollectionMirrorRecipeBuilder(RegistrationSemanticMirrorRecipeBuilder, AutoRegisterClassRegistryConcept):
     @cached_property
     def _outcome(self) -> SemanticMirrorBuilderOutcome:
         if (seed := SemanticMirrorRecipeSeedLocations.from_finding(self.finding)) is None:
@@ -639,6 +644,15 @@ class FamilyCollectionMirrorRecipeBuilder(OutcomeBackedSemanticMirrorRecipeBuild
             recipe = RefactorRecipe(recipe_id=f'{self.finding.stable_id}-{operation.operation_key()}', reason=f'Derive `{projection_spec.symbol}` directly from closed family `{targets.authority.qualname}`.').with_authority_claim(ast_target_authority_claim_from_target(targets.authority, authority_kind=authority_kind)).with_proved_operation(operation, self)
         except ValueError as error: return SemanticMirrorBuilderOutcome(recipe=None, rejection_reason=str(error), rejection_needs=NeedsInput.needs_of(error) or (NeededInput.PROOF,))
         return SemanticMirrorBuilderOutcome(recipe=recipe, rejection_reason='family collection derivation has an executable recipe', rejection_needs=())
+
+    def recipe(self) -> RefactorRecipe | None:
+        return self._outcome.recipe
+
+    def rejection_reason(self) -> str:
+        return self._outcome.rejection_reason
+
+    def rejection_needs(self) -> tuple[NeededInput, ...]:
+        return self._outcome.rejection_needs
 @dataclass(frozen=True, kw_only=True)
 class ServedClass(CodemodPayloadRecord):
     target: SourceRewriteTarget

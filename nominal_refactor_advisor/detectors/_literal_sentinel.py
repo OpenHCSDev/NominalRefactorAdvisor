@@ -7,7 +7,7 @@ from nominal_refactor_advisor.ast_tools import ParsedModuleSet, statements_witho
 from nominal_refactor_advisor.detectors._base import DetectorConfig, IssueDetector, finding_spec_template
 from nominal_refactor_advisor.models import CapabilityTag, ObservationTag, RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.relocation_hints import MemberReaderIndex, package_of_module
+from nominal_refactor_advisor.relocation_hints import member_reader_index_from_modules_for_names, member_reader_index_relocation_hint_for_members, package_of_module
 _ENUM_BASE_NAMES = frozenset({'Enum', 'StrEnum', 'IntEnum', 'Flag', 'IntFlag'})
 _IGNORED_DUNDERS = frozenset({'__str__', '__repr__', '__format__', '__hash__', '__bool__'})
 _SCALAR_LITERAL_TYPES = (str, int, float, bytes)
@@ -84,13 +84,13 @@ class LiteralSentinelCoercionDetector(IssueDetector):
                     for node in (n for stmt in cls_node.body for n in ast.walk(stmt) if isinstance(n, ast.Assign) and len(n.targets) == 1 and _simple_name(n.targets[0])):
                         ok, lit = _domain_literal(node.value)
                         if ok: enum_values[lit].append((f'{cls_node.name}.{_simple_name(node.targets[0])}', mod.module_name))
-        reader_index = MemberReaderIndex.from_modules_for_names(modules, frozenset((name for loc, attr_name, _, _ in hits for name in (attr_name, loc.symbol.rpartition('.')[2]) if name and not name.startswith('_'))))
+        reader_index = member_reader_index_from_modules_for_names(modules, frozenset((name for loc, attr_name, _, _ in hits for name in (attr_name, loc.symbol.rpartition('.')[2]) if name and not name.startswith('_'))))
         findings: list[RefactorFinding] = []
         for loc, attr_name, lit_val, mod_name in hits:
             owner_pkg = package_of_module(mod_name)
             cross_enum = [f'`{esym}` in `{emod}`' for esym, emod in enum_values.get(lit_val, ()) if emod != mod_name and (not owner_pkg or package_of_module(emod) != owner_pkg)]
             enum_note = f" (matches cross-stratum enum member {', '.join(cross_enum[:3])})" if cross_enum else ''
-            hint = reader_index.relocation_hint_for_members((attr_name, loc.symbol.rpartition('.')[2]), mod_name, local_fix_label='collapsing `None` into a hardcoded sentinel literal')
+            hint = member_reader_index_relocation_hint_for_members(reader_index, (attr_name, loc.symbol.rpartition('.')[2]), mod_name, local_fix_label='collapsing `None` into a hardcoded sentinel literal')
             findings.append(self.build_finding(f"`{loc.symbol}` coerces `self.{attr_name}` from `None` to hardcoded literal `{lit_val!r}`{enum_note}. Do not collapse `None` into a hardcoded domain sentinel; relocate the field to its owning layer or model the absent state nominally.{(f' {hint}' if hint else '')}", (loc,)))
         return findings
 __all__ = ('LiteralSentinelCoercionDetector',)
