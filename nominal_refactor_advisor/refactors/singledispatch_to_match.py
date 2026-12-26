@@ -11,7 +11,111 @@ from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.spec_table_collapse import _check_zero_laundering_and_compression, _prune_dropped_import_edits
+import re
+from collections import defaultdict
+
+_PASCAL_DEF_SHIM_RE = re.compile(r'^\s*def\s+[A-Z][A-Za-z0-9_]*\s*\(')
+
+_FORBIDDEN_LAUNDERING_TOKENS: tuple[str, ...] = (
+    '_fn_',
+    'lambda ',
+    'lambda:',
+    'partial(',
+    'declare_record(',
+    'declare_member(',
+    'register_member(',
+)
+
+_TYPE_CALL_RE = re.compile(r'\btype\s*\([^)]*,')
+
+def _simulate_file_after_edits(source: str, edits: Sequence[PhysicalSourceEdit]) -> str:
+    lines = source.splitlines(keepends=True)
+    for edit in sorted(edits, key=lambda e: (e.start_line, e.end_line), reverse=True):
+        lines[edit.start_line - 1 : edit.end_line] = list(edit.replacement_lines)
+    return ''.join(lines)
+
+def _check_zero_laundering_and_compression(
+    sources_by_path: Mapping[str, str],
+    edits: Sequence[PhysicalSourceEdit],
+    base_qualname: str,
+    leaf_count: int,
+) -> None:
+    edits_by_file: dict[str, list[PhysicalSourceEdit]] = defaultdict(list)
+    for edit in edits:
+        edits_by_file[edit.file_path].append(edit)
+    total_before_lines = 0
+    total_after_lines = 0
+    total_before_chars = 0
+    total_after_chars = 0
+    all_old_chunks_parts: list[str] = []
+    for fp, file_edits in edits_by_file.items():
+        b_lines = sources_by_path[fp].splitlines()
+        for ed in file_edits:
+            if ed.start_line <= ed.end_line:
+                all_old_chunks_parts.append('\n'.join(b_lines[ed.start_line - 1 : ed.end_line]))
+    all_old_chunks = '\n'.join(all_old_chunks_parts)
+    for fp, file_edits in edits_by_file.items():
+        before = sources_by_path[fp]
+        after = _simulate_file_after_edits(before, file_edits)
+        total_before_lines += len(before.splitlines())
+        total_after_lines += len(after.splitlines())
+        total_before_chars += len(before)
+        total_after_chars += len(after)
+        before_lines = before.splitlines()
+        for edit in file_edits:
+            old_chunk = '\n'.join(before_lines[edit.start_line - 1 : edit.end_line]) if edit.start_line <= edit.end_line else ''
+            prior_text = f'{old_chunk}\n{all_old_chunks}'
+            has_prior_type_call = bool(_TYPE_CALL_RE.search(prior_text))
+            for added in edit.replacement_lines:
+                stripped = added.strip()
+                if not stripped:
+                    continue
+                if _PASCAL_DEF_SHIM_RE.match(added):
+                    def_head = f"def {stripped.split('(', 1)[0].split()[-1]}("
+                    if def_head not in prior_text:
+                        raise NeedsInput(f'Zero-shim gate refused PascalCase forwarding shim `{stripped[:60]}` while collapsing `{base_qualname}`.', NeededInput.PROOF)
+                for bad in _FORBIDDEN_LAUNDERING_TOKENS:
+                    if bad in stripped and bad not in prior_text:
+                        raise NeedsInput(f'Zero-laundering gate refused `{bad}` in generated line `{stripped[:60]}` for `{base_qualname}`.', NeededInput.PROOF)
+                if not has_prior_type_call and _TYPE_CALL_RE.search(stripped):
+                    raise NeedsInput(f'Zero-laundering gate refused dynamic `type(...)` in generated line `{stripped[:60]}` for `{base_qualname}`.', NeededInput.PROOF)
+                if '| None = None' in stripped and '| None = None' not in prior_text:
+                    raise NeedsInput(f'Zero-laundering gate refused manufactured optional suitcase field `{stripped[:60]}` for `{base_qualname}`.', NeededInput.PROOF)
+    net_loc = total_after_lines - total_before_lines
+    net_chars = total_after_chars - total_before_chars
+    max_allowed_net_loc = 4 if leaf_count >= 3 else (2 if (leaf_count == 2 and net_chars < 0) else 0)
+    if net_loc > max_allowed_net_loc or (net_loc == 0 and net_chars >= 0):
+        raise NeedsInput(
+            f'Collapsing {leaf_count} member(s) of `{base_qualname}` is non-compressing ({net_loc:+d} net LOC, {net_chars:+d} net chars).',
+            NeededInput.PROOF,
+        )
+
+def _prune_dropped_import_edits(
+    file_path: str,
+    source: str,
+    tree: ast.Module,
+    dropped_names: frozenset[str],
+    rationale: str,
+) -> tuple[list[SourceSpanEdit], set[int]]:
+    edits: list[SourceSpanEdit] = []
+    touched_lines: set[int] = set()
+    lines = source.splitlines(keepends=True)
+    for st in tree.body:
+        if not isinstance(st, ast.ImportFrom) or not st.module:
+            continue
+        kept = [a for a in st.names if (a.asname or a.name) not in dropped_names]
+        if len(kept) == len(st.names):
+            continue
+        end_ln = st.end_lineno or st.lineno
+        touched_lines.update(range(st.lineno, end_ln + 1))
+        if not kept:
+            edits.append(SourceSpanEdit.from_replacement_lines(file_path=file_path, start_line=st.lineno, end_line=end_ln, replacement_lines=(), rationale=rationale))
+        else:
+            indent = lines[st.lineno - 1][: len(lines[st.lineno - 1]) - len(lines[st.lineno - 1].lstrip(' \t'))]
+            dots = '.' * st.level
+            names_src = ', '.join(f'{a.name} as {a.asname}' if a.asname else a.name for a in kept)
+            edits.append(SourceSpanEdit.from_replacement_lines(file_path=file_path, start_line=st.lineno, end_line=end_ln, replacement_lines=(f'{indent}from {dots}{st.module} import {names_src}\n',), rationale=rationale))
+    return (edits, touched_lines)
 from nominal_refactor_advisor.semantic_match import name_id, statements_after_docstring
 
 # Builtin / stdlib ABC subtype edges: (subtype_leaf, supertype_leaf)

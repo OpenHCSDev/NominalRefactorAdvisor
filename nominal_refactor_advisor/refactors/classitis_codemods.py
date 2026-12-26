@@ -702,7 +702,7 @@ class CollapseStatefulLeavesToEnumOperation(SubclassTargetedDynamicLoweringOpera
             except NeedsInput: pass
         used_df_apis: frozenset[str] = frozenset()
         if uses_df:
-            raise NeedsInput(f'`{base.qualname}` inherits `DeclaredFamily`; collapse via `collapse-family-to-instances` to preserve `members_with`/`member_named` registration.', NeededInput.PROOF)
+            raise NeedsInput(f'`{base.qualname}` inherits `DeclaredFamily`; preserve nominal `DeclaredFamily` registration or use `RegisteredEnumMeta`.', NeededInput.PROOF)
         raw_leaf_info: list[tuple[OverlapClass, ParsedModule, tuple[_DataclassFieldDecl, ...], tuple[_ParamSpec, ...], Mapping[str, str], Mapping[str, str], Mapping[str, ast.expr], bool, dict[str, TrivialReturnMethodDecl], dict[str, _BodyMethodDecl]]] = []
         class_attr_order: list[str] = []
         class_attr_types: dict[str, str] = {}
@@ -829,7 +829,7 @@ class CollapseStatefulLeavesToEnumOperation(SubclassTargetedDynamicLoweringOpera
             expr_nodes = next(((s.annotation, *optional_values(s)) for s in ast.walk(first_spec.cls_obj.node) if isinstance(s, ast.AnnAssign) and name_id(s.target) == fname), ())
             unified_fields.append(replace(first_decl, source_module_path=first_spec.cls_obj.file_path, source_expr_nodes=expr_nodes))
         if uses_df and (used_df_apis - frozenset({'declared_name', 'display_label', 'compact_name', 'selection_key'})):
-            raise NeedsInput(f'`{base.qualname}` uses family-level `DeclaredFamily` APIs ({sorted(used_df_apis)}); collapse via `collapse-family-to-instances` instead.', NeededInput.PROOF)
+            raise NeedsInput(f'`{base.qualname}` uses family-level `DeclaredFamily` APIs ({sorted(used_df_apis)}); preserve nominal `DeclaredFamily` registration or use `RegisteredEnumMeta`.', NeededInput.PROOF)
         base_fn_by_name = {stmt.name: stmt for stmt in base.node.body if isinstance(stmt, ast.FunctionDef)}
         base_member_names = _all_mro_non_init_method_names(snapshot, base)
         def _promote_trivial_to_body(td: TrivialReturnMethodDecl) -> _BodyMethodDecl | None:

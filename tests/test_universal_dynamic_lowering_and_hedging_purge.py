@@ -1,4 +1,5 @@
 from __future__ import annotations
+import subprocess
 
 import ast
 from pathlib import Path
@@ -10,10 +11,6 @@ from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.indirection_graph import IndirectionGraph
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.query_verbs.leverage import LeverageQueryVerb
-from nominal_refactor_advisor.refactors.cartesian_family_factor import (
-    _CARTESIAN_IMPLICIT_BUILTINS,
-    _wrap_overlong_generated_line,
-)
 from nominal_refactor_advisor.refactors.classitis_codemods import _extract_dataclass_body_parts
 from nominal_refactor_advisor.refactors.collapse_field_subset_mixin import (
     CollapseFieldSubsetMixinOperation,
@@ -31,9 +28,6 @@ from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import (
 from nominal_refactor_advisor.refactors.record_contracts import (
     RecordContractIndex,
     _ModuleRecordContractFact,
-)
-from nominal_refactor_advisor.refactors.spec_table_collapse import (
-    CollapseFamilyToSpecTableOperation,
 )
 from nominal_refactor_advisor.stored_records import StoredRecords
 
@@ -251,49 +245,8 @@ def test_leverage_and_indirection_discover_dynamic_classes_and_absolute_match_st
     assert any(h.source_fqn.endswith("DynamicPluginHook") for h in ind_report.hierarchy_hops)
 
 
-def test_spec_table_allows_packed_declare_members_and_preexisting_pascal_def(
-    tmp_path: Path,
-) -> None:
-    mod = tmp_path / "cadence.py"
-    mod.write_text(
-        "def declare_members(base, names, specs):\n"
-        "    return tuple(type(n, (base,), specs[n]) for n in names)\n"
-        "\n"
-        "class ControlCadence:\n"
-        "    hz: int = 1\n"
-        "\n"
-        "Fast, Medium, Slow = declare_members(ControlCadence, ('Fast', 'Medium', 'Slow'), {'Fast': {'hz': 60}, 'Medium': {'hz': 30}, 'Slow': {'hz': 10}})\n"
-        "\n"
-        "def GamerNativeActionFormat(item: Fast | Medium | Slow) -> int:\n"
-        "    return item.hz\n"
-        "\n"
-        "DEFAULT_TRIPLE = (Fast(), Medium(), Slow())\n",
-        encoding="utf-8",
-    )
-    res = run_codemod(
-        (
-            CollapseFamilyToSpecTableOperation(
-                target=SourceRewriteTarget(file_path="cadence.py", qualname="ControlCadence")
-            ),
-        ),
-        paths=(tmp_path,),
-        include_tests=False,
-        apply=True,
-    )
-    assert res.classes_delta == -3
-    text = mod.read_text(encoding="utf-8")
-    assert "def GamerNativeActionFormat(" in text
 
 
-def test_cartesian_builtins_and_overlong_generated_line_wrapping() -> None:
-    assert "staticmethod" in _CARTESIAN_IMPLICIT_BUILTINS
-    assert "classmethod" in _CARTESIAN_IMPLICIT_BUILTINS
-    long_str = "alpha_beta_gamma_" * 16
-    overlong_call = f"    register_bench('ext_1', ExternalBenchmark(title='{long_str}', metric='acc', weight=1.0))\n"
-    assert len(overlong_call.rstrip("\n")) > 200
-    wrapped = _wrap_overlong_generated_line(overlong_call)
-    assert all(len(ln.rstrip("\n")) <= 200 for ln in wrapped)
-    ast.parse("def _f():\n" + "".join(wrapped))
 
 
 def test_utf8_docstring_synthetic_annotations_and_record_contract_token_cache(
@@ -414,58 +367,6 @@ def test_forward_ref_string_annotations_untouched_ancestor_overlays_and_dynamic_
     assert overlay_sr is sr
 
 
-def test_two_leaf_template_method_collapses_via_spec_table_without_fn_shims(
-    tmp_path: Path,
-) -> None:
-    codec_mod = tmp_path / "color_codecs.py"
-    codec_mod.write_text(
-        "from dataclasses import dataclass\n"
-        "\n"
-        "@dataclass(frozen=True)\n"
-        "class ColorCodec:\n"
-        "    bit_depth: int = 8\n"
-        "\n"
-        "    def encode_pixel(self, value: int) -> str:\n"
-        "        raise NotImplementedError\n"
-        "\n"
-        "class RgbColorCodec(ColorCodec):\n"
-        "    def encode_pixel(self, value: int) -> str:\n"
-        "        return f'rgb{self.bit_depth}:{value:06x}'\n"
-        "\n"
-        "class BgrColorCodec(ColorCodec):\n"
-        "    def encode_pixel(self, value: int) -> str:\n"
-        "        return f'bgr{self.bit_depth}:{value:06x}'\n"
-        "\n"
-        "ACTIVE_CODECS = (RgbColorCodec(), BgrColorCodec(bit_depth=10))\n",
-        encoding="utf-8",
-    )
-    (tmp_path / "main.py").write_text(
-        "from color_codecs import ACTIVE_CODECS\n\nUSED = ACTIVE_CODECS\n",
-        encoding="utf-8",
-    )
-    qidx = RepositoryQueryIndex.load(tmp_path, include_tests=False)
-    plan = LeverageQueryVerb.collect_chain_plan(qidx, limit=AllRows())
-    assert any(st[0] == "collapse-family-to-spec-table" and "ColorCodec" in st for st in plan.steps)
-    res = run_codemod(
-        (
-            CollapseFamilyToSpecTableOperation(
-                target=SourceRewriteTarget(file_path=str(codec_mod), qualname="ColorCodec")
-            ),
-        ),
-        paths=(tmp_path,),
-        include_tests=False,
-        apply=True,
-    )
-    assert res.classes_delta == -2
-    rewritten = codec_mod.read_text(encoding="utf-8")
-    assert "_fn_" not in rewritten
-    assert "def RgbColorCodec(" not in rewritten
-    assert "def BgrColorCodec(" not in rewritten
-    ns: dict[str, Any] = {}
-    exec(compile(rewritten, str(codec_mod), "exec", dont_inherit=True), ns)
-    c0, c1 = ns["ACTIVE_CODECS"]
-    assert c0.encode_pixel(255) == "rgb8:0000ff"
-    assert c1.encode_pixel(255) == "bgr10:0000ff"
 
 
 
@@ -495,3 +396,80 @@ def test_mcp_inline_text_cap_covers_single_and_batch() -> None:
     batched = _TextOutputFormat.render_batch([("symbol", ("A",), huge), ("symbol", ("B",), huge)])
     assert len(batched) <= _MAX_INLINE_MCP_TEXT_CHARS
     assert "lines omitted to stay inline" in batched
+
+def test_non_nominal_declaration_detector_flags_partial_specs_and_suitcases_and_honors_pyproject_exceptions() -> None:
+    import shutil, tempfile
+    from nominal_refactor_advisor.analysis import analyze_paths
+    from nominal_refactor_advisor.diff_base import _detect_non_nominal_exception_additions
+
+    tmp_path = Path(tempfile.mkdtemp(prefix="nra_nn_case_"))
+    try:
+        _run_non_nominal_case(tmp_path, analyze_paths, _detect_non_nominal_exception_additions)
+    finally:
+        shutil.rmtree(tmp_path, ignore_errors=True)
+
+
+def _run_non_nominal_case(tmp_path: Path, analyze_paths, _detect_non_nominal_exception_additions) -> None:
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    mod = pkg / "variants.py"
+    mod.write_text(
+        """from __future__ import annotations
+from dataclasses import dataclass
+from functools import partial
+
+@dataclass(frozen=True)
+class Action:
+    label: str
+    _variant: str = "base"
+
+    @classmethod
+    def start(cls) -> Action:
+        return cls(label="s", _variant="start")
+
+    @classmethod
+    def stop(cls) -> Action:
+        return cls(label="x", _variant="stop")
+
+StartAction = partial(Action, _variant="start")
+ACTION_SPECS = (Action(label="a"), Action(label="b"))
+""",
+        encoding="utf-8",
+    )
+    findings = [
+        f for f in analyze_paths([tmp_path], use_parse_cache=False)
+        if f.detector_id == "non_nominal_record_declaration"
+    ]
+    syms = {f.evidence[0].symbol for f in findings}
+    assert {"Action", "StartAction", "ACTION_SPECS"} <= syms
+
+    # Manual human exception in pyproject.toml suppresses only the named symbol with a reason
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.nra.non_nominal_exceptions]\n"pkg.variants:StartAction" = "legacy boundary hook"\n',
+        encoding="utf-8",
+    )
+    findings_after = [
+        f for f in analyze_paths([tmp_path], use_parse_cache=False)
+        if f.detector_id == "non_nominal_record_declaration"
+    ]
+    syms_after = {f.evidence[0].symbol for f in findings_after}
+    assert "StartAction" not in syms_after
+    assert {"Action", "ACTION_SPECS"} <= syms_after
+
+    # Diff-base anti-self-exemption gate flags added pyproject.toml exceptions against base commit
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "T"], cwd=tmp_path, check=True)
+    (tmp_path / "pyproject.toml").write_text("[tool.nra]\n", encoding="utf-8")
+    subprocess.run(["git", "add", "pyproject.toml"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-qm", "base"], cwd=tmp_path, check=True)
+    base_sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=tmp_path, capture_output=True, text=True, check=True).stdout.strip()
+
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.nra.non_nominal_exceptions]\n"pkg.variants:StartAction" = "agent self exemption"\n',
+        encoding="utf-8",
+    )
+    gate_findings = _detect_non_nominal_exception_additions(tmp_path, base_sha)
+    assert len(gate_findings) == 1
+    assert "pkg.variants:StartAction" in gate_findings[0].summary

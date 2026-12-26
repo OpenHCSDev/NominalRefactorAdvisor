@@ -15,7 +15,7 @@ from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, Sou
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
 from nominal_refactor_advisor.refactors.collapse_mixin import _class_line_bounds
-from nominal_refactor_advisor.refactors.spec_table_collapse import _check_zero_laundering_and_compression
+from nominal_refactor_advisor.refactors.singledispatch_to_match import _check_zero_laundering_and_compression
 from nominal_refactor_advisor.semantic_match import attribute_name, collect_ast_nodes, name_id, self_attr_name, statements_after_docstring
 
 _CAMEL_1 = re.compile(r'(.)([A-Z][a-z]+)')

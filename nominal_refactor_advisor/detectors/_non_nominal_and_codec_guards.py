@@ -14,6 +14,49 @@ from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.semantic_match import is_classvar_annotation as _is_classvar_annotation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+import tomllib
+from functools import lru_cache
+from pathlib import Path
+
+@lru_cache(maxsize=64)
+def _read_non_nominal_exceptions_cached(pyproject_path: str, mtime_ns: int) -> frozenset[str]:
+    del mtime_ns
+    try:
+        data = tomllib.loads(Path(pyproject_path).read_text(encoding='utf-8'))
+    except (OSError, tomllib.TOMLDecodeError):
+        return frozenset()
+    raw = data.get('tool', {}).get('nra', {}).get('non_nominal_exceptions', {})
+    if not isinstance(raw, dict):
+        return frozenset()
+    return frozenset(
+        str(k).strip()
+        for k, reason in raw.items()
+        if isinstance(k, str) and k.strip() and isinstance(reason, str) and reason.strip()
+    )
+
+def is_non_nominal_exception_allowed(file_path: str, module_name: str, symbol: str) -> bool:
+    cur = Path(file_path).resolve().parent
+    while True:
+        cand = cur / 'pyproject.toml'
+        if cand.is_file():
+            allowed = _read_non_nominal_exceptions_cached(str(cand), cand.stat().st_mtime_ns)
+            colon_key = f'{module_name}:{symbol}'
+            dot_key = f'{module_name}.{symbol}'
+            return any(
+                entry == colon_key
+                or entry == dot_key
+                or entry == symbol
+                or entry.endswith(f'.{colon_key}')
+                or entry.endswith(f'.{dot_key}')
+                for entry in allowed
+            )
+        if cur.parent == cur:
+            return False
+        cur = cur.parent
+
+def _is_pascal_case_type_name(name: str) -> bool:
+    return bool(name) and name[0].isupper() and any(ch.islower() for ch in name)
+
 _CODEC_INTERCEPTED_CONTAINER_BASES: frozenset[str] = frozenset({'Mapping', 'MutableMapping', 'dict', 'list', 'tuple', 'frozenset'})
 _WIRE_REPRESENTATION_BASES: frozenset[str] = frozenset({'WireValue', 'WireForm', 'FieldRepresentation'})
 _CODEC_BOUND_RECORD_BASES: frozenset[str] = frozenset({DeclaredFamily.__name__, 'ToolRequest', 'Command', 'ProducedRow', 'ServedRequest'})
@@ -71,6 +114,7 @@ class NonNominalAndCodecModuleProjection:
     field_type_refs: tuple[DataclassFieldTypeRef, ...]
     dict_records: tuple[StructuralDictRecord, ...]
     tuple_records: tuple[StructuralTupleRecord, ...]
+    non_nominal_variants: tuple[tuple[str, int, str], ...]
     kwargs_unpacked_types: frozenset[str]
     receiver_free_funcs: tuple[ReceiverFreeFuncItem, ...]
 
@@ -106,11 +150,60 @@ def _collect_non_nominal_and_codec(parsed_module: ParsedModule) -> NonNominalAnd
     field_type_refs: list[DataclassFieldTypeRef] = []
     dict_records: list[StructuralDictRecord] = []
     tuple_records: list[StructuralTupleRecord] = []
+    non_nominal_variants: list[tuple[str, int, str]] = []
     kwargs_unpacked_types: set[str] = set()
     receiver_free_funcs: list[ReceiverFreeFuncItem] = []
     local_var_types: dict[str, str] = {}
     same_module_nominal_classes: set[str] = set()
     func_return_types: dict[str, str] = {}
+    for stmt in module.body:
+        if isinstance(stmt, ast.ClassDef):
+            disc_fields = [
+                ExpressionReference.decoded(it.target).identifier
+                for it in stmt.body
+                if isinstance(it, ast.AnnAssign)
+                and (ExpressionReference.decoded(it.target).identifier in ('_variant', '_kind'))
+            ]
+            if disc_fields:
+                cm_count = sum(
+                    1 for it in stmt.body
+                    if isinstance(it, ast.FunctionDef)
+                    and any(_decorator_name(d) == 'classmethod' for d in it.decorator_list)
+                )
+                if cm_count >= 2:
+                    non_nominal_variants.append((
+                        stmt.name,
+                        stmt.lineno,
+                        f'`{parsed_module.module_name}.{stmt.name}` launders {cm_count} `@classmethod` variants through string discriminant `{disc_fields[0]}` instead of nominal subclasses or `AttributedStrEnum` members.',
+                    ))
+        elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+            val = stmt.value
+            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+            tname = targets[0].id if len(targets) == 1 and isinstance(targets[0], ast.Name) else ''
+            if tname and isinstance(val, ast.Call):
+                callee = _leaf_name(val.func) or ''
+                if _is_pascal_case_type_name(tname) and (
+                    callee == 'partial'
+                    or callee == '_make_variant'
+                    or any(kw.arg in ('_variant', '_kind') for kw in val.keywords)
+                ):
+                    non_nominal_variants.append((
+                        tname,
+                        stmt.lineno,
+                        f'`{parsed_module.module_name}.{tname}` binds a non-nominal `{callee}(...)` pseudo-type alias instead of an explicit `class` or `Enum` member declaration.',
+                    ))
+            elif tname and tname.endswith('_SPECS') and isinstance(val, (ast.Tuple, ast.List)) and len(val.elts) >= 2:
+                ctor_names = {
+                    cn for el in val.elts
+                    if isinstance(el, ast.Call) and (cn := (_leaf_name(el.func) or '')) and _is_pascal_case_type_name(cn)
+                }
+                if len(ctor_names) == 1 and all(isinstance(el, ast.Call) for el in val.elts):
+                    base_cn = next(iter(ctor_names))
+                    non_nominal_variants.append((
+                        tname,
+                        stmt.lineno,
+                        f'`{parsed_module.module_name}.{tname}` flattens {len(val.elts)} `{base_cn}` variants into an anonymous spec tuple instead of nominal subclasses or `AttributedStrEnum` members.',
+                    ))
     for stmt in module.body:
         if isinstance(stmt, ast.ClassDef):
             bases = _class_base_names(stmt)
@@ -181,7 +274,7 @@ def _collect_non_nominal_and_codec(parsed_module: ParsedModule) -> NonNominalAnd
                         if kw.arg in _CODEC_KEYWORD_ARG_NAMES: codec_targets.extend((CodecTargetReference(tn, node.lineno, boundary_callee) for tn in _collect_annotation_type_names(kw.value)))
         visit_children(node, _walk)
     _walk(module)
-    return NonNominalAndCodecModuleProjection(file_path=parsed_module.file_path, module_name=parsed_module.module_name, is_test_module=is_test_module_path(parsed_module.file_path), uses_field_codec=uses_field_codec, uses_numba=uses_numba, codec_targets=tuple(codec_targets), field_type_refs=tuple(field_type_refs), dict_records=tuple(dict_records), tuple_records=tuple(tuple_records), kwargs_unpacked_types=frozenset(kwargs_unpacked_types), receiver_free_funcs=tuple(receiver_free_funcs))
+    return NonNominalAndCodecModuleProjection(file_path=parsed_module.file_path, module_name=parsed_module.module_name, is_test_module=is_test_module_path(parsed_module.file_path), uses_field_codec=uses_field_codec, uses_numba=uses_numba, codec_targets=tuple(codec_targets), field_type_refs=tuple(field_type_refs), dict_records=tuple(dict_records), tuple_records=tuple(tuple_records), non_nominal_variants=tuple(non_nominal_variants), kwargs_unpacked_types=frozenset(kwargs_unpacked_types), receiver_free_funcs=tuple(receiver_free_funcs))
 
 def _non_nominal_and_codec_module_family_collect(parsed_module: ParsedModule) -> list[NonNominalAndCodecModuleProjection]:
     return [_collect_non_nominal_and_codec(parsed_module)]
@@ -236,18 +329,34 @@ class MappingDataclassCodecLandmineDetector(_NonNominalAndCodecDetector):
 class NonNominalRecordDeclarationDetector(_NonNominalAndCodecDetector):
     detector_id = 'non_nominal_record_declaration'
     finding_spec = finding_spec_template(PatternId.NON_NOMINAL_RECORD_DECLARATION, 'Non-nominal structural record (`TypedDict` / `NamedTuple`) excluded from nominal MRO', "Internal `TypedDict` declarations (outside PEP 692 `Unpack` / `**kwargs` typing) and non-Numba `NamedTuple` domain records cannot inherit shared concrete bases or compose capabilities through Python's C3 MRO; promote them to `@dataclass(frozen=True, slots=True)` so NRA's inheritance graph can factor shared structure.", 'a nominal `@dataclass(frozen=True, slots=True)` participating in the class hierarchy', 'internal `TypedDict` or non-Numba `NamedTuple` structural record declaration', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.TYPE_LINEAGE), (ObservationTag.INTERFACE_IDENTITY,))
+
     def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[NonNominalAndCodecModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
+        del class_index
         all_kwargs_unpacked = {t for p in projections for t in p.kwargs_unpacked_types}
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
         for proj in sorted(projections, key=lambda item: item.file_path):
-            if proj.is_test_module or (in_scope_paths and proj.file_path not in in_scope_paths): continue
+            if proj.is_test_module or (in_scope_paths and proj.file_path not in in_scope_paths):
+                continue
             for td in proj.dict_records:
+                if is_non_nominal_exception_allowed(proj.file_path, proj.module_name, td.class_name):
+                    continue
                 if td.class_name not in all_kwargs_unpacked and not (td.is_total_false and td.field_count < 2):
-                    matches.append((f'`{proj.module_name}.{td.class_name}` declares a `{td.field_count}`-field `TypedDict` not used for `Unpack`/`**kwargs` typing; `TypedDict` is purely structural (`dict` at runtime) and cannot join nominal MRO hierarchies (Paper1 Thm 3.2). Promote to `@dataclass(frozen=True, slots=True)`.', (SourceLocation(proj.file_path, td.line, f'{proj.module_name}.{td.class_name}'),)))
+                    matches.append((
+                        f'`{proj.module_name}.{td.class_name}` declares a `{td.field_count}`-field `TypedDict` not used for `Unpack[...]` kwargs typing; replace with a nominal `@dataclass` + `FieldCodec` at wire boundaries.',
+                        (SourceLocation(proj.file_path, td.line, td.class_name),),
+                    ))
             if not proj.uses_numba:
                 for nt in proj.tuple_records:
-                    if nt.field_count >= _MIN_NAMEDTUPLE_FIELDS or nt.has_mutable_field:
-                        matches.append((f'`{proj.module_name}.{nt.class_name}` declares a `{nt.field_count}`-field `NamedTuple` outside a Numba kernel; `NamedTuple` cannot inherit shared concrete bases or capability mixins (IMPL-3). Promote to `@dataclass(frozen=True, slots=True)`.', (SourceLocation(proj.file_path, nt.line, f'{proj.module_name}.{nt.class_name}'),)))
+                    if is_non_nominal_exception_allowed(proj.file_path, proj.module_name, nt.symbol):
+                        continue
+                    matches.append((
+                        f'`{proj.module_name}.{nt.symbol}` declares a `{nt.field_count}`-field `{nt.flavor}` positional tuple record; replace with a nominal `@dataclass(frozen=True, slots=True)` so positional field indexing cannot silently permute.',
+                        (SourceLocation(proj.file_path, nt.line, nt.symbol),),
+                    ))
+            for sym, line, msg in proj.non_nominal_variants:
+                if is_non_nominal_exception_allowed(proj.file_path, proj.module_name, sym):
+                    continue
+                matches.append((msg, (SourceLocation(proj.file_path, line, sym),)))
         return matches
 
 class FreeFunctionReceiverClusterDetector(_NonNominalAndCodecDetector):

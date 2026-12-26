@@ -1622,6 +1622,55 @@ def _count_silent_nerf_guards(mod: ast.Module) -> tuple[int, int]:
     return (nerf_tokens, first_line)
 
 
+
+def _parse_pyproject_non_nominal_exceptions(toml_text: str) -> dict[str, str]:
+    import tomllib
+    try:
+        data = tomllib.loads(toml_text)
+    except tomllib.TOMLDecodeError:
+        return {}
+    raw = data.get('tool', {}).get('nra', {}).get('non_nominal_exceptions', {})
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k).strip(): str(v).strip() for k, v in raw.items() if isinstance(k, str) and k.strip()}
+
+
+def _detect_non_nominal_exception_additions(repo_root: Path, base_commit: str) -> tuple[RefactorFinding, ...]:
+    from nominal_refactor_advisor.taxonomy import CERTIFIED, HIGH_CONFIDENCE
+    pyproject = repo_root / 'pyproject.toml'
+    if not pyproject.is_file():
+        return ()
+    head_map = _parse_pyproject_non_nominal_exceptions(pyproject.read_text(encoding='utf-8'))
+    if not head_map:
+        return ()
+    try:
+        base_toml = _run_git(repo_root, ('show', f'{base_commit}:pyproject.toml'))
+    except RuntimeError:
+        base_toml = ''
+    base_map = _parse_pyproject_non_nominal_exceptions(base_toml) if base_toml else {}
+    added = tuple(sorted(k for k in head_map if k not in base_map or not head_map[k]))
+    if not added:
+        return ()
+    joined = ', '.join(f'`{k}`' for k in added)
+    loc = SourceLocation('pyproject.toml', 1, 'non_nominal_exceptions')
+    return (
+        RefactorFinding(
+            pattern_id=PatternId.NON_NOMINAL_RECORD_DECLARATION,
+            detector_id='non_nominal_record_declaration',
+            title='Diff adds `[tool.nra].non_nominal_exceptions` entries to self-exempt non-nominal declarations',
+            why='Manual non-nominal declaration exceptions in `pyproject.toml` are human-owned policy seals; adding exception keys inside a feature/refactor diff bypasses `--fail-on-new`.',
+            capability_gap='convert the exempted symbol(s) to explicit nominal `class` or `AttributedStrEnum` declarations instead of editing `[tool.nra].non_nominal_exceptions`',
+            relation_context='net addition to `[tool.nra].non_nominal_exceptions` in `pyproject.toml` relative to diff base',
+            confidence=HIGH_CONFIDENCE,
+            certification=CERTIFIED,
+            capability_tags=(CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.TYPE_LINEAGE),
+            observation_tags=(ObservationTag.INTERFACE_IDENTITY,),
+            summary=f'`pyproject.toml` adds `[tool.nra].non_nominal_exceptions` entry {joined} relative to base commit; remove the self-exemption and use a nominal declaration.',
+            evidence=(loc,),
+        ),
+    )
+
+
 def _detect_candidate_filter_inflation(
     head_modules: ParsedModuleSet,
     base_modules: ParsedModuleSet,
@@ -2398,7 +2447,9 @@ def run_diff_base_analysis(requested_paths: Sequence[Path], *, base_ref: str, co
                     for rec in thin_leaf_records
                 )
                 nerf_filter_findings = _detect_candidate_filter_inflation(head_modules, base_modules, repo_root=repo_root, changed_files=changed_files)
+                non_nominal_exc_findings = _detect_non_nominal_exception_additions(repo_root, base_commit)
                 extra_diff_findings = (
+                    *non_nominal_exc_findings,
                     *nerf_filter_findings,
                     *cycle_findings,
                     *widening_findings,

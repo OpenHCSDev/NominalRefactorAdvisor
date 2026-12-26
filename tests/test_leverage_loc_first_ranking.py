@@ -420,10 +420,10 @@ def check(obj: object) -> bool:
     payload = json.loads(capsys.readouterr().out)
     gens = payload["architectural_generators"]
 
-    # Pass #5 + #3: SpecBase proposes replace_subclass_registry_with_spec_table with strict_nominal_leaf_count == 1
+    # Pass #5 + #3: SpecBase proposes collapse_closed_leaves_to_nominal_enum with strict_nominal_leaf_count == 1
     spec_gen = next(g for g in gens if g["axis"] == "class_family" and g["label"] == "pkg.specs.SpecBase")
     assert spec_gen["strict_nominal_leaf_count"] == 1
-    assert spec_gen["proposed_design"]["move"] == "replace_subclass_registry_with_spec_table"
+    assert spec_gen["proposed_design"]["move"] == "collapse_closed_leaves_to_nominal_enum"
     assert spec_gen["proposed_design"]["confidence"] >= 0.70
 
     # Pass #1a: TokenBase proposes collapse_single_field_wrappers_to_newtype
