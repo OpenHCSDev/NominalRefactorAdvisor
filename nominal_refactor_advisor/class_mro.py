@@ -99,10 +99,10 @@ class OpenClassMro(ClassMroResolution):
 MissingDeclaration = partial(OpenClassMro, _variant='MissingDeclaration')
 UnresolvedBases = partial(OpenClassMro, _variant='UnresolvedBases')
 DynamicClassDeclaration = partial(OpenClassMro, _variant='DynamicClassDeclaration')
-class HierarchyViolation(OpenClassMro):
+class CyclicHierarchy(OpenClassMro):
     def known_prefix(self, authority, symbol): return ()
-class CyclicHierarchy(HierarchyViolation): pass
-class InconsistentHierarchy(HierarchyViolation): pass
+class InconsistentHierarchy(OpenClassMro):
+    def known_prefix(self, authority, symbol): return ()
 
 class MroBasePolicy(ABC):
     @abstractmethod

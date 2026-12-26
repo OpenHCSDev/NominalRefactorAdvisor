@@ -238,46 +238,24 @@ class CodemodFindingClassChange(CodemodFindingDelta):
     def finding_count_increase(self) -> int:
         return max(self.after_count - self.before_count, 0)
 
-@dataclass(frozen=True)
-class CodemodFindingClassDelta:
-    changes: tuple[CodemodFindingClassChange, ...]
+def _codemod_finding_class_delta_from_findings(before_findings: tuple[RefactorFinding, ...], after_findings: tuple[RefactorFinding, ...], *, expected_removed_finding_ids: tuple[str, ...] = ()) -> tuple[CodemodFindingClassChange, ...]:
+    expected_ids = frozenset(expected_removed_finding_ids)
+    before_findings_by_class = _codemod_finding_class_delta_group_findings(before_findings)
+    after_findings_by_class = _codemod_finding_class_delta_group_findings(after_findings)
+    changes = []
+    for obligation_class in sorted(set(before_findings_by_class) | set(after_findings_by_class)):
+        before_class_findings = before_findings_by_class.get(obligation_class, ())
+        changes.append(CodemodFindingClassChange.from_findings(obligation_class, before_class_findings, after_findings_by_class.get(obligation_class, ()), expected_removed_finding_ids=tuple((finding.stable_id for finding in before_class_findings if finding.stable_id in expected_ids))))
+    return (tuple(changes))
 
-    @classmethod
-    def from_findings(cls, before_findings: tuple[RefactorFinding, ...], after_findings: tuple[RefactorFinding, ...], *, expected_removed_finding_ids: tuple[str, ...]=()) -> CodemodFindingClassDelta:
-        expected_ids = frozenset(expected_removed_finding_ids)
-        before_findings_by_class = cls.group_findings(before_findings)
-        after_findings_by_class = cls.group_findings(after_findings)
-        changes = []
-        for obligation_class in sorted(set(before_findings_by_class) | set(after_findings_by_class)):
-            before_class_findings = before_findings_by_class.get(obligation_class, ())
-            changes.append(CodemodFindingClassChange.from_findings(obligation_class, before_class_findings, after_findings_by_class.get(obligation_class, ()), expected_removed_finding_ids=tuple((finding.stable_id for finding in before_class_findings if finding.stable_id in expected_ids))))
-        return cls(changes=tuple(changes))
+def _codemod_finding_class_delta_group_findings(findings: tuple[RefactorFinding, ...]) -> dict[FindingObligationClass, tuple[RefactorFinding, ...]]:
+    grouped_findings: dict[FindingObligationClass, list[RefactorFinding]] = {}
+    for finding in findings:
+        grouped_findings.setdefault(IssueDetector.required_relation_for_finding(finding), []).append(finding)
+    return {obligation_class: tuple(class_findings) for obligation_class, class_findings in grouped_findings.items()}
 
-    @staticmethod
-    def group_findings(findings: tuple[RefactorFinding, ...]) -> dict[FindingObligationClass, tuple[RefactorFinding, ...]]:
-        grouped_findings: dict[FindingObligationClass, list[RefactorFinding]] = {}
-        for finding in findings:
-            grouped_findings.setdefault(IssueDetector.required_relation_for_finding(finding), []).append(finding)
-        return {obligation_class: tuple(class_findings) for obligation_class, class_findings in grouped_findings.items()}
-
-    @property
-    def eliminated_class_count(self) -> int:
-        return self.count_status(CodemodFindingClassStatus.ELIMINATED)
-
-    @property
-    def increased_changes(self) -> tuple[CodemodFindingClassChange, ...]:
-        return tuple((change for change in self.changes if change.finding_count_increase > 0))
-
-    @property
-    def finding_count_increase(self) -> int:
-        return sum((change.finding_count_increase for change in self.increased_changes))
-
-    def count_status(self, status: CodemodFindingClassStatus) -> int:
-        return sum((1 for change in self.changes if change.status is status))
-
-    @property
-    def status_counts(self) -> dict[CodemodFindingClassStatus, int]:
-        return CodemodFindingClassStatus.counts(self.changes)
+def _codemod_finding_class_delta_increased_changes(self: tuple[CodemodFindingClassChange, ...]) -> tuple[CodemodFindingClassChange, ...]:
+    return tuple((change for change in self if change.finding_count_increase > 0))
 
 @dataclass(frozen=True)
 class CodemodRefactorGoalProgress(CodemodFindingIdTransition):
@@ -629,8 +607,8 @@ class CodemodProjectedFindingReport:
         return CodemodFindingDelta.from_findings(self.before_findings, self.after_findings, expected_removed_finding_ids=self.expected_removed_finding_ids)
 
     @cached_property
-    def finding_class_delta(self) -> CodemodFindingClassDelta:
-        return CodemodFindingClassDelta.from_findings(self.before_findings, self.after_findings, expected_removed_finding_ids=self.expected_removed_finding_ids)
+    def finding_class_delta(self) -> tuple[CodemodFindingClassChange, ...]:
+        return _codemod_finding_class_delta_from_findings(self.before_findings, self.after_findings, expected_removed_finding_ids=self.expected_removed_finding_ids)
 
     @cached_property
     def continuation_report(self) -> CodemodPlanSequenceContinuationReport:
@@ -1483,9 +1461,9 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
                     target_findings = self.target_findings(active_scan)
                     state = replace(state, scan=active_scan)
                     if not target_findings:
-                        finding_class_delta = CodemodFindingClassDelta.from_findings(active_scan.covered_findings(starting_scan.findings), tuple(active_scan.findings))
+                        finding_class_delta = _codemod_finding_class_delta_from_findings(active_scan.covered_findings(starting_scan.findings), tuple(active_scan.findings))
                         terminal_rejected = False
-                        if (unjustified := self.migration_type.stage_proof.unjustified(finding_class_delta.increased_changes)):
+                        if (unjustified := self.migration_type.stage_proof.unjustified(_codemod_finding_class_delta_increased_changes(finding_class_delta))):
                             unjustified_debt_terminals.append(CodemodRefactorUnjustifiedDebtTerminal(state=state, finding_class_changes=unjustified))
                             terminal_rejected = True
                         if not (terminal_guard_report := self.terminal_guard_report(active_scan)).is_clean:
@@ -1692,7 +1670,7 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
         guard_report = self.terminal_guard_report(exact_scan)
         exact_ids = sorted((f.stable_id for f in self.target_findings(exact_scan)))
         projected_ids = sorted((f.stable_id for f in self.target_findings(state.scan)))
-        increased = CodemodFindingClassDelta.from_findings(tuple(starting_scan.findings), tuple(exact_scan.findings)).increased_changes
+        increased = _codemod_finding_class_delta_increased_changes(_codemod_finding_class_delta_from_findings(tuple(starting_scan.findings), tuple(exact_scan.findings)))
         rejection = ''
         if exact_ids != projected_ids:
             rejection = "the exact scan's remaining targets differ from the projected ones"

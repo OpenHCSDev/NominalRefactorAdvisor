@@ -52,13 +52,11 @@ from nominal_refactor_advisor.observation_shapes import BuilderCallShape, Dynami
 from nominal_refactor_advisor.annotation_semantics import NominalAnnotationSourceAuthority
 from nominal_refactor_advisor.ast_tools import ScopedAstObservation, ShapeEmission, ShapeItemT
 FamilyItemT = TypeVar('FamilyItemT')
-class ObservationFamily(CollectedFamily[FamilyItemT], Generic[FamilyItemT]):
-    _registry_root = True
 class ShapeFamily(CollectedFamily[FamilyItemT], Generic[FamilyItemT]):
     _registry_root = True
-class _TypedLiteralKindContract:
+class TypedLiteralObservationFamily(CollectedFamily[FamilyItemT]):
+    _registry_root = True
     literal_kind: ClassVar[LiteralKind]
-class TypedLiteralObservationFamily(_TypedLiteralKindContract, ObservationFamily[LiteralDispatchObservation]):
     spec_root: ClassVar[type[AutoRegisteredModuleShapeSpec[LiteralDispatchObservation]]]
     _registry_skip = True
     item_type = LiteralDispatchObservation
@@ -91,7 +89,8 @@ class DynamicMethodInjectionObservationSpec(AutoRegisteredModuleShapeSpec[Dynami
 class SentinelTypeUsageObservationSpec(SentinelTypeObservationSpec):
     def collect(self, parsed_module): return list(_sentinel_type_usage_observations(parsed_module))
 
-class TypedLiteralObservationSpec(_TypedLiteralKindContract, AutoRegisteredModuleShapeSpec[LiteralDispatchObservation]):
+class TypedLiteralObservationSpec(AutoRegisteredModuleShapeSpec[LiteralDispatchObservation]):
+    literal_kind: ClassVar[LiteralKind]
     _registry_skip = True
     _kind_collector: ClassVar[Callable[[ParsedModule, LiteralKind], Sequence[LiteralDispatchObservation]]]
     def collect(self, parsed_module: ParsedModule) -> list[LiteralDispatchObservation]: return list(type(self)._kind_collector(parsed_module, type(self).literal_kind))
@@ -287,10 +286,10 @@ class InitAssignmentFieldObservationSpec(ClassObservationSpec):
 class BuilderCallShapeFamily(SingleSpecCollectedFamily[BuilderCallShape], ShapeFamily[BuilderCallShape]):
     item_type = BuilderCallShape
     spec = _BUILDER_CALL_SHAPE_SPEC
-class SentinelTypeObservationFamily(RegisteredSpecCollectedFamily[SentinelTypeObservation], ObservationFamily[SentinelTypeObservation]):
+class SentinelTypeObservationFamily(RegisteredSpecCollectedFamily[SentinelTypeObservation]):
     item_type = SentinelTypeObservation
     spec_root = SentinelTypeObservationSpec
-class DynamicMethodInjectionObservationFamily(RegisteredSpecCollectedFamily[DynamicMethodInjectionObservation], ObservationFamily[DynamicMethodInjectionObservation]):
+class DynamicMethodInjectionObservationFamily(RegisteredSpecCollectedFamily[DynamicMethodInjectionObservation]):
     item_type = DynamicMethodInjectionObservation
     spec_root = DynamicMethodInjectionObservationSpec
 class StringLiteralDispatchObservationFamily(TypedLiteralObservationFamily):
@@ -742,7 +741,7 @@ class RegistrationShapeFamily(RegisteredSpecCollectedFamily[RegistrationShape], 
     source_collector = staticmethod(_native_registration_shapes)
     @staticmethod
     def report_presence_predicate(items, config): return bool(items)
-class FieldObservationFamily(RegisteredSpecCollectedFamily[FieldObservation], ObservationFamily[FieldObservation]):
+class FieldObservationFamily(RegisteredSpecCollectedFamily[FieldObservation]):
     item_type = FieldObservation
     spec_root = FieldObservationSpec
 _PUBLIC_EXPORT_POLICY = PublicExportPolicy(module_name=__name__, root_types=tuple(SharedRegistryRootBase.__subclasses__()), explicit_names=frozenset({AutoRegisteredModuleShapeSpec.__name__}))

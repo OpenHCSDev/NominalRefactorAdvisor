@@ -180,22 +180,20 @@ class _EntryReach:
         return tuple(reversed(hops))
     def open_sites(self, index: RepositoryQueryIndex, view: _TargetView, probe: _OpenProbe) -> tuple[_OpenSite, ...]:
         return tuple(sorted((_OpenSite(kind=kind.label, location=f'{index.relpath(src_path)}:{site[2]}', scope=site[3], expr=site[5], via=self.via(site[3])) for kind, src_path, site in self.unresolved if kind.applies(src_path, site, view, probe)), key=lambda row: (len(row.via), row.location, row.kind)))
-@dataclass(frozen=True)
-class _ValueUses:
-    locations: Mapping[str, tuple[str, ...]]
-    @classmethod
-    def of(cls, index: RepositoryQueryIndex, callers: StaticCallers) -> _ValueUses:
-        called = {(src_path, site[2], site[0]) for src_path, sites in index.call_sites_by_path.items() for site in sites}
-        modelled = {(edge.src_path, edge.line, edge.callee) for edge in callers.edges_by_kind.get(DefaultFactoryEdge, ())}
-        grouped: dict[str, list[str]] = defaultdict(list)
-        for src_path, refs in index.references_by_path.items():
-            for target_sym, line, _scope, role, _expr in refs:
-                if role == 'reference' and (src_path, line, target_sym) not in modelled: grouped[target_sym].append(f'{index.relpath(src_path)}:{line}')
-        methods = frozenset((f'{cls_rec.fqn}.{member[0]}' for cls_rec in index.classes_by_fqn.values() for member in cls_rec.members if member[1] in _CALLABLE_MEMBER_KINDS))
-        for edge in callers.edges_by_kind.get(TypedReceiverEdge, ()):
-            if edge.callee in methods and (edge.src_path, edge.line, edge.callee.rsplit('.', 1)[-1]) not in called: grouped[edge.callee].append(edge.location(index))
-        return cls({callee: tuple(locs) for callee, locs in grouped.items()})
-    def of_defs(self, scopes: Sequence[str], defs: frozenset[str]) -> tuple[str, ...]: return tuple((f'{scope} at {location}' for scope in scopes if scope in defs for location in self.locations.get(scope, ())))
+def _value_uses_of(index: RepositoryQueryIndex, callers: StaticCallers) -> Mapping[str, tuple[str, ...]]:
+    called = {(src_path, site[2], site[0]) for src_path, sites in index.call_sites_by_path.items() for site in sites}
+    modelled = {(edge.src_path, edge.line, edge.callee) for edge in callers.edges_by_kind.get(DefaultFactoryEdge, ())}
+    grouped: dict[str, list[str]] = defaultdict(list)
+    for src_path, refs in index.references_by_path.items():
+        for target_sym, line, _scope, role, _expr in refs:
+            if role == 'reference' and (src_path, line, target_sym) not in modelled: grouped[target_sym].append(f'{index.relpath(src_path)}:{line}')
+    methods = frozenset((f'{cls_rec.fqn}.{member[0]}' for cls_rec in index.classes_by_fqn.values() for member in cls_rec.members if member[1] in _CALLABLE_MEMBER_KINDS))
+    for edge in callers.edges_by_kind.get(TypedReceiverEdge, ()):
+        if edge.callee in methods and (edge.src_path, edge.line, edge.callee.rsplit('.', 1)[-1]) not in called: grouped[edge.callee].append(edge.location(index))
+    return ({callee: tuple(locs) for callee, locs in grouped.items()})
+
+def _value_uses_of_defs(self: Mapping[str, tuple[str, ...]], scopes: Sequence[str], defs: frozenset[str]) -> tuple[str, ...]:
+    return tuple((f'{scope} at {location}' for scope in scopes if scope in defs for location in self.get(scope, ())))
 class ReachersQueryVerb(_BatchTargetQueryVerb):
     verb_name = 'reachers'
     help_text = 'Scopes, and with --entry-points the process entry points (`__main__` guards, `__main__.py`, pyproject scripts), whose static call graph reaches a callable, each with its shortest call chain'
@@ -238,7 +236,7 @@ class ReachersQueryVerb(_BatchTargetQueryVerb):
             defs = callable_scopes | frozenset((_scope for _scope in sites_by_scope if _scope.rpartition('.')[0] in callable_scopes))
             probe = _OpenProbe(index, callers, defs | frozenset(sites_by_scope) | frozenset(index.classes_by_fqn))
             entry_reaches = {entry.scope: _EntryReach.of(entry, callers, sites_by_scope, probe) for entry in entries}
-            value_uses = _ValueUses.of(index, callers)
+            value_uses = _value_uses_of(index, callers)
             lines.append('  open call sites (not followed; an entry point with no static chain but')
             lines.append('  one of these in its static reach is OPEN, not DOES NOT REACH):')
             lines.extend((f'    {_kind.label}: {_kind.meaning}' for _kind in _OpenEdgeKind.members()))
@@ -247,7 +245,7 @@ class ReachersQueryVerb(_BatchTargetQueryVerb):
             for _target, _scopes_3 in resolved:
                 _reachers = reachers_by_target[_target]
                 reaching_defs = (*(_row[0] for _row in _scopes_3), *_reachers)
-                view = _TargetView(reacher_leaves=frozenset((_scope.rsplit('.', 1)[-1] for _scope in reaching_defs if _scope in callable_scopes)), escapes=value_uses.of_defs(reaching_defs, defs))
+                view = _TargetView(reacher_leaves=frozenset((_scope.rsplit('.', 1)[-1] for _scope in reaching_defs if _scope in callable_scopes)), escapes=_value_uses_of_defs(value_uses, reaching_defs, defs))
                 verdicts = []
                 for entry in entries:
                     chain = StaticCallers.chain(_reachers, entry.scope)

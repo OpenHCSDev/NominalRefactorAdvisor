@@ -27,26 +27,9 @@ class ClassDeclarationPromotionClass:
     @property
     def is_enum_class(self): return PYTHON_ENUM_BASE_AUTHORITY.matches_any(_class_base_source_names(self.node))
 
-@dataclass(frozen=True)
-class CarrierFieldDeclaration:
-    source: str
-    @property
-    def field_name(self) -> str:
-        if not isinstance((field_statement := self.parsed_field_statement), ast.AnnAssign): raise ValueError(f'Carrier collapse requires annotated field declarations; got {self.source!r}')
-        if (field_name := ClassDeclarationPromotionStatement(field_statement).name) is None: raise ValueError(f'Carrier field declaration has no field name: {self.source!r}')
-        return field_name
-    @property
-    def parsed_field_statement(self) -> ast.stmt:
-        if len((module := ast.parse(self.probe_class_source, filename='<carrier-field>')).body) != 1 or not isinstance(module.body[0], ast.ClassDef):
-            raise ValueError(f'Invalid carrier field declaration: {self.source!r}')
-        if len((body := module.body[0].body)) != 1: raise ValueError(f'Carrier field declaration must parse to one class-body statement: {self.source!r}')
-        return body[0]
-    @property
-    def probe_class_source(self) -> str: return f"class _CarrierFieldProbe:\n{''.join(self.indented_lines)}"
-    @property
-    def indented_lines(self) -> tuple[str, ...]:
-        if not (source_lines := SourceTargetEditor.source_lines(self.source.strip())): raise ValueError('Carrier field declaration must not be empty')
-        return tuple((f'    {line.lstrip()}' if line.strip() else line for line in source_lines))
+def _carrier_field_declaration_indented_lines(self: str) -> tuple[str, ...]:
+    if not (source_lines := SourceTargetEditor.source_lines(self.strip())): raise ValueError('Carrier field declaration must not be empty')
+    return tuple((f'    {line.lstrip()}' if line.strip() else line for line in source_lines))
 
 @dataclass(frozen=True)
 class CarrierFieldProjection(CodemodPayloadRecord):
@@ -61,7 +44,7 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
     field_projections: tuple[CarrierFieldProjection, ...]
     carrier_field_declaration: str
     @property
-    def carrier_field(self) -> CarrierFieldDeclaration: return CarrierFieldDeclaration(self.carrier_field_declaration)
+    def carrier_field(self) -> str: return (self.carrier_field_declaration)
     carrier_field_name = AliasProperty[str]('carrier_field.field_name')
     @property
     def field_projection_map(self) -> Mapping[str, str]:

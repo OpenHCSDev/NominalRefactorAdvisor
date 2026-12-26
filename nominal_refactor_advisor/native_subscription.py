@@ -24,13 +24,25 @@ class InertNativeArgumentWitness:
     @property
     def value(self): return native_argument_inspection_visit(self.environment, self.environment.source.value_operation(self.read).node)
 
-class NativeSubscriptionAuthority(NativeDeclarationFamily, CompletedSourceOperation):
+
+class BuiltinGenericAliasSubscription(NativeDeclarationFamily, CompletedSourceOperation):
     node = AliasProperty[ast.Subscript]('operation.node')
     invocation = AliasProperty[CompactSubscription]('operation.event')
+    native_declarations = CPythonCreationBackend.generic_alias_origins
+    def require_invocation(self) -> None: NativeCreationBackend.current().require_generic_alias_construction(self.declaration)
+    def result(self) -> CapturedReferenceResolution:
+        self.require_closed()
+        return BuiltinGenericAliasCapture(self)
+    def require_inspected_result(self) -> object:
+        self.require_closed()
+        return self.declaration.declaration[self.inspected_argument.value]
+
     @cached_property
     def inspected_argument(self) -> InertNativeArgumentWitness: return InertNativeArgumentWitness(self.environment, CompactFlowValue(self.context, self.invocation.argument_use))
+
     @classmethod
-    def for_subscription(cls, environment: NativeReferenceEnvironment, context: CompactFlowContext, invocation: CompactSubscription) -> NativeSubscriptionAuthority: return cls.select_from_capture(environment.kernel._read_use(invocation.receiver_use, context, frozenset()))(environment, environment.source_operation(context, invocation))
+    def for_subscription(cls, environment: NativeReferenceEnvironment, context: CompactFlowContext, invocation: CompactSubscription) -> BuiltinGenericAliasSubscription: return cls.select_from_capture(environment.kernel._read_use(invocation.receiver_use, context, frozenset()))(environment, environment.source_operation(context, invocation))
+
     def require_operation_kind(self) -> None:
         if not isinstance(self.operation.node, ast.Subscript) or not isinstance(self.operation.event, CompactSubscription): raise TypeError('Subscription requires an actual load invocation')
         invocation = self.invocation
@@ -41,33 +53,23 @@ class NativeSubscriptionAuthority(NativeDeclarationFamily, CompletedSourceOperat
             if self.environment.source.value_operation(CompactFlowValue(self.context, receipt)).node is not node: raise ValueError('Subscription operand is not its original production')
             if not receipt.position.dominates(invocation.position) or (previous is not None and (not previous.dominates(receipt.position))): raise ValueError('Subscription operands have no original ordered completion')
             previous = receipt.position
+
     @cached_property
     def receiver(self) -> CapturedReferenceResolution: return self.environment.kernel._read_use(self.invocation.receiver_use, self.context, frozenset())
+
     @cached_property
     def argument(self) -> CapturedReferenceResolution: return self.environment.kernel._read_use(self.invocation.argument_use, self.context, frozenset())
+
     @cached_property
     def declaration(self) -> NativeDeclaration: return self.receiver.require_native(self.native_declarations)
+
     def require_closed(self) -> None: _ = self.completed
+
     @cached_property
     def completed(self) -> None:
         _ = self.declaration
         self.argument.require_closed()
         self.require_invocation()
-    @abstractmethod
-    def require_invocation(self) -> None: raise NotImplementedError
-    def require_inspected_result(self) -> object:
-        self.require_closed()
-        raise ValueError('Subscription result hashing or metadata remains unproved')
-
-class BuiltinGenericAliasSubscription(NativeSubscriptionAuthority):
-    native_declarations = CPythonCreationBackend.generic_alias_origins
-    def require_invocation(self) -> None: NativeCreationBackend.current().require_generic_alias_construction(self.declaration)
-    def result(self) -> CapturedReferenceResolution:
-        self.require_closed()
-        return BuiltinGenericAliasCapture(self)
-    def require_inspected_result(self) -> object:
-        self.require_closed()
-        return self.declaration.declaration[self.inspected_argument.value]
 
 @dataclass(frozen=True, eq=False)
 class BuiltinGenericAliasCapture(NativeTypeCapture, OpaqueCapturedObjectOperations):

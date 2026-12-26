@@ -51,7 +51,7 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 from nominal_refactor_advisor.refactors.autoregister import ManualClassRegistrationFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
-from nominal_refactor_advisor.refactors.dispatch_polymorphism import LiteralDispatchFindingRecipeSynthesizer, LiteralDispatchLeadRecipeSynthesizer
+from nominal_refactor_advisor.refactors.dispatch_polymorphism import LiteralDispatchFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.enum_switch_push import evaluate_enum_switch_finding
 from nominal_refactor_advisor.refactors.finding_recipes import DescentFindingRecipeSynthesizer, FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, KeyedMirrorFindingRecipeSynthesizer, ParallelMirroredLeafFamilyFindingRecipeSynthesizer, SemanticMirrorFindingRecipeEvaluator, SourceContextFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.function_operations import FoldAdapterBindChainOperation, ProjectStaticCallsToAdapterOperation, RouteForeignFamilyFilterOperation
@@ -927,7 +927,8 @@ class ExactTypeGuardInheritanceRetreatDetector(CompactClassRepositoryCandidateDe
 def _source_spelled_elif(lines: list[str], line: int) -> bool:
     return bool(re.match('\\s*elif\\b', lines[line - 1]))
 
-class StringLiteralDispatchOwnershipLeadDetector(PerModuleIssueDetector, LiteralDispatchLeadRecipeSynthesizer):
+class StringLiteralDispatchOwnershipLeadDetector(PerModuleIssueDetector, LiteralDispatchFindingRecipeSynthesizer):
+    non_convertible_needs = NeededInput.SOURCE_CHANGE
     finding_spec = finding_spec_template(PatternId.SOURCE_BACKED_DISPATCH_LEAD, 'String case ladder is a candidate for case ownership', 'Original ordered string cases suggest a possible behavior-bearing family. If the domain contract admits those variants and behavior, the destination is concrete case-owned subclasses of a public ABC with shared implementation inherited, not another enum-plus-switch. Source syntax alone does not establish the family, input domain, binding, effects or equivalence.', 'candidate case ownership and a source-bound whole-migration decision; no automatic async or method recipe', 'original string case comparisons in one source-spelled if/elif ladder; required and forbidden case-consumer pairs remain OPEN', (CapabilityTag.PROVENANCE,), (ObservationTag.LITERAL_ID_DISPATCH, ObservationTag.PARTIAL_VIEW))
 
     def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
@@ -959,7 +960,8 @@ class StringLiteralDispatchOwnershipLeadDetector(PerModuleIssueDetector, Literal
             findings.append(self.build_finding(f'source-ordered string cases {tuple(cases)} on `{axis_expr}` in {symbol}; unmatched original guards (including root) {tuple(unresolved)}; chain-local else rows {len(chain_else)}, else_nested_if {any((isinstance(i, ast.If) for i in chain_else))} OPEN, trailing sibling rows {len(trailing)} OPEN; binding, effects and domain relation OPEN.', ev, metrics=DispatchCountMetrics.from_literal_family(axis_expr, tuple(cases))))
         return findings
 
-class GuardedStringCaseOwnershipLeadDetector(PerModuleIssueDetector, LiteralDispatchLeadRecipeSynthesizer):
+class GuardedStringCaseOwnershipLeadDetector(PerModuleIssueDetector, LiteralDispatchFindingRecipeSynthesizer):
+    non_convertible_needs = NeededInput.SOURCE_CHANGE
     finding_spec = finding_spec_template(PatternId.SOURCE_BACKED_DISPATCH_LEAD, 'Selected guarded string cases suggest a variant ownership question', 'Repeated kind checks inside guarded event handling can indicate behavior separated from its nominal variant. For an admitted behavior-bearing family, concrete variants own facts and behavior under a public ABC and inherit shared implementation; independent guards, order and effects cannot be erased from this observation.', 'selected source-backed guarded case sites; full source coverage, domain relation, effects and any whole-migration recipe remain OPEN', 'original equality conjuncts grouped by lexical source owner and axis, without equating distinct decision roots', (CapabilityTag.PROVENANCE,), (ObservationTag.LITERAL_ID_DISPATCH, ObservationTag.PARTIAL_VIEW))
 
     def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:

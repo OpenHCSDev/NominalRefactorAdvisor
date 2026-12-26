@@ -43,19 +43,18 @@ class ToolUse(ABC):
     @staticmethod
     def of(tool_name): return next((use for use in ToolUse.__subclasses__() if tool_name in use.tools), None)
 
-@dataclass(frozen=True)
-class SessionMemory:
-    path: Path
-    @classmethod
-    def of(cls, session_id: str) -> SessionMemory:
-        safe = re.sub('[^A-Za-z0-9_.-]', '_', session_id or 'no-session')
-        memory = cls(default_query_index_cache_dir().parent / 'hook-sessions' / f'{safe}.txt')
-        memory.path.parent.mkdir(parents=True, exist_ok=True)
-        memory.path.touch()
-        return memory
-    def seen(self) -> frozenset[str]: return frozenset(self.path.read_text().splitlines())
-    def remember(self, key: str) -> None:
-        with self.path.open('a') as handle: handle.write(f'{key}\n')
+def _session_memory_of(session_id: str) -> Path:
+    safe = re.sub('[^A-Za-z0-9_.-]', '_', session_id or 'no-session')
+    memory = (default_query_index_cache_dir().parent / 'hook-sessions' / f'{safe}.txt')
+    memory.parent.mkdir(parents=True, exist_ok=True)
+    memory.touch()
+    return memory
+
+def _session_memory_seen(self: Path) -> frozenset[str]:
+    return frozenset(self.read_text().splitlines())
+
+def _session_memory_remember(self: Path, key: str) -> None:
+    with self.open('a') as handle: handle.write(f'{key}\n')
 
 def staleness_note() -> str:
     origin = json.loads(metadata.distribution('nominal-refactor-advisor').read_text('direct_url.json') or '{}')
@@ -75,15 +74,15 @@ class HookEvent:
         declared = {member.name for member in fields(cls)}
         return cls(**{key: value for key, value in payload.items() if key in declared})  # type: ignore[arg-type]
 
-def answer(event: HookEvent, memory: SessionMemory) -> str:
+def answer(event: HookEvent, memory: Path) -> str:
     if (use := ToolUse.of(event.tool_name)) is None: return ''
     hint = use.hint(event.tool_input, Path(event.cwd or '.'))
-    seen = memory.seen()
+    seen = _session_memory_seen(memory)
     if hint is None or hint.already_said(seen): return ''
-    memory.remember(hint.target)
+    _session_memory_remember(memory, hint.target)
     text = hint.line()
     if '@staleness' not in seen:
-        memory.remember('@staleness')
+        _session_memory_remember(memory, '@staleness')
         text += staleness_note()
     return json.dumps({'hookSpecificOutput': {'hookEventName': event.hook_event_name, **hint.decision(text)}})
 
@@ -106,5 +105,5 @@ def main(argv: Sequence[str] | None=None) -> int:
     if (args := parser.parse_args(argv)).action == 'install':
         print(install(args.settings, shutil.which(HOOK_COMMAND) or str(Path(sys.argv[0]).absolute())))
         return 0
-    if (output := answer((event := HookEvent.decode(json.loads(sys.stdin.read() or '{}'))), SessionMemory.of(event.session_id))): print(output)
+    if (output := answer((event := HookEvent.decode(json.loads(sys.stdin.read() or '{}'))), _session_memory_of(event.session_id))): print(output)
     return 0

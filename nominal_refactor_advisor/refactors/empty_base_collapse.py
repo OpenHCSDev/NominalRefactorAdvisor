@@ -17,11 +17,11 @@ from nominal_refactor_advisor.refactors.collapse_mixin import _partial_c3_mro
 from nominal_refactor_advisor.refactors.collapse_shadow_enum import _module_all_exported_names
 from nominal_refactor_advisor.refactors.restated_bases import ClassHeaderSpanSourceAuthority
 
-_SYNTH_DROP_ATTRS: frozenset[str] = frozenset({'target_detector_classes', 'target_detector_names'})
+_SYNTH_DROP_ATTRS: frozenset[str] = frozenset({'target_detector_classes', 'target_detector_names', 'target_detector_types'})
 
 
 def standalone_synthesizer_target_detector_name(node: ast.ClassDef) -> str | None:
-    """If ``node`` declares ``target_detector_classes = (SoleDetector,)``, return ``'SoleDetector'``."""
+    """If ``node`` declares ``target_detector_classes = (SoleDetector,)`` or ``target_detector_types -> (SoleDetector,)``, return ``'SoleDetector'``."""
     if node.decorator_list or node.keywords:
         return None
     target_det: str | None = None
@@ -31,6 +31,17 @@ def standalone_synthesizer_target_detector_name(node: ast.ClassDef) -> str | Non
             continue
         if isinstance(stmt, ast.Pass):
             continue
+        if isinstance(stmt, ast.FunctionDef) and stmt.name == 'target_detector_types':
+            if (
+                len(stmt.body) == 1
+                and isinstance(stmt.body[0], ast.Return)
+                and isinstance(stmt.body[0].value, ast.Tuple)
+                and len(stmt.body[0].value.elts) == 1
+                and isinstance(stmt.body[0].value.elts[0], ast.Name)
+            ):
+                target_det = stmt.body[0].value.elts[0].id
+                continue
+            return None
         attr_name: str | None = None
         val_node: ast.expr | None = None
         if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
@@ -161,7 +172,7 @@ class MergeDetectorSynthesizerOperation(RepositorySourceReprovedOperation):
         synth_base_syms = [b for b in synth.facts.resolved_base_symbols if b not in det_base_syms]
         merged_base_syms = tuple([*det_base_syms, *synth_base_syms])
         try:
-            _partial_c3_mro(snapshot, det.symbol, merged_base_syms, overrides={det.symbol: merged_base_syms})
+            _partial_c3_mro(snapshot, det.symbol, {det.symbol: merged_base_syms})
         except InconsistentDeclaredC3 as exc:
             raise NeedsInput(
                 f'Merging `{synth.qualname}` bases onto `{det.qualname}` produces inconsistent C3 MRO ({exc}).',
@@ -193,6 +204,8 @@ class MergeDetectorSynthesizerOperation(RepositorySourceReprovedOperation):
             if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name) and stmt.targets[0].id in _SYNTH_DROP_ATTRS:
                 continue
             if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.target.id in _SYNTH_DROP_ATTRS:
+                continue
+            if isinstance(stmt, ast.FunctionDef) and stmt.name == 'target_detector_types':
                 continue
             s_ln = statement_start_line(stmt)
             e_ln = stmt.end_lineno or stmt.lineno

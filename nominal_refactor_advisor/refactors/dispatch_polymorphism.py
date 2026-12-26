@@ -834,8 +834,6 @@ class LiteralDispatchFindingRecipeSynthesizer(FindingRecipeSynthesizer, AutoRegi
     def action_keys_for_finding(self, finding: RefactorFinding) -> tuple[FindingRecipeActionKey, ...]:
         return () if (ev := finding.primary_evidence) is None or not finding.metrics.plan_dispatch_axis or not finding.metrics.plan_literal_cases else FindingRecipeActionKey.from_finding_file_subjects(finding, ((ev.file_path, ev.subject_symbol),))
 
-class LiteralDispatchLeadRecipeSynthesizer(LiteralDispatchFindingRecipeSynthesizer):
-    non_convertible_needs = NeededInput.SOURCE_CHANGE
 
 def _require_support_imports_preserve_dependency_boundary(context: CodemodSelectorContext, file_path: str, support_import_sources: Iterable[str]) -> None:
     if not (repo_roots := (graph := context.module_import_graph).repository_external_roots) or (module_name := graph.module_name_for_file_path(file_path)) is None: return

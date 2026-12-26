@@ -26,7 +26,7 @@ from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.type_checker_session import TypeCheckerTiming, TypeCheckerTimingLedger
 from nominal_refactor_advisor.worker_plan import DetectorAnalysisWorkerPlan, _analysis_process_pool_mp_context, _fork_map_batches, fork_run_tasks
-from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, EncodedFamilyBatchEntry, CollectedFamilyDemand, CollectedFamilyModuleSubsetDemand, CollectedFamilyPresenceDemand, CollectedFamilySchemaIdentity, ParsedModule, PythonModuleRootParser, PythonModuleInputs, PythonSourceSemanticHash, PythonSourcePathPolicy, SourceModule, collected_family_demand_cache_signature, collected_family_items_content_signature, collect_family_items, flush_family_sqlite_stores, parse_python_module_roots, parse_python_modules, frozen_gc_scope, release_process_heap_pages, retains_python_ast, semantic_python_source_hash, suspend_cyclic_gc, ParsedModuleSet
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, EncodedFamilyBatchEntry, CollectedFamilyDemand, CollectedFamilyModuleSubsetDemand, CollectedFamilyPresenceDemand, CollectedFamilySchemaIdentity, ParsedModule, PythonModuleParseContext, PythonModuleInputs, PythonSourceSemanticHash, PythonSourcePathPolicy, SourceModule, collected_family_demand_cache_signature, collected_family_items_content_signature, collect_family_items, flush_family_sqlite_stores, parse_python_module_roots, parse_python_modules, frozen_gc_scope, release_process_heap_pages, retains_python_ast, semantic_python_source_hash, suspend_cyclic_gc, ParsedModuleSet
 from nominal_refactor_advisor.cache_checkout import absolute_checkout_path, checkout_relative_path, lexical_absolute_path
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, build_compact_class_family_index, repository_settled_projections, CompactModuleClassProjection, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
@@ -1170,7 +1170,7 @@ def _analyze_compact_roots_with_cache_body(roots: tuple[Path, ...], config: Dete
         pending_signatures = source_signature_cache.pending_semantic_hashes(local_source_paths)
         for pending_sig in DetectorAnalysisWorkerPlan(requested_worker_count=parse_workers, work_item_count=len(pending_signatures), minimum_auto_work_items=2).map(CachedSourceFileSignature.with_semantic_hash, pending_signatures):
             source_signature_cache.record_semantic_hash(pending_sig)
-    def _prepare_source_and_local_lookup(parser: PythonModuleRootParser, root: Path, path: Path, normalized_path: Path, include_local_findings: bool) -> tuple[CompactProjectionCacheSource, tuple[type[IssueDetector], ...], PerModuleAnalysisCacheFamilyIdentity | None, PerModuleDetectorBundleLookup | None]:
+    def _prepare_source_and_local_lookup(parser: PythonModuleParseContext, root: Path, path: Path, normalized_path: Path, include_local_findings: bool) -> tuple[CompactProjectionCacheSource, tuple[type[IssueDetector], ...], PerModuleAnalysisCacheFamilyIdentity | None, PerModuleDetectorBundleLookup | None]:
         nonlocal local_cache_hit_count
         source: str | None = None
         if (source_signature := source_signature_by_path.get(normalized_path)) is None:
@@ -1206,7 +1206,7 @@ def _analyze_compact_roots_with_cache_body(roots: tuple[Path, ...], config: Dete
         target_entries: list[tuple[Path, CompactProjectionCacheSource, tuple[type[IssueDetector], ...]]] = []
         demanded_target_paths: set[Path] = set()
         for root in roots:
-            parser = PythonModuleRootParser.for_root(root, cache_dir=cache_dir, use_parse_cache=use_parse_cache, source_policy=active_source_policy)
+            parser = PythonModuleParseContext.for_root(root, cache_dir=cache_dir, use_parse_cache=use_parse_cache, source_policy=active_source_policy)
             for path in parser.inputs.paths(root, active_source_policy):
                 if (normalized_path := parser.inputs.normalized_path(path)) not in source_path_set or normalized_path in demanded_target_paths or (not report_scope.includes_report_path(path)): continue
                 demanded_target_paths.add(normalized_path)
@@ -1289,7 +1289,7 @@ def _analyze_compact_roots_with_cache_body(roots: tuple[Path, ...], config: Dete
     pending_sources_raw: list[tuple[CompactProjectionCacheSource, tuple[type[IssueDetector], ...], bool]] = []
     streamed_paths: set[Path] = set()
     for root in roots:
-        parser = PythonModuleRootParser.for_root(root, cache_dir=cache_dir, use_parse_cache=use_parse_cache, source_policy=active_source_policy)
+        parser = PythonModuleParseContext.for_root(root, cache_dir=cache_dir, use_parse_cache=use_parse_cache, source_policy=active_source_policy)
         for path in parser.inputs.paths(root, active_source_policy):
             if (normalized_path := parser.inputs.normalized_path(path)) not in source_path_set or normalized_path in streamed_paths: continue
             streamed_paths.add(normalized_path)
@@ -2314,7 +2314,7 @@ class FastCachedPathAnalysisAuthority:
         modules: list[ParsedModule] = []
         seen_paths: set[Path] = set()
         for root, paths in changed_path_root_assignment_paths_by_root(self._request.roots, changed_paths).items():
-            for module in PythonModuleRootParser.for_root(root, cache_dir=self._request.parse_cache_dir, use_parse_cache=self._request.use_parse_cache, source_policy=self._request.source_policy).parsed_source_paths(paths):
+            for module in PythonModuleParseContext.for_root(root, cache_dir=self._request.parse_cache_dir, use_parse_cache=self._request.use_parse_cache, source_policy=self._request.source_policy).parsed_source_paths(paths):
                 if (normalized_path := PythonModuleInputs.current().normalized_path(module.path)) in seen_paths: continue
                 seen_paths.add(normalized_path)
                 modules.append(module)

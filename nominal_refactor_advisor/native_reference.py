@@ -8,7 +8,7 @@ from nominal_refactor_advisor.captured_reference import CapturedReferenceKernel,
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.native_call import CallAuthority, NativeCallAuthority
 from nominal_refactor_advisor.native_declarations import NativeDeclaration
-from nominal_refactor_advisor.native_subscription import NativeSubscriptionAuthority
+from nominal_refactor_advisor.native_subscription import BuiltinGenericAliasSubscription
 from nominal_refactor_advisor.product_flow import CompactDefinitionTarget, CompactFlowContext, CompactFlowOwner, CompactFunctionCall, CompactMutation, CompactSubscription, SourceFlowOperation, SourceProductFlowProjection
 
 class NativeReferenceEnvironment(ABC):
@@ -18,7 +18,7 @@ class NativeReferenceEnvironment(ABC):
     def require_subscription(self, node: ast.Subscript) -> None:
         operation = self.source.node_operation(node, CompactSubscription)
         self.subscription_authority(self.context_for_owner(operation.owner), operation.event).require_closed()
-    def subscription_authority(self, context: CompactFlowContext, invocation: CompactSubscription) -> NativeSubscriptionAuthority: return NativeSubscriptionAuthority.for_subscription(self, context, invocation)
+    def subscription_authority(self, context: CompactFlowContext, invocation: CompactSubscription) -> BuiltinGenericAliasSubscription: return BuiltinGenericAliasSubscription.for_subscription(self, context, invocation)
     def native_call_authority(self, context: CompactFlowContext, call: CompactFunctionCall) -> NativeCallAuthority: return NativeCallAuthority.for_call(self, context, call)
     @cached_property
     def _call_authorities(self) -> dict[SourceFlowOperation, CallAuthority]: return {}

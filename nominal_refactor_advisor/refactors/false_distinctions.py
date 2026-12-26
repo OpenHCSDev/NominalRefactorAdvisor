@@ -26,9 +26,9 @@ from nominal_refactor_advisor.public_exports import ModulePublicExportSourceAuth
 from nominal_refactor_advisor.enum_semantics import PythonEnumBaseKind
 from nominal_refactor_advisor.false_distinction_observations import EmptySubclass, EmptySubclassIndex, EnumClassUse, EnumMemberIndex, EnumMemberUse, EnumMembers, EnumUseKind, IdenticalArms, MemberGroup, MentioningSiblingTests, NameUse, NameUseKind, Scope, ScopeNode, SiblingTestModules, UndistinguishedTypeArms, enum_uses
 from nominal_refactor_advisor.models import RefactorFinding
-from nominal_refactor_advisor.refactor_concepts import FalseDistinctionErasureConcept
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
 from nominal_refactor_advisor.stored_records import StoredRecords
+from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 FoundT = TypeVar('FoundT')
 
 @dataclass(frozen=True, kw_only=True)
@@ -57,7 +57,8 @@ class MergeTypeTestArmsOperation(ScopeBranchOperation):
     def matching_targets(self, scope): return [arms for arms in UndistinguishedTypeArms.in_scope(scope) if arms.line == self.line]
     def collapse_target(self, target, geometry, fit): return cast(UndistinguishedTypeArms, target).collapse(geometry, fit)
 
-class ScopeBranchFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer, FalseDistinctionErasureConcept):
+class ScopeBranchFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer, NominalBoundaryConcept):
+    search_nice = 0
     operation_type: ClassVar[type[ScopeBranchOperation]]
     recipe_reason: ClassVar[str]
     missing_context_reason: ClassVar[str] = 'deleting a false distinction requires source context and a primary witness'
@@ -125,7 +126,8 @@ class RedirectEmptySubclassOperation(ClassRedirectOperationABC):
             for annotation in module.annotation_references: yield f'{module.module.file_path}:{annotation.literal.lineno} spells `{subclass.name}` in a string annotation'
             for export in (*module.public_exports, *module.stable_public_exports): yield f'{module.module.file_path}:{export.literal.lineno} spells `{subclass.name}` in a public export string'
 
-class ClassTargetFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer, FalseDistinctionErasureConcept):
+class ClassTargetFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer, NominalBoundaryConcept):
+    search_nice = 0
     prefers_parallel_synthesis = True
     recipe_reason: ClassVar[str]
     @classmethod

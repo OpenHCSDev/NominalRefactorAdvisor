@@ -482,8 +482,6 @@ class SourceStructuralOverlapAxis(StrEnum):
     AST_TARGET = 'ast-target'
 StructuralOverlapAxis: TypeAlias = MetricStructuralOverlapAxis | SourceStructuralOverlapAxis
 
-class StructuralOverlapActionability(StrEnum):
-    EVIDENCE_ONLY = 'structural_evidence_only'
 
 def _optional_coordinate(value: str | None) -> tuple[str, ...]:
     return (value,) if value else ()
@@ -519,7 +517,7 @@ class StructuralOverlapReport:
     groups: tuple[StructuralOverlapGroup, ...]
     limits: StructuralOverlapReportLimits = field(default_factory=StructuralOverlapReportLimits)
     observed_key_count: int = 0
-    actionability: StructuralOverlapActionability = StructuralOverlapActionability.EVIDENCE_ONLY
+    actionability: str = 'structural_evidence_only'
     group_count = property(lambda self: len(self.groups))
 
 def build_structural_overlap_report(findings: Iterable[RefactorFinding], source_index: SourceIndex, *, limits: StructuralOverlapReportLimits | None=None) -> StructuralOverlapReport:
@@ -1029,19 +1027,14 @@ def single_root_mode_authority_require(parser: argparse.ArgumentParser, roots: t
     if len(roots) > 1:
         parser.error(f'{option_name} accepts exactly one path root')
 
-@dataclass(frozen=True, kw_only=True)
 class CliExecutionOptions(ABC):
 
-    def resolve(self, invocation):
-        return self._fn_resolve(self, invocation)
-    _fn_select_command: object = None
-    _fn_resolve: object = None
+    def resolve(self, invocation: CliCommand) -> SubmittedCliExecutionOptions:
+        raise NotImplementedError
 
-    def select_command(self, invocation):
-        return self._fn_select_command(invocation)
+    def select_command(self, invocation: CliCommand) -> type[CliCommand] | None:
+        raise NotImplementedError
 
-    def __call__(self):
-        return self
 
 class NativeSourceCliCommand:
 
@@ -1049,24 +1042,29 @@ class NativeSourceCliCommand:
     def execution_options_type(cls):
         return SubmittedNativeCliExecutionOptions
 
-def _parsedcliexecutionoptions_resolve(self, invocation: CliCommand) -> SubmittedCliExecutionOptions:
-    parser, args = (invocation.parser, invocation.args)
-    _require_at_most_one_stdin(parser, (('--codemod-plan', (args.codemod_plan,)), ('--codemod-resolve-selector', (args.codemod_resolve_selector,)), ('--codemod-target-source', (args.codemod_target_source,))))
-    pass
-    include_overlap = args.include_structural_overlap if args.include_structural_overlap is not None else profile.sections.default_structural_overlap if False else False
-    mode = CodemodExecutionMode.from_namespace(args, parser)
-    selected_cmd = invocation.selected_command_type or CliCommand
-    selected_cmd.validate_invocation(invocation)
-    sequence = selected_cmd.scan_plan_sequence(args)
-    config = DetectorConfig.from_namespace(args)
-    policy = PythonSourcePathPolicy.for_roots((*invocation.requested_paths, *args.context_roots), include_tests=args.include_tests or (invocation.selected_command_type is None and mode.exact_recipe_execution(sequence, projects_findings=args.codemod_project_findings)))
-    if (selected := invocation.selected_command_type) is not None:
-        config = selected.scan_detector_config(args, config)
-        policy = selected.scan_policy(args, policy, invocation.analysis_roots, config)
-    root = invocation.cache_root
-    resolved_cache_dir = None if not args.use_parse_cache else args.cache_dir if args.cache_dir is not None else default_parse_cache_dir()
-    return (selected or NativeSourceCliCommand).execution_options_type()(config, policy, mode, sequence, profile, include_overlap, False, ParseCacheDirectory(parse_cache_dir=resolved_cache_dir, use_parse_cache=args.use_parse_cache), args.analysis_workers, selected, RepositoryChangeBudget.from_git_diff(root, compare_ref=args.compare_ref) if args.include_change_budget else None, None if args.codemod_owner_picks is None else OwnerPicks.read(args.codemod_owner_picks))
-ParsedCliExecutionOptions = CliExecutionOptions(_fn_select_command=lambda invocation: CliCommand.selected_type(invocation.parser, invocation.args), _fn_resolve=_parsedcliexecutionoptions_resolve)
+
+@dataclass(frozen=True)
+class ParsedCliExecutionOptions(CliExecutionOptions):
+
+    def select_command(self, invocation: CliCommand) -> type[CliCommand] | None:
+        return CliCommand.selected_type(invocation.parser, invocation.args)
+
+    def resolve(self, invocation: CliCommand) -> SubmittedCliExecutionOptions:
+        parser, args = (invocation.parser, invocation.args)
+        _require_at_most_one_stdin(parser, (('--codemod-plan', (args.codemod_plan,)), ('--codemod-resolve-selector', (args.codemod_resolve_selector,)), ('--codemod-target-source', (args.codemod_target_source,))))
+        include_overlap = bool(args.include_structural_overlap) if args.include_structural_overlap is not None else False
+        mode = CodemodExecutionMode.from_namespace(args, parser)
+        selected_cmd = invocation.selected_command_type or CliCommand
+        selected_cmd.validate_invocation(invocation)
+        sequence = selected_cmd.scan_plan_sequence(args)
+        config = DetectorConfig.from_namespace(args)
+        policy = PythonSourcePathPolicy.for_roots((*invocation.requested_paths, *args.context_roots), include_tests=args.include_tests or (invocation.selected_command_type is None and mode.exact_recipe_execution(sequence, projects_findings=args.codemod_project_findings)))
+        if (selected := invocation.selected_command_type) is not None:
+            config = selected.scan_detector_config(args, config)
+            policy = selected.scan_policy(args, policy, invocation.analysis_roots, config)
+        root = invocation.cache_root
+        resolved_cache_dir = None if not args.use_parse_cache else args.cache_dir if args.cache_dir is not None else default_parse_cache_dir()
+        return (selected or NativeSourceCliCommand).execution_options_type()(config, policy, mode, sequence, include_overlap, ParseCacheDirectory(parse_cache_dir=resolved_cache_dir, use_parse_cache=args.use_parse_cache), args.analysis_workers, selected, RepositoryChangeBudget.from_git_diff(root, compare_ref=args.compare_ref) if args.include_change_budget else None, None if args.codemod_owner_picks is None else OwnerPicks.read(args.codemod_owner_picks))
 
 @dataclass(frozen=True)
 class SubmittedCliExecutionOptions(CliExecutionOptions, ExecutionOptions):
@@ -1454,12 +1452,6 @@ class EconomicsProofCliCommand(SingleRootReportCliCommand):
     def exit_code(self) -> int:
         return 1 if self.args.fail_on_proof_regression and (not self.report.proof_passes) else 0
 
-class CodemodPlanProducingCliCommand(ABC):
-
-    @classmethod
-    def supports_plan_output(cls) -> bool:
-        return True
-
 
 @dataclass(frozen=True)
 class CodemodScanCliCommand(CliCommand):
@@ -1638,7 +1630,7 @@ class CodemodScanQueryCliCommand(CodemodScanCliCommand, CodemodSourceSnapshotReq
     def requires_source_snapshot(cls) -> bool:
         return True
 
-class CodemodSynthesisExecutionCliCommand(NativeSourceCliCommand, CodemodPlanProducingCliCommand, CodemodScanQueryCliCommand):
+class CodemodSynthesisExecutionCliCommand(NativeSourceCliCommand, CodemodScanQueryCliCommand):
 
     @classmethod
     def scan_detector_config(cls, args: argparse.Namespace, config: DetectorConfig) -> DetectorConfig:
@@ -1676,6 +1668,10 @@ class CodemodSynthesisExecutionCliCommand(NativeSourceCliCommand, CodemodPlanPro
 
     @classmethod
     def accepts_codemod_execution_mode(cls) -> bool:
+        return True
+
+    @classmethod
+    def supports_plan_output(cls) -> bool:
         return True
 
 class CodemodFixCliCommand(CodemodSynthesisExecutionCliCommand):
@@ -1809,7 +1805,7 @@ class FindingRecipePlanSynthesisExecution(ABC):
     def present_operation_preflight_failure(self, error: CodemodOperationPreflightError) -> None:
         print(repr(self.operation_preflight_failure_payload(error)))
 
-class CodemodRefactorGoalCliCommand(CodemodPlanProducingCliCommand, CodemodScanCliCommand):
+class CodemodRefactorGoalCliCommand(CodemodScanCliCommand):
     command_id = 'codemod_refactor_goal'
 
     @classmethod
@@ -1845,6 +1841,10 @@ class CodemodRefactorGoalCliCommand(CodemodPlanProducingCliCommand, CodemodScanC
     @classmethod
     def reject_unexpected_plan_input(cls, parser: argparse.ArgumentParser) -> None:
         return None
+
+    @classmethod
+    def supports_plan_output(cls) -> bool:
+        return True
 
 @dataclass(frozen=True)
 class ScanAnalysisOutcome:
@@ -1913,7 +1913,7 @@ class ColdScanAnalysis:
         return self._focused_local() if self.focused_loop_cold_enabled else self.cold_outcome_method(self)
 
     def compact_or_full(self) -> ScanAnalysisOutcome:
-        if self.preparse_cache_policy.compact_analysis_compatible and DetectorTypePartition(default_detector_types_for_analysis()).compact_global_complete:
+        if not self.args.include_structural_overlap and DetectorTypePartition(default_detector_types_for_analysis()).compact_global_complete:
             need_graph = False
             held = self.semantic_descent_cache_context.cached_graph() if need_graph else None
             compact_result = self.compact_global(need_graph and held is None)

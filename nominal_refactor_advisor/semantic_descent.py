@@ -1021,18 +1021,11 @@ class SemanticFactTokenIndex:
 class SemanticFactTokenMatch(SemanticFactReference):
     token_value: str
 
-@dataclass(frozen=True)
-class ProjectionClassSymbolFactMatcher:
-    projection: PresentationProjection
-    class_index: ClassFamilyIndex
-    authority_catalog: SemanticAuthorityCatalog
-    fact_authority_index: SemanticFactAuthorityIndex
+def _projection_class_symbol_fact_matcher_matches(*, _f_projection: PresentationProjection, _f_class_index: ClassFamilyIndex, _f_authority_catalog: SemanticAuthorityCatalog, _f_fact_authority_index: SemanticFactAuthorityIndex):
+    return tuple((_item for class_symbol in _f_projection.class_symbols if (indexed_class := _f_class_index.class_for(class_symbol)) is not None for _item in _projection_class_symbol_fact_matcher_matches_for_indexed_class(indexed_class, _f_projection=_f_projection, _f_class_index=_f_class_index, _f_authority_catalog=_f_authority_catalog, _f_fact_authority_index=_f_fact_authority_index)))
 
-    def matches(self):
-        return tuple((_item for class_symbol in self.projection.class_symbols if (indexed_class := self.class_index.class_for(class_symbol)) is not None for _item in self._matches_for_indexed_class(indexed_class)))
-
-    def _matches_for_indexed_class(self, indexed_class):
-        return tuple((_item for authority_id in self.class_index.ancestor_symbols(indexed_class.symbol) if not (authority_id not in self.authority_catalog.by_id or not self.authority_catalog.authority(authority_id).kind.is_class_family_like) if (fact_id := f'{authority_id}:{indexed_class.symbol}') in self.fact_authority_index.by_id for _item in (SemanticFactTokenMatch(authority_id=authority_id, fact_id=fact_id, token_value=token_value) for token_value in normalized_name_variants(indexed_class.simple_name))))
+def _projection_class_symbol_fact_matcher_matches_for_indexed_class(indexed_class, *, _f_projection: PresentationProjection, _f_class_index: ClassFamilyIndex, _f_authority_catalog: SemanticAuthorityCatalog, _f_fact_authority_index: SemanticFactAuthorityIndex):
+    return tuple((_item for authority_id in _f_class_index.ancestor_symbols(indexed_class.symbol) if not (authority_id not in _f_authority_catalog.by_id or not _f_authority_catalog.authority(authority_id).kind.is_class_family_like) if (fact_id := f'{authority_id}:{indexed_class.symbol}') in _f_fact_authority_index.by_id for _item in (SemanticFactTokenMatch(authority_id=authority_id, fact_id=fact_id, token_value=token_value) for token_value in normalized_name_variants(indexed_class.simple_name))))
 
 @dataclass(frozen=True)
 class SemanticDescentCertificate:
@@ -2951,7 +2944,7 @@ class SemanticMirrorResolver(SemanticDescentGraphSpace):
     def resolutions_for_changed_authorities(self, projection: PresentationProjection, changed_token_map: Mapping[str, tuple[SemanticFact, ...]], changed_token_cache: dict[PresentationToken, tuple[SemanticFact, ...]], live_changed_aids: frozenset[str]) -> list[SemanticAuthorityProjectionResolution]:
         matches_by_authority = self._collect_token_matches(projection, changed_token_map, changed_token_cache)
         if projection.class_symbols:
-            for match in ProjectionClassSymbolFactMatcher(projection, self.class_index, self.authority_catalog, self.fact_authority_index).matches():
+            for match in _projection_class_symbol_fact_matcher_matches(_f_projection=projection, _f_class_index=self.class_index, _f_authority_catalog=self.authority_catalog, _f_fact_authority_index=self.fact_authority_index):
                 if match.authority_id in live_changed_aids:
                     matches_by_authority.setdefault(match.authority_id, {}).setdefault(match.fact_id, set()).add(match.token_value)
         return self._resolutions_for_matches(projection, self._filter_mirror_matches(projection, matches_by_authority))
@@ -2990,7 +2983,7 @@ class SemanticMirrorResolver(SemanticDescentGraphSpace):
 
     def _matches_by_authority(self, projection: PresentationProjection) -> FactMatchesByAuthority:
         matches_by_authority = self._collect_token_matches(projection, self.fact_token_index.by_token, self.candidate_refs_by_token)
-        for match in ProjectionClassSymbolFactMatcher(projection, self.class_index, self.authority_catalog, self.fact_authority_index).matches():
+        for match in _projection_class_symbol_fact_matcher_matches(_f_projection=projection, _f_class_index=self.class_index, _f_authority_catalog=self.authority_catalog, _f_fact_authority_index=self.fact_authority_index):
             matches_by_authority.setdefault(match.authority_id, {}).setdefault(match.fact_id, set()).add(match.token_value)
         return self._filter_mirror_matches(projection, matches_by_authority)
 

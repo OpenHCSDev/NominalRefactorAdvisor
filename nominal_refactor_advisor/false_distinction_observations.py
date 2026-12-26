@@ -23,7 +23,7 @@ from typing import Any, ClassVar, cast
 from nominal_refactor_advisor.builtin_calls import BuiltinCall, BuiltinCallName
 from nominal_refactor_advisor.runtime_subclasses import runtime_subclasses
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSet, ParsedModuleSetFact, PythonModuleRootParser, PythonSourcePathDiscovery, PythonSourcePathPolicy, walk_function_body_nodes
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSet, ParsedModuleSetFact, PythonModuleParseContext, PythonSourcePathDiscovery, PythonSourcePathPolicy, walk_function_body_nodes
 from nominal_refactor_advisor.codemod_source_edits import SourceTextGeometry, SourceTextSpan, SourceTextSpanReplacement
 from nominal_refactor_advisor.cache_checkout import lexical_absolute_path
 from nominal_refactor_advisor.class_index import BoundNominalReference, CompactClassFamilyIndex, CompactNominalBinding, CompactNominalBindingKind
@@ -418,7 +418,7 @@ def AsciiMentioningSiblingTests(str_pattern, bytes_pattern: re.Pattern[bytes], *
 def _repository_test_paths(root: Path, pyproject: Path | None) -> tuple[Path, ...]: return tuple((path for path in PythonSourcePathDiscovery(root, PythonSourcePathPolicy(include_tests=True)).paths() if PythonSourcePathPolicy.is_test_path(path.relative_to(root)) and DeclaredRoot.nearest_pyproject(path) == pyproject))
 
 @ScanCache.cached
-def _cached_sibling_test_name_uses(root: Path, path: Path) -> frozenset[NameUse]: return frozenset() if not (parsed := PythonModuleRootParser.for_root(root, source_policy=PythonSourcePathPolicy(include_tests=True)).parsed_source_paths((path,))) else NameUse.in_module(parsed[0])
+def _cached_sibling_test_name_uses(root: Path, path: Path) -> frozenset[NameUse]: return frozenset() if not (parsed := PythonModuleParseContext.for_root(root, source_policy=PythonSourcePathPolicy(include_tests=True)).parsed_source_paths((path,))) else NameUse.in_module(parsed[0])
 
 @dataclass(frozen=True)
 class SiblingTestModules(ParsedModuleSetFact):
@@ -432,7 +432,7 @@ class SiblingTestModules(ParsedModuleSetFact):
         active_cache = ScanCache.active() is not None
         for root, pyproject in sorted(repositories):
             if (paths := tuple((path for path in (_repository_test_paths(root, pyproject) if active_cache else tuple((path for path in PythonSourcePathDiscovery(root, policy).paths() if PythonSourcePathPolicy.is_test_path(path.relative_to(root)) and DeclaredRoot.nearest_pyproject(path) == pyproject))) if path.resolve() not in held and test_filter.matches(path)))):
-                modules.extend(PythonModuleRootParser.for_root(root, source_policy=policy).parsed_source_paths(paths))
+                modules.extend(PythonModuleParseContext.for_root(root, source_policy=policy).parsed_source_paths(paths))
         return cls(tuple(modules))
     @classmethod
     def repositories(cls, sources: Iterable[tuple[str, str]]) -> frozenset[tuple[Path, Path | None]]:

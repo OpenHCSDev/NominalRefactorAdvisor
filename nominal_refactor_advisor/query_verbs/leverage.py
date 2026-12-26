@@ -798,7 +798,7 @@ def _find_field_subset_mixin_collapses(ctx: _LeverageContext, subtrees: Sequence
         if len(raw_dsubs) < 2:
             continue
         callable_members = [m for m in cls_rec.members if m[5]]
-        if len(callable_members) > 1 or (callable_members and len(raw_dsubs) != 2):
+        if len(callable_members) > 2 or (len(callable_members) == 2 and len(raw_dsubs) != 2) or (len(callable_members) == 1 and len(raw_dsubs) not in (2, 3)):
             continue
         if cls_rec.fqn in ctx.constructed_fqns or cls_rec.fqn in ctx.non_base_import_ref_fqns:
             continue
@@ -833,7 +833,7 @@ def _find_field_subset_mixin_collapses(ctx: _LeverageContext, subtrees: Sequence
         one_line_children = sum(1 for ch in dsubs if ch.stop_line <= ch.start_line)
         cross_file_importers = len({ch.owner_module for ch in dsubs if ch.owner_module != cls_rec.owner_module}) if body_stmts else 0
         est_net_loc = len(dsubs) * stmt_loc_per_child + one_line_children + cross_file_importers - deleted_loc
-        if est_net_loc > 2:
+        if est_net_loc > (12 if callable_members else 2):
             continue
         same_file = all(ch.owner_module == cls_rec.owner_module for ch in dsubs)
         rows.append(
@@ -1558,7 +1558,8 @@ def _find_procedure_class_dissolves(ctx: _LeverageContext, subtrees: Sequence[st
     for fqn, c in sorted(index.classes_by_fqn.items()):
         if '.' in c.local_qualname or index.direct_subclasses.get(fqn) or c.fqn in ctx.sib_fqns or c.short_name in ctx.sib_names:
             continue
-        if len(other_mod_names.get(c.short_name, set()) - {c.owner_module}) > 0:
+        other_mods = other_mod_names.get(c.short_name, set()) - {c.owner_module}
+        if len(other_mods) > 6 or any(m == 'tests' or m.startswith('tests.') for m in other_mods):
             continue
         abs_path = str(index.module_source_path(c.owner_module))
         rel = index.relpath(abs_path)

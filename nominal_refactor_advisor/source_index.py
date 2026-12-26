@@ -446,22 +446,18 @@ def iter_statement_definition_nodes(statements: Iterable[ast.stmt]) -> Iterable[
             if statement.finalbody:
                 yield from iter_statement_definition_nodes(statement.finalbody)
 
-@dataclass(frozen=True)
-class SurfaceNameProjection:
-
-    def project(self, nodes: Iterable[ast.expr], *, expand_calls: bool=False, expand_subscripts: bool=False) -> tuple[str, ...]:
-        names = []
-        for node in nodes:
-            if isinstance(node, ast.Name):
-                names.append(node.id)
-            elif isinstance(node, ast.Attribute):
-                names.append(node.attr)
-            elif expand_calls and isinstance(node, ast.Call):
-                names.extend(self.project((node.func,), expand_calls=expand_calls))
-            elif expand_subscripts and isinstance(node, ast.Subscript):
-                names.extend(self.project((node.value,), expand_subscripts=expand_subscripts))
-        return tuple(names)
-SURFACE_NAME_PROJECTION = SurfaceNameProjection()
+def _surface_name_projection_project(nodes: Iterable[ast.expr], *, expand_calls: bool = False, expand_subscripts: bool = False) -> tuple[str, ...]:
+    names = []
+    for node in nodes:
+        if isinstance(node, ast.Name):
+            names.append(node.id)
+        elif isinstance(node, ast.Attribute):
+            names.append(node.attr)
+        elif expand_calls and isinstance(node, ast.Call):
+            names.extend(_surface_name_projection_project((node.func,), expand_calls=expand_calls))
+        elif expand_subscripts and isinstance(node, ast.Subscript):
+            names.extend(_surface_name_projection_project((node.value,), expand_subscripts=expand_subscripts))
+    return tuple(names)
 
 def ast_target_digests_authority_artifacts(module: ParsedModule, file_digest: SourceFileDigest) -> AstTargetBuildArtifacts:
     targets: list[AstTargetDigest] = [ast_target_digests_authority_module_target_digest(module, file_digest)]
@@ -478,9 +474,9 @@ def ast_target_digests_authority_artifacts(module: ParsedModule, file_digest: So
             params = (*(x.arg for x in a.posonlyargs), *(x.arg for x in a.args), *((f'*{a.vararg.arg}',) if a.vararg else ()), *(x.arg for x in a.kwonlyargs), *((f'**{a.kwarg.arg}',) if a.kwarg else ()))
             bases: tuple[str, ...] = ()
         else:
-            params, bases = ((), SURFACE_NAME_PROJECTION.project(node.bases, expand_subscripts=True))
+            params, bases = ((), _surface_name_projection_project(node.bases, expand_subscripts=True))
         tid = STABLE_ID_AUTHORITY.ast_target_id(file_path=file_path, node_kind=kind, qualname=qualname, line=line, end_line=end_line)
-        t = AstTargetDigest(target_id=tid, file_id=file_id, file_path=file_path, node_kind=kind, name=node.name, qualname=qualname, line=line, end_line=end_line, parameters=params, decorators=SURFACE_NAME_PROJECTION.project(node.decorator_list, expand_calls=True), base_names=bases)
+        t = AstTargetDigest(target_id=tid, file_id=file_id, file_path=file_path, node_kind=kind, name=node.name, qualname=qualname, line=line, end_line=end_line, parameters=params, decorators=_surface_name_projection_project(node.decorator_list, expand_calls=True), base_names=bases)
         targets.append(t)
         node_index.add(tid, t, node)
 

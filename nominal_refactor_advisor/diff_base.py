@@ -97,39 +97,35 @@ class RuffTargetVersion:
 def ExplicitRuffTargetVersion(version: str) -> RuffTargetVersion:
     return RuffTargetVersion(_state=(version,), _fn_arguments=lambda self: ('--target-version', self._state[0]))
 
-@dataclass(frozen=True)
-class RuffInvocation:
-    root: Path
+def _ruff_invocation_run(self: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run((sys.executable, '-I', '-m', 'ruff', *arguments), cwd=self, capture_output=True, text=True, check=True)
 
-    def run(self, *arguments: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run((sys.executable, '-I', '-m', 'ruff', *arguments), cwd=self.root, capture_output=True, text=True, check=True)
-
-    def target_version(self, relative_path: str) -> RuffTargetVersion:
-        requirement: str | None = None
-        if (project := DeclaredRoot.nearest_pyproject(self.root / relative_path)) is not None:
-            match tomllib.loads(project.read_text()):
-                case {'project': {'requires-python': str(value)}}:
-                    requirement = value
-                case {'project': {'requires-python': _}}:
-                    raise ValueError(f'{project}: requires-python must be a string')
-        cache_home = advisor_cache_layout.persistent_cache_home()
-        cache_home.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='nra-python-target-', dir=cache_home) as scratch:
-            policy_root = Path(scratch)
-            policy = '[tool.ruff]\n'
-            if requirement is not None:
-                policy += '\n[project]\nrequires-python = ' + repr(requirement) + '\n'
-            (policy_root / 'pyproject.toml').write_text(policy)
-            settings = RuffInvocation(policy_root).run('check', '--show-settings', 'pyproject.toml')
-        prefix = 'linter.unresolved_target_version = '
-        if len((versions := tuple((line.removeprefix(prefix).strip() for line in settings.stdout.splitlines() if line.startswith(prefix))))) != 1:
-            raise ValueError(f'{self.root}: Ruff did not report one project Python target')
-        return RuffTargetVersion() if versions[0] == 'none' else ExplicitRuffTargetVersion('py' + versions[0].replace('.', ''))
+def _ruff_invocation_target_version(self: Path, relative_path: str) -> RuffTargetVersion:
+    requirement: str | None = None
+    if (project := DeclaredRoot.nearest_pyproject(self / relative_path)) is not None:
+        match tomllib.loads(project.read_text()):
+            case {'project': {'requires-python': str(value)}}:
+                requirement = value
+            case {'project': {'requires-python': _}}:
+                raise ValueError(f'{project}: requires-python must be a string')
+    cache_home = advisor_cache_layout.persistent_cache_home()
+    cache_home.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='nra-python-target-', dir=cache_home) as scratch:
+        policy_root = Path(scratch)
+        policy = '[tool.ruff]\n'
+        if requirement is not None:
+            policy += '\n[project]\nrequires-python = ' + repr(requirement) + '\n'
+        (policy_root / 'pyproject.toml').write_text(policy)
+        settings = (policy_root).run('check', '--show-settings', 'pyproject.toml')
+    prefix = 'linter.unresolved_target_version = '
+    if len((versions := tuple((line.removeprefix(prefix).strip() for line in settings.stdout.splitlines() if line.startswith(prefix))))) != 1:
+        raise ValueError(f'{self}: Ruff did not report one project Python target')
+    return RuffTargetVersion() if versions[0] == 'none' else ExplicitRuffTargetVersion('py' + versions[0].replace('.', ''))
 
 def ruff_unresolved_names(root: Path, relative_paths: Sequence[str], *, target_version: RuffTargetVersion) -> list[RuffNameSite]:
     if not relative_paths:
         return []
-    completed = RuffInvocation(root).run('check', '--isolated', *target_version.arguments, '--no-cache', '--exit-zero', '--select', ','.join(UNRESOLVED_NAME_RULES), '--output-format', 'concise', *relative_paths)
+    completed = _ruff_invocation_run((root), 'check', '--isolated', *target_version.arguments, '--no-cache', '--exit-zero', '--select', ','.join(UNRESOLVED_NAME_RULES), '--output-format', 'concise', *relative_paths)
     lines = {path: (root / path).read_text().splitlines() for path in relative_paths}
     return [RuffNameSite(site.path, site.line, site.message, lines[site.path][site.line - 1].strip()) for site in LintFindings.reported(completed.stdout)]
 
@@ -153,7 +149,7 @@ def unresolved_names_written(repo_root: Path, changed_files: Sequence[str], base
             (base_root / path).parent.mkdir(parents=True, exist_ok=True)
             (base_root / path).write_text(source)
         for paths in projects.values():
-            target_version = RuffInvocation(repo_root).target_version(paths[0])
+            target_version = _ruff_invocation_target_version((repo_root), paths[0])
             head.extend(ruff_unresolved_names(repo_root, tuple((path for path in paths if path in head_paths)), target_version=target_version))
             base.update((site.key for site in ruff_unresolved_names(base_root, tuple((path for path in paths if path in base_sources)), target_version=target_version)))
     written = []

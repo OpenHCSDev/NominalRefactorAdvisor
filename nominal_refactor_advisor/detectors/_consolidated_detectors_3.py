@@ -212,27 +212,25 @@ def _function_scopes(module: ParsedModule) -> tuple[_FunctionScope, ...]:
             case _: visit_children(node, _visit)
     _visit(module.module)
     return tuple(scopes)
-@dataclass(frozen=True)
-class _LiteralResolver:
-    values_by_name: dict[str, ast.AST]
-    @classmethod
-    def for_scope(cls, scope: _FunctionScope) -> _LiteralResolver:
-        return cls({name: value for assignment in scope.scope_assignment_nodes() if (value := assignment.value) is not None for name in _assignment_target_names(assignment)})
-    def string(self, node: ast.AST, seen: frozenset[str] = frozenset()) -> str | None:
-        if isinstance(node, ast.Constant) and isinstance(node.value, str): return node.value
-        name = ExpressionReference.decoded(node).terminal_name
-        return None if name is None or name in seen or name not in self.values_by_name else self.string(self.values_by_name[name], seen | {name})
-    def boolean_tokens(self, node: ast.AST, seen: frozenset[str] = frozenset()) -> tuple[str, ...] | None:
-        elements: Sequence[ast.AST] | None = node.elts if isinstance(node, (ast.List, ast.Set, ast.Tuple)) else None
-        if isinstance(node, ast.Call) and ExpressionReference.decoded(node.func).terminal_name in BuiltinCallName.collection_factory_names() and len(node.args) == 1 and not node.keywords:
-            return self.boolean_tokens(node.args[0], seen)
-        if elements is not None:
-            values = tuple((self.string(element, seen) for element in elements))
-            if any((v is None for v in values)): return None
-            raw_values = tuple(dict.fromkeys((str(v) for v in values)))
-            return raw_values if len((normalized := tuple((v.strip().lower() for v in raw_values)))) >= 2 and all((v in _BOOLEAN_TOKEN_VOCABULARY for v in normalized)) else None
-        name = ExpressionReference.decoded(node).terminal_name
-        return None if name is None or name in seen or name not in self.values_by_name else self.boolean_tokens(self.values_by_name[name], seen | {name})
+def _literal_resolver_for_scope(scope: _FunctionScope) -> dict[str, ast.AST]:
+    return ({name: value for assignment in scope.scope_assignment_nodes() if (value := assignment.value) is not None for name in _assignment_target_names(assignment)})
+
+def _literal_resolver_string(self: dict[str, ast.AST], node: ast.AST, seen: frozenset[str] = frozenset()) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str): return node.value
+    name = ExpressionReference.decoded(node).terminal_name
+    return None if name is None or name in seen or name not in self else _literal_resolver_string(self, self[name], seen | {name})
+
+def _literal_resolver_boolean_tokens(self: dict[str, ast.AST], node: ast.AST, seen: frozenset[str] = frozenset()) -> tuple[str, ...] | None:
+    elements: Sequence[ast.AST] | None = node.elts if isinstance(node, (ast.List, ast.Set, ast.Tuple)) else None
+    if isinstance(node, ast.Call) and ExpressionReference.decoded(node.func).terminal_name in BuiltinCallName.collection_factory_names() and len(node.args) == 1 and not node.keywords:
+        return _literal_resolver_boolean_tokens(self, node.args[0], seen)
+    if elements is not None:
+        values = tuple((_literal_resolver_string(self, element, seen) for element in elements))
+        if any((v is None for v in values)): return None
+        raw_values = tuple(dict.fromkeys((str(v) for v in values)))
+        return raw_values if len((normalized := tuple((v.strip().lower() for v in raw_values)))) >= 2 and all((v in _BOOLEAN_TOKEN_VOCABULARY for v in normalized)) else None
+    name = ExpressionReference.decoded(node).terminal_name
+    return None if name is None or name in seen or name not in self else _literal_resolver_boolean_tokens(self, self[name], seen | {name})
 @dataclass(frozen=True)
 class _EnvironmentRead:
     line: int
@@ -241,7 +239,7 @@ class _EnvironmentRead:
     key: str
     missing_mode: str
     missing_literal: str | None = None
-def _recognize_environment_read(node: ast.AST, aliases: _ImportAliases, resolver: _LiteralResolver) -> _EnvironmentRead | None:
+def _recognize_environment_read(node: ast.AST, aliases: _ImportAliases, resolver: dict[str, ast.AST]) -> _EnvironmentRead | None:
     os_modules, imported_members = aliases
     kind: EnvironmentReadKind | None = None
     key_node: ast.AST | None = None
@@ -266,13 +264,13 @@ def _recognize_environment_read(node: ast.AST, aliases: _ImportAliases, resolver
             return None
         kind, key_node, missing_mode = (EnvironmentReadKind.ENVIRON_SUBSCRIPT, node.slice, 'raises')
     else: return None
-    key_literal = resolver.string(key_node)
+    key_literal = _literal_resolver_string(resolver, key_node)
     key = key_literal if key_literal is not None else ast.unparse(key_node)
-    if (missing_literal := (None if default_node is None else resolver.string(default_node))) is not None: missing_mode = 'literal'
+    if (missing_literal := (None if default_node is None else _literal_resolver_string(resolver, default_node))) is not None: missing_mode = 'literal'
     return _EnvironmentRead(node.lineno, node.col_offset, kind, key, missing_mode, missing_literal)
-def _reads_in_expression(aliases: _ImportAliases, resolver: _LiteralResolver, node: ast.AST) -> tuple[_EnvironmentRead, ...]:
+def _reads_in_expression(aliases: _ImportAliases, resolver: dict[str, ast.AST], node: ast.AST) -> tuple[_EnvironmentRead, ...]:
     return tuple({(r.line, r.column, r.kind): r for d in ast.walk(node) if (r := _recognize_environment_read(d, aliases, resolver)) is not None}.values())
-def _with_expression_fallback(aliases: _ImportAliases, resolver: _LiteralResolver, read: _EnvironmentRead, node: ast.AST, lineage: dict[str, _EnvironmentRead]) -> _EnvironmentRead:
+def _with_expression_fallback(aliases: _ImportAliases, resolver: dict[str, ast.AST], read: _EnvironmentRead, node: ast.AST, lineage: dict[str, _EnvironmentRead]) -> _EnvironmentRead:
     if read.missing_mode not in {'implicit None', 'literal'} or (read.missing_mode == 'literal' and read.missing_literal not in {None, ''}): return read
     read_id = (read.line, read.column, read.kind)
     for d in ast.walk(node):
@@ -281,7 +279,7 @@ def _with_expression_fallback(aliases: _ImportAliases, resolver: _LiteralResolve
         if not any(((s.line, s.column, s.kind) == read_id for s in (*_reads_in_expression(aliases, resolver, src_val), *(lineage[n.id] for n in ast.walk(src_val) if isinstance(n, ast.Name) and n.id in lineage)))):
             continue
         for fb in fallbacks:
-            if (literal := resolver.string(fb)) is not None: return _EnvironmentRead(read.line, read.column, read.kind, read.key, 'literal', literal)
+            if (literal := _literal_resolver_string(resolver, fb)) is not None: return _EnvironmentRead(read.line, read.column, read.kind, read.key, 'literal', literal)
     return read
 def _unique_read(reads: Iterable[_EnvironmentRead]) -> _EnvironmentRead | None:
     by_id = {(r.line, r.column, r.kind): r for r in reads}
@@ -323,7 +321,7 @@ class _FixedKeyAuthorityWrapperFact(SourceLocation):
 def _semantic_name_tokens(value: str) -> frozenset[str]:
     return frozenset(('environment' if tok == 'env' else tok for tok in CLASS_NAME_ALGEBRA.token_set(value)))
 def _environment_boolean_parser_sites(scope: _FunctionScope, aliases: _ImportAliases) -> tuple[_EnvironmentBooleanParserSite, ...]:
-    resolver = _LiteralResolver.for_scope(scope)
+    resolver = _literal_resolver_for_scope(scope)
     lineage: dict[str, _EnvironmentRead] = {}
     for assignment in sorted(_assignment_nodes(scope.nodes), key=lambda n: (n.lineno, n.col_offset)):
         if (val := assignment.value) is None: continue
@@ -337,14 +335,14 @@ def _environment_boolean_parser_sites(scope: _FunctionScope, aliases: _ImportAli
             if any((CompactValueExpression.project(op).value_is_none_literal for op in operands)):
                 for checked in (op.id for op in operands if isinstance(op, ast.Name)):
                     for stmt in node.body:
-                        if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and checked in _assignment_target_names(stmt) and stmt.value is not None and (lit := resolver.string(stmt.value)) is not None:
+                        if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and checked in _assignment_target_names(stmt) and stmt.value is not None and (lit := _literal_resolver_string(resolver, stmt.value)) is not None:
                             overrides[checked] = (lit, None)
                         elif isinstance(stmt, ast.Return) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, bool):
                             overrides[checked] = (None, stmt.value.value)
     sites: list[_EnvironmentBooleanParserSite] = []
     seen: set[tuple[int, int]] = set()
     for node in scope.nodes:
-        if not isinstance(node, ast.Compare) or len(node.ops) != 1 or not isinstance((op := node.ops[0]), (ast.In, ast.NotIn)) or (token_values := resolver.boolean_tokens(node.comparators[0])) is None: continue
+        if not isinstance(node, ast.Compare) or len(node.ops) != 1 or not isinstance((op := node.ops[0]), (ast.In, ast.NotIn)) or (token_values := _literal_resolver_boolean_tokens(resolver, node.comparators[0])) is None: continue
         raw_read = _unique_read((*_reads_in_expression(aliases, resolver, node.left), *(lineage[n.id] for n in ast.walk(node.left) if isinstance(n, ast.Name) and n.id in lineage)))
         if raw_read is None or (ident := (node.lineno, node.col_offset)) in seen: continue
         seen.add(ident)
@@ -366,7 +364,7 @@ def _fixed_key_wrapper_fact(scope: _FunctionScope) -> _FixedKeyAuthorityWrapperF
     if (selector_chain := ExpressionReference.decoded(call.func).attribute_chain) is None: return None
     key_expr = call.args[0] if call.args else next((kw.value for kw in CallKeywords.of(call.keywords).named if _semantic_name_tokens(kw.name) & _ENVIRONMENT_KEY_PARAMETER_TOKENS), None)
     if key_expr is None or any((isinstance(d, ast.Name) and d.id in scope.parameter_names - _INSTANCE_PARAMETER_NAMES for d in ast.walk(key_expr))): return None
-    return None if (env_key := _LiteralResolver.for_scope(scope).string(key_expr)) is None else _FixedKeyAuthorityWrapperFact(scope.module.file_path, scope.node.lineno, scope.symbol, env_key, selector_chain)
+    return None if (env_key := _literal_resolver_string(_literal_resolver_for_scope(scope), key_expr)) is None else _FixedKeyAuthorityWrapperFact(scope.module.file_path, scope.node.lineno, scope.symbol, env_key, selector_chain)
 @dataclass(frozen=True)
 class _EnvironmentBooleanModuleProjection:
     parser_sites: tuple[_EnvironmentBooleanParserSite, ...]

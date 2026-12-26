@@ -459,11 +459,10 @@ class LegacyCompatModuleFamily(AstFreeCollectedFamily[LegacyCompatModuleProjecti
     item_type = LegacyCompatModuleProjection
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[LegacyCompatModuleProjection]: return [_collect_legacy_compat(parsed_module)]
-class _LegacyCompatDetector(SingleProjectionSpecDetector[LegacyCompatModuleProjection]):
-    primary_projection_family = LegacyCompatModuleFamily
 def _in_scope(file_path: str, in_scope_paths: frozenset[str]) -> bool: return not in_scope_paths or file_path in in_scope_paths
 def _has_peer_proof(written_peers: Sequence[str], test_only: Sequence[str]) -> bool: return len(written_peers) >= 2 or (len(written_peers) >= 1 and bool(test_only))
-class ReaderWithoutWriterDetector(_LegacyCompatDetector):
+class ReaderWithoutWriterDetector(SingleProjectionSpecDetector[LegacyCompatModuleProjection]):
+    primary_projection_family = LegacyCompatModuleFamily
     detector_id = 'reader_without_writer'
     finding_spec = finding_spec_template(PatternId.READER_WITHOUT_WRITER, 'Reader or variant branch handles a key/tag with zero production writers', 'A parser, loader, `Literal[...]` declaration, or dispatch branch on a first-party record reads a dict key or variant literal that has zero production writers across the repository (and `--with` sibling repos), while sibling keys/variants on the same subject ARE written in production. That branch is a dead legacy/compatibility path (TIME-1, TIME-2).', 'delete the unwritten compatibility key/variant branch and its test-only fixtures', 'a dict variable reading >= 2 schema keys or a subject/Literal comparing >= 2 variant literals where sibling peers have production writers (or unwritten values are written in tests only) and the flagged key/variant has zero production writers', (CapabilityTag.PROVENANCE, CapabilityTag.CLOSED_FAMILY_DISPATCH), (ObservationTag.BRANCH_DISPATCH, ObservationTag.LITERAL_BRANCH_DISPATCH))
     def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[LegacyCompatModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
@@ -493,7 +492,8 @@ class ReaderWithoutWriterDetector(_LegacyCompatDetector):
                 test_note = f" (seen in tests only: {', '.join((f'`{v!r}`' for v in test_only[:3]))})" if test_only else ''
                 matches.append((f"`{vgroup.location.symbol}` handles `{vgroup.subject_text}` variant(s) {', '.join((f'`{v!r}`' for v, _ in unwritten[:4]))} with 0 production writers across scanned repos (peer variants {', '.join((f'`{v!r}`' for v in written_peers[:3]))} are produced in prod){test_note}; remove the dead compat branch.", tuple((SourceLocation(proj.file_path, ln, vgroup.location.symbol) for _, ln in unwritten[:6]))))
         return matches
-class FirstPartyDefensiveShimDetector(_LegacyCompatDetector):
+class FirstPartyDefensiveShimDetector(SingleProjectionSpecDetector[LegacyCompatModuleProjection]):
+    primary_projection_family = LegacyCompatModuleFamily
     detector_id = 'first_party_defensive_shim'
     finding_spec = finding_spec_template(PatternId.FIRST_PARTY_DEFENSIVE_SHIM, 'First-party defensive compatibility shim keeps leftover migration glue alive', 'Defensive compatibility glue against your own repository or `--with` sibling packages — `try: from pkg.new ... except ImportError: from pkg.old ...`, chained `getattr`/`dict.get` key fallbacks, `isinstance(x, New | Old)` where `Old` has zero production producers, or pure re-export stub modules — preserves dead migration paths (TIME-1, TIME-2, TIME-3).', 'migrate remaining callers and delete the compatibility shim', 'a first-party ImportError fallback, chained getattr/dict.get fallback across two distinct keys, isinstance union containing an unproduced concrete class, or a pure first-party re-export stub module', (CapabilityTag.PROVENANCE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.BRANCH_DISPATCH, ObservationTag.CLASS_FAMILY))
     def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[LegacyCompatModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:

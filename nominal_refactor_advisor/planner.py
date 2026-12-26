@@ -26,7 +26,7 @@ class _FindingCluster:
 
     @classmethod
     def from_findings(cls, findings, root):
-        return cls(subsystem=SubsystemNameProjection(findings, root).name(), findings=findings, evidence=_FINDING_PROJECTION.combined_evidence(findings))
+        return cls(subsystem=SubsystemNameProjection(findings, root).name(), findings=findings, evidence=_finding_projection_combined_evidence(findings))
 
 @dataclass(frozen=True)
 class RefactorExecutionEdge(SemanticRecord):
@@ -62,66 +62,29 @@ class RefactorExecutionPlanReport(SemanticRecord):
     connected_component_count: int
 _MetricValueT = TypeVar('_MetricValueT')
 
-class FindingProjection:
-
-    def combined_evidence(self, findings: tuple[RefactorFinding, ...]) -> tuple[SourceLocation, ...]:
-        seen: set[tuple[str, int, str]] = set()
-        evidence: list[SourceLocation] = []
-        for finding in findings:
-            for item in finding.evidence:
-                if (key := (item.file_path, item.line, item.symbol)) in seen:
-                    continue
-                seen.add(key)
-                evidence.append(item)
-        return tuple(sorted(evidence, key=lambda item: (item.file_path, item.line))[:8])
-
-    def evidence_symbols(self, findings: tuple[RefactorFinding, ...]) -> tuple[str, ...]:
-        seen: set[str] = set()
-        ordered: list[str] = []
-        for finding in findings:
-            for item in finding.evidence:
-                if item.symbol in seen:
-                    continue
-                seen.add(item.symbol)
-                ordered.append(item.symbol)
-        return tuple(ordered)
-
-    def class_names(self, findings: tuple[RefactorFinding, ...]) -> tuple[str, ...]:
-        names: list[str] = []
-        for finding in findings:
-            names.extend(finding.metrics.plan_class_names)
-            names.extend((head for item in finding.evidence if '.' in item.symbol if (head := item.symbol.split('.', 1)[0]) and (not head.startswith('<'))))
-        return tuple(self.dedupe_preserve_order(names))
-
-    def first_metric_value(self, findings: tuple[RefactorFinding, ...], extractor: Callable[[object], _MetricValueT | None], default: _MetricValueT) -> _MetricValueT:
-        for finding in findings:
-            if (value := extractor(finding.metrics)):
-                return value
-        return default
-
-    def registry_name(self, findings: tuple[RefactorFinding, ...]) -> str:
-        return ''.join((ch if ch.isalnum() else '_' for ch in self.first_metric_value(findings, lambda metrics: metrics.plan_registry_name, 'Registry'))).strip('_') or 'value'
-
-    def dispatch_axis(self, findings: tuple[RefactorFinding, ...]) -> str:
-        axes = {axis for finding in findings if (axis := finding.metrics.plan_dispatch_axis) is not None}
-        return 'the dispatch axis' if not axes else next(iter(axes)) if len(axes) == 1 else 'the shared dispatch axes'
-
-    def statement_count(self, findings: tuple[RefactorFinding, ...]) -> int:
-        return int(self.first_metric_value(findings, lambda metrics: metrics.plan_statement_count, 0))
-
-    def human_join(self, items: tuple[str, ...] | list[str]) -> str:
-        return '' if not items else items[0] if len(items) == 1 else f'{items[0]} and {items[1]}' if len(items) == 2 else f"{', '.join(items[:-1])}, and {items[-1]}"
-
-    def dedupe_preserve_order(self, items) -> list[str]:
-        seen: set[str] = set()
-        ordered: list[str] = []
-        for item in items:
-            if item in seen:
+def _finding_projection_combined_evidence(findings: tuple[RefactorFinding, ...]) -> tuple[SourceLocation, ...]:
+    seen: set[tuple[str, int, str]] = set()
+    evidence: list[SourceLocation] = []
+    for finding in findings:
+        for item in finding.evidence:
+            if (key := (item.file_path, item.line, item.symbol)) in seen:
                 continue
-            seen.add(item)
-            ordered.append(item)
-        return ordered
-_FINDING_PROJECTION = FindingProjection()
+            seen.add(key)
+            evidence.append(item)
+    return tuple(sorted(evidence, key=lambda item: (item.file_path, item.line))[:8])
+
+def _finding_projection_human_join(items: tuple[str, ...] | list[str]) -> str:
+    return '' if not items else items[0] if len(items) == 1 else f'{items[0]} and {items[1]}' if len(items) == 2 else f"{', '.join(items[:-1])}, and {items[-1]}"
+
+def _finding_projection_dedupe_preserve_order(items) -> list[str]:
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for item in items:
+        if item in seen:
+            continue
+        seen.add(item)
+        ordered.append(item)
+    return ordered
 
 def build_refactor_plans(findings: list[RefactorFinding], root: Path) -> list[RefactorPlan]:
     return [] if not findings else sorted([_plan_for_cluster(cluster) for cluster in _cluster_findings(findings, root)], key=RefactorPlan.leverage_sort_key)
@@ -130,14 +93,14 @@ def build_refactor_execution_plan(findings: list[RefactorFinding], root: Path) -
     if not findings:
         return RefactorExecutionPlanReport(classes=(), edges=(), total_finding_count=0, connected_component_count=0)
     relation_graph = _FindingRelationGraph.from_findings(tuple(findings), root)
-    return RefactorExecutionPlanReport(classes=(execution_classes := tuple((_execution_class_from_input(row) for row in sorted([ExecutionClassInputAuthority(cluster, root, relation_graph).input() for cluster in ExecutionPartitionPlanner(root).clusters(findings)], key=lambda row: (row.subsystem, row.finding_ids))))), edges=relation_graph.edges, total_finding_count=len(findings), connected_component_count=len(execution_classes))
+    return RefactorExecutionPlanReport(classes=(execution_classes := tuple((_execution_class_from_input(row) for row in sorted([_execution_class_input_authority_input(_f_cluster=cluster, _f_root=root, _f_relation_graph=relation_graph) for cluster in ExecutionPartitionPlanner(root).clusters(findings)], key=lambda row: (row.subsystem, row.finding_ids))))), edges=relation_graph.edges, total_finding_count=len(findings), connected_component_count=len(execution_classes))
 
 def build_refactor_execution_plan_from_groups(finding_groups: Sequence[Sequence[RefactorFinding]], root: Path) -> RefactorExecutionPlanReport:
     clusters = tuple((_FindingCluster.from_findings(finding_tuple, root) for group in finding_groups for finding_tuple in (sorted_tuple(group, key=lambda finding: finding.stable_id),) if finding_tuple))
     if not (finding_tuple := tuple((finding for cluster in clusters for finding in cluster.findings))):
         return RefactorExecutionPlanReport(classes=(), edges=(), total_finding_count=0, connected_component_count=0)
     relation_graph = _FindingRelationGraph.from_findings(finding_tuple, root)
-    return RefactorExecutionPlanReport(classes=(execution_classes := tuple((_execution_class_from_input(row) for row in sorted([ExecutionClassInputAuthority(cluster, root, relation_graph).input() for cluster in clusters], key=lambda row: (row.subsystem, row.finding_ids))))), edges=relation_graph.edges, total_finding_count=len(finding_tuple), connected_component_count=len(execution_classes))
+    return RefactorExecutionPlanReport(classes=(execution_classes := tuple((_execution_class_from_input(row) for row in sorted([_execution_class_input_authority_input(_f_cluster=cluster, _f_root=root, _f_relation_graph=relation_graph) for cluster in clusters], key=lambda row: (row.subsystem, row.finding_ids))))), edges=relation_graph.edges, total_finding_count=len(finding_tuple), connected_component_count=len(execution_classes))
 
 def _cluster_findings(findings: list[RefactorFinding], root: Path) -> list[_FindingCluster]:
     if not findings:
@@ -307,22 +270,16 @@ class SubsystemNameProjection:
             break
         return tuple(prefix)
 
-@dataclass(frozen=True)
-class ExecutionClassInputAuthority:
-    cluster: _FindingCluster
-    root: Path
-    relation_graph: _FindingRelationGraph
+def _execution_class_input_authority_input(*, _f_cluster: _FindingCluster, _f_root: Path, _f_relation_graph: _FindingRelationGraph) -> _ExecutionClassInput:
+    finding_ids = sorted_tuple((finding.stable_id for finding in _f_cluster.findings))
+    internal_edges = _f_relation_graph.internal_edges_for(finding_ids)
+    file_paths = frozenset({path for finding in _f_cluster.findings for path in _evidence_paths(finding)})
+    symbol_roots = _execution_class_input_authority_symbol_roots(_f_cluster=_f_cluster, _f_root=_f_root, _f_relation_graph=_f_relation_graph)
+    possible_edge_count = len(finding_ids) * max(len(finding_ids) - 1, 0) // 2
+    return _ExecutionClassInput(class_id=hashlib.blake2s('|'.join(finding_ids).encode('utf-8'), digest_size=5).hexdigest(), subsystem=_f_cluster.subsystem, finding_ids=finding_ids, finding_count=len(finding_ids), evidence_file_count=len(file_paths), evidence_site_count=len(_f_cluster.evidence), symbol_root_count=len(symbol_roots), internal_edge_count=len(internal_edges), internal_edge_weight=sum((edge.weight for edge in internal_edges)), graph_density=0.0 if possible_edge_count == 0 else round(len(internal_edges) / possible_edge_count, 3), pattern_evidence=RefactorPatternEvidence(sorted_tuple({finding.pattern_id for finding in _f_cluster.findings})), supporting_findings=tuple(_finding_projection_dedupe_preserve_order((finding.title for finding in _f_cluster.findings))), evidence=_f_cluster.evidence, file_paths=file_paths)
 
-    def input(self) -> _ExecutionClassInput:
-        finding_ids = sorted_tuple((finding.stable_id for finding in self.cluster.findings))
-        internal_edges = self.relation_graph.internal_edges_for(finding_ids)
-        file_paths = frozenset({path for finding in self.cluster.findings for path in _evidence_paths(finding)})
-        symbol_roots = self.symbol_roots()
-        possible_edge_count = len(finding_ids) * max(len(finding_ids) - 1, 0) // 2
-        return _ExecutionClassInput(class_id=hashlib.blake2s('|'.join(finding_ids).encode('utf-8'), digest_size=5).hexdigest(), subsystem=self.cluster.subsystem, finding_ids=finding_ids, finding_count=len(finding_ids), evidence_file_count=len(file_paths), evidence_site_count=len(self.cluster.evidence), symbol_root_count=len(symbol_roots), internal_edge_count=len(internal_edges), internal_edge_weight=sum((edge.weight for edge in internal_edges)), graph_density=0.0 if possible_edge_count == 0 else round(len(internal_edges) / possible_edge_count, 3), pattern_evidence=RefactorPatternEvidence(sorted_tuple({finding.pattern_id for finding in self.cluster.findings})), supporting_findings=tuple(_FINDING_PROJECTION.dedupe_preserve_order((finding.title for finding in self.cluster.findings))), evidence=self.cluster.evidence, file_paths=file_paths)
-
-    def symbol_roots(self) -> frozenset[str]:
-        return frozenset((root_symbol for finding in self.cluster.findings for root_symbol in self.relation_graph.facts_by_finding_id[finding.stable_id].symbol_roots))
+def _execution_class_input_authority_symbol_roots(*, _f_cluster: _FindingCluster, _f_root: Path, _f_relation_graph: _FindingRelationGraph) -> frozenset[str]:
+    return frozenset((root_symbol for finding in _f_cluster.findings for root_symbol in _f_relation_graph.facts_by_finding_id[finding.stable_id].symbol_roots))
 
 @dataclass(frozen=True)
 class _ExecutionClassInput(RefactorExecutionClassSurface):
@@ -353,7 +310,7 @@ class ExecutionPartitionPlanner(SemanticRecord):
 
     @staticmethod
     def cluster_for_axis(axis: ExecutionPartitionAxis, findings: Sequence[RefactorFinding]) -> _FindingCluster:
-        return _FindingCluster(subsystem=axis.subsystem_label, findings=(finding_tuple := sorted_tuple(findings, key=lambda finding: (finding.pattern_id, finding.title, finding.stable_id))), evidence=_FINDING_PROJECTION.combined_evidence(finding_tuple))
+        return _FindingCluster(subsystem=axis.subsystem_label, findings=(finding_tuple := sorted_tuple(findings, key=lambda finding: (finding.pattern_id, finding.title, finding.stable_id))), evidence=_finding_projection_combined_evidence(finding_tuple))
 
     def axis_for(self, finding: RefactorFinding) -> ExecutionPartitionAxis:
         return ExecutionPartitionAxis(pattern=finding.pattern_id, evidence_file=self.primary_evidence_file(finding))
@@ -383,10 +340,10 @@ def _aggregate_certification(findings: tuple[RefactorFinding, ...]) -> Certifica
     return CERTIFIED if (certifications := {finding.certification for finding in findings}) == {CERTIFIED} else CertificationLevel.SPECULATIVE if CertificationLevel.SPECULATIVE in certifications else STRONG_HEURISTIC
 
 def _current_partial_view(findings: tuple[RefactorFinding, ...]) -> str:
-    return 'The subsystem is currently described by mixed structural observations.' if not (observations := _render_tag_values(sorted({tag for finding in findings for tag in finding.observation_tags}), attrgetter('label'))) else f'The subsystem is currently observed through {_FINDING_PROJECTION.human_join(observations)}, which leaves semantic distinctions to later recovery.'
+    return 'The subsystem is currently described by mixed structural observations.' if not (observations := _render_tag_values(sorted({tag for finding in findings for tag in finding.observation_tags}), attrgetter('label'))) else f'The subsystem is currently observed through {_finding_projection_human_join(observations)}, which leaves semantic distinctions to later recovery.'
 
 def _render_tag_values(items, projector) -> tuple[str, ...]:
-    return tuple(_FINDING_PROJECTION.dedupe_preserve_order((projector(item) for item in items)))
+    return tuple(_finding_projection_dedupe_preserve_order((projector(item) for item in items)))
 
 @cache
 def _cached_evidence_path(file_path: str) -> Path:

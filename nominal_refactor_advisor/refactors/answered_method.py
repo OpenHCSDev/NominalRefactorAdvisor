@@ -824,7 +824,7 @@ class AnsweredMethod:
         passed_name_sites: list[tuple[TypedReceiver, _LookupNames]] = []
         lookup_index = _snapshot_dynamic_lookup_index(self.snapshot)
         reachable_paths = self._family_reachable_file_paths
-        entries = lookup_index.entries if reachable_paths is None else tuple(e for e in lookup_index.entries if e.file_path in reachable_paths)
+        entries = lookup_index if reachable_paths is None else tuple(e for e in lookup_index if e.file_path in reachable_paths)
         total_entries = len(entries)
         last_progress = monotonic()
         for idx, entry in enumerate(entries, start=1):
@@ -1047,13 +1047,8 @@ class _SnapshotDynamicLookupEntry:
     other_receivers: tuple[tuple[TypedReceiver, _LookupNames], ...]
 
 
-@dataclass(frozen=True, slots=True)
-class _SnapshotDynamicLookupIndex:
-    entries: tuple[_SnapshotDynamicLookupEntry, ...]
-
-
-def _snapshot_dynamic_lookup_index(snapshot: CodemodSourceSnapshot) -> _SnapshotDynamicLookupIndex:
-    def _build() -> _SnapshotDynamicLookupIndex:
+def _snapshot_dynamic_lookup_index(snapshot: CodemodSourceSnapshot) -> tuple[_SnapshotDynamicLookupEntry, ...]:
+    def _build() -> tuple[_SnapshotDynamicLookupEntry, ...]:
         entries: list[_SnapshotDynamicLookupEntry] = []
         for parsed in snapshot.parsed_modules:
             sites = parsed.fact(_DynamicAttributeLookupFact)
@@ -1073,7 +1068,7 @@ def _snapshot_dynamic_lookup_index(snapshot: CodemodSourceSnapshot) -> _Snapshot
                 closed_receivers_by_name={k: tuple(v) for k, v in closed_by_name.items()},
                 other_receivers=tuple(other),
             ))
-        return _SnapshotDynamicLookupIndex(tuple(entries))
+        return (tuple(entries))
     return snapshot.retained_operation_derivation(('answered_method_dynamic_lookup_index',), _build)
 
 

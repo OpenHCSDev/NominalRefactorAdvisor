@@ -222,7 +222,7 @@ def advisor_cache_retention_maintain(cache_home: Path, policy: AdvisorCacheReten
 
 
 def _advisor_cache_retention_maintenance_stamp_path(cache_home: Path) -> Path:
-    def _maintenance_stamp_path(self) -> Path: return cache_home / _maintenance_stamp_name
+    return cache_home / _maintenance_stamp_name
 
 
 def _advisor_cache_retention_maintenance_due(cache_home: Path, policy: AdvisorCacheRetentionPolicy) -> bool:

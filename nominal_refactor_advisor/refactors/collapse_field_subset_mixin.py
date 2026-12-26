@@ -138,7 +138,10 @@ _ALLOWED_MICRO_METHOD_DECORATORS: frozenset[str] = frozenset(
 def _is_small_micro_mixin_method(fn: ast.FunctionDef) -> bool:
     if fn.name in _FORBIDDEN_MEMBER_NAMES or (fn.name.startswith('__') and fn.name.endswith('__')):
         return False
-    if (fn.end_lineno or fn.lineno) - statement_start_line(fn) + 1 > 7:
+    eff_body = [s for idx, s in enumerate(fn.body) if not (idx == 0 and isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant) and isinstance(s.value.value, str))]
+    if len(eff_body) != 1:
+        return False
+    if (eff_body[0].end_lineno or eff_body[0].lineno) - eff_body[0].lineno + 1 >= 6:
         return False
     for dec in fn.decorator_list:
         if _decorator_leaf_name(dec) not in _ALLOWED_MICRO_METHOD_DECORATORS:
@@ -183,7 +186,7 @@ def is_field_subset_mixin_ast_candidate(node: ast.ClassDef) -> bool:
             continue
         if fn_stmt := as_ast(stmt, ast.FunctionDef):
             callable_count += 1
-            if callable_count > 1 or not _is_small_micro_mixin_method(fn_stmt):
+            if callable_count > 2 or not _is_small_micro_mixin_method(fn_stmt):
                 return False
             continue
         return False
@@ -716,7 +719,7 @@ def _plan_single_child_fold(
                 e_ln = ad.end_lineno or ad.lineno
                 hoisted_stmts.append(ad)
             hoisted_fields[nm] = list(c_lines[s_ln - 1 : e_ln])
-        if hoisted_stmts and not force_field_kw_only and not child.facts.dataclass_declaration.keyword_only:
+        if hoisted_stmts and not force_field_kw_only and not (child.option('kw_only') == 'True'):
             hoisted_has_default = any(isinstance(hst, ast.AnnAssign) and hst.value is not None for hst in hoisted_stmts)
             remaining_has_non_default = any(
                 st not in hoisted_stmts and isinstance(st, ast.AnnAssign) and st.value is None and _dataclass_field_name(st)
@@ -750,7 +753,7 @@ def _plan_single_child_fold(
         'inlining annotated attributes would turn them into dataclass fields.',
         NeededInput.PROOF,
     )
-    if is_dc_hier and not force_field_kw_only and not child.facts.dataclass_declaration.keyword_only:
+    if is_dc_hier and not force_field_kw_only and not (child.option('kw_only') == 'True'):
         mixin_has_default_dc_field = any(
             isinstance(st, ast.AnnAssign) and st.value is not None and _dataclass_field_name(st)
             for st in kept_stmts
@@ -760,7 +763,7 @@ def _plan_single_child_fold(
             for sym_chk in (child.symbol, *index.descendant_symbols(child.symbol)):
                 if sym_chk in index.classes_by_symbol:
                     oc_chk = OverlapClass.for_symbol(snapshot, sym_chk)
-                    if not oc_chk.facts.dataclass_declaration.keyword_only and any(
+                    if not (oc_chk.option('kw_only') == 'True') and any(
                         isinstance(cst, ast.AnnAssign) and cst.value is None and _dataclass_field_name(cst)
                         for cst in oc_chk.node.body
                     ):
@@ -967,10 +970,12 @@ class CollapseFieldSubsetMixinOperation(DynamicTargetLoweringOperation):
             ),
             key=lambda cf: (cf.file_path, cf.line, cf.symbol),
         )
-        has_callable_member = any(isinstance(st, ast.FunctionDef) for st in mixin.node.body)
+        callable_member_count = sum(1 for st in mixin.node.body if isinstance(st, ast.FunctionDef))
         NeedsInput.fail_if(
-            has_callable_member and len(direct_sub_facts) != 2,
-            f'`{mixin.qualname}` declares a callable member and has {len(direct_sub_facts)} direct subclasses (allowed only for 2-child micro-mixins with net_loc <= 0).',
+            (callable_member_count == 1 and len(direct_sub_facts) not in (2, 3))
+            or (callable_member_count == 2 and len(direct_sub_facts) != 2)
+            or callable_member_count > 2,
+            f'`{mixin.qualname}` declares {callable_member_count} callable member(s) and has {len(direct_sub_facts)} direct subclasses.',
             NeededInput.PROOF,
         )
         NeedsInput.fail_if(
@@ -1192,7 +1197,7 @@ class CollapseFieldSubsetMixinOperation(DynamicTargetLoweringOperation):
                 )
 
         net_loc, net_chars = _exact_edits_delta(snapshot, edits)
-        non_compressing = net_loc > 0 and not (net_loc <= 2 and net_chars < 0)
+        non_compressing = (net_loc > 10) if callable_member_count > 0 else (net_loc > 0 and not (net_loc <= 2 and net_chars < 0))
         NeedsInput.fail_if(
             non_compressing,
             f'collapsing `{mixin.qualname}` across {len(children)} subclass(es) is non-compressing '

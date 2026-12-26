@@ -556,15 +556,12 @@ class DeriveAutoRegisterMroOrderingOperation(DerivationBackedReprovedOperationAB
         if not root_target.node_kind.is_class: raise ValueError('MRO ordering authority target must be a class')
         return (AuthorityClaim(claimed_symbol=(authority_name := AutoRegisterMroOrderingDerivation.resolution_class_name_for(root_target.name)), authority_kind=SemanticAuthorityKind.CLASS_FAMILY, file_path=root_target.file_path, qualname=authority_name),)
     def required_derivation(self, context: CodemodSelectorContext) -> AutoRegisterMroOrderingDerivation: return AutoRegisterMroOrderingDerivation.discover(context, self.target)
-@dataclass(frozen=True)
-class ManualRegistryRecipeParts:
-    anchor_target: AstTargetDigest
 class ManualClassRegistrationFindingRecipeSynthesizer(SourceContextFindingRecipeSynthesizer, AutoRegisterClassRegistryConcept):
     def synthesize_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
         try: parts = self.recipe_parts_for_finding(finding, context)
         except ValueError as stopped: return self.rejected_evaluation(f'manual-registry conversion: {stopped}', NeedsInput.needs_of(stopped))
         return self.executable_evaluation(self.recipe_from_parts(finding, parts))
-    def recipe_parts_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext) -> ManualRegistryRecipeParts:
+    def recipe_parts_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext) -> AstTargetDigest:
         registry_name = finding.metrics.plan_registry_name
         expected_class_names = frozenset(finding.metrics.plan_class_names)
         NeedsInput.fail_if(registry_name is None, 'the finding exposes no registry name', NeededInput.PROOF)
@@ -582,9 +579,9 @@ class ManualClassRegistrationFindingRecipeSynthesizer(SourceContextFindingRecipe
             raise NeedsInput(f"the registry at `{anchor_target.node.name}` is `{component.registry_name}`, not the finding's `{registry_name}`", NeededInput.PROOF)
         if frozenset(component.class_names) != expected_class_names:
             raise NeedsInput(f"the registry's classes ({', '.join(sorted(component.class_names))}) differ from the finding's ({', '.join(sorted(expected_class_names))})", NeededInput.PROOF)
-        return ManualRegistryRecipeParts(anchor_target=anchor_target)
-    def recipe_from_parts(self, finding: RefactorFinding, parts: ManualRegistryRecipeParts) -> RefactorRecipe:
-        return RefactorRecipe(recipe_id=f'{finding.stable_id}-convert-manual-registry', reason='Replace manual registry writes with AutoRegisterMeta.').with_operation(ConvertManualRegistryToAutoregisterOperation(target=SourceRewriteTarget(target_id=parts.anchor_target.target_id), rationale=''))
+        return (anchor_target)
+    def recipe_from_parts(self, finding: RefactorFinding, parts: AstTargetDigest) -> RefactorRecipe:
+        return RefactorRecipe(recipe_id=f'{finding.stable_id}-convert-manual-registry', reason='Replace manual registry writes with AutoRegisterMeta.').with_operation(ConvertManualRegistryToAutoregisterOperation(target=SourceRewriteTarget(target_id=parts.target_id), rationale=''))
     def action_keys_for_finding(self, finding: RefactorFinding) -> tuple[FindingRecipeActionKey, ...]:
         return () if (evidence := finding.primary_evidence) is None else () if finding.metrics.plan_registry_name is None else FindingRecipeActionKey.from_finding_file_subjects(finding, ((evidence.file_path, class_name) for class_name in finding.metrics.plan_class_names))
 class RegistrationSemanticMirrorRecipeStrategy(ManualClassRegistrationFindingRecipeSynthesizer, SemanticMirrorFindingRecipeStrategy):

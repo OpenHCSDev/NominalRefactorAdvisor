@@ -13,12 +13,8 @@ from nominal_refactor_advisor.planner import build_refactor_plans
 _DEFAULT_SCAN_BUDGET_SECONDS = 600.0
 "The proof's scans must fit the budget that binds an agent: its 10-minute tool\ncap. 20 s failed every cold scan (NRA on itself takes 94 s cold, 147 s with\ntests, on 4 cores, 11-08)."
 
-@dataclass(frozen=True)
-class ImpactDeltaClassifier:
-
-    def has_positive_impact(self, delta):
-        return any((delta.lower_bound_removable_loc > 0, delta.upper_bound_removable_loc > 0, delta.repeated_mappings_centralized > 0, delta.dispatch_sites_eliminated > 0, delta.registration_sites_removed > 0, delta.shared_algorithm_sites_centralized > 0, delta.description_length_savings > 0))
-IMPACT_DELTA_CLASSIFIER = ImpactDeltaClassifier()
+def _impact_delta_classifier_has_positive_impact(delta):
+    return any((delta.lower_bound_removable_loc > 0, delta.upper_bound_removable_loc > 0, delta.repeated_mappings_centralized > 0, delta.dispatch_sites_eliminated > 0, delta.registration_sites_removed > 0, delta.shared_algorithm_sites_centralized > 0, delta.description_length_savings > 0))
 
 def _sum_impacts(impacts: Iterable[ImpactDelta]) -> ImpactDelta:
     total = ImpactDelta()
@@ -27,7 +23,7 @@ def _sum_impacts(impacts: Iterable[ImpactDelta]) -> ImpactDelta:
     return total
 
 def _finding_has_payoff_proof(finding: RefactorFinding) -> bool:
-    return True if (certificate := finding.compression_certificate) is not None and certificate.pays_rent else IMPACT_DELTA_CLASSIFIER.has_positive_impact(finding.metrics.impact_delta)
+    return True if (certificate := finding.compression_certificate) is not None and certificate.pays_rent else _impact_delta_classifier_has_positive_impact(finding.metrics.impact_delta)
 
 def _is_test_file_path(file_path: str) -> bool:
     return (normalized := file_path.replace('\\', '/')).startswith('tests/') or '/tests/' in normalized or normalized.endswith('_test.py') or normalized.endswith('_tests.py') or normalized.startswith('test_') or ('/test_' in normalized)
@@ -77,7 +73,7 @@ class RefactorEvidenceEconomics:
             description_length_after = outcome.description_length_after
             certified_description_length_savings = outcome.description_length_savings
         unproved = tuple((finding for finding in finding_tuple if not _finding_has_payoff_proof(finding)))
-        return cls(finding_count=len(finding_tuple), plan_count=len(plan_tuple), evidence_site_count=len(frozenset(((item.file_path, item.line, item.symbol) for finding in finding_tuple for item in finding.evidence))), certificate_count=len(certificates), proven_finding_count=sum((1 for finding in finding_tuple if _finding_has_payoff_proof(finding))), loc_payoff_finding_count=sum((1 for finding in finding_tuple if IMPACT_DELTA_CLASSIFIER.has_positive_impact(finding.metrics.impact_delta))), semantic_payoff_finding_count=sum((1 for certificate in certificates if certificate.pays_rent)), unproved_finding_count=len(unproved), unproved_detector_ids=sorted_tuple({finding.detector_id for finding in unproved}), backend_lower_bound_removable_loc=outcome.lower_bound_removable_loc, backend_upper_bound_removable_loc=outcome.upper_bound_removable_loc, description_length_before=description_length_before, description_length_after=description_length_after, certified_description_length_savings=certified_description_length_savings, evidence_guard_passes=not unproved, has_long_term_signal=outcome.lower_bound_removable_loc > 0 or certified_description_length_savings > 0)
+        return cls(finding_count=len(finding_tuple), plan_count=len(plan_tuple), evidence_site_count=len(frozenset(((item.file_path, item.line, item.symbol) for finding in finding_tuple for item in finding.evidence))), certificate_count=len(certificates), proven_finding_count=sum((1 for finding in finding_tuple if _finding_has_payoff_proof(finding))), loc_payoff_finding_count=sum((1 for finding in finding_tuple if _impact_delta_classifier_has_positive_impact(finding.metrics.impact_delta))), semantic_payoff_finding_count=sum((1 for certificate in certificates if certificate.pays_rent)), unproved_finding_count=len(unproved), unproved_detector_ids=sorted_tuple({finding.detector_id for finding in unproved}), backend_lower_bound_removable_loc=outcome.lower_bound_removable_loc, backend_upper_bound_removable_loc=outcome.upper_bound_removable_loc, description_length_before=description_length_before, description_length_after=description_length_after, certified_description_length_savings=certified_description_length_savings, evidence_guard_passes=not unproved, has_long_term_signal=outcome.lower_bound_removable_loc > 0 or certified_description_length_savings > 0)
 
 @dataclass(frozen=True, kw_only=True)
 class ScanEconomicsProof:
