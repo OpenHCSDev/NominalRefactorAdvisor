@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+from pathlib import Path
 import builtins
 import copy
 import difflib
@@ -273,7 +274,7 @@ def _render_synthetic_class_lines(
             continue
         s_fn = _as_any_func(b_st)
         if orig_reg_fn and s_fn:
-            if len(s_fn.body) == len(orig_reg_fn.body):
+            if s_fn.args is orig_reg_fn.args:
                 for dec in s_fn.decorator_list:
                     ds = ast.unparse(dec)
                     if ds in ('abstractmethod', 'cached_property'):
@@ -1063,8 +1064,13 @@ class MaterializeDynamicFactoryOperation(RepositorySourceReprovedOperation):
     """Materialize dynamic class factory call(s) (`declare_*`, `@register_*`, `make_dataclass`, `new_class`, 3-arg `type()`) and any upstream dynamic MRO/annotation dependencies root-base-first into real Python `class` declarations (Pattern 183)."""
 
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
-        file_path = self.target.file_path or ''
-        NeedsInput.fail_if(file_path not in snapshot.sources_by_file_path, f'Unknown source path `{file_path}`.', NeededInput.OPERATION)
+        parsed_by_path, cand_set, _ = _snapshot_lowering_lookup(snapshot)
+        file_path, _ = _resolve_target_for_snapshot(snapshot, cand_set, parsed_by_path, self.target)
+        if file_path not in snapshot.sources_by_file_path and self.target.file_path:
+            abs_cand = str(Path(self.target.file_path).resolve())
+            if abs_cand in snapshot.sources_by_file_path:
+                file_path = abs_cand
+        NeedsInput.fail_if(file_path not in snapshot.sources_by_file_path, f'Unknown source path `{self.target.file_path or file_path}`.', NeededInput.OPERATION)
         sym = (self.target.qualname or '').strip()
         lower_all = not sym or sym == '*'
         seed_names = frozenset() if lower_all else frozenset({sym.split('.', 1)[0]})

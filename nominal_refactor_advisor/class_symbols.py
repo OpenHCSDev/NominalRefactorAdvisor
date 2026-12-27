@@ -100,7 +100,7 @@ def _lambda_to_method_def(name: str, val: ast.expr, template: ast.stmt) -> ast.F
         case ast.Lambda() as fn: lam = fn
         case ast.Call(func=ast.Name(id='property' | 'classmethod' | 'staticmethod' as d), args=[ast.Lambda() as fn], keywords=[]): dec_name, lam = (d, fn)
         case _: return None
-    return ast.copy_location(ast.FunctionDef(name=name, args=lam.args, body=[ast.copy_location(ast.Return(value=lam.body), template)], decorator_list=[ast.copy_location(ast.Name(id=dec_name, ctx=ast.Load()), template)] if dec_name else [], returns=None), template)
+    return ast.copy_location(ast.FunctionDef(name=name, args=lam.args, body=[ast.copy_location(ast.Return(value=lam.body), template)], decorator_list=[ast.copy_location(ast.Name(id=dec_name, ctx=ast.Load()), template)] if dec_name else [], returns=None, type_params=[]), template)
 
 def _dict_literal_assigns(node: ast.expr, template: ast.stmt) -> list[ast.stmt]:
     stmts: list[ast.stmt] = []
@@ -393,7 +393,7 @@ def _synthetic_register_decorator_classes(statement: ast.FunctionDef | ast.Async
                         m_decs.append(ast.copy_location(ast.Name(id=dn, ctx=ast.Load()), statement))
                 fn_cls = ast.AsyncFunctionDef if isinstance(statement, ast.AsyncFunctionDef) else ast.FunctionDef
                 real_body = [b for b in syn_cls.body if not isinstance(b, ast.Pass)]
-                real_body.append(ast.copy_location(fn_cls(name=meth_nm, args=statement.args, body=list(statement.body), decorator_list=m_decs, returns=statement.returns), statement))
+                real_body.append(ast.copy_location(fn_cls(name=meth_nm, args=statement.args, body=list(statement.body), decorator_list=m_decs, returns=statement.returns, type_params=list(statement.type_params)), statement))
                 syn_cls.body = real_body
         out.append(syn_cls)
     return tuple(out)

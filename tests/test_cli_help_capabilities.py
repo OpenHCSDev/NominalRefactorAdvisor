@@ -41,8 +41,6 @@ def test_help_leads_with_high_leverage_workflows_without_hedging() -> None:
     assert "nra query parallel-paths . --emit-chain" in top
     assert "nra fix --frontier --apply --drop-failing" in top
     assert "nra codemod chain" in top
-    assert "collapse-hollow-subclasses" in top
-    assert "collapse-hollow-to-enum" in top
     assert "push-enum-switch" in top
     assert "collapse-converter-chain" in top
     assert "delete-member" in top
@@ -53,7 +51,6 @@ def test_help_leads_with_high_leverage_workflows_without_hedging() -> None:
     codemod = _run_help("codemod", "--help")
     assert "nra codemod chain" in codemod
     assert "collapse-converter-chain" in codemod
-    assert "collapse-hollow-to-enum" in codemod
     assert "push-enum-switch" in codemod
     assert "delete-member" in codemod
     assert "not proof of complete" not in codemod
