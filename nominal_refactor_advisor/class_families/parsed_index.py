@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Iterable
 from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, FunctionDefinitionNode, ParsedModule, ParsedModuleSet, ParsedModuleSetFact
-from nominal_refactor_advisor.class_index import ModuleClassHeaderCore, ClassDeclaration, ClassDeclarationIndex, class_line_binding_snapshots_derive, ClassMethodPromotionSafeDecorator, ClassRegistryFacts, compact_class_family_index_builder_resolved_bound_symbol, CompactModuleClassProjectionFamily, CompactRepositoryPublicExposureIndex, ModuleClassOverlapProjection, RegisteringMetaclassAuthority, _class_scope_qualified_import_name, _dataclass_declaration, _single_assignment_target_name, module_import_aliases
+from nominal_refactor_advisor.class_index import ModuleClassHeaderCore, ClassDeclaration, ClassDeclarationIndex, class_line_binding_snapshots_derive, ClassMethodPromotionSafeDecorator, ClassRegistryFacts, compact_class_family_index_builder_resolved_bound_symbol, CompactModuleClassProjectionFamily, CompactRepositoryPublicExposureIndex, RegisteringMetaclassAuthority, _class_scope_qualified_import_name, _dataclass_declaration, _single_assignment_target_name, module_import_aliases
 from nominal_refactor_advisor.class_namespace import ClassNamespaceExecutionEvidence
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority, _unique_known_symbol_by_suffix, _UniqueKnownSymbolSuffixIndex, iter_class_definitions
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority, sorted_tuple
@@ -77,7 +77,7 @@ class ModuleClassReferenceResolver:
 def _module_indexed_classes_fact(parsed_module: ParsedModule) -> tuple[IndexedClass, ...]:
     if not (indexed_class_nodes := iter_class_definitions(list(parsed_module.module.body))):
         return ()
-    projection = parsed_module.family_batch(CompactModuleClassProjectionFamily).items[0] if parsed_module.has_family_batch(CompactModuleClassProjectionFamily) else overlap.projection if (overlap := parsed_module.existing_fact(ModuleClassOverlapProjection)) is not None else None
+    projection = parsed_module.family_batch(CompactModuleClassProjectionFamily).items[0] if parsed_module.has_family_batch(CompactModuleClassProjectionFamily) else None
     if projection is not None and len(projection.classes) == len(indexed_class_nodes):
         return tuple((IndexedClass(symbol=compact.symbol, module_name=compact.module_name, qualname=compact.qualname, simple_name=compact.simple_name, file_path=compact.file_path, line=compact.line, node=node, declared_base_names=compact.declared_base_names, resolved_base_symbols=compact.resolved_base_symbols, dataclass_declaration=compact.dataclass_declaration, class_decorators_are_promotion_safe=compact.class_decorators_are_promotion_safe, registry_facts=compact.registry_facts, declares_autoregister_meta=compact.declares_autoregister_meta) for compact, (_qualname, node) in zip(projection.classes, indexed_class_nodes, strict=True)))
     binding_snapshots = parsed_module.fact(class_line_binding_snapshots_derive)
@@ -149,9 +149,9 @@ class ClassFamilyIndexBuilder:
             if not any((record.registry_facts.stores_created_class or record.registry_facts.metaclass_references or any((ref.resolved_parts[-1] == 'type' for ref in record.registry_facts.base_references)) for record in changed_or_removed_classes)) and (not any((record.file_path in changed_paths or (moved_terminal_names and any((ref.resolved_parts[-1] in moved_terminal_names for ref in record.registry_facts.metaclass_references))) for _, record in metaclass_records))):
                 need_metaclass_recheck = False
         if need_metaclass_recheck and metaclass_records:
-            if (uncached := tuple((parsed_module for parsed_module in self.modules if not parsed_module.has_family_batch(CompactModuleClassProjectionFamily) and parsed_module.existing_fact(ModuleClassOverlapProjection) is None and (parsed_module.existing_fact(ModuleClassHeaderCore) is None)))):
+            if (uncached := tuple((parsed_module for parsed_module in self.modules if not parsed_module.has_family_batch(CompactModuleClassProjectionFamily) and (parsed_module.existing_fact(ModuleClassHeaderCore) is None)))):
                 CollectedFamilyCacheContext.preload_family_batches(uncached, CompactModuleClassProjectionFamily)
-            authority = RegisteringMetaclassAuthority(classes_by_symbol, CompactRepositoryPublicExposureIndex(tuple((parsed_module.family_batch(CompactModuleClassProjectionFamily).items[0] if parsed_module.has_family_batch(CompactModuleClassProjectionFamily) else overlap.projection if (overlap := parsed_module.existing_fact(ModuleClassOverlapProjection)) is not None else parsed_module.fact(ModuleClassHeaderCore).projection for parsed_module in self.modules))), _suffix_index=unique_symbols_by_suffix)
+            authority = RegisteringMetaclassAuthority(classes_by_symbol, CompactRepositoryPublicExposureIndex(tuple((parsed_module.family_batch(CompactModuleClassProjectionFamily).items[0] if parsed_module.has_family_batch(CompactModuleClassProjectionFamily) else parsed_module.fact(ModuleClassHeaderCore).projection for parsed_module in self.modules))), _suffix_index=unique_symbols_by_suffix)
             for symbol, record in metaclass_records: classes_by_symbol[symbol] = record.with_registering_metaclass(authority)
         index = ClassFamilyIndex(classes_by_symbol=classes_by_symbol, import_aliases_by_module_name=self._import_aliases_by_module_name())
         if has_ambiguous: object.__setattr__(index, '_has_ambiguous_symbols', True)

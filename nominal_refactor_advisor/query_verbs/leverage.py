@@ -533,14 +533,16 @@ class _LeverageContext:
         imports_by_module: dict[str, frozenset[str]] = {}
         super_methods: dict[str, set[str]] = {}
         mod_name_by_path: dict[str, str] = {}
+        def _is_external_construction_scope(scope: str, cls_fqn: str) -> bool:
+            dsubs_c = index.direct_subclasses.get(cls_fqn, ())
+            owners = (cls_fqn, dsubs_c[0].fqn) if len(dsubs_c) == 1 else (cls_fqn,)
+            return not any((scope == owner or scope.startswith(f'{owner}.') for owner in owners))
         for mod in index.modules:
             mod_name_by_path[str(mod.source_path)] = mod.import_name
             for cfqn, cscope, *_ in mod.constructions:
                 constructed.add(cfqn)
                 full_sc = f'{mod.import_name}.{cscope}' if cscope else mod.import_name
-                dsubs_c = index.direct_subclasses.get(cfqn, ())
-                sole_ch_fqn = dsubs_c[0].fqn if len(dsubs_c) == 1 else ''
-                if full_sc != cfqn and not full_sc.startswith(f'{cfqn}.') and (not sole_ch_fqn or (full_sc != sole_ch_fqn and not full_sc.startswith(f'{sole_ch_fqn}.'))):
+                if _is_external_construction_scope(full_sc, cfqn):
                     ext_constructed.add(cfqn)
             constructed.update(r[2] for r in mod.receiver_constructions)
             ext_constructed.update(r[2] for r in mod.receiver_constructions)
@@ -549,6 +551,12 @@ class _LeverageContext:
             imports_by_module[mod.import_name] = frozenset(mod.all_internal_imports)
             for _, _, cfqn, aname in mod.super_calls: super_methods.setdefault(cfqn, set()).add(aname)
             for _, tfqn in mod.top_import_bindings: importers_by_fqn.setdefault(tfqn, set()).add(mod.import_name)
+        for refs in index.references_by_path.values():
+            for sf, _, cscope, kind, _ in refs:
+                if kind == 'call' and sf in index.classes_by_fqn:
+                    constructed.add(sf)
+                    if _is_external_construction_scope(cscope, sf):
+                        ext_constructed.add(sf)
         sub_dunder: set[str] = set()
         df_recvs: set[str] = set()
         direct_calls: set[str] = set()
@@ -750,7 +758,7 @@ def _find_single_consumer_collapses(ctx: _LeverageContext, subtrees: Sequence[st
     rows: list[_CollapseRow] = []
     excluded: list[dict[str, object]] = []
     for cls_rec in index.classes_by_fqn.values():
-        if _class_has_non_collapsible_ancestor(index, cls_rec, allow_unreg_df=True, allow_protocol=True, allow_exception=True) or any(m[0] in ('__init_subclass__', '__registry__') for m in cls_rec.members) or cls_rec.fqn in ctx.external_constructed_fqns or cls_rec.fqn in ctx.sib_fqns or cls_rec.short_name in ctx.sib_names:
+        if _class_has_non_collapsible_ancestor(index, cls_rec, allow_unreg_df=True, allow_protocol=True, allow_exception=True) or any(m[0] in ('__init_subclass__', '__registry__') for m in cls_rec.members) or cls_rec.fqn in ctx.constructed_fqns or cls_rec.fqn in ctx.sib_fqns or cls_rec.short_name in ctx.sib_names:
             continue
         rel = index.relpath(index.module_source_path(cls_rec.owner_module))
         if subtrees and not matches_subtrees(rel, subtrees) or not (dsubs := index.direct_subclasses.get(cls_rec.fqn, ())) or (len(dsubs) > 1 and sum(cls_rec.fqn in ch.resolved_bases for ch in dsubs) != 1): continue
@@ -791,11 +799,20 @@ def _find_field_subset_mixin_collapses(ctx: _LeverageContext, subtrees: Sequence
         dsubs = tuple(ch for ch in raw_dsubs if cls_rec.fqn in ch.resolved_bases)
         if len(dsubs) < 2:
             continue
-        has_ext_refs = cls_rec.fqn in ctx.non_base_import_ref_fqns or any(
-            im not in {cls_rec.owner_module, *(ch.owner_module for ch in dsubs)}
-            for im in ctx.importers_by_fqn.get(cls_rec.fqn, ())
+        own_prefixes = (cls_rec.fqn, *(ch.fqn for ch in dsubs))
+        has_ext_refs = (
+            cls_rec.fqn in ctx.non_base_import_ref_fqns
+            or any(
+                im not in {cls_rec.owner_module, *(ch.owner_module for ch in dsubs)}
+                for im in ctx.importers_by_fqn.get(cls_rec.fqn, ())
+            )
+            or any(
+                k not in _BASE_OR_IMPORT_REF_KINDS
+                and not any(sc == p or sc.startswith(f'{p}.') for p in own_prefixes)
+                for _, _, sc, k, _ in index.references_to(cls_rec.fqn, short_name='')
+            )
         )
-        if len(dsubs) > 12:
+        if has_ext_refs or len(dsubs) > 12:
             continue
         abs_path = str(index.module_source_path(cls_rec.owner_module))
         rel = index.relpath(abs_path)
@@ -2232,11 +2249,11 @@ def _find_shadow_enum_strategy_collapses(index: RepositoryQueryIndex, subtrees: 
 
 
 def _parse_chain_verbs(raw_verbs: str, *, fast_only: bool, raw_exclude_verbs: str = '') -> frozenset[str] | None:
-    if fast_only: selected = set(_FAST_CHAIN_VERBS)
-    elif raw_verbs.strip():
+    if raw_verbs.strip():
         req = frozenset(p.strip() for p in raw_verbs.split(',') if p.strip())
         if (unk := sorted(req - _ALL_CHAIN_VERBS)): raise ValueError(f"unknown --verbs value(s): {', '.join(unk)} (valid: {', '.join(sorted(_ALL_CHAIN_VERBS))})")
         selected = set(req)
+    elif fast_only: selected = set(_FAST_CHAIN_VERBS)
     else:
         if not raw_exclude_verbs.strip(): return None
         selected = set(_ALL_CHAIN_VERBS)
@@ -2499,7 +2516,7 @@ class LeverageQueryVerb(SubtreeScoped):
             _add(1, fsm.step, 'collapse-field-subset-mixin', fsm.estimated_net_loc, fsm.net_classes, 12 if fsm.extra['same_file'] else 6)
             dropped.add(f'{fsm.file_path}:{fsm.local_qualname}')
             emitted_mixin_bases.add(fsm.cls_fqn)
-        for ss in (_find_sole_subclass_collapses(ctx, norm_sub, already_emitted_bases=frozenset()) if 'collapse-sole-subclass' in allowed else ()):
+        for ss in (_find_sole_subclass_collapses(ctx, norm_sub, already_emitted_bases=frozenset(emitted_mixin_bases)) if 'collapse-sole-subclass' in allowed else ()):
             if f'{ss.file_path}:{ss.local_qualname}' in dropped: continue
             _add(1, ss.step, 'collapse-sole-subclass', ss.estimated_net_loc, ss.net_classes, (10 if ss.extra['same_file'] else 0) + (4 if not ss.extra['base_called'] else 0))
             dropped.add(f'{ss.file_path}:{ss.local_qualname}')
@@ -2646,6 +2663,7 @@ class LeverageQueryVerb(SubtreeScoped):
         dead_mods, thin_mods = _run('dead_and_thin_modules', lambda: _find_dead_and_thin_modules(ctx, subtrees, want_dead=True, want_thin=True, max_thin_lines=max_tl, max_thin_symbols=max_ts, allow_internal=allow_int))
         phantom_abcs = _run('phantom_abc_collapses', lambda: _find_phantom_abc_collapses(ctx, subtrees))
         single_consumers, single_excluded = _run('single_consumer_collapses', lambda: _find_single_consumer_collapses(ctx, subtrees))
+        sole_subclasses = _run('sole_subclass_collapses', lambda: _find_sole_subclass_collapses(ctx, subtrees, already_emitted_bases=frozenset(sc.cls_fqn for sc in single_consumers)))
         ns_classes = _run('namespace_class_collapses', lambda: _find_namespace_class_collapses(ctx, subtrees))
         sc_wrappers = _run('single_caller_wrappers', lambda: _find_single_caller_wrapper_collapses(ctx, subtrees))
         shadow_enums = _run('shadow_enum_strategies', lambda: _find_shadow_enum_strategy_collapses(index, subtrees))
@@ -2731,6 +2749,9 @@ class LeverageQueryVerb(SubtreeScoped):
         for sc in single_consumers:
             if f'{sc.file_path}:{sc.local_qualname}' not in phantom_specs:
                 _add('collapse_mixin', f"{sc.cls_fqn.rsplit('.', 1)[-1]} -> {str(sc.extra['sole_child_fqn']).rsplit('.', 1)[-1]}", sc.location, sc.estimated_net_loc, sc.net_classes, f"single-consumer base/wrapper ({sc.extra['class_loc']}L folded into sole owner)", sc.command, sib=ctx.sibling_for_class(sc.cls_fqn, sc.local_qualname.rsplit('.', 1)[-1]))
+        for ss in sole_subclasses:
+            if f'{ss.file_path}:{ss.local_qualname}' not in phantom_specs:
+                _add('collapse_sole_subclass', f"{ss.local_qualname} -> {str(ss.extra['base_fqn']).rsplit('.', 1)[-1]}", ss.location, ss.estimated_net_loc, ss.net_classes, f"sole subclass folded upward into base ({ss.extra['child_loc']}L)", ss.command, sib=ctx.sibling_for_class(ss.cls_fqn, ss.local_qualname.rsplit('.', 1)[-1]))
         dc_locs = frozenset(dc.location for dc in dead_classes)
         for nc in ns_classes:
             if nc.location not in dc_locs:
@@ -2773,6 +2794,7 @@ class LeverageQueryVerb(SubtreeScoped):
                     dead_classes,
                     phantom_abcs,
                     single_consumers,
+                    sole_subclasses,
                     ns_classes,
                     sc_wrappers,
                     wrapper_towers,
@@ -2822,6 +2844,7 @@ class LeverageQueryVerb(SubtreeScoped):
                 f' | dead_private_methods={len(dead_priv)}'
                 f' | phantom_abc_collapses={len(phantom_abcs)}'
                 f' | single_consumer_collapses={len(single_consumers)}'
+                f' | sole_subclass_collapses={len(sole_subclasses)}'
                 f' | single_consumer_excluded={len(single_excluded)}'
                 f' | namespace_class_collapses={len(ns_classes)}'
                 f' | single_caller_wrappers={len(sc_wrappers)}'
@@ -2830,7 +2853,7 @@ class LeverageQueryVerb(SubtreeScoped):
                 f' | dispatch_switches={len(disp_switches)}'
                 + deep_summary
             ),
-            (denom_ledger := ClassDenominatorLedger.build(ctx, subtrees, tuple([*(ph.step for ph in phantom_abcs), *(sc.step for sc in single_consumers), *(ns.step for ns in ns_classes), *(sw.step for sw in sc_wrappers)]))).format_summary_line(),
+            (denom_ledger := ClassDenominatorLedger.build(ctx, subtrees, tuple([*(ph.step for ph in phantom_abcs), *(sc.step for sc in single_consumers), *(ss.step for ss in sole_subclasses), *(ns.step for ns in ns_classes), *(sw.step for sw in sc_wrappers)]))).format_summary_line(),
         ]
         if subtree_depleted and zoom_root is not None:
             lines.extend(['  SUBTREE DEPLETED: few net-negative deletion targets remain in this scope — zoom out instead of nibbling tiny local helpers or adding wrapper classes:', f'    nra query leverage {zoom_root}', f'    nra query shared-members {zoom_root} --kind member --emit-chain | nra codemod chain --root {zoom_root} --skip-unproved --plan -', f'    nra query parallel-paths {zoom_root}', f'    nra fix --frontier {zoom_root}'])
@@ -2905,7 +2928,7 @@ class LeverageQueryVerb(SubtreeScoped):
             'native_recipe_rollup': {'count': len(proved_items), 'total_estimated_net_loc': proved_net_loc, 'total_net_classes': proved_net_cls, 'headline_min_loc': 50, 'headline_targets': [i.to_payload() for i in proved_headline], 'chain_command': fast_cmd},
             'dead_modules': [r.to_payload() for r in shown.take(dead_mods)], 'thin_module_inlines': [r.to_payload() for r in shown.take(thin_mods)],
             'dead_classes': [r.to_payload() for r in shown.take(dead_classes)], 'dispatch_switches': [r.to_payload() for r in shown.take(disp_switches)],
-            'phantom_abc_collapses': [r.to_payload() for r in shown.take(phantom_abcs)], 'single_consumer_collapses': [r.to_payload() for r in shown.take(single_consumers)],
+            'phantom_abc_collapses': [r.to_payload() for r in shown.take(phantom_abcs)], 'single_consumer_collapses': [r.to_payload() for r in shown.take(single_consumers)], 'sole_subclass_collapses': [r.to_payload() for r in shown.take(sole_subclasses)],
             'single_consumer_exclusions': list(shown.take(single_excluded)), 'namespace_class_collapses': [r.to_payload() for r in shown.take(ns_classes)],
             'single_caller_wrappers': [r.to_payload() for r in shown.take(sc_wrappers)], 'wrapper_tower_collapses': [r.to_payload() for r in shown.take(wrapper_towers)],
             'shadow_enum_strategies': [r.to_payload() for r in shown.take(shadow_enums)],

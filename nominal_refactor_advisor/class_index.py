@@ -2247,13 +2247,17 @@ class CompactModuleClassProjectionFamily(AstFreeCollectedFamily[CompactModuleCla
     @classmethod
     @ScanCache.scope()
     def collect_modules(cls, parsed_modules: Iterable[ParsedModule]) -> tuple[CompactModuleClassProjection, ...]: return repository_settled_projections(cls.collect_raw_modules(parsed_modules))
+    @staticmethod
+    def _derive_overlap_projection(parsed_module: ParsedModule) -> CompactModuleClassProjection:
+        declarations = CompactModuleClassProjection.from_module(parsed_module)
+        return replace(declarations, class_references=_compact_class_references(parsed_module), field_order_summaries=FunctionOrderSummary.of_syntax_index(parsed_module.module_name, parsed_module.syntax_index, module_import_aliases(parsed_module)) if any((token in parsed_module.source for token in ('fields', 'astuple', 'asdict', '__dataclass_fields__'))) else (), script_scopes=tuple((_compact_script_scope(source) for source in parsed_module.fact(EmbeddedSources).sources)))
     @classmethod
     @ScanCache.scope()
     def collect_raw_overlap_modules(cls, parsed_modules: Iterable[ParsedModule]) -> tuple[CompactModuleClassProjection, ...]:
         modules = tuple(parsed_modules)
-        if (uncached := tuple((module for module in modules if module.cached_family_batch(cls) is None and module.existing_fact(ModuleClassOverlapProjection) is None))):
+        if (uncached := tuple((module for module in modules if not module.has_family_batch(cls)))):
             CollectedFamilyCacheContext.preload_family_batches(uncached, cls)
-        return tuple((cls._required_module_projection(module) if module.cached_family_batch(cls) is not None else module.fact(ModuleClassOverlapProjection).projection for module in modules))
+        return tuple((cls._required_module_projection(module) if module.cached_family_batch(cls) is not None else cls._derive_overlap_projection(module) for module in modules))
     @classmethod
     @ScanCache.scope()
     def collect_overlap_modules(cls, parsed_modules: Iterable[ParsedModule]) -> tuple[CompactModuleClassProjection, ...]: return repository_settled_projections(cls.collect_raw_overlap_modules(parsed_modules))
@@ -2273,14 +2277,6 @@ ScanCache.bind_to_families(CompactModuleClassProjection.from_modules, CompactMod
 ScanCache.bind_to_families(_settled_projections_by_raw_ids, CompactModuleClassProjectionFamily)
 ScanCache.bind_to_families(_interned_settled_projections, CompactModuleClassProjectionFamily)
 ScanCache.bind_to_families(_base_field_decl_settlement_slot, CompactModuleClassProjectionFamily)
-
-@dataclass(frozen=True)
-class ModuleClassOverlapProjection(ParsedModuleFact):
-    projection: CompactModuleClassProjection
-    @classmethod
-    def derive(cls, parsed_module: ParsedModule) -> Self:
-        declarations = CompactModuleClassProjection.from_module(parsed_module)
-        return cls(replace(declarations, class_references=_compact_class_references(parsed_module), field_order_summaries=FunctionOrderSummary.of_syntax_index(parsed_module.module_name, parsed_module.syntax_index, module_import_aliases(parsed_module)) if any((token in parsed_module.source for token in ('fields', 'astuple', 'asdict', '__dataclass_fields__'))) else (), script_scopes=tuple((_compact_script_scope(source) for source in parsed_module.fact(EmbeddedSources).sources))))
 
 @dataclass(frozen=True)
 class ModuleClassTypingProjection(ParsedModuleFact):

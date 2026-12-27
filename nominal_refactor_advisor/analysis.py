@@ -272,7 +272,7 @@ def _prewarm_module_family_tasks(modules: Sequence[ParsedModule], tasks: list[tu
                     module = modules[module_index]
                     for family in missing: module.family_batch(family, skip_disk_cache_read=True)
                     module.release_transient_ast_caches()
-                    if release_batches_after_collect: module.release_family_batches()
+                    if release_batches_after_collect: module.release_persisted_family_batches()
                     if total_tasks >= 32: module.release_family_batches()
                     now = time.monotonic()
                     if completed == total_tasks or now - last_progress >= 0.5:
@@ -2003,22 +2003,7 @@ class IncrementalAnalysisCacheResolver:
         report_scope = self._report_scope
         if skip_ram_preload:
             if extra_full_context_families: _prewarm_compact_families(module_context, extra_full_context_families, self._analysis_workers)
-            if not detector_types or not (candidate_families := tuple(dict.fromkeys((family for detector_type in detector_types for family in detector_type.compact_projection_families() if family not in skip_families and family not in extra_full_context_families)))):
-                return
-            sentinel_indices: list[int] = []
-            seen_sentinel: set[int] = set()
-            if report_scope is not None and report_scope.has_report_filter:
-                for idx, mod in enumerate(module_context):
-                    if report_scope.includes_report_path(mod.path):
-                        sentinel_indices.append(idx)
-                        seen_sentinel.add(idx)
-                        if len(sentinel_indices) >= 12: break
-            for boundary_idx in (0, len(module_context) // 2, len(module_context) - 1):
-                if 0 <= boundary_idx < len(module_context) and boundary_idx not in seen_sentinel:
-                    sentinel_indices.append(boundary_idx)
-                    seen_sentinel.add(boundary_idx)
-            probe_tasks, _probe_missing = _missing_disk_family_tasks(module_context, tuple(((index, candidate_families) for index in sentinel_indices)))
-            if not probe_tasks: return
+            if not detector_types: return
         report_modules: tuple[ParsedModule, ...] | None = None
         narrowings = self._focused_narrowings_for_detectors(detector_types) if report_scope is not None and report_scope.has_report_filter else {}
         full_context_users_by_family: dict[type[CollectedFamily], int] = {}
