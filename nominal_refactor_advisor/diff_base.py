@@ -1756,12 +1756,24 @@ def _build_diff_refactor_frontier(actionable_findings: tuple[RefactorFinding, ..
 def _has_untouched_evidence(finding: RefactorFinding, changed_files: frozenset[str]) -> bool:
     return any((loc.file_path not in changed_files for loc in finding.evidence))
 
+def _class_overlap_gone_can_survive_untouched(finding: RefactorFinding, head_class_rel_by_symbol: Mapping[str, str], changed_files: frozenset[str]) -> bool:
+    key_symbols = finding.metrics.delta_key_required_untouched_class_symbols()
+    return not key_symbols or all(((rel := head_class_rel_by_symbol.get(sym)) is not None and rel not in changed_files for sym in key_symbols))
+
 def _filter_surviving_cross_file_gone_findings(gone_findings: tuple[RefactorFinding, ...], head_modules: ParsedModuleSet, *, config: DetectorConfig, repo_root: Path, changed_files: frozenset[str], analysis_roots: tuple[Path, ...]=(), analysis_cache_dir: Path | None=None, analysis_workers: int=1, source_policy: PythonSourcePathPolicy | None=None) -> tuple[tuple[RefactorFinding, ...], int]:
-    if not gone_findings or not head_modules or (not (cross_file_detector_ids := frozenset((finding.detector_id for finding in gone_findings if _has_untouched_evidence(finding, changed_files))))) or (not (selected_detectors := tuple((detector_type for detector_type in config.selected_detector_types(default_detector_types_for_analysis()) if detector_type.effective_detector_id() in cross_file_detector_ids)))):
+    if not gone_findings or not head_modules:
+        return (gone_findings, 0)
+    untouched_candidates = [finding for finding in gone_findings if _has_untouched_evidence(finding, changed_files)]
+    if not untouched_candidates:
+        return (gone_findings, 0)
+    if any((finding.metrics.delta_key_required_untouched_class_symbols() for finding in untouched_candidates)):
+        head_class_rel_by_symbol = {sym: relative_posix_path(indexed_cls.file_path, repo_root) for sym, indexed_cls in CompactClassFamilyIndex.from_modules(head_modules.modules).classes_by_symbol.items()}
+        untouched_candidates = [finding for finding in untouched_candidates if _class_overlap_gone_can_survive_untouched(finding, head_class_rel_by_symbol, changed_files)]
+    if not (cross_file_detector_ids := frozenset((finding.detector_id for finding in untouched_candidates))) or not (selected_detectors := tuple((detector_type for detector_type in config.selected_detector_types(default_detector_types_for_analysis()) if detector_type.effective_detector_id() in cross_file_detector_ids))):
         return (gone_findings, 0)
     if analysis_roots:
         head_paths_by_rel = {relative_posix_path(str(module.path), repo_root): module.path for module in head_modules}
-        if not (untouched_report_roots := tuple(sorted({head_paths_by_rel[rel_path] for finding in gone_findings if finding.detector_id in cross_file_detector_ids for loc in finding.evidence for rel_path in (relative_posix_path(loc.file_path, repo_root),) if rel_path not in changed_files and rel_path in head_paths_by_rel}))):
+        if not (untouched_report_roots := tuple(sorted({head_paths_by_rel[rel_path] for finding in untouched_candidates if finding.detector_id in cross_file_detector_ids for loc in finding.evidence for rel_path in (relative_posix_path(loc.file_path, repo_root),) if rel_path not in changed_files and rel_path in head_paths_by_rel}))):
             return (gone_findings, 0)
         untouched_scope = AnalysisPathScope(analysis_roots=analysis_roots, report_roots=untouched_report_roots)
         candidate_findings = analyze_modules_with_cache(analysis_roots, head_modules, replace(config, included_detector_ids=tuple(sorted(cross_file_detector_ids))), analysis_cache_dir=analysis_cache_dir, analysis_workers=analysis_workers, source_policy=source_policy, report_scope=untouched_scope).findings

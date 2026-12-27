@@ -170,6 +170,9 @@ class FindingMetrics(SemanticRecord):
     def semantic_authority_name_candidates(self):
         return ()
 
+    def delta_key_required_untouched_class_symbols(self) -> tuple[str, ...]:
+        return ()
+
     def action_key_child_subject(self):
         return None
 

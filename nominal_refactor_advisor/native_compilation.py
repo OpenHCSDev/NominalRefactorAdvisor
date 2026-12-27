@@ -1612,8 +1612,7 @@ class NativeCreationBackend(ABC, metaclass=AutoRegisterMeta):
     def instructions(self, parent: CodeType) -> Iterable[dis.Instruction]: return dis.get_instructions(parent)
     @abstractmethod
     def observe(self, current: NativeCodeEmission | None, instruction: dis.Instruction, emission: NativeCodeEmission | None) -> NativeCodeEmission | None: raise NotImplementedError
-    @abstractmethod
-    def proves_body(self, emission: NativeCodeEmission) -> bool: raise NotImplementedError
+    def proves_body(self, emission: NativeCodeEmission) -> bool: return False
     def select(self, bucket: list[NativeCodeEmission]) -> NativeCodeEmission | None: return candidates[0] if len((candidates := (bucket if len(bucket) == 1 else tuple((emission for emission in bucket if self.proves_body(emission)))))) == 1 else None
     def emissions(self, code: CodeType, compilation: NativeCompilationIdentity) -> Iterator[NativeCodeEmission]: yield from self.inventory(code, compilation).emissions
     def project(self, code: CodeType, compilation: NativeCompilationIdentity) -> _NativeExecutionIndex: return self._project_inventory(self.inventory(code, compilation), compilation)
@@ -1945,7 +1944,6 @@ class SpanOnlyCreationBackend(NativeCreationBackend):
     def proves_class_capture(self, builder: NativeInstructionSite, body: NativeCodeEmission) -> bool: return False
     def builder_load(self, parent: CodeType, instruction: dis.Instruction) -> None: return None
     def observe(self, current: NativeCodeEmission | None, instruction: dis.Instruction, emission: NativeCodeEmission | None) -> NativeCodeEmission | None: return None
-    def proves_body(self, emission: NativeCodeEmission) -> bool: return False
 
 class EagerAnnotationOrderBackend(CPythonCreationBackend):
     __slots__ = ()

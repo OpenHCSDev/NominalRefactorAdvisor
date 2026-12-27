@@ -502,6 +502,7 @@ class ParsedModule(ModulePathRecord):
         evict_keys = [key for key in batches if key[0] not in keep]
         for key in evict_keys: batches.pop(key, None)
         return len(evict_keys)
+    def release_persisted_family_batches(self) -> int: return self.release_family_batches() if self.collected_family_cache.family_cache_dir is not None else 0
     def release_family_batch(self, family: type[CollectedFamily]) -> int:
         if not (batches := self.__dict__.get('_family_batches')): return 0
         evict_keys = [key for key in batches if key[0] is family]

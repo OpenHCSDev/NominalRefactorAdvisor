@@ -446,7 +446,8 @@ class ClassOverlapMetrics(FindingMetrics, ScoredByReceipts):
             because = top.receipts[0].kind if top.receipts else ''
         return (owner, because, [{'candidate_id': cand.candidate_id, 'confidence': cand.confidence, 'permitted': cand.permitted, 'receipt_kinds': [r.kind for r in cand.receipts]} for cand in ranked_candidates])
     def finding_identity(self, summary: str, evidence: tuple[SourceLocation, ...]) -> tuple[str, ...]: return (self.move.value, ','.join(self.move.obligation_classes(self.owner_symbol, self.restating_symbols)), ','.join(sorted(self.shared_declaration_names)))
-    def diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...]: return (finding.detector_id, ','.join(tuple(sorted(self.restating_symbols)) if self.shape is ClassOverlapShape.MISSING_MIXIN and len(self.restating_symbols) >= 2 else tuple(sorted((self.owner_symbol, *self.restating_symbols)))))
+    def delta_key_required_untouched_class_symbols(self) -> tuple[str, ...]: return self.restating_symbols if self.shape is ClassOverlapShape.MISSING_MIXIN and len(self.restating_symbols) >= 2 else (self.owner_symbol, *self.restating_symbols)
+    def diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...]: return (finding.detector_id, ','.join(sorted(self.delta_key_required_untouched_class_symbols())))
     def regressed_against(self, base: FindingMetrics) -> bool:
         if not isinstance(base, ClassOverlapMetrics): return False
         if (
