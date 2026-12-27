@@ -73,7 +73,7 @@ from nominal_refactor_advisor.query_stale_references import DeletedMemberRead, S
 from nominal_refactor_advisor.query_summary_cache import CapturedSourceQuerySource
 from nominal_refactor_advisor.query_verbs.construction_protocols import SkippedSetupCall, construction_protocols
 from nominal_refactor_advisor.refactor_frontier import RefactorPlanFrontier, codemod_detector_ids
-from nominal_refactor_advisor.relocation_hints import member_reader_index_from_modules
+from nominal_refactor_advisor.relocation_hints import member_reader_index_relocation_hint_for_members, member_reader_index_from_modules
 from nominal_refactor_advisor.remembered_facts import remembered_facts_written
 from nominal_refactor_advisor.repeated_measurement import repeated_measurements_written
 from nominal_refactor_advisor.resident_store import ExecutionWorkingDirectory, ResidentRepoStore
@@ -134,7 +134,7 @@ def _ruff_invocation_target_version(self: Path, relative_path: str) -> RuffTarge
         if requirement is not None:
             policy += '\n[project]\nrequires-python = ' + repr(requirement) + '\n'
         (policy_root / 'pyproject.toml').write_text(policy)
-        settings = (policy_root).run('check', '--show-settings', 'pyproject.toml')
+        settings = _ruff_invocation_run(policy_root, 'check', '--show-settings', 'pyproject.toml')
     prefix = 'linter.unresolved_target_version = '
     if len((versions := tuple((line.removeprefix(prefix).strip() for line in settings.stdout.splitlines() if line.startswith(prefix))))) != 1:
         raise ValueError(f'{self}: Ruff did not report one project Python target')
@@ -257,7 +257,7 @@ def collect_type_widening_records(*, repo_root: Path, head_modules: Sequence[Par
             if rec.symbol_key.startswith(f'{mod_name}.'):
                 owner_module = mod_name
                 break
-        enriched.append(replace(rec, relocation_hint=reader_index.relocation_hint_for_members((member_name,), owner_module, local_fix_label='adding a local Protocol/ABC seam') if owner_module else ''))
+        enriched.append(replace(rec, relocation_hint=member_reader_index_relocation_hint_for_members(reader_index, (member_name,), owner_module, local_fix_label='adding a local Protocol/ABC seam') if owner_module else ''))
     return tuple(enriched)
 _DIFF_BASE_FULL_GC_RSS_FLOOR_KIB = 960 * 1024
 _DIFF_BASE_FULL_GC_GROWTH_KIB = 64 * 1024

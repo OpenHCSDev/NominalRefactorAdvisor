@@ -30,7 +30,7 @@ from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod, A
 from nominal_refactor_advisor.refactors.carrier_fields import class_declaration_promotion_class_is_enum_class
 from nominal_refactor_advisor.refactors.class_base import ClassAuthorityReferenceProof
 from nominal_refactor_advisor.refactors.class_family_collection import ClassFamilyCollectionCandidate, ClassFamilyCollectionFactory, ClassFamilyCollectionMembershipProjection, ClassFamilyCollectionProjection, ClassFamilyCollectionSemanticMirrorRecipeBuilder, ClassFamilyCollectionSite, require_none
-from nominal_refactor_advisor.refactors.dataclass_projection import DataclassAuthorityMappingRecipeBuilder, DataclassKeyValueElementRunProjection, DataclassPayloadAuthorityTarget, DataclassProjectionBoundary, DataclassesModuleReference, SourceDerivedDataclassProjection, SourceDerivedDataclassProjectionOperation, SourceDerivedDataclassProjectionRecipeParts
+from nominal_refactor_advisor.refactors.dataclass_projection import _dataclass_instance_field_projection_owner_has_nominal_authority_type, DataclassAuthorityMappingRecipeBuilder, DataclassKeyValueElementRunProjection, DataclassPayloadAuthorityTarget, DataclassProjectionBoundary, DataclassesModuleReference, SourceDerivedDataclassProjection, SourceDerivedDataclassProjectionOperation, SourceDerivedDataclassProjectionRecipeParts
 from nominal_refactor_advisor.refactors.function_projection_targets import FunctionReturnProjectionTarget, ProductFieldValue, ResolvedFunctionProjectionTarget, ReturnKeyValueSequenceProjectionTarget, from_function_location, from_return_node, return_key_value_sequence_projection_target_authority_field_value
 from nominal_refactor_advisor.refactors.semantic_mirror import MappingSemanticMirrorRecipeBuilder, SemanticMirrorOperationTargets, SemanticMirrorRecipeSeedLocations
 from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
@@ -142,7 +142,7 @@ class DataclassKeyValueSequenceProjectionDerivation(SourceDerivedDataclassProjec
         if (projection := from_return_node(boundary.function, return_node, boundary.authority.field_names)) is None: return None
         element_run = DataclassKeyValueElementRunProjection.from_targets(boundary.authority, projection)
         dataclasses_reference = DataclassesModuleReference.from_projection(context, projection)
-        if element_run is None or dataclasses_reference is None or (not element_run.instance.owner_has_nominal_authority_type(context, boundary.authority, projection, boundary.authority_import_source)): return None
+        if element_run is None or dataclasses_reference is None or (not _dataclass_instance_field_projection_owner_has_nominal_authority_type(element_run.instance, context, boundary.authority, projection, boundary.authority_import_source)): return None
         return None if (source_replacement := cls._key_value_replacement(context, boundary.authority, projection, element_run, dataclasses_reference)) is None else DataclassKeyValueSequenceProjectionCandidate(projection=projection, element_run=element_run, dataclasses_reference=dataclasses_reference, source_replacement=source_replacement)
     @staticmethod
     def _key_value_replacement(context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, projection: ReturnKeyValueSequenceProjectionTarget, element_run: DataclassKeyValueElementRunProjection, dataclasses_reference: DataclassesModuleReference) -> SourceTextReplacement | None:
@@ -151,7 +151,7 @@ class DataclassKeyValueSequenceProjectionDerivation(SourceDerivedDataclassProjec
         first_offsets = geometry.node_offsets(element_run.first_element_node)
         last_offsets = geometry.node_offsets(element_run.last_element_node)
         sequence_offsets = geometry.node_offsets(projection.sequence_node)
-        owner_source = geometry.segment_for_node(element_run.instance.owner_node)
+        owner_source = geometry.segment_for_node(element_run.instance)
         if first_offsets is None or last_offsets is None or sequence_offsets is None or (owner_source is None) or (replacement_span := SourceTextSpan(start_offset=first_offsets[0], end_offset=last_offsets[1])).contains_comment(source):
             return None
         has_trailing_comma = source[last_offsets[1]:sequence_offsets[1]].lstrip().startswith(',')

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from typing import Any
 from nominal_refactor_advisor.ast_projection import ExpressionReference, iter_ast_non_nested
 import ast
 import builtins
@@ -221,7 +222,8 @@ class ExtractSiblingPredicateHelperOperation(RepositorySourceReprovedOperation):
         parsed = snapshot.parsed_module_for_source_path(self.target.file_path)
         NeedsInput.fail_if(not (class_qualname := (self.target.qualname or '')), 'extract-sibling-predicate requires a class qualname', NeededInput.OPERATION)
         if (cls_node := find(parsed.module, class_qualname)) is None: raise NeedsInput(f'class `{class_qualname}` not found in `{parsed.file_path}`', NeededInput.OPERATION)
-        _collector_coll_classes, _collector_coll_class_bases = [], {}
+        _collector_coll_classes: list[Any] = []
+        _collector_coll_class_bases: dict[Any, Any] = {}
         class_body_collector_visit(parsed.module, _f_coll_classes=_collector_coll_classes, _f_coll_class_bases=_collector_coll_class_bases)
         NeedsInput.fail_if(len((methods := next((m_list for qn, m_list in (_collector_coll_classes) if qn == class_qualname), ()))) < 3, f'class `{class_qualname}` has fewer than 3 direct non-dunder methods', NeededInput.PROOF)
         if not (target_key := self.predicate_key.strip()):

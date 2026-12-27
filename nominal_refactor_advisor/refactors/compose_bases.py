@@ -329,8 +329,19 @@ class DeclareGenericCompositeOperation(RepositorySourceReprovedOperation):
     composite_name: str
     docstring: str
     metaclass_keyword: str = ''
-    def base_spellings(self, snapshot, listed, source): return CompositeGenericLayout.of(snapshot, listed, frozenset(self.bases)).base_spellings(listed, source)
-    def parameter_import_edits(self, snapshot, anchor): return CompositeGenericLayout.of(snapshot, ListedBases.of(snapshot, anchor), frozenset(self.bases)).import_edits(snapshot, anchor, self.composite_name)
+    def _is_generic_bundle(self, listed: ListedBases) -> bool:
+        return any(listed.bundle_argument_nodes(frozenset(self.bases)).values())
+    def base_spellings(self, snapshot, listed, source):
+        bundle = frozenset(self.bases)
+        if self._is_generic_bundle(listed):
+            return CompositeGenericLayout.of(snapshot, listed, bundle).base_spellings(listed, source)
+        nodes = dict(zip(listed.symbols, listed.nodes, strict=True))
+        return tuple(ClassHeaderSpanSourceAuthority.item_source_in(source, nodes[sym]) for sym in listed.bundle_order(bundle))
+    def parameter_import_edits(self, snapshot, anchor):
+        listed = ListedBases.of(snapshot, anchor)
+        if self._is_generic_bundle(listed):
+            return CompositeGenericLayout.of(snapshot, listed, frozenset(self.bases)).import_edits(snapshot, anchor, self.composite_name)
+        return ()
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         anchor = OverlapClass.require(snapshot, self.target)
         source = snapshot.sources_by_file_path[anchor.file_path]

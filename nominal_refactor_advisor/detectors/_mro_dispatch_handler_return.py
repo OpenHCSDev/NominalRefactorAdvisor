@@ -186,7 +186,7 @@ def _mro_dispatch_handler_return_site_family_sites(parsed_module: ParsedModule) 
         yield restating_site(parsed_module, node, node.name, site_key, (site_key,))
 MroDispatchHandlerReturnSiteFamily = scan_site_family('MroDispatchHandlerReturnSiteFamily', _mro_dispatch_handler_return_site_family_sites, _mro_dispatch_handler_return_site_family_facts, item_type=cast(type[ScanModule[RestatingSite, MroDispatchModuleFacts]], ScanModule))
 
-class MroDispatchIncompatibleHandlerReturnDetector(ScanJoinedEscapeDetector[ScanSiteT, ScanFactsT, ContextT]):
+class MroDispatchIncompatibleHandlerReturnDetector(ScanJoinedEscapeDetector[RestatingSite, MroDispatchModuleFacts, MroDispatchContractContext]):
     module_projection_family = MroDispatchHandlerReturnSiteFamily
     def restates(self, site: RestatingSite, context: MroDispatchContractContext) -> bool: return site.group in context.incompatible_details
     def joined(self, modules: Sequence[ScanModule[RestatingSite, MroDispatchModuleFacts]]) -> MroDispatchContractContext:

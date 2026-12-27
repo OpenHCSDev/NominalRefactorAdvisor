@@ -571,7 +571,7 @@ class CompactProjectionGroupContextCacheKey:
 
 class CompactModuleProjectionDetectorMixin(IssueDetector, Generic[CompactProjectionItemT]):
     module_projection_family: ClassVar[type[CollectedFamily]]
-    compact_shared_context_builder: ClassVar[CompactProjectionContextBuilder | None] = None
+    compact_shared_context_builder: ClassVar[Callable[..., Any] | None] = None
     compact_report_class_header_core_safe: ClassVar[bool] = False
     compact_class_projection_fact: ClassVar[type[object] | None] = None
     compact_report_context_promotion_predicate: ClassVar[CompactReportContextPromotionPredicate | None] = None
@@ -785,7 +785,7 @@ class CompactClassIndexMultiProjectionDetector(CompactMultiModuleProjectionDetec
 
 class SingleProjectionSpecDetector(CompactClassIndexMultiProjectionDetector, Generic[_SpecProjectionT]):
     supports_focused_report_scope = True
-    primary_projection_family: ClassVar[type[CollectedFamily]]
+    primary_projection_family: ClassVar[Any]
     extra_projection_families: ClassVar[tuple[type[CollectedFamily], ...]] = ()
 
     def __init_subclass__(cls, **kwargs: object) -> None:
@@ -1055,6 +1055,29 @@ class CrossModuleCandidateDetector(ContextualGlobalCacheContract, IssueDetector,
     @abstractmethod
     def _candidate_items(self, modules: ParsedModuleSet, config: DetectorConfig) -> Sequence[CandidateItemT]:
         raise NotImplementedError
+
+class CrossModuleCollectorCandidateDetector(DerivedCandidateCollectorMixin[CandidateItemT], CrossModuleCandidateDetector[CandidateItemT], Generic[CandidateItemT]):
+    collector_scope = CandidateCollectorScope.CROSS_MODULE
+    def _candidate_items(self, modules, config): return type(self).candidate_collector(modules)
+
+class ConfiguredCrossModuleCollectorCandidateDetector(DerivedCandidateCollectorMixin[CandidateItemT], CrossModuleCandidateDetector[CandidateItemT], Generic[CandidateItemT]):
+    collector_scope = CandidateCollectorScope.CROSS_MODULE
+    collector_uses_config = True
+    def _candidate_items(self, modules, config): return type(self).candidate_collector(modules, config)
+
+class SortedCandidateItemsMixin(DerivedCandidateCollectorMixin[CandidateItemT], Generic[CandidateItemT]):
+    candidate_sort_key = None
+    @classmethod
+    def _sorted_candidate_items(cls, items): return items if cls.candidate_sort_key is None else sorted_tuple(items, key=cls.candidate_sort_key)
+
+class FlattenedModuleCollectorCandidateDetector(SortedCandidateItemsMixin[CandidateItemT], CrossModuleCandidateDetector[CandidateItemT], Generic[CandidateItemT]):
+    collector_scope = CandidateCollectorScope.FLATTENED_MODULE
+    def _candidate_items(self, modules, config): return type(self)._sorted_candidate_items(tuple((item for m in modules for item in type(self).candidate_collector(m))))
+
+class ConfiguredFlattenedModuleCollectorCandidateDetector(SortedCandidateItemsMixin[CandidateItemT], CrossModuleCandidateDetector[CandidateItemT], Generic[CandidateItemT]):
+    collector_scope = CandidateCollectorScope.FLATTENED_MODULE
+    collector_uses_config = True
+    def _candidate_items(self, modules, config): return type(self)._sorted_candidate_items(tuple((item for m in modules for item in type(self).candidate_collector(m, config))))
 
 class CompactProjectionCandidateDetector(CompactModuleProjectionDetectorMixin[CompactProjectionItemT], CrossModuleCandidateDetector[CandidateItemT], Generic[CompactProjectionItemT, CandidateItemT]):
 

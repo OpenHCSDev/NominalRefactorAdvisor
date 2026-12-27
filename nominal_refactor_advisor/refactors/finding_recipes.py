@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from dataclasses import dataclass
 from functools import cache, cached_property
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar, cast
 from nominal_refactor_advisor.refactors.cases_family import CasesFamily as CasesFamily
 from nominal_refactor_advisor.refactors.class_member_authority import FactorParallelMirroredLeafFamilyOperation
 from nominal_refactor_advisor.refactors.semantic_mirror import SemanticMirrorFindingRecipeStrategy
@@ -158,7 +158,7 @@ class FindingRecipeSynthesizer(FindingRecipeEvaluator):
         try:
             recipe = RefactorRecipe(recipe_id=resolved_id, reason=reason)
             if authority_claim is not None:
-                recipe = recipe.with_authority_claim(authority_claim)
+                recipe = recipe.with_authority_claim(cast(Any, authority_claim))
             recipe = recipe.with_proved_operation(operation, context)
         except (NeedsInput, ValueError) as error:
             return self.stopped_evaluation(error)
@@ -347,7 +347,7 @@ class StandaloneRecipeSynthesizer(FindingRecipeSynthesizer):
 
 @cache
 def _cached_declarations_for_concept(synthesizer_type: type[FindingRecipeSynthesizer], concept_type: type[RefactorConcept], registered_detectors: tuple[type[IssueDetector], ...]) -> tuple[type[IssueDetector], ...]:
-    matched = [detector_type for detector_type in registered_detectors if issubclass(detector_type, synthesizer_type) and issubclass(detector_type, concept_type)]
+    matched: list[type[IssueDetector]] = [detector_type for detector_type in registered_detectors if issubclass(detector_type, synthesizer_type) and issubclass(detector_type, concept_type)]
     for detector_type in registered_detectors:
         if detector_type in matched:
             continue

@@ -280,7 +280,7 @@ class HotLoopDeviceSyncSiteFamily(ScanSiteFamily[RestatingSite, SyncSiblingFacts
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if is_test_module_path(parsed_module.file_path) or ('synchronize' not in (source := parsed_module.source) and 'backward' not in source): return
         yield from _scan_hot_loops(parsed_module.module, parsed_module)
-class HotLoopDeviceSyncDetector(ScanJoinedEscapeDetector[ScanSiteT, ScanFactsT, ContextT]):
+class HotLoopDeviceSyncDetector(ScanJoinedEscapeDetector[RestatingSite, SyncSiblingFacts, dict[str, tuple[str, ...]]]):
     module_projection_family = HotLoopDeviceSyncSiteFamily
     supports_focused_report_scope = True
     @classmethod

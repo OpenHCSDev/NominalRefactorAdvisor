@@ -128,6 +128,9 @@ class _SlotLedger:
     writers: dict[tuple[str, str], set[str]] = field(default_factory=lambda: defaultdict(set))
     readers: dict[tuple[str, str], set[str]] = field(default_factory=lambda: defaultdict(set))
     locations: dict[str, str] = field(default_factory=dict)
+    def add_slot(self, owner: str, slot: str, location: str) -> None:
+        self.slots[owner].add(slot)
+        self.locations.setdefault(owner, location)
     def methods(self, table: Mapping[tuple[str, str], set[str]], owner: str, slots: Iterable[str]) -> set[str]: return {method for slot in slots for method in table.get((owner, slot), ())}
 
 class _SlotAccess(ABC, metaclass=AutoRegisterMeta):

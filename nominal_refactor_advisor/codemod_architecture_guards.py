@@ -14,7 +14,7 @@ from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.ast_projection import ExpressionReference, iter_ast_preorder
 from nominal_refactor_advisor.codemod_paths import SourcePathCandidateSet, SourcePathResolutionAuthority
-from nominal_refactor_advisor.codemod_payload import DiscriminatedPayloadRecord, PayloadValueCodec
+from nominal_refactor_advisor.codemod_payload import DiscriminatedPayloadRecord, PayloadValueCodec, native_payload_value
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.source_index import SourceIndex
 from abc import ABC
@@ -284,7 +284,7 @@ class ArchitectureGuardSuite:
 def _architectureguardsuitepayloadvaluecodec_serialize(self, value: object) -> PayloadValue:
     if not isinstance(value, ArchitectureGuardSuite):
         raise TypeError('architecture-guard payload codec requires ArchitectureGuardSuite')
-    return JSON_REPORT_VALUE_PROJECTION.project(value.rules)
+    return native_payload_value(value.rules)
 ArchitectureGuardSuitePayloadValueCodec = PayloadValueCodec(_fn_serialize=_architectureguardsuitepayloadvaluecodec_serialize, _fn_read=lambda self, payload, field_name: ArchitectureGuardSuite.from_json_value(payload.get(field_name)))
 
 def evaluate_architecture_guards(source_index: SourceIndex, source_by_path: Mapping[str, str], rules: Iterable[ArchitectureGuardRule], *, module_nodes_by_file_path: Mapping[str, ast.Module] | None=None) -> ArchitectureGuardReport:

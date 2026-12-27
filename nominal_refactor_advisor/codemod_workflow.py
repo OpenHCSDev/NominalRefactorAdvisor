@@ -297,7 +297,7 @@ class CodemodRefactorRecipeFrontierObstacle(ABC):
         return tuple(dict.fromkeys((obstacle.reason for obstacle in self.recipe_obstacles))) or (self.reason,)
 
     def markdown_lines(self) -> tuple[str, ...]:
-        return (*super().markdown_lines(), *(f"     - {obstacle.kind.value} [{', '.join(obstacle.finding_ids)}]: {obstacle.reason}" for obstacle in self.recipe_obstacles))
+        return (f'   - Trajectory obstacle: {self.kind.value} at depth {self.depth}: {self.reason}', *(f"     - {obstacle.kind.value} [{', '.join(obstacle.finding_ids)}]: {obstacle.reason}" for obstacle in self.recipe_obstacles))
 
 @dataclass(frozen=True)
 class CodemodRefactorDepthBudgetObstacle(ABC):
@@ -566,6 +566,12 @@ class CodemodRefactorGoalReport:
     @property
     def migration(self) -> str:
         return self.migration_type.concept_key()
+
+    def to_markdown(self) -> str:
+        lines = [f'# Codemod Refactor Goal: `{self.migration}` ({self.stop_reason.value})', f'- Stages: {self.stage_count} | Rewrites: {self.total_rewrite_count} | Final target findings: {len(self.final_target_finding_ids)}']
+        for cause in self.stop_causes:
+            lines.append(f'- Stop cause: {cause}')
+        return '\n'.join(lines)
 
     @property
     def stop_causes(self) -> tuple[str, ...]:

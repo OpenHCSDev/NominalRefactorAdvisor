@@ -1,4 +1,5 @@
 from __future__ import annotations
+from collections.abc import Mapping
 import ast
 import copy
 from dataclasses import dataclass
@@ -58,7 +59,7 @@ class CarrierField:
         declaration = self.answered.method
         assert isinstance(declaration, ast.AnnAssign)
         return declaration.annotation
-    def carried(self, file_path: str, value: ast.expr, parents: dict[ast.AST, ast.AST], where: str) -> CarriedMember | None:
+    def carried(self, file_path: str, value: ast.expr, parents: Mapping[ast.AST, ast.AST], where: str) -> CarriedMember | None:
         if isinstance(value, ast.Constant) and value.value is None and self.optional: return None
         if isinstance(value, ast.Attribute) and value.attr == DECLARED_NAME and ((symbol := self.answered.class_symbol(file_path, value.value, parents)) in self.members): return CarriedMember(value.value, symbol)
         raise ValueError(f"{where} writes {ast.unparse(value)!r} to {self.answered.name!r}, not a {self.family.qualname} member's declared_name")

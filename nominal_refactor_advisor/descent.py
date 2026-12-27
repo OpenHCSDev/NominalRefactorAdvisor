@@ -801,7 +801,7 @@ class CasesFold(Cases):
             return
         raise NeedsInput(f"handback: {f'{module.file_path}:{call.lineno}'}: construction does not name one literal member", NeededInput.OPERATION)
     @staticmethod
-    def implied_instance_check(node: ast.Assert, parents: dict[ast.AST, ast.AST], holder_names: frozenset[str], field_name: str) -> bool:
+    def implied_instance_check(node: ast.Assert, parents: Mapping[ast.AST, ast.AST], holder_names: frozenset[str], field_name: str) -> bool:
         if not (isinstance((test := node.test), ast.Call) and BuiltinCallName.is_isinstance_callee(test.func) and (len(test.args) == 2) and isinstance(test.args[0], ast.Name) and _is_any_name(test.args[1], holder_names)):
             return False
         parent = parents.get(node)

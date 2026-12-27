@@ -17,6 +17,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from typing import Any
+from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -250,7 +252,7 @@ def _snapshot_files_by_token(snapshot: CodemodSourceSnapshot) -> dict[str, froze
     return snapshot.retained_operation_derivation(('procedure_dissolve_files_by_token_v2',), _build)
 
 
-def _snapshot_parsed_by_fp(snapshot: CodemodSourceSnapshot) -> dict[str, object]:
+def _snapshot_parsed_by_fp(snapshot: CodemodSourceSnapshot) -> dict[str, ParsedModule]:
     return snapshot.retained_operation_derivation(
         ('procedure_dissolve_parsed_by_fp_v1',),
         lambda: {pm.file_path: pm for pm in snapshot.parsed_modules},
@@ -260,7 +262,7 @@ def _snapshot_parsed_by_fp(snapshot: CodemodSourceSnapshot) -> dict[str, object]
 def _snapshot_module_ast_meta(
     snapshot: CodemodSourceSnapshot,
     fp: str,
-) -> tuple[list[int], dict[int, ast.AST], frozenset[str], object]:
+) -> tuple[list[int], dict[int, ast.AST], frozenset[str], Any]:
     def _build():
         pm = _snapshot_parsed_by_fp(snapshot)[fp]
         offs = _line_offsets(pm.source)
@@ -707,8 +709,8 @@ def _try_plan_dead_unreferenced_class(
         _, _, _, _, c_tok_counts = _snapshot_module_guard_sets(snapshot, cfp)
         if c_tok_counts.get(cname_d, 0) > 0:
             return None
-        c_offs, _, _, b = _snapshot_module_ast_meta(snapshot, cfp)
-        ok_imp, imp_rep, _ = _rewrite_consumer_import_stmt(pm.module, pm.source, c_offs, owner_module_name, b, cname_d, ())
+        c_offs, _, _, c_bind = _snapshot_module_ast_meta(snapshot, cfp)
+        ok_imp, imp_rep, _ = _rewrite_consumer_import_stmt(pm.module, pm.source, c_offs, owner_module_name, c_bind, cname_d, ())
         if not ok_imp or imp_rep is None:
             return None
         consumer_imp_prunes[cfp] = [imp_rep]
@@ -800,8 +802,8 @@ def _try_plan_single_member_enum(
     for cfp in consumer_fps:
         pm = parsed_by_fp[cfp]
         assert isinstance(pm.module, ast.Module)
-        c_offs, c_par, _, b = _snapshot_module_ast_meta(snapshot, cfp)
-        ok_imp, imp_rep, imp_excl = _rewrite_consumer_import_stmt(pm.module, pm.source, c_offs, owner_module_name, b, cname, ())
+        c_offs, c_par, _, c_bind = _snapshot_module_ast_meta(snapshot, cfp)
+        ok_imp, imp_rep, imp_excl = _rewrite_consumer_import_stmt(pm.module, pm.source, c_offs, owner_module_name, c_bind, cname, ())
         if not ok_imp or imp_rep is None:
             return None
         c_reps = _rewrite_mod(pm.module, pm.source, c_offs, c_par, imp_excl)
@@ -1118,9 +1120,9 @@ def _try_plan_zero_field_class(
     for cfp in consumer_fps:
         pm = parsed_by_fp[cfp]
         assert isinstance(pm.module, ast.Module)
-        c_offs, c_par, _, b = _snapshot_module_ast_meta(snapshot, cfp)
+        c_offs, c_par, _, c_bind = _snapshot_module_ast_meta(snapshot, cfp)
         # Find import nodes first to exclude them during AST walk
-        ok_pre, _, imp_excl = _rewrite_consumer_import_stmt(pm.module, pm.source, c_offs, owner_module_name, b, cname, ())
+        ok_pre, _, imp_excl = _rewrite_consumer_import_stmt(pm.module, pm.source, c_offs, owner_module_name, c_bind, cname, ())
         if not ok_pre:
             return None
         c_excl = set(imp_excl)
@@ -1143,7 +1145,7 @@ def _try_plan_zero_field_class(
             return None
         c_reps, c_used = c_plan
         ok_imp, imp_rep, _ = _rewrite_consumer_import_stmt(
-            pm.module, pm.source, c_offs, owner_module_name, b, cname, sorted(c_used)
+            pm.module, pm.source, c_offs, owner_module_name, c_bind, cname, sorted(c_used)
         )
         if not ok_imp or imp_rep is None:
             return None
@@ -1668,21 +1670,21 @@ def _try_plan_single_field_scalar_box(
             if sc.returns is not None and not _is_box_type_ann(sc.returns):
                 if any(isinstance(x, ast.Name) and x.id == cname for x in ast.walk(sc.returns)):
                     return None
-            for st in ast.walk(sc):
-                if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name):
-                    if _is_box_producing_expr(st.value) or (isinstance(st.value, ast.Name) and st.value.id in mod_const_boxes):
-                        bvars.add(st.targets[0].id)
-                    elif st.targets[0].id in bvars:
+            for walk_st in ast.walk(sc):
+                if isinstance(walk_st, ast.Assign) and len(walk_st.targets) == 1 and isinstance(walk_st.targets[0], ast.Name):
+                    if _is_box_producing_expr(walk_st.value) or (isinstance(walk_st.value, ast.Name) and walk_st.value.id in mod_const_boxes):
+                        bvars.add(walk_st.targets[0].id)
+                    elif walk_st.targets[0].id in bvars:
                         return None
-                elif isinstance(st, ast.NamedExpr) and isinstance(st.target, ast.Name):
-                    if _is_box_producing_expr(st.value):
-                        bvars.add(st.target.id)
-                    elif st.target.id in bvars:
+                elif isinstance(walk_st, ast.NamedExpr) and isinstance(walk_st.target, ast.Name):
+                    if _is_box_producing_expr(walk_st.value):
+                        bvars.add(walk_st.target.id)
+                    elif walk_st.target.id in bvars:
                         return None
-                elif isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name):
-                    if _is_box_type_ann(st.annotation):
-                        bvars.add(st.target.id)
-                    elif any(isinstance(x, ast.Name) and x.id == cname for x in ast.walk(st.annotation)):
+                elif isinstance(walk_st, ast.AnnAssign) and isinstance(walk_st.target, ast.Name):
+                    if _is_box_type_ann(walk_st.annotation):
+                        bvars.add(walk_st.target.id)
+                    elif any(isinstance(x, ast.Name) and x.id == cname for x in ast.walk(walk_st.annotation)):
                         return None
             if bvars:
                 for sub in ast.iter_child_nodes(sc):
@@ -1872,8 +1874,8 @@ def _try_plan_single_field_scalar_box(
     for cfp in consumer_fps:
         pm = parsed_by_fp[cfp]
         assert isinstance(pm.module, ast.Module)
-        c_offs, c_par, _, b = _snapshot_module_ast_meta(snapshot, cfp)
-        ok_pre, _, imp_excl = _rewrite_consumer_import_stmt(pm.module, pm.source, c_offs, owner_module_name, b, cname, ())
+        c_offs, c_par, _, c_bind = _snapshot_module_ast_meta(snapshot, cfp)
+        ok_pre, _, imp_excl = _rewrite_consumer_import_stmt(pm.module, pm.source, c_offs, owner_module_name, c_bind, cname, ())
         if not ok_pre:
             return None
         c_res = _plan_box_in_module(pm.module, pm.source, c_offs, c_par, imp_excl)
@@ -1883,14 +1885,14 @@ def _try_plan_single_field_scalar_box(
         extra_owner_type_imps: list[str] = []
         if c_wrote_ann:
             for tnm in sorted(inner_type_names):
-                if tnm in b.all_bound:
+                if tnm in c_bind.all_bound:
                     continue
                 if tnm in owner_bindings.local_defs:
                     extra_owner_type_imps.append(tnm)
                 else:
                     return None
         needed_imps = sorted(c_used | set(extra_owner_type_imps))
-        ok_imp, imp_rep, _ = _rewrite_consumer_import_stmt(pm.module, pm.source, c_offs, owner_module_name, b, cname, needed_imps)
+        ok_imp, imp_rep, _ = _rewrite_consumer_import_stmt(pm.module, pm.source, c_offs, owner_module_name, c_bind, cname, needed_imps)
         if not ok_imp or imp_rep is None:
             return None
         out[cfp] = [imp_rep, *c_reps]
@@ -2245,8 +2247,11 @@ def _try_plan_non_escaping_procedure(
                 else:
                     return None
         eff_b = [bs for bi, bs in enumerate(fac_fn.body) if not _is_docstring_expr(bs, bi)]
-        rcall = eff_b[-1].value
-        assert isinstance(rcall, ast.Call)
+        last_eff = eff_b[-1]
+        assert isinstance(last_eff, (ast.Return, ast.Expr))
+        rcall_val = last_eff.value
+        assert isinstance(rcall_val, ast.Call)
+        rcall: ast.Call = rcall_val
         # Only allow each factory param to be referenced at most once in rcall so no duplicate side-effect evaluation occurs
         rcall_names = [x.id for x in ast.walk(rcall) if isinstance(x, ast.Name)]
         if any(rcall_names.count(pn) > 1 for pn in all_p_names):
@@ -2639,15 +2644,15 @@ def _try_plan_non_escaping_procedure(
     for cfp in consumer_fps:
         pm = parsed_by_fp[cfp]
         assert isinstance(pm.module, ast.Module)
-        c_offs, c_par, _, b = _snapshot_module_ast_meta(snapshot, cfp)
-        ok_pre, _, imp_excl = _rewrite_consumer_import_stmt(pm.module, pm.source, c_offs, owner_module_name, b, cname, ())
+        c_offs, c_par, _, c_bind = _snapshot_module_ast_meta(snapshot, cfp)
+        ok_pre, _, imp_excl = _rewrite_consumer_import_stmt(pm.module, pm.source, c_offs, owner_module_name, c_bind, cname, ())
         if not ok_pre:
             return None
         c_plan = _plan_proc_in_module(pm.module, pm.source, c_offs, c_par, imp_excl)
         if c_plan is None:
             return None
         c_reps, c_used = c_plan
-        ok_imp, imp_rep, _ = _rewrite_consumer_import_stmt(pm.module, pm.source, c_offs, owner_module_name, b, cname, sorted(c_used))
+        ok_imp, imp_rep, _ = _rewrite_consumer_import_stmt(pm.module, pm.source, c_offs, owner_module_name, c_bind, cname, sorted(c_used))
         if not ok_imp or imp_rep is None:
             return None
         consumer_plans[cfp] = (imp_rep, c_reps)
@@ -2734,8 +2739,11 @@ def _try_plan_non_escaping_procedure(
         if fac_params is None:
             return None
         eff_b = [bs for bi, bs in enumerate(fac_fn.body) if not _is_docstring_expr(bs, bi)]
-        rcall = eff_b[-1].value
-        assert isinstance(rcall, ast.Call)
+        last_eff = eff_b[-1]
+        assert isinstance(last_eff, (ast.Return, ast.Expr))
+        rcall_v = last_eff.value
+        assert isinstance(rcall_v, ast.Call)
+        rcall = rcall_v
         bound = _bind_ctor_call_kwargs(rcall, offsets, source)
         assert bound is not None
         kw_str = _format_bound_field_kwargs(bound)
@@ -2746,11 +2754,9 @@ def _try_plan_non_escaping_procedure(
             body=fac_fn.body,
             decorator_list=[],
             returns=t_mt.node.returns,
-            lineno=fac_fn.lineno,
-            col_offset=fac_fn.col_offset,
-            end_lineno=fac_fn.end_lineno,
-            end_col_offset=fac_fn.end_col_offset,
+            type_params=[],
         )
+        ast.copy_location(fac_clone, fac_fn)
         blk = _emit_function_block(
             fac_clone,
             combo_nm,
@@ -2817,6 +2823,7 @@ class DissolveProcedureClassOperation(RepositorySourceReprovedOperation):
             f'`{qualname}` in `{file_path}` is not a top-level class target.',
             NeededInput.OPERATION,
         )
+        assert file_path is not None
         parsed = snapshot.parsed_module_for_source_path(file_path)
         mod = parsed.module
         assert isinstance(mod, ast.Module)

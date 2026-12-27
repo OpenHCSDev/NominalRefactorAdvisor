@@ -24,7 +24,7 @@ def test_batch_verb_positional_relative_root_uses_execution_working_directory(
     monkeypatch.chdir(worker_cwd)
 
     with ExecutionWorkingDirectory.activated(caller_repo):
-        verb_cls, args = parse_query_argv(("mro", "BaseMainWindow", "external/arraypipe/src", "--json"))
+        verb_cls, args = parse_query_argv(("mro", "BaseMainWindow", "external/arraypipe/src"))
         assert verb_cls.target_tokens(args) == ("BaseMainWindow",)
         assert verb_cls.resolve_root(args).resolve() == sub_root.resolve()
 

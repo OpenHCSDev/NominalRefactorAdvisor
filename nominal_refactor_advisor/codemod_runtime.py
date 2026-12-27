@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.codemod_payload import PayloadObject, PayloadValue
+from nominal_refactor_advisor.codemod_payload import native_payload_object, PayloadObject, PayloadValue
 import ast
 import difflib
 import hashlib
@@ -2195,7 +2195,7 @@ class SourceRewriteSimulationResult:
         return apply_codemod_simulation(self.simulation)
 
     def simulation_payload(self) -> PayloadObject:
-        return SourceRewriteSimulationResult.report_bindings().payload(self)
+        return asdict(self)
 
 @dataclass(frozen=True)
 class RefactorRecipeSimulation(SourceRewriteSimulationResult):
@@ -2279,7 +2279,7 @@ class CodemodPlanSequenceSimulation(SourceRewriteSimulationResult):
         return len(self.stage_reports)
 
     def execution_payload(self) -> PayloadObject:
-        return {'sequence': json_report_object(self.sequence), 'stage_count': len(self.stage_reports), 'stages': tuple((json_report_object(stage.document_simulation) for stage in self.stage_reports)), **self.simulation_payload()}
+        return {'sequence': native_payload_object(self.sequence), 'stage_count': len(self.stage_reports), 'stages': tuple((native_payload_object(stage.document_simulation) for stage in self.stage_reports)), **self.simulation_payload()}
 
     def transactional_detail_lines(self) -> tuple[str, ...]:
         return () if self.transactional_summary is None else tuple(self.transactional_summary.format_detail_lines())
@@ -2578,10 +2578,7 @@ class FindingRecipeSynthesisReport:
 @dataclass(frozen=True, kw_only=True)
 class FindingRecipeEvaluation(ABC):
     status: ClassVar[FindingRecipeSynthesisStatus] = FindingRecipeSynthesisStatus.NO_EVALUATOR
-
-    @property
-    def rejection_reason(self) -> str:
-        return self._fn_rejection_reason(self) if self._fn_rejection_reason is not None else ''
+    rejection_reason: str = ''
     recipe_id = ConstantProperty[str]('')
     recipe = ConstantProperty[RefactorRecipe | None](None)
     proposal = ConstantProperty[RefactorRecipe | None](None)
@@ -2593,7 +2590,6 @@ class FindingRecipeEvaluation(ABC):
     conflict_evidence = ConstantProperty[CurrentSnapshotRecipeConflictEvidence | None](None)
     planning_horizon = ConstantProperty[FindingRecipePlanningHorizon](FindingRecipePlanningHorizon.NONE)
     covering_finding_id = ConstantProperty[str]('')
-    _fn_rejection_reason: object = None
 
     def reconciled_against_plan(self, records_by_id: Mapping[str, FindingRecipeSynthesisRecord]) -> FindingRecipeEvaluation:
         return self
@@ -2625,7 +2621,11 @@ class FindingRecipeEvaluation(ABC):
     @property
     def required_executable_declaration_type(self) -> type[object]:
         raise TypeError('Finding recipe evaluation has no executable declaration')
-MissingRecipeEvaluatorEvaluation = partial(FindingRecipeEvaluation, _fn_rejection_reason=lambda self: self.status.default_reason)
+@dataclass(frozen=True, kw_only=True)
+class MissingRecipeEvaluatorEvaluation(FindingRecipeEvaluation):
+    @property
+    def rejection_reason(self) -> str:  # type: ignore[override]
+        return self.status.default_reason
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -2864,7 +2864,7 @@ class FindingRecipePlan:
 
     def to_payload(self) -> PayloadObject:
         try:
-            return json_report_object(self)
+            return native_payload_object(self, skip_root_to_payload=True)
         except (ValueError, TypeError):
             pass
         errors: list[CodemodPlanSerializationError] = []
@@ -2888,7 +2888,7 @@ class FindingRecipePlan:
         sanitized_records: list[FindingRecipeSynthesisRecord] = []
         for record in self.report.records:
             try:
-                json_report_object(record)
+                native_payload_object(record)
                 sanitized_records.append(record)
             except (ValueError, TypeError) as exc:
                 record_errors: list[CodemodPlanSerializationError] = []
@@ -2901,19 +2901,19 @@ class FindingRecipePlan:
         sanitized_report = FindingRecipeSynthesisReport(records=tuple(sanitized_records))
         frontier_payload: PayloadObject | None = None
         try:
-            frontier_payload = json_report_object(self.trajectory_frontier)
+            frontier_payload = native_payload_object(self.trajectory_frontier)
         except (ValueError, TypeError):
             serialized_branches: list[PayloadValue] = []
             for branch in self.trajectory_frontier.branches:
                 try:
-                    serialized_branches.append(json_report_object(branch))
+                    serialized_branches.append(native_payload_object(branch))
                 except (ValueError, TypeError):
                     branch_doc = _filter_document(branch.document)
-                    serialized_branches.append(PayloadObject({'finding_ids': list(branch.finding_ids), 'assessment': json_report_object(branch.assessment), 'candidate_indices': list(branch.candidate_indices), 'document': json_report_object(branch_doc)}))
-            frontier_payload = PayloadObject({'budget': json_report_object(self.trajectory_frontier.budget), 'branches': serialized_branches, 'obstacles': [json_report_object(obs) for obs in self.trajectory_frontier.obstacles], 'complete': self.trajectory_frontier.complete, 'branch_count': len(serialized_branches)})
-        payload = json_report_object(FindingRecipePlan(report=sanitized_report, document=sanitized_document, trajectory_frontier=FindingRecipeTrajectoryFrontier(budget=self.trajectory_frontier.budget, branches=(), obstacles=self.trajectory_frontier.obstacles)))
+                    serialized_branches.append(PayloadObject({'finding_ids': list(branch.finding_ids), 'assessment': native_payload_object(branch.assessment), 'candidate_indices': list(branch.candidate_indices), 'document': native_payload_object(branch_doc)}))
+            frontier_payload = PayloadObject({'budget': native_payload_object(self.trajectory_frontier.budget), 'branches': serialized_branches, 'obstacles': [native_payload_object(obs) for obs in self.trajectory_frontier.obstacles], 'complete': self.trajectory_frontier.complete, 'branch_count': len(serialized_branches)})
+        payload = native_payload_object(skip_root_to_payload=True, value=FindingRecipePlan(report=sanitized_report, document=sanitized_document, trajectory_frontier=FindingRecipeTrajectoryFrontier(budget=self.trajectory_frontier.budget, branches=(), obstacles=self.trajectory_frontier.obstacles)))
         payload['trajectory_frontier'] = frontier_payload
-        payload['serialization_errors'] = [json_report_object(err) for err in errors]
+        payload['serialization_errors'] = [native_payload_object(err) for err in errors]
         return payload
 
 @dataclass(frozen=True)
@@ -2928,13 +2928,13 @@ class CodemodPlanSerializationError:
 
 def _diagnose_recipe_serialization_errors(recipe: RefactorRecipe) -> tuple[CodemodPlanSerializationError, ...]:
     try:
-        json_report_object(recipe)
+        native_payload_object(recipe)
         return ()
     except (ValueError, TypeError) as recipe_exc:
         raw_failures: list[tuple[int | None, str, str]] = []
         for step_index, operation in enumerate(recipe.operations):
             try:
-                json_report_object(operation)
+                native_payload_object(operation)
             except (ValueError, TypeError) as op_exc:
                 raw_failures.append((step_index, type(operation).__name__, str(op_exc)))
         if not raw_failures:

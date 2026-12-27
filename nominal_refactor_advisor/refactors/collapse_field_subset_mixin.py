@@ -1350,6 +1350,11 @@ class CollapseFieldSubsetMixinOperation(DynamicTargetLoweringOperation):
                 f'`{child_cls.qualname}.__bases__` is directly introspected; collapsing `{mixin.qualname}` would alter `.__bases__`.',
                 NeededInput.PROOF,
             )
+            mixin_own_members = {st.name for st in mixin.node.body if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef))}
+            if mixin_own_members:
+                for sub_node in ast.walk(child_cls.node):
+                    if isinstance(sub_node, ast.Attribute) and sub_node.attr in mixin_own_members and isinstance(sub_node.value, ast.Call) and isinstance(sub_node.value.func, ast.Name) and sub_node.value.func.id == 'super':
+                        raise NeedsInput(f'`{child_cls.qualname}` calls `super().{sub_node.attr}` targeting `{mixin.qualname}`; cannot drop cooperative MRO target.', NeededInput.PROOF)
             children.append(child_cls)
 
         body_self_ref_reps: list[tuple[int, int, int, str]] = []

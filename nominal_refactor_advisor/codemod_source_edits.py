@@ -13,7 +13,7 @@ from functools import cached_property
 from itertools import groupby, pairwise
 from operator import attrgetter
 from pathlib import Path
-from typing import ClassVar, Self, TypeVar, cast
+from typing import Any, ClassVar, Self, TypeVar, cast
 from nominal_refactor_advisor.audit.repository import Repository
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations, statement_start_line
 from nominal_refactor_advisor.case_root import Case
@@ -70,41 +70,52 @@ def source_token_delimiter_advance_enclosing_scan(tok: str, state: TokenDelimite
         return tok_end > rel_end and state.depth == 0
     return False
 
-@dataclass(frozen=True, kw_only=True)
 class SourceNodeDecoratorPolicy(Case):
-    includes_decorators: bool
-    value: object | None = None
-    includes_decorators: bool | None = None
-    _fn_node_start_line: object = None
-    _fn_validate_replacement: object = None
-    _fn_region_start: object = None
-    _fn_start_line: object = None
+    includes_decorators: ClassVar[bool]
 
+    @classmethod
     def validate_replacement(cls, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        if cls._fn_validate_replacement is not None:
-            return cls._fn_validate_replacement(node)
         if node.decorator_list:
             raise ValueError('Replacement decorators require a decorator-inclusive source region')
 
+    @classmethod
     def start_line(cls, node: ast.stmt) -> int:
-        if cls._fn_start_line is not None:
-            return cls._fn_start_line(node)
         return node.lineno
 
+    @classmethod
     def region_start(cls, node: Callable[[], ast.stmt]) -> int | None:
-        if cls._fn_region_start is not None:
-            return cls._fn_region_start(cls, node)
         return None
 
-    def node_start_line(cls, node, self):
-        if cls._fn_node_start_line is not None:
-            return cls._fn_node_start_line(node, self)
-        return self.decorated_node_start_line(node) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else node.lineno
+    @classmethod
+    def node_start_line(cls, node: ast.stmt, geometry: Any) -> int:
+        return geometry.decorated_node_start_line(node) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else node.lineno
 
-    def __call__(self):
-        return self
-Exclude = SourceNodeDecoratorPolicy(value='exclude', includes_decorators=False, _fn_node_start_line=lambda node, self: node.lineno)
-Include = SourceNodeDecoratorPolicy(value='include', includes_decorators=True, _fn_validate_replacement=lambda node: None, _fn_region_start=lambda cls, node: cls.start_line(node()), _fn_start_line=lambda node: statement_start_line(node))
+
+class Exclude(SourceNodeDecoratorPolicy):
+    value = 'exclude'
+    includes_decorators = False
+
+    @classmethod
+    def node_start_line(cls, node: ast.stmt, geometry: Any) -> int:
+        return node.lineno
+
+
+class Include(SourceNodeDecoratorPolicy):
+    value = 'include'
+    includes_decorators = True
+
+    @classmethod
+    def validate_replacement(cls, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        return None
+
+    @classmethod
+    def start_line(cls, node: ast.stmt) -> int:
+        return statement_start_line(node)
+
+    @classmethod
+    def region_start(cls, node: Callable[[], ast.stmt]) -> int | None:
+        return cls.start_line(node())
+
 
 @dataclass(frozen=True, kw_only=True)
 class ReplacementSource:
@@ -156,7 +167,9 @@ class NominalSourceEdit(ABC):
     rationale: str = ''
     contributors: tuple[SourceRewriteContributor, ...] = ()
     origins: tuple[SourceEditOrigin, ...] = ()
-    affected_file_paths = ConstantProperty(())
+    @property
+    def affected_file_paths(self) -> tuple[str, ...]:
+        return ()
 
     @classmethod
     def peer_coalescence_conflicts(cls, left: Self, right: Self) -> bool:

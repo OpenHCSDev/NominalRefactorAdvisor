@@ -17,29 +17,32 @@ from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, Sou
 from nominal_refactor_advisor.semantic_match import as_ast, is_ast, name_id
 
 
-class _StaticHelperKind:
-    def render_header(self, helper_name, formatted_params, indent): return f"{indent}@staticmethod\n{indent}def {helper_name}({', '.join(formatted_params)}) -> bool:\n"
-
+class _HelperKind:
+    def render_header(self, helper_name: str, formatted_params: list[str], indent: str) -> str: raise NotImplementedError
     def allows_instance_helper(self) -> bool: return False
-
     def allows_classmethod_helper(self) -> bool: return False
-@dataclass(frozen=True, kw_only=True)
-class _BoundHelperKind:
-    def allows_classmethod_helper(self): return True
-    _fn_render_header: object = None
-    _fn_allows_instance_helper: object = None
-    def render_header(self, helper_name, formatted_params, indent): return self._fn_render_header(helper_name, formatted_params, indent)
-    def allows_instance_helper(self): return self._fn_allows_instance_helper if self._fn_allows_instance_helper is not None else super().allows_instance_helper()
-    def __call__(self): return self
-_ClassmethodHelperKind = _BoundHelperKind(_fn_render_header=lambda helper_name, formatted_params, indent: f"{indent}@classmethod\n{indent}def {helper_name}({', '.join(['cls', *formatted_params])}) -> bool:\n")
-_InstanceHelperKind = _BoundHelperKind(_fn_render_header=lambda helper_name, formatted_params, indent: f"{indent}def {helper_name}({', '.join(['self', *formatted_params])}) -> bool:\n", _fn_allows_instance_helper=True)
-_STATIC_HELPER: _StaticHelperKind | _BoundHelperKind = _StaticHelperKind()
-_CLASSMETHOD_HELPER: _StaticHelperKind | _BoundHelperKind = _ClassmethodHelperKind()
-_INSTANCE_HELPER: _StaticHelperKind | _BoundHelperKind = _InstanceHelperKind()
+
+class _StaticHelperKind(_HelperKind):
+    def render_header(self, helper_name: str, formatted_params: list[str], indent: str) -> str:
+        return f"{indent}@staticmethod\n{indent}def {helper_name}({', '.join(formatted_params)}) -> bool:\n"
+
+class _ClassmethodHelperKind(_HelperKind):
+    def allows_classmethod_helper(self) -> bool: return True
+    def render_header(self, helper_name: str, formatted_params: list[str], indent: str) -> str:
+        return f"{indent}@classmethod\n{indent}def {helper_name}({', '.join(['cls', *formatted_params])}) -> bool:\n"
+
+class _InstanceHelperKind(_ClassmethodHelperKind):
+    def allows_instance_helper(self) -> bool: return True
+    def render_header(self, helper_name: str, formatted_params: list[str], indent: str) -> str:
+        return f"{indent}def {helper_name}({', '.join(['self', *formatted_params])}) -> bool:\n"
+
+_STATIC_HELPER: _HelperKind = _StaticHelperKind()
+_CLASSMETHOD_HELPER: _HelperKind = _ClassmethodHelperKind()
+_INSTANCE_HELPER: _HelperKind = _InstanceHelperKind()
 
 @dataclass(frozen=True)
 class _MethodKindInfo:
-    kind: _StaticHelperKind | _BoundHelperKind
+    kind: _HelperKind
     receiver_name: str
     @classmethod
     def from_method(cls, method: ast.FunctionDef | ast.AsyncFunctionDef) -> _MethodKindInfo:
@@ -223,7 +226,7 @@ class ExtractPredicateOperation(RepositorySourceReprovedOperation):
         try: parsed = ast.parse(self.predicate_expr, mode='eval')
         except SyntaxError as exc: raise ValueError(f'invalid predicate expression {self.predicate_expr!r}: {exc}') from exc
         return (parsed.body, ast.dump(parsed.body, include_attributes=False))
-    def _select_helper_kind(self, free_names: tuple[str, ...], kinds: list[_MethodKindInfo]) -> tuple[_StaticHelperKind | _BoundHelperKind, tuple[str, ...]]:
+    def _select_helper_kind(self, free_names: tuple[str, ...], kinds: list[_MethodKindInfo]) -> tuple[_HelperKind, tuple[str, ...]]:
         if not self.helper_name.isidentifier(): raise ValueError(f'invalid helper name {self.helper_name!r}')
         if 'self' in free_names:
             if not all((k.kind.allows_instance_helper() for k in kinds)): raise ValueError("predicate references 'self' but not all matched methods are instance methods")
@@ -232,7 +235,7 @@ class ExtractPredicateOperation(RepositorySourceReprovedOperation):
             if not all((k.kind.allows_classmethod_helper() for k in kinds)): raise ValueError("predicate references 'cls' but a matched method is a staticmethod")
             return (_CLASSMETHOD_HELPER, tuple((n for n in free_names if n != 'cls')))
         return (_STATIC_HELPER, free_names)
-    def _render_helper(self, helper_kind: _StaticHelperKind | _BoundHelperKind, params: tuple[str, ...], annotations: dict[str, str], indent: str) -> str: return f"{helper_kind.render_header(self.helper_name, [f'{param}: {annotations[param]}' if param in annotations else param for param in params], indent)}{indent}    return {self.predicate_expr.strip()}\n\n"
+    def _render_helper(self, helper_kind: _HelperKind, params: tuple[str, ...], annotations: dict[str, str], indent: str) -> str: return f"{helper_kind.render_header(self.helper_name, [f'{param}: {annotations[param]}' if param in annotations else param for param in params], indent)}{indent}    return {self.predicate_expr.strip()}\n\n"
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         predicate_ast, target_dump = self._parse_predicate()
         if (cls_node := _locate_class((parsed := snapshot.parsed_module_for_source_path((source_path := self.target.file_path))).module, self.class_qualname)) is None:

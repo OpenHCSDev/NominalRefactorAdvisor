@@ -9,7 +9,7 @@ from collections import defaultdict
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import ClassVar, cast
+from typing import Any, ClassVar, cast
 from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.annotation_semantics import NominalAnnotationSourceAuthority, TypeWrapper
 from nominal_refactor_advisor.ast_field_decoders import TYPE_PARAMETERS, declared_annotations, optional_values, variadic_parameters
@@ -155,7 +155,7 @@ class TypedReturnChurchRole(ReturnParamChurchRole):
 @dataclass(frozen=True)
 class ChurchDispatchDeclaration:
     member: str
-    role: type[ChurchDispatchRole]
+    role: Any
     parameter: str
     lineno: int
 _PARAMETRIC_QUALIFIED_ANNOTATIONS = frozenset({'typing.Any', 'typing_extensions.Any', 'builtins.object', 'typing.Callable', 'collections.abc.Callable'})

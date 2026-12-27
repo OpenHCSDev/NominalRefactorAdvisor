@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from nominal_refactor_advisor.query import run_query_argv
+from nominal_refactor_advisor.query import execute_query_argv
 
 
 def test_query_sinks_cuda_flags_method_new_tensor_h2d_sync(
@@ -28,12 +28,11 @@ def forward(q_4d, scale: float):
         encoding="utf-8",
     )
 
-    code = run_query_argv(
-        ["sinks", "forward", "--to", "cuda", "--root", str(tmp_path), "--json", "--no-cache"],
-        use_heavy_run=False,
+    res = execute_query_argv(
+        ["sinks", "forward", "--to", "cuda", "--root", str(tmp_path), "--no-cache"],
     )
-    assert code == 0
-    payload = json.loads(capsys.readouterr().out)
-    serialized = json.dumps(payload)
+    assert res.exit_code == 0
+    payload = res.json_payload
+    serialized = repr(payload)
     assert "new_tensor" in serialized
     assert "q_4d.new_tensor" in serialized

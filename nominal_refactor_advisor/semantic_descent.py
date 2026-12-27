@@ -628,7 +628,7 @@ class PresentationProjection(SemanticProjectionReference):
 
     @property
     def is_public_export_contract(self):
-        return self.owner.module_level and self.label == PYTHON_PUBLIC_EXPORT_ASSIGNMENT
+        return (self.owner_symbol == _projection_owner_symbol_module_owner_value) and self.label == PYTHON_PUBLIC_EXPORT_ASSIGNMENT
 
     @property
     def has_structured_key_source(self):
@@ -672,7 +672,7 @@ class SemanticClassSupplement:
         return None if not (constant_assignments or declared_type_names or collected_constructed_type_names or authority.declared_registry_shape or receiver_constructor_factories) else cls(class_symbol=class_symbol, constant_assignments=constant_assignments, declared_type_names=declared_type_names, constructed_type_names=sorted_tuple(collected_constructed_type_names), declares_registry_shape=authority.declared_registry_shape, receiver_constructor_factories=receiver_constructor_factories)
 
 @dataclass(frozen=True)
-class ReceiverConstructorAuthority(DefinedOrAbsent[bool]):
+class ReceiverConstructorAuthority(DefinedOrAbsent[tuple[bool, ...]]):
     class_index: CompactClassFamilyIndex
     supplements: Mapping[str, SemanticClassSupplement]
 
@@ -1004,10 +1004,10 @@ class SemanticFactTokenIndex:
 class SemanticFactTokenMatch(SemanticFactReference):
     token_value: str
 
-def _projection_class_symbol_fact_matcher_matches(*, _f_projection: PresentationProjection, _f_class_index: ClassFamilyIndex, _f_authority_catalog: SemanticAuthorityCatalog, _f_fact_authority_index: SemanticFactAuthorityIndex):
+def _projection_class_symbol_fact_matcher_matches(*, _f_projection: PresentationProjection, _f_class_index: ClassFamilyIndex | CompactClassFamilyIndex, _f_authority_catalog: SemanticAuthorityCatalog, _f_fact_authority_index: SemanticFactAuthorityIndex):
     return tuple((_item for class_symbol in _f_projection.class_symbols if (indexed_class := _f_class_index.class_for(class_symbol)) is not None for _item in _projection_class_symbol_fact_matcher_matches_for_indexed_class(indexed_class, _f_projection=_f_projection, _f_class_index=_f_class_index, _f_authority_catalog=_f_authority_catalog, _f_fact_authority_index=_f_fact_authority_index)))
 
-def _projection_class_symbol_fact_matcher_matches_for_indexed_class(indexed_class, *, _f_projection: PresentationProjection, _f_class_index: ClassFamilyIndex, _f_authority_catalog: SemanticAuthorityCatalog, _f_fact_authority_index: SemanticFactAuthorityIndex):
+def _projection_class_symbol_fact_matcher_matches_for_indexed_class(indexed_class, *, _f_projection: PresentationProjection, _f_class_index: ClassFamilyIndex | CompactClassFamilyIndex, _f_authority_catalog: SemanticAuthorityCatalog, _f_fact_authority_index: SemanticFactAuthorityIndex):
     return tuple((_item for authority_id in _f_class_index.ancestor_symbols(indexed_class.symbol) if not (authority_id not in _f_authority_catalog.by_id or not _f_authority_catalog.authority(authority_id).kind.is_class_family_like) if (fact_id := f'{authority_id}:{indexed_class.symbol}') in _f_fact_authority_index.by_id for _item in (SemanticFactTokenMatch(authority_id=authority_id, fact_id=fact_id, token_value=token_value) for token_value in normalized_name_variants(indexed_class.simple_name))))
 
 
@@ -1029,7 +1029,7 @@ class DescentCertificate:
 @dataclass(frozen=True)
 class SemanticDerivationCertificate:
     edge: SemanticDerivationEdge
-    report_status = AliasProperty('status')
+    report_status: AliasProperty[DescentStatus] = AliasProperty('status')
     status = DescentStatus.DESCENDS_TO_AUTHORITY
     proof_edges = AliasProperty[tuple[AuthorityProofEdge, ...]]('edge.proof_edges')
 
@@ -2141,19 +2141,19 @@ def by_function(parsed_module: ParsedModule) -> dict[ast.FunctionDef | ast.Async
     def walk_in_function(node: ast.AST, enclosing_function: ast.FunctionDef | ast.AsyncFunctionDef, chain: list[ast.AST]) -> None:
         if (node_type := type(node)) in leaf_types or node_type is ast.Lambda:
             return
-        if node_type is ast.FunctionDef or node_type is ast.AsyncFunctionDef:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             walk_function(node)
             return
-        if node_type is ast.ClassDef:
+        if isinstance(node, ast.ClassDef):
             walk_outer_statements(node.body)
             return
         chain.append(node)
-        if node_type is ast.Subscript:
+        if isinstance(node, ast.Subscript):
             if type(node.ctx) is ast.Load:
                 record_read(subscripts_by_function, enclosing_function, chain, node, node.value, node.slice)
-        elif node_type is ast.Call:
+        elif isinstance(node, ast.Call):
             func = node.func
-            if type(func) is ast.Attribute and func.attr == 'get' and (1 <= len(node.args) <= 2) and (not node.keywords):
+            if isinstance(func, ast.Attribute) and func.attr == 'get' and (1 <= len(node.args) <= 2) and (not node.keywords):
                 record_read(calls_by_function, enclosing_function, chain, node, func.value, node.args[0])
         for child in ast.iter_child_nodes(node):
             if type(child) not in leaf_types:
@@ -2166,10 +2166,10 @@ def by_function(parsed_module: ParsedModule) -> dict[ast.FunctionDef | ast.Async
             node = stack.pop()
             if (node_type := type(node)) in leaf_types or node_type is ast.Lambda:
                 continue
-            if node_type is ast.FunctionDef or node_type is ast.AsyncFunctionDef:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 walk_function(node)
                 continue
-            if node_type is ast.ClassDef:
+            if isinstance(node, ast.ClassDef):
                 stack.extend(reversed(node.body))
                 continue
             if (children := [child for child in ast.iter_child_nodes(node) if type(child) not in leaf_types]):
@@ -2565,7 +2565,7 @@ class _ProjectionVisitor:
         self.projections.append(PresentationProjection(projection_id=f'{self.parsed_module.file_path}:{line}:{self.qualname}:{kind.value}:{label}', kind=kind, label=label, owner_symbol=self.qualname, location=SourceLocation(self.parsed_module.file_path, line, label), tokens=sorted_tuple(frozenset(tokens), key=lambda item: (item.value, item.kind, item.role, item.qualifier or '')), source_text='', owner_constructions=sorted_tuple(frozenset(projection_constructions), key=lambda item: (item.type_name, item.field_tokens)), projection_constructions=sorted_tuple(frozenset(projection_constructions), key=lambda item: (item.type_name, item.field_tokens)), key_value_pairs=key_value_pairs, class_symbols=class_symbols, class_reference_parts=class_reference_parts, axis_type_names=axis_type_names, mapping_read_constructors=mapping_read_constructors))
         if self.owner_construction_stack:
             self.owner_construction_stack[-1].projection_indices.append(len(self.projections) - 1)
-_PROJECTION_VISITOR_DISPATCH: dict[type[ast.AST], Callable[[_ProjectionVisitor, ast.AST], None]] = {ast.ClassDef: _ProjectionVisitor.visit_ClassDef, SyntheticClassDef: _ProjectionVisitor.visit_ClassDef, ast.Expr: _ProjectionVisitor.visit_Expr, ast.FunctionDef: _ProjectionVisitor.visit_FunctionDef, ast.AsyncFunctionDef: _ProjectionVisitor.visit_AsyncFunctionDef, ast.Call: _ProjectionVisitor.visit_Call, ast.Assign: _ProjectionVisitor.visit_Assign, ast.AnnAssign: _ProjectionVisitor.visit_AnnAssign, ast.Return: _ProjectionVisitor.visit_Return, ast.If: _ProjectionVisitor.visit_If, ast.Match: _ProjectionVisitor.visit_Match, ast.For: _ProjectionVisitor.visit_For, ast.AsyncFor: _ProjectionVisitor.visit_AsyncFor}
+_PROJECTION_VISITOR_DISPATCH: dict[type[ast.AST], Any] = {ast.ClassDef: _ProjectionVisitor.visit_ClassDef, SyntheticClassDef: _ProjectionVisitor.visit_ClassDef, ast.Expr: _ProjectionVisitor.visit_Expr, ast.FunctionDef: _ProjectionVisitor.visit_FunctionDef, ast.AsyncFunctionDef: _ProjectionVisitor.visit_AsyncFunctionDef, ast.Call: _ProjectionVisitor.visit_Call, ast.Assign: _ProjectionVisitor.visit_Assign, ast.AnnAssign: _ProjectionVisitor.visit_AnnAssign, ast.Return: _ProjectionVisitor.visit_Return, ast.If: _ProjectionVisitor.visit_If, ast.Match: _ProjectionVisitor.visit_Match, ast.For: _ProjectionVisitor.visit_For, ast.AsyncFor: _ProjectionVisitor.visit_AsyncFor}
 
 def _names_authority(projection: PresentationProjection, authority: SemanticAuthority) -> bool:
     projection_names = tuple((normalize(name) for name in (projection.label, projection.owner_symbol, projection.location.symbol)))

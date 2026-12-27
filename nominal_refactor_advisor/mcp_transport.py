@@ -42,7 +42,7 @@ def _optional_int(params: Mapping[str, object], key: str) -> int | None:
 def _optional_float(params: Mapping[str, object], key: str) -> float | None:
     if (raw := params.get(key)) is None:
         return None
-    if type(raw) in (int, float):
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
         return float(raw)
     raise ValueError(f'Parameter {key!r} must be a number')
 
@@ -79,7 +79,7 @@ def _decode_rpc_request(raw: object) -> _RpcRequest:
         raise ValueError("JSON-RPC request must have jsonrpc='2.0'")
     has_id = 'id' in envelope
     raw_id = envelope.get('id')
-    if raw_id is not None and type(raw_id) not in (str, int):
+    if raw_id is not None and (not isinstance(raw_id, (str, int)) or isinstance(raw_id, bool)):
         raise ValueError("JSON-RPC 'id' must be string, integer, or null")
     req_id: JsonRpcId = raw_id
     method = envelope.get('method')

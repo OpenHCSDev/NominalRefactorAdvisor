@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from nominal_refactor_advisor.query import _build_query_parser, registered_query_verbs, run_query_argv
+from nominal_refactor_advisor.query import _build_query_parser, execute_query_argv, registered_query_verbs, run_query_argv
 from nominal_refactor_advisor.query_fast_absent import ABSENT_CLASS_PRECHECK, ABSENT_SYMBOL_PRECHECK, run_fast_absent_precheck
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.query_verbs.external_deps import ExternalDepsQueryVerb
@@ -41,7 +41,7 @@ def test_positional_root_uses_execution_working_directory(
     monkeypatch.chdir(daemon_cwd)
 
     parser = _build_query_parser(registered_query_verbs())
-    args = parser.parse_args(["mro", "BaseMainWindow", "external/arraypipe/src", "--json"])
+    args = parser.parse_args(["mro", "BaseMainWindow", "external/arraypipe/src"])
     with ExecutionWorkingDirectory.activated(caller_cwd):
         assert MroQueryVerb.target_tokens(args) == ("BaseMainWindow",)
         assert MroQueryVerb.resolve_root(args) == sub_root.resolve()
@@ -65,12 +65,11 @@ def test_fast_absent_classes_short_circuits_without_compiling(
         raise AssertionError("RepositoryQueryIndex.load should not be called for absent class")
 
     monkeypatch.setattr(RepositoryQueryIndex, "load", classmethod(_forbid_load))
-    code = run_query_argv(
-        ["mro", "BaseMainWindow", str(repo), "--no-cache", "--json"],
-        use_heavy_run=False,
+    res = execute_query_argv(
+        ["mro", "BaseMainWindow", str(repo), "--no-cache"],
     )
-    assert code == 1
-    payload = json.loads(capsys.readouterr().out)
+    assert res.exit_code == 1
+    payload = res.json_payload
     assert payload["error"] == "not_found"
     assert payload["kind"] == "class"
     assert payload["target"] == "BaseMainWindow"
@@ -87,12 +86,11 @@ def test_fast_absent_symbols_short_circuits_without_compiling(
         raise AssertionError("RepositoryQueryIndex.load should not be called for absent symbol")
 
     monkeypatch.setattr(RepositoryQueryIndex, "load", classmethod(_forbid_load))
-    code = run_query_argv(
-        ["symbol", "ConfigReferenceRstRenderer", str(repo), "--no-cache", "--json"],
-        use_heavy_run=False,
+    res = execute_query_argv(
+        ["symbol", "ConfigReferenceRstRenderer", str(repo), "--no-cache"],
     )
-    assert code == 1
-    payload = json.loads(capsys.readouterr().out)
+    assert res.exit_code == 1
+    payload = res.json_payload
     assert payload["error"] == "not_found"
     assert payload["kind"] == "symbol"
     assert payload["target"] == "ConfigReferenceRstRenderer"

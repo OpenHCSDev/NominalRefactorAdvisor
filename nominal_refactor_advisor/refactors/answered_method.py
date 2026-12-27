@@ -428,7 +428,7 @@ class AnsweredMethod:
                 if dynamic_access(call, self.name):
                     self.reached_by_string(f'{parsed.file_path}:{call.lineno}')
             for node in index.attributes_by_attr.get(self.name, ()):
-                if node is self.method:
+                if cast(object, node) is self.method:
                     continue
                 where = f'{parsed.file_path}:{node.lineno}'
                 site = MethodReference.at_attribute(parsed.file_path, node, parents.get(node))
@@ -935,6 +935,8 @@ class _LookupNames(ABC):
         return _field_name_source_read_by(module, names, node_index).or_attribute(names)
     def or_attribute(self, names: Sequence[ast.expr]) -> _LookupNames:
         return self
+    def collect_followed_enumeration(self, method: AnsweredMethod, where: str, followed: list[str]) -> None:
+        return None
 
 
 class _ClassQualnameWalk(_LookupNames):
@@ -1013,6 +1015,8 @@ class _DeclaredFieldName(_LookupNames):
     def reaches(self, method): return method.is_dataclass_field
 class _EnumeratedFieldName(_DeclaredFieldName):
     def collect_receiver(self, method, receiver, receivers, unbounded): return method.collect_enumerated_lookup(receiver, unbounded) if self.reaches(method) else None
+    def collect_followed_enumeration(self, method: AnsweredMethod, where: str, followed: list[str]) -> None:
+        if self.reaches(method): followed.append(where)
 class _ParsedStringName(_LookupNames):
     def reaches(self, method): return bool(method.spelled_in_strings)
 

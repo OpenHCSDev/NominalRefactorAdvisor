@@ -149,7 +149,8 @@ def _factory_callee_name(func: ast.expr) -> str | None:
         case ast.Attribute(attr=name): return name
     return None
 
-class SyntheticClassDef(ast.ClassDef): pass
+class SyntheticClassDef(ast.ClassDef):
+    type_params: list[ast.type_param] = []
 
 _REGISTER_KIND_MAP: dict[str, tuple[str, ...]] = {
     'classmethod': ('classmethod',),

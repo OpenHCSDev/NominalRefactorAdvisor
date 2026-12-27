@@ -51,9 +51,8 @@ def main() -> int:
         c = snap(args.rev)
         rendered = '\n\n'.join((p for p in (f'snapshot at {args.rev}', density_table_render((('snapshot', c.tally),)), c.render_coverage(), c.render_top(args.top)) if p))
         payload = {'snapshot': asdict(c)}
+    del payload
     print(rendered)
-    if args.json:
-        args.json.write_text(json.dumps(payload, indent=1))
     return 0
 minimum_lines: int = 500
 

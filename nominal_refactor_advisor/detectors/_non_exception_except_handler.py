@@ -67,7 +67,7 @@ def _non_exception_except_handler_site_family_sites(parsed_module: ParsedModule)
                     yield restating_site(parsed_module, h, name, name, (name,))
 NonExceptionExceptHandlerSiteFamily = scan_site_family('NonExceptionExceptHandlerSiteFamily', _non_exception_except_handler_site_family_sites, _non_exception_except_handler_site_family_facts, item_type=ScanModule)
 
-class NonExceptionExceptHandlerDetector(ScanJoinedEscapeDetector[ScanSiteT, ScanFactsT, ContextT]):
+class NonExceptionExceptHandlerDetector(ScanJoinedEscapeDetector[RestatingSite, ClassBaseHierarchyFacts, frozenset[str]]):
     module_projection_family = NonExceptionExceptHandlerSiteFamily
     supports_focused_report_scope = True
     restated = RestatedFact(fact='This `except` handler catches a scanned class whose closed inheritance hierarchy does not inherit `BaseException`: the first time the guarded block raises, Python crashes with `TypeError: catching classes that do not inherit from BaseException is not allowed` (BOUND-7 / IMPL-10).', owner='Exception classes must inherit `Exception` / `BaseException`, and `except` clauses must catch real exception types rather than plain records or aliases.', factoring='Either inherit `Exception` on the caught class (`class MyError(Exception): ...`) or replace the non-exception class in `except (...):` with the actual `BaseException` subclass raised by the `try` block.')

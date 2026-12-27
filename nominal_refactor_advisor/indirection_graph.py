@@ -162,8 +162,6 @@ class BoundaryProtection(ABC):
     kind: BoundaryProtectionKind
     category = property(lambda self: self.kind.category)
     theorem_ref = property(lambda self: self.kind.theorem_ref)
-    category: ClassVar[str]
-    theorem_ref: ClassVar[str]
     def format_reason(self) -> str:
         return f'[{self.category} | {self.theorem_ref}] {self.detail}'
 
@@ -300,7 +298,6 @@ class SingleCallerRestrictedEdge(IndirectionEdge):
     edge_kind = property(lambda self: self.kind.edge_kind)
     single_caller_label = property(lambda self: self.kind.single_caller_label)
     def describe(self) -> str: return self.kind._m_describe(self)
-    single_caller_label: ClassVar[str]
     def append_caller_count_protections(
         self,
         fqn: str,

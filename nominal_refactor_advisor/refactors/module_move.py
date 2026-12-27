@@ -1112,8 +1112,38 @@ class _DissolvedModuleBindings:
                         raise ValueError(f'{source_path!r} rebinds {alias.name!r} as {alias.asname!r}; its consumers cannot import that name from an owner')
                     yield (alias.name, imported_module)
 
-def _script_entry_of(module: ast.Module) -> tuple[ast.If, ...]:
-    return tuple(((cast(ast.If, statement)) for statement in module.body if is_script_guard(statement)))
+@dataclass(frozen=True)
+class _ScriptEntry:
+    statement: ast.If
+    @classmethod
+    def of(cls, module: ast.Module) -> tuple[_ScriptEntry, ...]: return tuple((cls(cast(ast.If, statement)) for statement in module.body if is_script_guard(statement)))
+    def successor_edits(self, context: CodemodSelectorContext, source_path: str, successor_path: str | None) -> tuple[NominalSourceEdit, ...]:
+        where = f'{source_path!r}:{self.statement.lineno}'
+        if successor_path is None: raise ValueError(f'{where} runs the module as a script; declare its successor_path as an existing module')
+        source_module = context.module_nodes_by_file_path[source_path]
+        if _ScriptEntry.of((successor_module := context.module_nodes_by_file_path[successor_path])): raise ValueError(f'{successor_path!r} already runs as a script; {where} cannot join it')
+        import_graph = context.module_import_graph
+        source_table = ModuleSymbolTable(file_path=source_path, source=context.sources_by_file_path[source_path], module=source_module)
+        successor_table = ModuleSymbolTable(file_path=successor_path, source=context.sources_by_file_path[successor_path], module=successor_module)
+        imports: list[ModuleImportMutation] = []
+        unbound: list[str] = []
+        for name in sorted(self.runs(source_module)):
+            if (resolved := source_table.import_binding_for_dependency(name, import_graph=import_graph, permits_guarded_import=False)) is None:
+                unbound.append(name)
+                continue
+            binding, identity = resolved
+            if identity.is_destination_declaration(import_graph, destination_path=successor_path, bound_name=name) or successor_table.satisfies_import_binding(name, identity, binding.request.scope, import_graph=import_graph):
+                continue
+            if successor_table.conflicts_with_import_binding(name, identity, import_graph=import_graph): raise ValueError(f'{where} runs {name!r}, which {successor_path!r} binds to another object')
+            imports.append(ModuleImportMutation.from_source(file_path=successor_path, import_source=identity.source_for(import_graph, importing_file_path=successor_path, scope=binding.request.scope, bound_name=name), rationale=f'The script entry moved from {source_path!r} runs {name!r}.'))
+        if unbound: raise ValueError(f'{where} runs {unbound!r} as a script, which the source {source_path!r} does not bind')
+        seg = ast.get_source_segment(context.sources_by_file_path[source_path], self.statement) or ast.unparse(self.statement)
+        return (*imports, SourceInsertion(file_path=successor_path, insertion_line=len(context.sources_by_file_path[successor_path].splitlines()) + 1, inserted_lines=SourceTargetEditor.source_lines('\n\n' + seg + '\n'), rationale=f'Running {source_path!r} as a script now runs {successor_path!r}.'))
+    def runs(self, module: ast.Module) -> frozenset[str]:
+        return frozenset({node.id for node in ast.walk(self.statement) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)} - LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(self.statement.body) - (frozenset(dir(builtins)) - LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(module.body)) - {'__name__'})
+
+def _script_entry_of(module: ast.Module) -> tuple[_ScriptEntry, ...]:
+    return _ScriptEntry.of(module)
 
 _PREFIX = re.compile('(?<![\\w.])([A-Za-z_]\\w*(?:\\.[A-Za-z_]\\w*)*\\.)$')
 
@@ -1494,7 +1524,7 @@ class _RelocatedNameStrings(_ModuleIdentityStrings):
 
     def _matching_string_constants(self, parsed: ParsedModule, may_mention_value: Callable[[str], bool]) -> tuple[tuple[ast.Constant, ...], ModuleNodeIndex | None]:
         if isinstance((cached_index := parsed._facts.get(ModuleNodeIndex)), ModuleNodeIndex):
-            return (tuple((node for node in cached_index.string_constants if may_mention_value(node.value))), None)
+            return (tuple((node for node in cached_index.string_constants if isinstance(node.value, str) and may_mention_value(node.value))), None)
         if 'syntax_index' in parsed.__dict__:
             syntax_index = parsed.syntax_index
             nodes = syntax_index.depth_first_nodes

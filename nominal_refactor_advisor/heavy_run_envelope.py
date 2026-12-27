@@ -105,6 +105,14 @@ class HeavyRequest(ABC):
     @property
     def admission_lane(self): return HeavyAuditLane()
 
+class HeavyRequestOwner(ABC):
+    def create_request(self) -> HeavyRequest:
+        raise NotImplementedError
+
+    @property
+    def heavy_request(self) -> HeavyRequest:
+        return self.create_request()
+
 class ExecutionOptions(ABC):
     def memory_workload_identity(self): return None
     mutates_workspace = ConstantProperty[bool](False)

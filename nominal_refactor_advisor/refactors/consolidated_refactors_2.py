@@ -28,7 +28,7 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactor_concepts import DataclassPayloadProjectionConcept
 from nominal_refactor_advisor.refactors.autoregister import AutoRegisterClassRegistryConcept
 from nominal_refactor_advisor.refactors.class_member_authority import ClassMemberMoveProofContext, ClassMemberPromotionStatement
-from nominal_refactor_advisor.refactors.dataclass_projection import DataclassAuthorityMappingRecipeBuilder, DataclassPayloadAuthorityTarget, DataclassProjectionBoundary, DataclassesModuleReference, SourceDerivedDataclassProjection, SourceDerivedDataclassProjectionOperation, SourceDerivedDataclassProjectionRecipeParts, DataclassFieldNameValuePairsProjectionTarget, ReorderedDataclassPayloadProjection
+from nominal_refactor_advisor.refactors.dataclass_projection import _dataclass_instance_field_projection_owner_has_nominal_authority_type, DataclassAuthorityMappingRecipeBuilder, DataclassPayloadAuthorityTarget, DataclassProjectionBoundary, DataclassesModuleReference, SourceDerivedDataclassProjection, SourceDerivedDataclassProjectionOperation, SourceDerivedDataclassProjectionRecipeParts, DataclassFieldNameValuePairsProjectionTarget, ReorderedDataclassPayloadProjection
 from nominal_refactor_advisor.refactors.function_projection_targets import DictProjectionTarget, FunctionReturnProjectionTarget, ResolvedFunctionProjectionTarget, ReturnDictFieldValueExtractor, assigned_dict_statement_at_line, from_assigned_dict_location, from_statement_node, return_dict_projection_target_authority_from_function_location
 from nominal_refactor_advisor.refactors.mapping_read_decode import (
     SemanticMirrorBuilderOutcome,
@@ -85,14 +85,14 @@ class DataclassPayloadProjectionDerivation(SourceDerivedDataclassProjection[Dict
         if (projection := from_statement_node(function, statement, authority.field_names)) is None: return None
         field_run = ReorderedDataclassPayloadProjection.from_targets(authority, projection)
         dataclasses_reference = DataclassesModuleReference.from_projection(context, projection)
-        if field_run is None or dataclasses_reference is None or (not field_run.instance.owner_has_nominal_authority_type(context, authority, projection, authority_import_source)): return None
+        if field_run is None or dataclasses_reference is None or (not _dataclass_instance_field_projection_owner_has_nominal_authority_type(field_run.instance, context, authority, projection, authority_import_source)): return None
         return None if (source_replacement := cls._payload_replacement(context, authority, projection, field_run, dataclasses_reference)) is None else DataclassPayloadProjectionCandidate(projection=projection, field_run=field_run, dataclasses_reference=dataclasses_reference, source_replacement=source_replacement)
     @staticmethod
     def _payload_replacement(context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, projection: DictProjectionTarget, field_run: ReorderedDataclassPayloadProjection, dataclasses_reference: DataclassesModuleReference) -> SourceTextReplacement | None:
         source = context.sources_by_file_path[projection.source_path]
         geometry = SourceTextGeometry(source)
         replacement_span = field_run.replacement_span(geometry)
-        owner_source = geometry.segment_for_node(field_run.instance.owner_node)
+        owner_source = geometry.segment_for_node(field_run.instance)
         return None if replacement_span is None or owner_source is None or replacement_span.contains_comment(source) else None if (replacement_source := field_run.render_replacement_source(geometry, authority, dataclasses_reference, owner_source)) is None else replacement_span.replacement(source, replacement_source)
 @dataclass(frozen=True, kw_only=True)
 class DeriveDataclassPayloadProjectionOperation(SourceDerivedDataclassProjectionOperation[DictProjectionTarget]):

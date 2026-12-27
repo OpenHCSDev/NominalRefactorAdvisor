@@ -605,7 +605,7 @@ class ClassMemberMoveSelection:
             _before_mro_type, _before_namespace_changes = mro_type, ()
             _after_mro_type, _after_namespace_changes = mro_type, namespace_changes
             for name in resolved_names:
-                if (previous_owner := class_member_lookup_proof_owner_of(name, _f_mro_type=_before_mro_type, _f_namespace_changes=_before_namespace_changes)) is not None: class_member_lookup_proof_require_owner(name, destination_declaration if previous_owner is source_declaration else previous_owner, _f_mro_type=_after_mro_type, _f_namespace_changes=_after_namespace_changes)
+                if name is not None and (previous_owner := class_member_lookup_proof_owner_of(name, _f_mro_type=_before_mro_type, _f_namespace_changes=_before_namespace_changes)) is not None: class_member_lookup_proof_require_owner(name, destination_declaration if previous_owner is source_declaration else previous_owner, _f_mro_type=_after_mro_type, _f_namespace_changes=_after_namespace_changes)
         return cls(context=context, members=members, required_import_lines=required_import_lines, destination_import_insertion_line=destination_import_insertion_line)
     def source_edits(self, rationale: str) -> tuple[PhysicalSourceEdit, ...]:
         source = self.context.source

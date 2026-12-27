@@ -105,7 +105,10 @@ class GitGeneratedBindingFamily(GitBindingWitnessFamily):
         owner = _imported_source(self.registration_owner.module, paths[self.registration_owner.module])
         origin = _imported_source(producer, paths[producer])
         return GeneratedBindingProbeRequest(**asdict(inputs), **asdict(self.projection), registration_module=owner.module_name, registration_name=self.registration_owner.name, registration_source=owner.source, registration_sha256=owner.sha256, producer_module=origin.module_name, producer_source=origin.source, producer_sha256=origin.sha256)
-GitFactoryReturnBindingFamily = partial(GitBindingWitnessFamily, _fn_request=lambda self, inputs, paths, producer: FactoryReturnProbeRequest(**asdict(inputs)))
+@dataclass(frozen=True, kw_only=True)
+class GitFactoryReturnBindingFamily(GitBindingWitnessFamily):
+    def request(self, inputs: BindingProbeInputs, paths: Mapping[GitModuleSource, Path], producer: GitModuleSource) -> BindingProbeRequest:
+        return FactoryReturnProbeRequest(**asdict(inputs))
 
 @dataclass(frozen=True)
 class RecordedFunctionSource(CodemodPayloadRecord):
@@ -120,15 +123,18 @@ class RecordedFunctionSource(CodemodPayloadRecord):
             raise ValueError('Captured function must have one owned source declaration, not an alias')
         object.__setattr__(self, 'path', str(path))
 
-def _gitloadedsourcebindingfamily_additional_modules(self) -> tuple[GitModuleSource, ...]:
-    return (self._state[1].declaration.module,)
+@dataclass(frozen=True, kw_only=True)
+class GitLoadedSourceBindingFamily(GitBindingWitnessFamily):
+    source: RecordedFunctionSource
+    directory_factory: GitBindingInitializer
+    projection: LoadedSourceFrameProjection = codemod_payload_field(FrameProjectionCodec(LoadedSourceFrameProjection))
 
-def _gitloadedsourcebindingfamily_request(self, inputs: BindingProbeInputs, paths: Mapping[GitModuleSource, Path], producer: GitModuleSource) -> BindingProbeRequest:
-    directory = _imported_source(self._state[1].declaration.module, paths[self._state[1].declaration.module])
-    return LoadedSourceProbeRequest(**asdict(inputs), **asdict(self._state[2]), source_file=self._state[0].path, source_sha256=self._state[0].sha256, source_name=self._state[0].name, directory_module=directory.module_name, directory_factory=self._state[1].qualname, directory_source=directory.source, directory_sha256=directory.sha256)
+    def additional_modules(self) -> tuple[GitModuleSource, ...]:
+        return (self.directory_factory.declaration.module,)
 
-def GitLoadedSourceBindingFamily(*, generator, support_modules=(), initializers=(), source: RecordedFunctionSource, directory_factory: GitBindingInitializer, projection: LoadedSourceFrameProjection=codemod_payload_field(FrameProjectionCodec(LoadedSourceFrameProjection))) -> GitBindingWitnessFamily:
-    return GitBindingWitnessFamily(generator=generator, support_modules=support_modules, initializers=initializers, _state=(source, directory_factory, projection), _fn_additional_modules=_gitloadedsourcebindingfamily_additional_modules, _fn_request=_gitloadedsourcebindingfamily_request)
+    def request(self, inputs: BindingProbeInputs, paths: Mapping[GitModuleSource, Path], producer: GitModuleSource) -> BindingProbeRequest:
+        directory = _imported_source(self.directory_factory.declaration.module, paths[self.directory_factory.declaration.module])
+        return LoadedSourceProbeRequest(**asdict(inputs), **asdict(self.projection), source_file=self.source.path, source_sha256=self.source.sha256, source_name=self.source.name, directory_module=directory.module_name, directory_factory=self.directory_factory.qualname, directory_source=directory.source, directory_sha256=directory.sha256)
 
 @dataclass(frozen=True)
 class GitGeneratedBindingRuntime(CodemodPayloadRecord):
@@ -201,11 +207,8 @@ class GitGeneratedClassBindingSource(CodemodPayloadRecord):
     producer_module = AliasProperty[GitModuleSource]('producer.module')
     producer_name = AliasProperty[str]('producer.name')
 
-    def require_binding(self, runtime):
-        return (
-            NeedsInput.fail_if(len(tuple((observation for observation in runtime.observe(self.module, self.family, self.producer_module) if observation.name == self.name and observation.producer_name == self.producer_name))) != 1, f'Recorded generator does not prove export {self.name!r} from producer {self.producer_name!r}', NeededInput.PROOF),
-            None,
-        )[1]
+    def require_binding(self, runtime) -> None:
+        NeedsInput.fail_if(len(tuple((observation for observation in runtime.observe(self.module, self.family, self.producer_module) if observation.name == self.name and observation.producer_name == self.producer_name))) != 1, f'Recorded generator does not prove export {self.name!r} from producer {self.producer_name!r}', NeededInput.PROOF)
 
 
 @dataclass(frozen=True)
@@ -217,15 +220,8 @@ class GitFactoryReturnBindingSource(CodemodPayloadRecord):
     family: GitBindingWitnessFamily
     name: str
 
-    def require_binding(self, runtime):
-        return (
-            NeedsInput.fail_if(
-                len(tuple((observation for observation in runtime.observe(self.module, self.family, self.producer_module) if observation.name == self.name and observation.producer_name == self.producer_name))) != 1,
-                f'Recorded generator does not prove export {self.name!r} from producer {self.producer_name!r}',
-                NeededInput.PROOF,
-            ),
-            None,
-        )[1]
+    def require_binding(self, runtime) -> None:
+        NeedsInput.fail_if(len(tuple((observation for observation in runtime.observe(self.module, self.family, self.producer_module) if observation.name == self.name and observation.producer_name == self.producer_name))) != 1, f'Recorded generator does not prove export {self.name!r} from producer {self.producer_name!r}', NeededInput.PROOF)
 
 @dataclass(frozen=True)
 class GitLoadedSourceBindingSource(CodemodPayloadRecord):
@@ -233,22 +229,15 @@ class GitLoadedSourceBindingSource(CodemodPayloadRecord):
     producer_name = AliasProperty[str]('family.generator.qualname')
     producer_module = AliasProperty[GitModuleSource]('family.generator.module')
     namespace: GitModuleSource
-    family: GitBindingWitnessFamily
+    family: GitLoadedSourceBindingFamily
     name: str
 
     def __post_init__(self) -> None:
         if self.name != self.family.source.name:
             raise ValueError('Loaded source witness must select its captured function')
 
-    def require_binding(self, runtime):
-        return (
-            NeedsInput.fail_if(
-                len(tuple((observation for observation in runtime.observe(self.module, self.family, self.producer_module) if observation.name == self.name and observation.producer_name == self.producer_name))) != 1,
-                f'Recorded generator does not prove export {self.name!r} from producer {self.producer_name!r}',
-                NeededInput.PROOF,
-            ),
-            None,
-        )[1]
+    def require_binding(self, runtime) -> None:
+        NeedsInput.fail_if(len(tuple((observation for observation in runtime.observe(self.module, self.family, self.producer_module) if observation.name == self.name and observation.producer_name == self.producer_name))) != 1, f'Recorded generator does not prove export {self.name!r} from producer {self.producer_name!r}', NeededInput.PROOF)
 
 class RecordedObservedBindingMove(CodemodPayloadRecord):
     before: GitGeneratedClassBindingSource | GitFactoryReturnBindingSource | GitLoadedSourceBindingSource

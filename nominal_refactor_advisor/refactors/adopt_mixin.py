@@ -247,7 +247,7 @@ class _DynamicFactoryClassTarget:
                 for key in kw.value.keys:
                     if isinstance(key, ast.Constant) and isinstance(key.value, str): names.add(key.value)
         return frozenset(names)
-    def rewrite_edits(self, source: str, geometry: SourceTextGeometry, *, placement: type[MixinPlacement] | None, mixin_name: str, drop_members: frozenset[str], rationale: str) -> tuple[NominalSourceEdit, ...]:
+    def rewrite_edits(self, source: str, geometry: SourceTextGeometry, *, placement: MixinPlacement | None, mixin_name: str, drop_members: frozenset[str], rationale: str) -> tuple[NominalSourceEdit, ...]:
         call_start, call_end = geometry.required_node_offsets(self.call)
         replacements: list[SourceTextSpanReplacement] = []
         if placement is not None:
@@ -330,14 +330,23 @@ def _mixin_provides_member(snapshot: CodemodSourceSnapshot, mixin_class: Resolve
     for ancestor_symbol in snapshot.required_class_family_index.ancestor_symbols(mixin_symbol):
         if (ancestor_body := verdicts.bodies.classes_by_symbol.get(ancestor_symbol)) is not None and member_name in ancestor_body.member_binding_names: return True
     return False
-class MixinPlacement(ABC):
-    label: ClassVar[str]
-    rank: ClassVar[int]
-    @staticmethod
-    @abstractmethod
-    def placed(mixin, kept): return None
+from enum import Enum
+
+class MixinPlacement(Enum):
+    LEADING = ('leading', 0, True)
+    TRAILING = ('trailing', 1, False)
+
+    def __init__(self, label: str, rank: int, prepend: bool) -> None:
+        self.label = label
+        self.rank = rank
+        self._prepend = prepend
+
+    def placed(self, mixin: str, kept: tuple[str, ...]) -> tuple[str, ...]:
+        return (mixin, *kept) if self._prepend else (*kept, mixin)
+
     @classmethod
-    def ordered(cls): return tuple(sorted(cls.__subclasses__(), key=lambda member: member.rank))
+    def ordered(cls) -> tuple[MixinPlacement, ...]:
+        return (cls.LEADING, cls.TRAILING)
 
 class MemberResolver:
     def __init__(self, snapshot: CodemodSourceSnapshot) -> None: self._verdicts = snapshot.class_overlap_verdicts
@@ -575,7 +584,7 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
         offered = resolver.offered_members(mixin_order)
         if (unknown_admitted := sorted((admitted_dispatch_changes := frozenset(self.allow_dispatch_change_members)) - offered)):
             raise NeedsInput(f'allow_dispatch_change_members names member(s) not offered by {mixin_symbol!r}: ' + ', '.join((repr(_name_2) for _name_2 in unknown_admitted)), NeededInput.PROOF)
-        _placements: dict[str, type[MixinPlacement]] = {}
+        _placements: dict[str, MixinPlacement] = {}
         for _adopter_class, _adopter_symbol, own_members in adopters:
             kept_bases = tuple((base for base in verdicts.bases(_adopter_symbol) if NativeMroBase.for_qualified_name(base) is not NativeMroBase.OBJECT))
             old_order = verdicts.linearized(_adopter_symbol)

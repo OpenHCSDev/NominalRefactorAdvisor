@@ -372,28 +372,28 @@ def test_forward_ref_string_annotations_untouched_ancestor_overlays_and_dynamic_
 
 
 def test_mcp_text_output_stays_within_inline_budget() -> None:
-    from nominal_refactor_advisor.mcp_server import _MAX_INLINE_MCP_TEXT_CHARS, _TextOutputFormat
+    from nominal_refactor_advisor.mcp_server import _MAX_INLINE_MCP_TEXT_CHARS, _render_query_result
     from nominal_refactor_advisor.query_index import QueryResult
 
     big_lines = [f"  row {i}: pkg/module_{i}.py:{i} — sample query output line" for i in range(600)]
     big_lines.extend(["", "READ: 600 modules"])
     res = QueryResult.from_lines(big_lines, {"count": 600})
-    rendered = _TextOutputFormat.render(res)
+    rendered = _render_query_result(res)
     assert len(rendered) <= _MAX_INLINE_MCP_TEXT_CHARS + 200
     assert "lines omitted to stay inline" in rendered
     assert "READ: 600 modules" in rendered
 
 
 def test_mcp_inline_text_cap_covers_single_and_batch() -> None:
-    from nominal_refactor_advisor.mcp_server import _MAX_INLINE_MCP_TEXT_CHARS, _TextOutputFormat
+    from nominal_refactor_advisor.mcp_server import _MAX_INLINE_MCP_TEXT_CHARS, _render_query_batch, _render_query_result
     from nominal_refactor_advisor.query_verbs.base import QueryResult
 
     huge = QueryResult.from_lines([f"line {i}: " + ("x" * 80) for i in range(400)], {})
-    single = _TextOutputFormat.render(huge)
+    single = _render_query_result(huge)
     assert len(single) <= _MAX_INLINE_MCP_TEXT_CHARS
     assert "lines omitted to stay inline" in single
 
-    batched = _TextOutputFormat.render_batch([("symbol", ("A",), huge), ("symbol", ("B",), huge)])
+    batched = _render_query_batch([("symbol", ("A",), huge), ("symbol", ("B",), huge)])
     assert len(batched) <= _MAX_INLINE_MCP_TEXT_CHARS
     assert "lines omitted to stay inline" in batched
 

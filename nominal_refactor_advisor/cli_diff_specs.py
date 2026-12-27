@@ -5,7 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
-from typing import TypeAlias
+from typing import Any, TypeAlias
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, SubmittedAnalysisPathScope
 from nominal_refactor_advisor.cache_paths import default_parse_cache_dir
 from nominal_refactor_advisor.heavy_run_client import HeavyRun, HeavyRunClient
@@ -30,7 +30,7 @@ class CliArgumentSpec:
     value_type: CliArgumentValueType | None = None
 
     def add_to_parser(self, parser: argparse.ArgumentParser) -> None:
-        kwargs: dict[str, object] = {'help': self.help}
+        kwargs: dict[str, Any] = {'help': self.help}
         if self.action is not None:
             kwargs['action'] = self.action
         if self.default is not None or self.default_supplied:

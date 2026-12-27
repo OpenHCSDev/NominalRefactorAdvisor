@@ -1115,7 +1115,7 @@ def analyze_compact_roots_with_cache(roots: tuple[Path, ...], config: DetectorCo
 def _analyze_compact_roots_with_cache_body(roots: tuple[Path, ...], config: DetectorConfig | None=None, *, cache_dir: Path | None=None, analysis_cache_dir: Path | None=None, use_parse_cache: bool=True, parse_workers: int=1, source_policy: PythonSourcePathPolicy | None=None, report_scope: AnalysisPathScope | None=None, detector_types: tuple[type[IssueDetector], ...] | None=None, include_semantic_descent_graph: bool=False) -> CompactPathAnalysisResult:
     config = config or DetectorConfig()
     if detector_types is None: detector_types = default_detector_types_for_analysis()
-    if (partition := (detector_types := config.selected_detector_types(detector_types))).ast_retaining_context_detector_types:
+    if detector_type_partition_ast_retaining_context_detector_types((partition := (detector_types := config.selected_detector_types(detector_types)))):
         raise ValueError(f"compact root analysis requires every context-dependent detector to declare compact projections; remaining: {', '.join((detector_type.__name__ for detector_type in detector_type_partition_ast_retaining_context_detector_types(partition)))}")
     started = perf_counter()
     active_source_policy = source_policy or PythonSourcePathPolicy()
@@ -1720,7 +1720,7 @@ class IncrementalAnalysisCacheResolver:
         with ScanCache.isolated_scope(): per_module_findings = self._per_module_findings()
         self._release_phase_caches()
         with ScanCache.isolated_scope(): contextual_global_findings = self._contextual_global_findings()
-        self._release_phase_caches(keep_families=frozenset((CompactModuleClassProjectionFamily, ModuleReceiverTypingSummaryFamily, *(family for detector_type in self._detector_partition.detector_types_for(DetectorCacheGranularity.GLOBAL) for family in detector_type.compact_projection_families()))))
+        self._release_phase_caches(keep_families=frozenset((CompactModuleClassProjectionFamily, ModuleReceiverTypingSummaryFamily, *(family for detector_type in detector_type_partition_detector_types_for(self._detector_partition, DetectorCacheGranularity.GLOBAL) for family in detector_type.compact_projection_families()))))
         with ScanCache.isolated_scope():
             if self._shared_class_index is not None: CompactClassFamilyIndex.remember_for_modules(self._modules.modules, self._shared_class_index)
             global_findings = self._global_findings()
@@ -1732,7 +1732,7 @@ class IncrementalAnalysisCacheResolver:
     @staticmethod
     def _combined_cache_status(*cache_statuses: type[AnalysisCacheStatus]) -> type[AnalysisCacheStatus]: return AnalysisCacheStatus.combine(cache_statuses)
     def _per_module_findings(self) -> IncrementalAnalysisResult:
-        if not (detector_types := self._detector_partition.detector_types_for(DetectorCacheGranularity.PER_MODULE)): return IncrementalAnalysisResult([], Miss)
+        if not (detector_types := detector_type_partition_detector_types_for(self._detector_partition, DetectorCacheGranularity.PER_MODULE)): return IncrementalAnalysisResult([], Miss)
         findings: list[RefactorFinding] = []
         hit_count = 0
         missing_modules: list[ParsedModule] = []
@@ -1821,7 +1821,7 @@ class IncrementalAnalysisCacheResolver:
             release_batches_after_collect=self._skip_bulk_serial_prewarm(promotion_modules),
         )
     def _global_findings(self) -> IncrementalAnalysisResult:
-        if not (detector_types := self._detector_partition.detector_types_for(DetectorCacheGranularity.GLOBAL)): return IncrementalAnalysisResult([], Miss)
+        if not (detector_types := detector_type_partition_detector_types_for(self._detector_partition, DetectorCacheGranularity.GLOBAL)): return IncrementalAnalysisResult([], Miss)
         findings: list[RefactorFinding] = []
         hit_count = 0
         missing_detector_types: list[type[IssueDetector]] = []
@@ -2091,7 +2091,7 @@ class IncrementalAnalysisCacheResolver:
     def _run_serial_contextual_global_entry(self, entry: _MissingContextualGlobalDetector) -> tuple[GlobalDetectorAnalysisCacheIdentity, GlobalDetectorAnalysisCacheIdentity, list[RefactorFinding], bool]:
         return _evaluate_contextual_global_entry_readonly(entry, self._modules, self._config, self._analysis_cache, self._cache_identity.presentation_roots)
     def _contextual_global_findings(self) -> IncrementalAnalysisResult:
-        if not (detector_types := self._detector_partition.detector_types_for(DetectorCacheGranularity.CONTEXTUAL_GLOBAL)): return IncrementalAnalysisResult([], Miss)
+        if not (detector_types := detector_type_partition_detector_types_for(self._detector_partition, DetectorCacheGranularity.CONTEXTUAL_GLOBAL)): return IncrementalAnalysisResult([], Miss)
         findings: list[RefactorFinding] = []
         hit_count = 0
         if (local_modules := (self._local_detector_modules() if (has_report_filter := (self._report_scope is not None and self._report_scope.has_report_filter)) else None)) is not None:

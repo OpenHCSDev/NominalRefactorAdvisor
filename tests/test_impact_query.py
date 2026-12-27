@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from nominal_refactor_advisor.query import run_query_argv
+from nominal_refactor_advisor.query import execute_query_argv, run_query_argv
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 
 
@@ -49,11 +49,11 @@ def _write_family_repo(tmp_path: Path) -> Path:
 
 def test_impact_lists_base_overrides_and_typed_callers(tmp_path: Path, capsys) -> None:
     root = _write_family_repo(tmp_path)
-    code = run_query_argv(
-        ("--root", str(root), "--no-cache", "--json", "impact", "ArtifactType.contextualize_output")
+    res = execute_query_argv(
+        ("--root", str(root), "--no-cache", "impact", "ArtifactType.contextualize_output")
     )
-    assert code == 0
-    data = json.loads(capsys.readouterr().out)
+    assert res.exit_code == 0
+    data = res.json_payload
     assert data["method"] == "contextualize_output"
     assert len(data["base"]) == 1
     assert data["base"][0]["class_short"] == "ArtifactType"
@@ -92,11 +92,11 @@ def test_impact_text_output_includes_signatures_and_edit_set(tmp_path: Path, cap
 
 def test_impact_shows_ancestor_when_targeting_subclass(tmp_path: Path, capsys) -> None:
     root = _write_family_repo(tmp_path)
-    code = run_query_argv(
-        ("--root", str(root), "--no-cache", "--json", "impact", "ImageArtifact.contextualize_output")
+    res = execute_query_argv(
+        ("--root", str(root), "--no-cache", "impact", "ImageArtifact.contextualize_output")
     )
-    assert code == 0
-    data = json.loads(capsys.readouterr().out)
+    assert res.exit_code == 0
+    data = res.json_payload
     assert len(data["ancestors"]) == 1
     assert data["ancestors"][0]["class_short"] == "ArtifactType"
     assert len(data["base"]) == 1

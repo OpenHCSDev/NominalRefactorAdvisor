@@ -112,6 +112,5 @@ def test_uncovered_enclosing_package_detail_and_markdown_rendering(tmp_path: Pat
     md = report.format_markdown()
     assert "--with src/agent_comms --with src/agent_comms_hooks" in md
     assert "enclosing package of src/agent_comms/execution.py" in md
-    payload = cast(dict[str, Any], DiffBaseReport.project_json_object(report))
-    assert payload["uncovered_context_roots"] == ("src/agent_comms", "src/agent_comms_hooks")
-    assert payload["uncovered_context_root_details"][0]["suggested_with"] == "--with src/agent_comms"
+    assert report.uncovered_context_roots == ("src/agent_comms", "src/agent_comms_hooks")
+    assert report.uncovered_context_root_details[0].suggested_with == "--with src/agent_comms"

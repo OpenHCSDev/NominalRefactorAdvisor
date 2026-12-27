@@ -1,4 +1,5 @@
 from __future__ import annotations
+from typing import Any
 import ast
 from collections import defaultdict
 from nominal_refactor_advisor.ast_tools import ParsedModule
@@ -76,7 +77,8 @@ class RepeatedSiblingPredicateDetector(PerModuleIssueDetector):
     finding_spec = finding_spec_template(PatternId.REPEATED_SIBLING_PREDICATE, 'Sibling methods on one class repeat the same non-trivial boolean predicate', 'Three or more sibling methods or staticmethods on the same class duplicate the same non-trivial boolean predicate (such as an `all(...)`/`any(...)` comprehension or compound comparison), restating a shared invariant at every sibling instead of declaring one predicate helper or shared policy method (Paper1 Thm 4.7; IMPL-12).', 'extract the repeated predicate into one shared helper method on the class or policy base', 'three or more distinct non-dunder methods/staticmethods/classmethods on one class evaluating the exact same normalized non-trivial boolean predicate', (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.METHOD_ROLE, ObservationTag.BRANCH_DISPATCH))
     def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
         if is_test_module_path(module.file_path) or 'class ' not in module.source: return []
-        _collector_coll_classes, _collector_coll_class_bases = [], {}
+        _collector_coll_classes: list[Any] = []
+        _collector_coll_class_bases: dict[Any, Any] = {}
         class_body_collector_visit(module.module, _f_coll_classes=_collector_coll_classes, _f_coll_class_bases=_collector_coll_class_bases)
         findings: list[RefactorFinding] = []
         class_names = {qn for qn, _ in (_collector_coll_classes)}

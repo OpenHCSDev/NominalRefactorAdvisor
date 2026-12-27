@@ -73,7 +73,7 @@ class FunctionUnit(DeclarationUnit):
             acc.interface_names.add(qualified.rsplit('.', 1)[-1])
 
     @classmethod
-    def collect_used_key(cls, key, target): return (target.append(key), None)[1]
+    def collect_used_key(cls, key, target) -> None: target.append(key)
 
     @classmethod
     def is_selected_by_reads(cls, key, qualified, path, reads): return key in reads.used
@@ -94,7 +94,7 @@ class ClassHeaderUnit(DeclarationUnit):
         acc.top_level.add(qualified.split('.', 1)[0])
 
     @classmethod
-    def collect_used_key(cls, key, target): return (target.append(key), None)[1]
+    def collect_used_key(cls, key, target) -> None: target.append(key)
 
     @classmethod
     def is_selected_by_reads(cls, key, qualified, path, reads): return key in reads.used
@@ -110,7 +110,7 @@ class _ClassMemberDeclarationUnit(DeclarationUnit):
     def __call__(self): return self
 
     @classmethod
-    def collect_used_key(cls, key, target): return (target.append(key), None)[1]
+    def collect_used_key(cls, key, target) -> None: target.append(key)
 
     @classmethod
     def is_selected_by_reads(cls, key, qualified, path, reads): return key in reads.used
@@ -120,7 +120,7 @@ class FamilyUnit(DeclarationUnit):
     value = 'family'
 
     @classmethod
-    def collect_used_key(cls, key, target): return (target.append(key), None)[1]
+    def collect_used_key(cls, key, target) -> None: target.append(key)
 
     @classmethod
     def is_selected_by_reads(cls, key, qualified, path, reads): return key in reads.used

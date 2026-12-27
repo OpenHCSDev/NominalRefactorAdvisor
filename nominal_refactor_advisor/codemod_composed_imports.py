@@ -14,22 +14,22 @@ from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.restated_fact_observations import ModuleReferenceFamily
 from functools import partial
 
-def _unresolved_import_sentence(item: UnresolvedImport) -> str:
-    return f'{item.file_path}:{item.lineno} importing {item.name!r} from {item.module}'
-
 @dataclass(frozen=True)
 class UnresolvedImport:
     module: str
     name: str
     file_path: str
     lineno: int
-    _: KW_ONLY
-    _fn_sentence: Callable[[UnresolvedImport], str] = field(default=_unresolved_import_sentence)
 
     @property
     def sentence(self) -> str:
-        return self._fn_sentence(self)
-DeletedModuleImport = partial(UnresolvedImport, _fn_sentence=lambda self: f'{self.file_path}:{self.lineno} importing deleted module {self.module}')
+        return f'{self.file_path}:{self.lineno} importing {self.name!r} from {self.module}'
+
+@dataclass(frozen=True)
+class DeletedModuleImport(UnresolvedImport):
+    @property
+    def sentence(self) -> str:
+        return f'{self.file_path}:{self.lineno} importing deleted module {self.module}'
 
 @dataclass(frozen=True)
 class ComposedImports:

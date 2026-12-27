@@ -3,7 +3,7 @@ import ast
 import sys
 from collections import defaultdict, deque
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.query_ast import _collect_imports, _DeclarationFreeNames
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex, _tarjan_sccs
@@ -61,6 +61,7 @@ class InversionSeam:
     lower_callers: tuple[str, ...]
 @dataclass(frozen=True)
 class BoundaryPlan:
+    def to_dict(self) -> dict[str, object]: return asdict(self)
     lower_label: str
     upper_label: str
     forbid_externals: tuple[str, ...]

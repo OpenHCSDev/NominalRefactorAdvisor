@@ -808,7 +808,7 @@ def _find_field_subset_mixin_collapses(ctx: _LeverageContext, subtrees: Sequence
             im not in {cls_rec.owner_module, *(ch.owner_module for ch in dsubs)}
             for im in ctx.importers_by_fqn.get(cls_rec.fqn, ())
         )
-        if len(dsubs) > 6:
+        if len(dsubs) > 12:
             continue
         abs_path = str(index.module_source_path(cls_rec.owner_module))
         rel = index.relpath(abs_path)
@@ -838,7 +838,7 @@ def _find_field_subset_mixin_collapses(ctx: _LeverageContext, subtrees: Sequence
             uncovered_concrete > 6
             or (uncovered_concrete > 4 and len(dsubs) > 2)
             or (uncovered_concrete > 2 and len(dsubs) > 4)
-            or len(dsubs) > 6
+            or (uncovered_concrete > 0 and len(dsubs) > 6)
         ):
             continue
         body_stmts = [
@@ -852,6 +852,8 @@ def _find_field_subset_mixin_collapses(ctx: _LeverageContext, subtrees: Sequence
             )
         ]
         field_count = len(body_stmts)
+        if field_count > 0 and len(dsubs) > 6:
+            continue
         stmt_loc_per_child = sum(max((st.end_lineno or st.lineno) - statement_start_line(st) + 1, 1) for st in body_stmts)
         c_start = statement_start_line(cnode)
         c_end = cnode.end_lineno or cls_rec.stop_line
@@ -1041,23 +1043,23 @@ def _find_dead_classes(ctx: _LeverageContext, subtrees: Sequence[str], *, dead_m
                 ref_outside.setdefault(attr, set()).add(mn); same_scopes.setdefault(f'{mn}.{attr}', set()).add(sc)
     all_exports: dict[str, frozenset[str]] = {}
     rows: list[NetNegativeCollapseItem] = []
-    for c in index.classes_by_fqn.values():
-        if '.' in c.local_qualname or c.owner_module in dead_module_names: continue
-        abs_path = str(index.module_source_path(c.owner_module))
-        if f'{abs_path}:{c.local_qualname}' in excluded_specs: continue
+    for cls_rec in index.classes_by_fqn.values():
+        if '.' in cls_rec.local_qualname or cls_rec.owner_module in dead_module_names: continue
+        abs_path = str(index.module_source_path(cls_rec.owner_module))
+        if f'{abs_path}:{cls_rec.local_qualname}' in excluded_specs: continue
         rel = index.relpath(abs_path)
-        if subtrees and not matches_subtrees(rel, subtrees) or index.all_subclasses(c.fqn) or c.fqn in ctx.sib_fqns or c.short_name in ctx.sib_names or c.fqn in ref_fqns or c.short_name in dyn_reads or any(o != c.fqn for o in raw_base_owners.get(c.short_name, ())) or any(m != c.owner_module for m in ref_outside.get(c.short_name, ())): continue
-        if any(sc != c.fqn and not sc.startswith(f'{c.fqn}.') for sc in same_scopes.get(c.fqn, ())) or any(a in sd_fqns or a.rsplit('.', 1)[-1] in sd_names for a in (*index.c3_mro(c.fqn)[1:], *c.resolved_bases, *c.raw_bases)): continue
-        if _class_has_non_collapsible_ancestor(index, c, allow_unreg_df=True, allow_protocol=True, allow_exception=True) or c.subclass_hook_computes or any(m[0] == '__init_subclass__' for m in c.members) or any(d.rsplit('.', 1)[-1] not in _DEAD_CLASS_SAFE_DECORATORS for d in c.decorator_names): continue
-        if any(((anc := index.classes_by_fqn.get(af)) is not None and (anc.subclass_hook_computes or (any(m[0] == '__init_subclass__' for m in anc.members) and not _is_non_enumerating_init_subclass_rec(index, anc)))) or (anc is None and any(ext.subclass_hook_computes or any(m[0] == '__init_subclass__' for m in ext.members) for ext, _ in index.external_mro(af))) for af in index.c3_mro(c.fqn)[1:]): continue
-        if entry_points.protects(c.owner_module):
+        if subtrees and not matches_subtrees(rel, subtrees) or index.all_subclasses(cls_rec.fqn) or cls_rec.fqn in ctx.sib_fqns or cls_rec.short_name in ctx.sib_names or cls_rec.fqn in ref_fqns or cls_rec.short_name in dyn_reads or any(o != cls_rec.fqn for o in raw_base_owners.get(cls_rec.short_name, ())) or any(m != cls_rec.owner_module for m in ref_outside.get(cls_rec.short_name, ())): continue
+        if any(sc != cls_rec.fqn and not sc.startswith(f'{cls_rec.fqn}.') for sc in same_scopes.get(cls_rec.fqn, ())) or any(a in sd_fqns or a.rsplit('.', 1)[-1] in sd_names for a in (*index.c3_mro(cls_rec.fqn)[1:], *cls_rec.resolved_bases, *cls_rec.raw_bases)): continue
+        if _class_has_non_collapsible_ancestor(index, cls_rec, allow_unreg_df=True, allow_protocol=True, allow_exception=True) or cls_rec.subclass_hook_computes or any(m[0] == '__init_subclass__' for m in cls_rec.members) or any(d.rsplit('.', 1)[-1] not in _DEAD_CLASS_SAFE_DECORATORS for d in cls_rec.decorator_names): continue
+        if any(((anc := index.classes_by_fqn.get(af)) is not None and (anc.subclass_hook_computes or (any(m[0] == '__init_subclass__' for m in anc.members) and not _is_non_enumerating_init_subclass_rec(index, anc)))) or (anc is None and any(ext.subclass_hook_computes or any(m[0] == '__init_subclass__' for m in ext.members) for ext, _ in index.external_mro(af))) for af in index.c3_mro(cls_rec.fqn)[1:]): continue
+        if entry_points.protects(cls_rec.owner_module):
             if abs_path not in all_exports:
                 p = _parse_module_source_safe(abs_path)
                 all_exports[abs_path] = _module_all_exported_names(p[1]) if p is not None else frozenset()
-            if c.short_name in all_exports[abs_path]: continue
-        cloc = max(c.stop_line - c.start_line + 1, 1)
-        srefs, srepos = ctx.sibling_for_class(c.fqn, c.short_name)
-        rows.append(NetNegativeCollapseItem(f'{rel}:{c.start_line}', -cloc, -1, 'dead_class', c.local_qualname, f'unreferenced non-registered class (0 subclasses, 0 callers, {cloc}L)', f'nra query symbol {c.fqn} --root {index.root} --include-tests', sibling_refs=srefs, sibling_repos=srepos))
+            if cls_rec.short_name in all_exports[abs_path]: continue
+        cloc = max(cls_rec.stop_line - cls_rec.start_line + 1, 1)
+        srefs, srepos = ctx.sibling_for_class(cls_rec.fqn, cls_rec.short_name)
+        rows.append(NetNegativeCollapseItem(f'{rel}:{cls_rec.start_line}', -cloc, -1, 'dead_class', cls_rec.local_qualname, f'unreferenced non-registered class (0 subclasses, 0 callers, {cloc}L)', f'nra query symbol {cls_rec.fqn} --root {index.root} --include-tests', sibling_refs=srefs, sibling_repos=srepos))
     rows.sort(key=lambda r: (r.estimated_net_loc, r.location))
     return rows
 
@@ -3013,7 +3015,7 @@ class LeverageQueryVerb(SubtreeScoped):
         for vtm in visitor_matches: _add('collapse_visitor_to_match', vtm.class_qualname, vtm.location, vtm.estimated_net_loc, vtm.net_classes, f"ast.NodeVisitor ({vtm.visit_method_count} visit_* method(s) -> native match/case function)", vtm.command)
         for sdm in sd_matches: _add('collapse_singledispatch_to_match', sdm.dispatcher_name, sdm.location, sdm.estimated_net_loc, sdm.net_classes, f"@singledispatch ({sdm.arm_count} @register arm(s) -> native match/case function)", sdm.command)
         for sl in stateful_enums:
-            sc_n, tot_n = int(sl.extra['subclass_count']), int(sl.extra['total_subclass_count'] or sl.extra['subclass_count'])  # type: ignore[arg-type]
+            sc_n, tot_n = int(cast(Any, sl.extra['subclass_count'])), int(cast(Any, sl.extra['total_subclass_count'] or sl.extra['subclass_count']))
             _add('collapse_stateful_leaves_to_enum', sl.local_qualname, sl.location, sl.estimated_net_loc, sl.net_classes, f"stateful thin-leaf hierarchy ({f'{sc_n} dataclass leaves' if sc_n == tot_n else f'{sc_n}/{tot_n} thin leaves'} -> parameterized owner + Enum tag)", sl.command, executable=bool(sl.extra['executable']), sib=ctx.sibling_for_class(sl.cls_fqn, sl.local_qualname.rsplit('.', 1)[-1]))
         for esp in enum_pushes: _add('push_enum_switch', f"{esp.extra['enclosing_name']} -> {esp.extra['enum_local_qualname']}", esp.location, esp.estimated_net_loc, 0, f"external `{esp.extra['enum_local_qualname']}` {esp.extra['mode']} switch -> Enum property/method", esp.command)
         for ind in indirection_chains:

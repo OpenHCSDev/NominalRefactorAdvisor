@@ -2094,7 +2094,7 @@ class ConstructionReads(CreationReads):
         super().require_new_class(node, parent)
 
 @dataclass(frozen=True)
-class NewClassCall(ClassMemberAnswersABC[MemberAnswerT]):
+class NewClassCall(ClassMemberAnswersABC[CreationCode]):
     reads: CreationReads
     call: ast.Call
     def assigned(self, owner: CompactIndexedClass, declaration: CompactClassMemberDeclaration) -> CreationCode: self.reads.refuse(self.call, f'calls a value `{owner.qualname}` assigns, not a method it defines')
@@ -2109,8 +2109,8 @@ class NewClassCall(ClassMemberAnswersABC[MemberAnswerT]):
         outside = [entry.__name__ for entry in mro.__mro__ if authority.bases.is_opaque(entry)] if mro is not None else []
         self.reads.refuse(self.call, f"calls a method no scanned class declares; the MRO reaches {outside or 'an unresolved base'} outside the scan")
 
-    def annotated_property(self, owner: CompactIndexedClass, declaration: CompactAnnotatedProperty) -> MemberAnswerT: return self.defined(owner, declaration)
+    def annotated_property(self, owner: CompactIndexedClass, declaration: CompactAnnotatedProperty) -> CreationCode: return self.defined(owner, declaration)
 
-    def annotated_method(self, owner: CompactIndexedClass, declaration: CompactAnnotatedMethod) -> MemberAnswerT: return self.defined(owner, declaration)
+    def annotated_method(self, owner: CompactIndexedClass, declaration: CompactAnnotatedMethod) -> CreationCode: return self.defined(owner, declaration)
 
-    def unannotated_callable(self, owner: CompactIndexedClass, declaration: CompactCallableMemberDeclaration) -> MemberAnswerT: return self.defined(owner, declaration)
+    def unannotated_callable(self, owner: CompactIndexedClass, declaration: CompactCallableMemberDeclaration) -> CreationCode: return self.defined(owner, declaration)

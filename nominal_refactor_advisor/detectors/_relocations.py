@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.relocation_hints import member_reader_index_relocation_hint_for_members
 import ast
 import re
 from abc import abstractmethod
@@ -449,7 +450,7 @@ class OptionalFieldTrampolineDetector(SingleFamilyRestatedFactDetector):
             loc = f.evidence[0] if f.evidence else None
             site = sites_by_key.get((loc.file_path, loc.line, loc.symbol)) if loc is not None else None
             owner_mod = mod_by_path.get(loc.file_path, '') if loc is not None else ''
-            if site is not None and owner_mod and (hint := reader_index.relocation_hint_for_members((*tuple((p.strip() for p in site.detail[1].split(',') if p.strip())), site.symbol.rpartition('.')[2]), owner_mod, local_fix_label='splitting `T | None` in place or adding a callback trampoline')):
+            if site is not None and owner_mod and (hint := member_reader_index_relocation_hint_for_members(reader_index, (*tuple((p.strip() for p in site.detail[1].split(',') if p.strip())), site.symbol.rpartition('.')[2]), owner_mod, local_fix_label='splitting `T | None` in place or adding a callback trampoline')):
                 enriched.append(replace(f, summary=f'{f.summary} {hint}'))
             else: enriched.append(f)
         return enriched

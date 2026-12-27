@@ -138,7 +138,7 @@ def _decode_query_args(raw: Mapping[str, object], *, default_root: str='.', defa
     if _optional_bool(raw, 'include_tests', default_include_tests): argv.append('--include-tests')
     for spec in _QUERY_OPTION_SPECS: spec.decode_argv(raw, argv)
     for sibling_root in _optional_str_tuple(raw, 'with_roots') or default_with_roots: argv.extend(('--with', sibling_root))
-    return _NraQueryToolArgs(verb=verb, targets=targets, root=_optional_str(raw, 'root', default_root).strip() or default_root, flag_argv=tuple(argv), output_format=output_format)
+    return _NraQueryToolArgs(verb=verb, targets=targets, root=_optional_str(raw, 'root', default_root).strip() or default_root, flag_argv=tuple(argv))
 
 def _query_item_properties(verb_names: Sequence[str], format_names: Sequence[str]) -> dict[str, object]:
     props: dict[str, object] = {'verb': {'type': 'string', 'enum': list(verb_names), 'description': 'Query verb: leverage, mro, symbol, field, family-keys, file-context, deps, external-deps, slice, producers, calls, sinks, parallel-paths, argv-builders, adoption-matrix.'}, 'targets': {'type': 'array', 'items': {'type': 'string'}, 'description': 'One or more targets (class names, Class.member, bare methods, field names, file paths, or dotted module names).'}, 'root': {'type': 'string', 'default': '.', 'description': 'Repository root path to query.'}, 'include_tests': {'type': 'boolean', 'default': False, 'description': 'Include tests/ and test_*.py modules.'}}
@@ -223,7 +223,8 @@ class _ToolsCallMethodHandler(_McpMethodHandler):
     def handle(cls, params: Mapping[str, object], server: NraMcpServer) -> dict[str, object] | None:
         tool_name = _optional_str(params, 'name').strip()
         if (handler_cls := _McpToolHandler.__registry__.get(tool_name)) is None: raise ValueError(f"Unknown tool {tool_name!r}; expected one of: {', '.join(sorted(_McpToolHandler.__registry__))}")
-        arg_map = _PayloadValueAdapter.decode(params.get('arguments')).as_optional_mapping("Tool 'arguments'")
+        raw_arguments = params.get('arguments')
+        arg_map = {} if raw_arguments is None else _as_mapping(raw_arguments, "Tool 'arguments'")
         record_ghost_hit(f'nra:mcp:{handler_cls.tool_name}', repo='NominalRefactorAdvisor')
         return handler_cls.execute(arg_map, server)
 
@@ -243,7 +244,7 @@ class NraMcpServer:
             tool_args = _decode_query_args(raw_args)
             result, warm_hit, module_count = self._run_one_query(tool_args)
         except ValueError as exc: return {'content': [{'type': 'text', 'text': f'nra_query error: {exc}'}], 'isError': True}
-        return {'content': [{'type': 'text', 'text': tool_args.output_format.render(result)}], 'isError': result.exit_code != 0, '_meta': {'warm_index_hit': warm_hit, 'elapsed_ms': round((time.perf_counter() - t0) * 1000.0, 2), 'module_count': module_count, 'exit_code': result.exit_code}}
+        return {'content': [{'type': 'text', 'text': _render_query_result(result)}], 'isError': result.exit_code != 0, '_meta': {'warm_index_hit': warm_hit, 'elapsed_ms': round((time.perf_counter() - t0) * 1000.0, 2), 'module_count': module_count, 'exit_code': result.exit_code}}
     def execute_nra_query_batch(self, raw_args: Mapping[str, object]) -> dict[str, object]:
         t0 = time.perf_counter()
         try:
@@ -372,7 +373,8 @@ class NraMcpServer:
         except ValueError as exc: return None if not request.has_id else {'jsonrpc': '2.0', 'id': request.id, 'error': {'code': _JSONRPC_INVALID_PARAMS, 'message': str(exc)}}
         except Exception as exc: return None if not request.has_id else {'jsonrpc': '2.0', 'id': request.id, 'error': {'code': _JSONRPC_INTERNAL_ERROR, 'message': f'{type(exc).__name__}: {exc}'}}
         if not request.has_id or result is None: return None
-        result['_meta'] = {**_PayloadValueAdapter.decode(result.get('_meta', {})).as_mapping('MCP result metadata'), 'nra_runtime': self.runtime_metadata}
+        raw_meta = result.get('_meta')
+        result['_meta'] = {**({} if raw_meta is None else _as_mapping(raw_meta, 'MCP result metadata')), 'nra_runtime': self.runtime_metadata}
         return {'jsonrpc': '2.0', 'id': request.id, 'result': result}
     def serve_stdio(self, reader: BinaryIO | None=None, writer: BinaryIO | None=None) -> int:
         transport = _StdioJsonRpcTransport(reader or sys.stdin.buffer, writer or sys.stdout.buffer)

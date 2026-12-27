@@ -699,7 +699,7 @@ class SourceNativeTypeCapture(NativeTypeCapture, OpaqueCapturedObjectOperations)
     native_type = AliasProperty[type]('value.native_type')
     def _native_scalar_value(self): return self.value.require_native_scalar()
 
-    def require_closed(self): return (self.entry.native_value(self.value), None)[1]
+    def require_closed(self) -> None: self.entry.native_value(self.value)
 
 @dataclass(frozen=True, eq=False)
 class SourceFreshCellCapture(NativeTypeCapture, OpaqueCapturedObjectOperations):
@@ -727,7 +727,7 @@ class SourceFreshCellCapture(NativeTypeCapture, OpaqueCapturedObjectOperations):
         if self.entry.native_class_entry is not namespace: raise ValueError('Construction cell belongs to a foreign native frame')
         if len(tuple((binding for binding in self.entry.native_bindings if binding.name == field.value and binding.value is self.value))) != 1: field.require_default()
 
-    def require_closed(self): return (self.entry.native_value(self.value), None)[1]
+    def require_closed(self) -> None: self.entry.native_value(self.value)
 
 @dataclass(frozen=True, eq=False)
 class SourceClassCellResultCheck:
@@ -1829,7 +1829,7 @@ class SourceExecutionABC(NativeReferenceEnvironment, CompactMutationResolverABC[
             if kernel is not self.kernel: raise ValueError('Entry contents require their original kernel')
             self.entry.require_available(kernel, prefix)
             return self.initial_contents
-        return super().entry_contents(kernel, namespace, prefix)
+        return namespace.entry_contents(kernel, prefix)
     _closed_storage_operations: set[SourceFlowOperation] = field(default_factory=set, init=False, repr=False)
     require_operation_completion = AliasProperty[Callable[[SourceActivationAuthorityABC], None]]('entry.require_operation_completion')
     require_native_behavior = AliasProperty[Callable[[SourceActivationAuthorityABC], None]]('entry.require_native_behavior')

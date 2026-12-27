@@ -28,7 +28,7 @@ _FORBIDDEN_LAUNDERING_TOKENS: tuple[str, ...] = (
 
 _TYPE_CALL_RE = re.compile(r'\btype\s*\([^)]*,')
 
-def _simulate_file_after_edits(source: str, edits: Sequence[PhysicalSourceEdit]) -> str:
+def _simulate_file_after_edits(source: str, edits: Sequence[SourceSpanEdit]) -> str:
     lines = source.splitlines(keepends=True)
     for edit in sorted(edits, key=lambda e: (e.start_line, e.end_line), reverse=True):
         lines[edit.start_line - 1 : edit.end_line] = list(edit.replacement_lines)
@@ -36,11 +36,11 @@ def _simulate_file_after_edits(source: str, edits: Sequence[PhysicalSourceEdit])
 
 def _check_zero_laundering_and_compression(
     sources_by_path: Mapping[str, str],
-    edits: Sequence[PhysicalSourceEdit],
+    edits: Sequence[SourceSpanEdit],
     base_qualname: str,
     leaf_count: int,
 ) -> None:
-    edits_by_file: dict[str, list[PhysicalSourceEdit]] = defaultdict(list)
+    edits_by_file: dict[str, list[SourceSpanEdit]] = defaultdict(list)
     for edit in edits:
         edits_by_file[edit.file_path].append(edit)
     total_before_lines = 0

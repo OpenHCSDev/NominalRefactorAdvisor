@@ -395,7 +395,7 @@ def _empty_literal_target_call_site_family_sites(parsed_module: ParsedModule) ->
     for call_node, method_name in _visitor_empty_calls:
         yield restating_site(parsed_module, call_node, method_name, method_name, (ast.unparse(call_node),))
 EmptyLiteralTargetCallSiteFamily = scan_site_family('EmptyLiteralTargetCallSiteFamily', _empty_literal_target_call_site_family_sites, _empty_literal_target_call_site_family_facts, item_type=ScanModule)
-class EmptyLiteralTargetCallDetector(ScanJoinedEscapeDetector[ScanSiteT, ScanFactsT, ContextT]):
+class EmptyLiteralTargetCallDetector(ScanJoinedEscapeDetector[RestatingSite, TargetContextFacts, frozenset[str]]):
     module_projection_family = EmptyLiteralTargetCallSiteFamily
     supports_focused_report_scope = True
     @classmethod
@@ -724,7 +724,7 @@ def _import_only_for_module_name_site_family_sites(parsed_module: ParsedModule) 
         if not (bound in rebound or not (read_chains := uses[bound]) or any((loaded == target_module or loaded.startswith(f'{target_module}.') for loaded in eagerly_loaded_modules))) and all((chain and chain[-1] == '__name__' for chain in read_chains)):
             yield ModuleNameCandidateSite(file_path=parsed_module.file_path, lineno=stmt.lineno, symbol=bound, group=target_module, detail=(bound, target_module), target_module=target_module, is_direct_import=is_direct_import)
 ImportOnlyForModuleNameSiteFamily = scan_site_family('ImportOnlyForModuleNameSiteFamily', _import_only_for_module_name_site_family_sites, _import_only_for_module_name_site_family_facts, item_type=ScanModule)
-class ImportOnlyForModuleNameDetector(ScanJoinedEscapeDetector[ScanSiteT, ScanFactsT, ContextT]):
+class ImportOnlyForModuleNameDetector(ScanJoinedEscapeDetector[ModuleNameCandidateSite, str, frozenset[str]]):
     supports_focused_report_scope = True
     module_projection_family = ImportOnlyForModuleNameSiteFamily
     @classmethod

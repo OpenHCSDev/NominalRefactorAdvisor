@@ -1,4 +1,5 @@
 from __future__ import annotations
+from typing import Any
 import logging
 from functools import cached_property
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
@@ -349,13 +350,13 @@ class SourceTexts(SourceState):
             with super().scoped_session(asked_spans) as session:
                 yield session
             return
-        session, owned = self._active_or_seeded_fg(AskedFilesRequest(frozenset((span.file_path for span in asked_spans))))
-        if session is not None:
+        fg_session, owned = self._active_or_seeded_fg(AskedFilesRequest(frozenset((span.file_path for span in asked_spans))))
+        if fg_session is not None:
             if not owned:
-                yield session
+                yield fg_session
                 return
             try:
-                yield session
+                yield fg_session
             finally:
                 session.stop()
             return
@@ -952,19 +953,19 @@ class DeferredTypeChecker(TypeCheckerSession):
     def status(self) -> str:
         return 'not started' if self._started is None else self._started.status
 
-def _type_info_conjunction(info: object, types: ModuleType) -> tuple[str, ...]:
+def _type_info_conjunction(info: Any, types: ModuleType) -> tuple[str, ...]:
     if getattr(info, 'is_intersection', False):
         return tuple(chain.from_iterable((_classes_of(base, types) for base in info.bases)))
     return (info.fullname,)
 
-def _type_info_families(info: object) -> tuple[str, ...]:
+def _type_info_families(info: Any) -> tuple[str, ...]:
     if getattr(info, 'is_intersection', False):
         return tuple((base.type.fullname for base in info.bases if not base.type.is_protocol and base.type.fullname != 'builtins.object'))
     if not getattr(info, 'is_protocol', False):
         return (info.fullname,)
     return ()
 
-def _instance_conjunction(proper: Type, types: ModuleType) -> tuple[str, ...]:
+def _instance_conjunction(proper: Any, types: ModuleType) -> tuple[str, ...]:
     return _type_info_conjunction(proper.type, types)
 
 def _conjunctions_of(found: Type, mypy_types: ModuleType | None=None) -> tuple[tuple[str, ...], ...]:

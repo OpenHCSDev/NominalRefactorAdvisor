@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from nominal_refactor_advisor.query import run_query_argv
+from nominal_refactor_advisor.query import execute_query_argv, run_query_argv
 from nominal_refactor_advisor.query_verbs.leverage import NetNegativeCollapseItem
 
 
@@ -112,8 +112,9 @@ def use_{i}(v: int) -> int:
     assert "[collapse_namespace_class]" not in sec1
 
     # JSON payload includes rollup metadata and puts higher -LOC targets ahead of tiny proved ones
-    assert run_query_argv(["leverage", "--json", str(tmp_path)]) == 0
-    payload = json.loads(capsys.readouterr().out)
+    _res = execute_query_argv(["leverage", str(tmp_path)])
+    assert _res.exit_code == 0
+    payload = _res.json_payload
     rollup = payload["native_recipe_rollup"]
     assert rollup["count"] >= 5
     assert rollup["total_estimated_net_loc"] < 0
@@ -207,8 +208,9 @@ def keep_types() -> tuple[type, type]:
     assert "pkg.alpha.records.RecordBase" in text_out
     assert "thin <=15L" in text_out
 
-    assert run_query_argv(["leverage", "--json", str(tmp_path)]) == 0
-    payload = json.loads(capsys.readouterr().out)
+    _res = execute_query_argv(["leverage", str(tmp_path)])
+    assert _res.exit_code == 0
+    payload = _res.json_payload
     gens = payload["architectural_generators"]
     assert any(g["axis"] == "class_family" and g["label"] == "pkg.alpha.records.RecordBase" for g in gens)
     family_gen = next(g for g in gens if g["axis"] == "class_family" and g["label"] == "pkg.alpha.records.RecordBase")
@@ -288,8 +290,9 @@ def test_class_dense_module_and_hollow_enum_loc_estimate(tmp_path: Path, capsys)
         )
     (pkg / "statuses.py").write_text("\n".join(hollow_lines), encoding="utf-8")
 
-    assert run_query_argv(["leverage", "--json", str(tmp_path)]) == 0
-    payload = json.loads(capsys.readouterr().out)
+    _res = execute_query_argv(["leverage", str(tmp_path)])
+    assert _res.exit_code == 0
+    payload = _res.json_payload
 
     monoliths = payload["monoliths"]
     dense_row = next(m for m in monoliths if m["file"] == "pkg/dense_models.py")
@@ -416,8 +419,9 @@ def check(obj: object) -> bool:
     spine_lines.extend([f"class SpineLeaf({prev}):", "    pass", ""])
     (pkg / "spine.py").write_text("\n".join(spine_lines), encoding="utf-8")
 
-    assert run_query_argv(["leverage", "--json", "--limit", "0", str(tmp_path)]) == 0
-    payload = json.loads(capsys.readouterr().out)
+    _res = execute_query_argv(["leverage", "--limit", "0", str(tmp_path)])
+    assert _res.exit_code == 0
+    payload = _res.json_payload
     gens = payload["architectural_generators"]
 
     # Pass #5 + #3: SpecBase proposes collapse_closed_leaves_to_nominal_enum with strict_nominal_leaf_count == 1

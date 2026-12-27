@@ -107,6 +107,30 @@ def _run_query_through_heavy_server(argv: tuple[str, ...], root_path: Path, with
     def _dispatch(_inv: QueryInvocation) -> int: return local_run()
     return _dispatch(invocation)
 
+def execute_query_argv(argv: Sequence[str]) -> QueryResult:
+    verb_cls, args = parse_query_argv(argv)
+    root_path = verb_cls.resolve_root(args)
+    resolved_with_roots = tuple((ExecutionWorkingDirectory.resolve(root) for root in args.with_roots))
+    for root in (root_path, *resolved_with_roots): SourceRoot.admit(root)
+    with QueryProgress.run():
+        if not resolved_with_roots:
+            fast_t0 = time.perf_counter()
+            if (fast_hit := verb_cls.fast_absent_result(root_path, args, include_tests=bool(args.include_tests))) is not None:
+                fast_result, coverage = fast_hit
+                record_ghost_hit(f'nra:query:{verb_cls.verb_name}', repo='NominalRefactorAdvisor')
+                if not verb_cls.suppresses_read_footer(args): fast_result = fast_result.extended(['', f"READ: {coverage} (add --with ROOT to count a consumer repository's uses)"], read_roots=[coverage])
+                if args.timing: print(f'[nra query] modules=0 cached=0 parsed=0 load={time.perf_counter() - fast_t0:.3f}s', file=sys.stderr)
+                return fast_result
+        cache_dir_override = ExecutionWorkingDirectory.resolve(args.cache_dir) if args.cache_dir else None
+        index = RepositoryQueryIndex.load(root_path, include_tests=bool(args.include_tests), use_cache=not bool(args.no_cache), cache_dir=cache_dir_override)
+        siblings = load_sibling_indexes(tuple((str(root) for root in resolved_with_roots)), include_tests=bool(args.include_tests), use_cache=not bool(args.no_cache), cache_dir=cache_dir_override)
+        if (skipped_foreign := (*index.skipped_foreign_syntax, *(item for sibling in siblings for item in sibling.skipped_foreign_syntax))):
+            print(f'[nra query] skipped {len(skipped_foreign)} non-Python-3 file(s) with foreign syntax (e.g. {skipped_foreign[0].format_notice()}); pass --root <owned_file_or_dir> to scope to owned sources', file=sys.stderr)
+        QueryProgress.phase(f'Resolving {args.verb} query')
+        result = execute_query_with_index(index, verb_cls, args, siblings)
+        if args.timing: print(f'[nra query] modules={len(index.modules)} cached={index.cache_hit_count} parsed={index.parsed_count} load={index.load_seconds:.3f}s', file=sys.stderr)
+        return result
+
 def run_query_argv(argv: Sequence[str], *, use_heavy_run: bool=False) -> int:
     if not argv:
         _build_query_parser(registered_query_verbs()).print_help()
@@ -121,28 +145,12 @@ def run_query_argv(argv: Sequence[str], *, use_heavy_run: bool=False) -> int:
         for root in (root_path, *resolved_with_roots): SourceRoot.admit(root)
     except (ValueError, OSError) as error: parser.error(str(error))
     def _run_local() -> int:
-        with QueryProgress.run():
-            if not resolved_with_roots:
-                fast_t0 = time.perf_counter()
-                if (fast_hit := verb_cls.fast_absent_result(root_path, args, include_tests=bool(args.include_tests))) is not None:
-                    fast_result, coverage = fast_hit
-                    record_ghost_hit(f'nra:query:{verb_cls.verb_name}', repo='NominalRefactorAdvisor')
-                    if not verb_cls.suppresses_read_footer(args): fast_result = fast_result.extended(['', f"READ: {coverage} (add --with ROOT to count a consumer repository's uses)"], read_roots=[coverage])
-                    if args.timing: print(f'[nra query] modules=0 cached=0 parsed=0 load={time.perf_counter() - fast_t0:.3f}s', file=sys.stderr)
-                    print(fast_result.text)
-                    return fast_result.exit_code
-            cache_dir_override = ExecutionWorkingDirectory.resolve(args.cache_dir) if args.cache_dir else None
-            try:
-                index = RepositoryQueryIndex.load(root_path, include_tests=bool(args.include_tests), use_cache=not bool(args.no_cache), cache_dir=cache_dir_override)
-                siblings = load_sibling_indexes(tuple((str(root) for root in resolved_with_roots)), include_tests=bool(args.include_tests), use_cache=not bool(args.no_cache), cache_dir=cache_dir_override)
-            except (ValueError, OSError, SyntaxError) as error: parser.error(str(error))
-            if (skipped_foreign := (*index.skipped_foreign_syntax, *(item for sibling in siblings for item in sibling.skipped_foreign_syntax))):
-                print(f'[nra query] skipped {len(skipped_foreign)} non-Python-3 file(s) with foreign syntax (e.g. {skipped_foreign[0].format_notice()}); pass --root <owned_file_or_dir> to scope to owned sources', file=sys.stderr)
-            QueryProgress.phase(f'Resolving {args.verb} query')
-            result = execute_query_with_index(index, verb_cls, args, siblings)
-            if args.timing: print(f'[nra query] modules={len(index.modules)} cached={index.cache_hit_count} parsed={index.parsed_count} load={index.load_seconds:.3f}s', file=sys.stderr)
-            print(result.text)
-            return result.exit_code
+        try:
+            result = execute_query_argv(argv)
+        except (ValueError, OSError, SyntaxError) as error:
+            parser.error(str(error))
+        print(result.text)
+        return result.exit_code
     return _run_query_through_heavy_server(tuple(argv), root_path, resolved_with_roots, _run_local) if use_heavy_run else _run_local()
 
 def process_main() -> int:

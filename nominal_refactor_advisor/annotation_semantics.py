@@ -26,10 +26,19 @@ class TypeQualifier(Enum):
     def qualified_names(self) -> frozenset[str]: return frozenset((f'{module}.{self.value}' for module in TYPING_MODULES))
     @classmethod
     def qualifies(cls, qualified: str) -> bool: return any((qualified in qualifier.qualified_names for qualifier in cls))
-def _class_var_annotation_authority_annotation_root_name(self: str, annotation):
-    return annotation.id if isinstance(annotation, ast.Name) else annotation.attr if isinstance(annotation, ast.Attribute) else _class_var_annotation_authority_annotation_root_name(self, annotation.value) if isinstance(annotation, ast.Subscript) else None
+@dataclass(frozen=True)
+class ClassVarAnnotationAuthority:
+    root_name: str = TypeQualifier.CLASS_VARIABLE.value
+    def matches(self, annotation): return self.annotation_root_name(annotation) == self.root_name
+    def matches_source(self, annotation_source): return self.annotation_source_root_name(annotation_source) == self.root_name
+    def annotation_root_name(self, annotation): return annotation.id if isinstance(annotation, ast.Name) else annotation.attr if isinstance(annotation, ast.Attribute) else self.annotation_root_name(annotation.value) if isinstance(annotation, ast.Subscript) else None
+    @staticmethod
+    def annotation_source_root_name(annotation_source): return annotation_source.partition('[')[0].strip().rsplit('.', maxsplit=1)[-1]
 
-CLASSVAR_ANNOTATION_AUTHORITY = (TypeQualifier.CLASS_VARIABLE.value)
+def _class_var_annotation_authority_annotation_root_name(self: object, annotation):
+    return CLASSVAR_ANNOTATION_AUTHORITY.annotation_root_name(annotation)
+
+CLASSVAR_ANNOTATION_AUTHORITY = ClassVarAnnotationAuthority()
 
 @dataclass(frozen=True)
 class NominalAnnotationSourceAuthority:
@@ -81,6 +90,7 @@ class StringizedAnnotationSurface:
     def from_annotation(cls, expression: ast.expr, *, owner_classes: tuple[ast.ClassDef, ...]=()) -> tuple[StringizedAnnotationSurface, ...]: return tuple((cls(literal=literal, owner_classes=owner_classes) for literal in _stringized_annotation_literal_collector_collect(expression)))
     @cached_property
     def expression(self) -> ast.expr | None:
+        if not isinstance(self.literal.value, str): return None
         try: expression = ast.parse(self.literal.value, mode='eval').body
         except SyntaxError: return None
         return expression
@@ -102,7 +112,7 @@ _STRINGIZED_ANNOTATION_LITERAL_COLLECTOR__VALUE_PARAMETER_ROOTS = frozenset(('Li
 _STRINGIZED_ANNOTATION_LITERAL_COLLECTOR__TYPE_THEN_VALUE_PARAMETER_ROOTS = frozenset(('Annotated',))
 
 def _stringized_annotation_literal_collector_collect(expression: ast.expr) -> tuple[ast.Constant, ...]:
-    _collector_coll_literals = []
+    _collector_coll_literals: list[ast.Constant] = []
     _stringized_annotation_literal_collector_visit_type_expression(expression, _f_coll_literals=_collector_coll_literals)
     return tuple((_collector_coll_literals))
 

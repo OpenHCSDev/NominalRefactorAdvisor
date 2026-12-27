@@ -586,7 +586,6 @@ class DetectorContributionEvidence:
     mro_resolution_path: tuple[NominalDeclarationIdentity, ...]
     member_evidence: tuple[NominalContractMemberEvidence, ...]
 
-
 def finding_recipe_plan_summary_recipe_line(recipe: RefactorRecipe) -> str:
     targets: dict[str, list[str]] = {}
     for operation in recipe.operations:
@@ -684,14 +683,7 @@ _CLI_ARGUMENT_SPECS = (*DIFF_BASE_CLI_SPECS, CliArgumentSpec(flags=('--include-c
 def _count_only_execution_plan_payload(report: RefactorExecutionPlanReport) -> PayloadObject:
     return {**asdict(report), 'edges': (), 'edge_payload_mode': 'count_only', 'edge_count': len(report.edges)}
 
-def json_loop_cache_payload_builder_build(cached: AnalysisFindingSummaryCachePayload, timing: ScanTiming, roots: tuple[Path, ...], source_policy: PythonSourcePathPolicy) -> PayloadObject:
-    payload_started = perf_counter()
-    payload = asdict(JsonFindingPayloadEnvelope(summary=cached.summary, section_policy=JsonPayloadProfile.loop.sections, finding_payload=[]))
-    payload['scan_status'] = asdict(JsonScanStatus.exact_cache(cached.identity, roots, source_policy))
-    payload['active_finding_surface'] = 'raw_findings'
-    payload['timing'] = asdict(timing)
-    payload['payload_timing'] = asdict(JsonPayloadBuildTiming(total_seconds=round(perf_counter() - payload_started, 3)))
-    return payload
+
 
 @dataclass(frozen=True, kw_only=True)
 class SemanticDescentSource:
@@ -734,7 +726,7 @@ class CodemodFindingProjectionAuthority:
     def project(self, workflow_scan: CodemodWorkflowScan, simulation: CodemodSimulationReport, *, source_sequence: CodemodPlanSequence | None=None, expected_removed_finding_ids: tuple[str, ...]=()) -> CodemodProjectedFindingReport:
         report = CodemodSimulationFindingProjection(modules=tuple(workflow_scan.modules), findings=tuple(workflow_scan.findings), simulation=simulation, config=self.config, roots=self.scope.analysis_roots, report_roots=self.scope.report_roots, analysis_workers=self.analysis_workers, semantic_descent_source=self.semantic_descent_source, source_sequence=source_sequence, expected_removed_finding_ids=expected_removed_finding_ids, include_source_index=self.include_source_index, include_continuation=self.continuation_plan_out is not None).report()
         if self.continuation_plan_out is not None:
-            self.continuation_plan_out.write_text(repr(asdict(report.continuation_report.continuation_sequence) + '\n'))
+            self.continuation_plan_out.write_text(repr(asdict(report.continuation_report.continuation_sequence)) + '\n')
         return report
 
 def codemod_refactor_concept_from_args(args: argparse.Namespace) -> type[RefactorConcept]:
@@ -822,7 +814,7 @@ def format_economics_markdown(economics: RefactorEvidenceEconomics, change_budge
 def format_structural_overlap_markdown(structural_overlap: StructuralOverlapReport) -> str:
     lines = ['Structural-overlap evidence (non-actionable):', f'   - Observed keys: {structural_overlap.observed_key_count}; groups: {structural_overlap.group_count}', '   - These groups share a current-snapshot coordinate. They do not prove an authority choice, finding removal, or trajectory.']
     for group in structural_overlap.groups[:10]:
-        lines.append(f'   - {group.key.axis.value} `{group.key.label}` -> {group.finding_count} finding(s), {group.detector_count} detector(s), {group.file_count} file(s)')
+        lines.append(f'   - {(group.key.axis if isinstance(group.key.axis, str) else group.key.axis.value)} `{group.key.label}` -> {group.finding_count} finding(s), {group.detector_count} detector(s), {group.file_count} file(s)')
         lines.append('     detectors: ' + ', '.join(group.detector_ids))
     return '\n'.join(lines)
 
@@ -1212,7 +1204,20 @@ class CliEarlyExitCommand(CliCommand):
         return cls.request_invocation(invocation).run()
 
 
-class CalibrationCliCommand(CliEarlyExitCommand):
+class CliReportCommand(CliEarlyExitCommand):
+    exit_code = ConstantProperty[int](0)
+
+    @property
+    @abstractmethod
+    def markdown(self) -> str:
+        raise NotImplementedError
+
+    def run(self) -> int:
+        with self.installed_module_cache():
+            print(self.markdown)
+            return self.exit_code
+
+class CalibrationCliCommand(CliReportCommand):
     command_id = 'calibrate'
     cache_root = AliasProperty[Path]('args.calibrate.parent')
 
@@ -1232,12 +1237,7 @@ class CalibrationCliCommand(CliEarlyExitCommand):
     def exit_code(self) -> int:
         return 1 if self.args.fail_on_calibration_regression and (not self.report.passes) else 0
 
-    def run(self) -> int:
-        with self.installed_module_cache():
-            print(repr(asdict(self.report)) if False else self.markdown)
-            return self.exit_code
-
-class DiffBaseCliCommand(NativeSourceCliCommand, CliEarlyExitCommand, DiffRequestInvocation):
+class DiffBaseCliCommand(NativeSourceCliCommand, CliReportCommand, DiffRequestInvocation):
     command_id = 'diff_base'
 
     @classmethod
@@ -1269,7 +1269,7 @@ class DiffBaseCliCommand(NativeSourceCliCommand, CliEarlyExitCommand, DiffReques
             write_clean_diff_base_receipt(self.report, self.requested_paths)
         return code
 
-class ClassZeroCliCommand(CliEarlyExitCommand):
+class ClassZeroCliCommand(CliReportCommand):
     command_id = 'class_zero'
 
     @classmethod
@@ -1294,11 +1294,6 @@ class ClassZeroCliCommand(CliEarlyExitCommand):
     @property
     def exit_code(self) -> int:
         return 1 if self.args.expect_zero and self.report.survivors else 0
-
-    def run(self) -> int:
-        with self.installed_module_cache():
-            print(repr(asdict(self.report)) if False else self.markdown)
-            return self.exit_code
 
 class SingleRootReportCliCommand(CliEarlyExitCommand):
     exit_code = ConstantProperty[int](0)
@@ -1504,7 +1499,7 @@ class CodemodCliExecution(CodemodSourceSnapshotRequired):
         return None if not self.execution_request.mode.requested else self.execution_request.execute(self.required_source_snapshot(), self)
 
     def present_preflight(self, report: CodemodPlanPreflightReport) -> None:
-        print(repr(asdict(CodemodPlanPreflightPayload(report))))
+        print(repr(asdict(report)))
 
     def present_simulation(self, sequence_simulation: CodemodPlanSequenceSimulation, *, applied: bool) -> None:
         simulation = sequence_simulation.simulation
@@ -1684,11 +1679,20 @@ class FindingRecipePlanSynthesisExecution(ABC):
     plan: FindingRecipePlan
     finding_plan = AliasProperty[FindingRecipePlan]('plan')
 
+    def unexecuted_payload(self) -> PayloadObject:
+        return asdict(self.plan)
+
+    def preflight_payload(self, report: CodemodPlanPreflightReport) -> PayloadObject:
+        return {'plan': asdict(self.plan), 'preflight_report': asdict(report), 'is_clean': report.is_clean}
+
+    def simulation_result_payload(self, simulation: FindingRecipePlanSimulation) -> PayloadObject:
+        return asdict(simulation)
+
     def simulation_payload(self, simulation: FindingRecipePlanSimulation, *, applied: bool) -> PayloadObject:
         return {**self.simulation_result_payload(simulation), 'applied': applied, 'unified_diff': self.snapshot.unified_diff(simulation.simulation)}
 
     def operation_preflight_failure_payload(self, error: CodemodOperationPreflightError) -> PayloadObject:
-        return {**self.unexecuted_payload(), **asdict(CodemodPreflightFailurePayload(error.presented))}
+        return {**self.unexecuted_payload(), 'preflight_errors': [asdict(item) for item in error.presented]}
 
     def with_projected_findings(self, payload: PayloadObject, report: CodemodProjectedFindingReport) -> PayloadObject:
         return {**payload, 'projected_findings': asdict(report)}
@@ -1702,13 +1706,13 @@ class FindingRecipePlanSynthesisExecution(ABC):
         if self.summary_apply_command is not None:
             print(finding_recipe_plan_summary_render(self.finding_plan, self.summary_apply_command, self.execution_request.mode.applies_changes, 20))
         if self.owner_picks_template_out is not None:
-            self.owner_picks_template_out.write_text(repr(OwnerPicks.template_payload(self.workflow_scan.findings, {record.finding_id: record.reason for record in synthesis_report.records if NeededInput.OWNER_PICK in record.needs}) + '\n'))
+            self.owner_picks_template_out.write_text(repr(OwnerPicks.template_payload(self.workflow_scan.findings, {record.finding_id: record.reason for record in synthesis_report.records if NeededInput.OWNER_PICK in record.needs})) + '\n')
         if self.execution_request.mode.applies_changes and self.finding_plan.application_blocked:
             return self._emit_application_blocked(synthesis_report)
         if self.plan_out is not None:
             if (exportable := self.finding_plan.exportable_plan_document) is None:
                 return self._emit_application_blocked(synthesis_report)
-            self.plan_out.write_text(repr(asdict(exportable) + '\n'))
+            self.plan_out.write_text(repr(asdict(exportable)) + '\n')
         if not self.execution_request.mode.requested:
             return 0
         if not self.finding_plan.document.has_recipes:
@@ -1762,7 +1766,7 @@ class CodemodRefactorGoalCliCommand(CodemodScanCliCommand):
         report = CodemodRefactorGoalRunner(resolved_dir=self.parse_cache_dir, enabled=self.args.use_parse_cache, roots=self.roots, report_roots=self.report_roots, config=self.config, analysis_workers=self.args.analysis_workers, guard_suite=self.execution_request.sequence.guard_suite, dry_run=not self.execution_request.mode.applies_changes, initial_scan=CodemodWorkflowScan(modules=self.modules, findings=self.findings), migration_type=migration_type, trajectory_budget=CodemodRefactorTrajectoryBudget(max_depth=self.args.codemod_goal_max_stages, max_states=self.args.codemod_goal_max_states, recipe_frontier=FindingRecipeFrontierBudget(max_candidate_batches=self.args.codemod_goal_max_branches)), owner_picks=(None if self.args.codemod_owner_picks is None else OwnerPicks.read(self.args.codemod_owner_picks)) if self.args.require_owner_picks else OwnerPicks.with_defaults(self.findings, explicit=None if self.args.codemod_owner_picks is None else OwnerPicks.read(self.args.codemod_owner_picks), used_names=self._existing_declared_names())).run()
         pass
         if report.stop_reason.completed and self.args.codemod_plan_out is not None:
-            self.args.codemod_plan_out.write_text(repr(replay_plan_payload) + '\n', encoding='utf-8')
+            self.args.codemod_plan_out.write_text(repr(asdict(report.replay_sequence)) + '\n', encoding='utf-8')
         print(report.to_markdown())
         return 0 if report.stop_reason.completed else 1
 

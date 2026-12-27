@@ -1016,7 +1016,7 @@ def _collect_transitive_dynamic_dependencies(
         if (fp, nm) in seen or nm not in synths_by_file.get(fp, {}):
             continue
         seen.add((fp, nm))
-        if snapshot.allows_writes_to(fp):
+        if not snapshot.read_only_violation_paths((fp,)):
             needed[fp].add(nm)
         # 1. Include all dynamic MRO ancestors via overlap_class_index
         if (sym := by_loc.get((fp, nm))) is not None:

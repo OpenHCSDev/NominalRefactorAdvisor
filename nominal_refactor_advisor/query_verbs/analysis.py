@@ -592,8 +592,8 @@ class ParallelPathsQueryVerb(MergedSiblingsQueryVerbMixin, _OptionalTargetQueryV
         new_keys: frozenset[str] = frozenset()
         if args.diff_base:
             with index.at_revision(args.diff_base) as base_index: base_a, base_b, base_c = cls._findings(base_index, args, target_filter, subtrees)
-            base_keys = frozenset((key for row in (*base_a, *base_b) for key in row.member_keys())) | frozenset((group.key for _row, groups in base_c for group in groups))
-            new_keys = (frozenset((key for row in (*method_clusters, *motif_clusters) for key in row.member_keys())) | frozenset((group.key for _row, groups in state_clusters for group in groups))) - base_keys
+            base_keys = frozenset((key for row in base_a for key in row.member_keys())) | frozenset((key for row in base_b for key in row.member_keys())) | frozenset((group.key for _row, groups in base_c for group in groups))
+            new_keys = (frozenset((key for row in method_clusters for key in row.member_keys())) | frozenset((key for row in motif_clusters for key in row.member_keys())) | frozenset((group.key for _row, groups in state_clusters for group in groups))) - base_keys
             method_clusters = [row for row in method_clusters if row.member_keys() & new_keys]
             motif_clusters = [row for row in motif_clusters if row.member_keys() & new_keys]
             state_clusters = [(row, groups) for row, groups in state_clusters if any((group.key in new_keys for group in groups))]

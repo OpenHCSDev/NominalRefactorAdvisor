@@ -182,17 +182,8 @@ def _check_declaration_registration_effects(target_node: ast.AST, target_qualnam
         if base_tail: ancestor_simple_names.add(base_tail)
         NeedsInput.fail_if(base_tail in _UNSAFE_REGISTRATION_METACLASSES, f'`{target_qualname}` inherits registration base `{base_sym}` which may register subclasses at class-creation time', NeededInput.PROOF)
         if (base_cls := overlap_index.classes_by_symbol.get(base_sym)) is None: continue
-        is_unkeyed_abstract_leaf = (
-            isinstance(target_node, ast.ClassDef)
-            and not overlap_index.descendant_symbols(target_symbol)
-            and (
-                any((b.id if isinstance(b, ast.Name) else (b.attr if isinstance(b, ast.Attribute) else '')) in ('ABC', 'Generic') or (isinstance(b, ast.Subscript) and isinstance(b.value, ast.Name) and b.value.id == 'Generic') for b in target_node.bases)
-                or target_qualname.endswith(('ABC', 'Base', 'Mixin', 'CandidateDetector'))
-            )
-        )
-        NeedsInput.fail_if((base_cls.declares_autoregister_meta or base_cls.is_registration_authority) and not is_unkeyed_abstract_leaf, f'`{target_qualname}` inherits registration authority `{base_sym}` (potential class-creation registration side effect)', NeededInput.PROOF)
-        from nominal_refactor_advisor.refactors.collapse_mixin import _ancestor_init_subclass_is_non_enumerating
-        NeedsInput.fail_if('__init_subclass__' in base_cls.method_names and not _ancestor_init_subclass_is_non_enumerating(snapshot, base_sym), f'`{target_qualname}` inherits `{base_sym}` which defines `__init_subclass__` (potential class-creation registration side effect)', NeededInput.PROOF)
+        NeedsInput.fail_if(base_cls.declares_autoregister_meta or base_cls.is_registration_authority, f'`{target_qualname}` inherits registration authority `{base_sym}` (potential class-creation registration side effect)', NeededInput.PROOF)
+        NeedsInput.fail_if('__init_subclass__' in base_cls.method_names, f'`{target_qualname}` inherits `{base_sym}` which defines `__init_subclass__` (potential class-creation registration side effect)', NeededInput.PROOF)
         for raw_base in base_cls.declared_base_names:
             tail = raw_base.split('[', 1)[0].rsplit('.', maxsplit=1)[-1]
             NeedsInput.fail_if(tail in _UNSAFE_REGISTRATION_METACLASSES, f'`{target_qualname}` inherits registration base `{raw_base}` via `{base_sym}`', NeededInput.PROOF)

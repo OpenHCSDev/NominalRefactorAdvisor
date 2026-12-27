@@ -12,7 +12,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Self, ClassVar
+from typing import TYPE_CHECKING, Self, ClassVar
 from zmqruntime.execution import ExecutionWaitResult
 from zmqruntime.messages import ExecutionRecord, ExecutionStatus, ProcessIdentity
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
@@ -23,7 +23,8 @@ from nominal_refactor_advisor.heavy_run_reservations import HostMemory, HostMemo
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeRef
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
-from nominal_refactor_advisor.submission_inputs import SubmittedSourceCorpus
+if TYPE_CHECKING:
+    from nominal_refactor_advisor.submission_inputs import SubmittedSourceCorpus
 
 @dataclass(frozen=True)
 class OriginalCapacity:
@@ -513,6 +514,7 @@ class OperationJournal:
         finally:
             os.close(descriptor)
     def read_inputs(self, operation: OperationIdentity) -> SubmittedSourceCorpus:
+        from nominal_refactor_advisor.submission_inputs import SubmittedSourceCorpus
         if not isinstance((corpus := self.read_activated_inputs(operation)), SubmittedSourceCorpus): raise ValueError('The operation input artifact is not a submitted source corpus')
         return corpus
 

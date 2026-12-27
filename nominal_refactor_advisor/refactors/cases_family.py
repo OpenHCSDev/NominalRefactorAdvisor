@@ -1,4 +1,5 @@
 from __future__ import annotations
+from collections.abc import Mapping
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 import ast
@@ -318,9 +319,9 @@ def authored_header(module: ParsedModule, function: ast.FunctionDef, first: str 
     start = geometry.required_node_offsets(function)[0]
     arguments = function.args
     receiver = None if first is None else next(iter([*arguments.posonlyargs, *arguments.args]), None)
-    renamed = [] if receiver is None or receiver.arg == first else [SourceTextSpanReplacement.from_offsets(geometry.required_node_offsets(receiver)[0], geometry.required_node_offsets(receiver)[0] + len(receiver.arg), replacement_source=first)]
+    renamed = [] if receiver is None or receiver.arg == first else [SourceTextSpanReplacement.from_offsets(start_offset=geometry.required_node_offsets(receiver)[0], end_offset=geometry.required_node_offsets(receiver)[0] + len(receiver.arg), replacement_source=first)]
     annotations = [ann for ann in (*(arg.annotation for arg in (*arguments.posonlyargs, *arguments.args, arguments.vararg, *arguments.kwonlyargs, arguments.kwarg) if arg is not None), function.returns) if ann is not None]
-    retyped = [SourceTextSpanReplacement.from_offsets(*geometry.required_node_offsets(ann), replacement_source=annotation_text(ann)) for ann in annotations if annotation_text(ann) != segment(module, ann)]
+    retyped = [SourceTextSpanReplacement.from_offsets(start_offset=geometry.required_node_offsets(ann)[0], end_offset=geometry.required_node_offsets(ann)[1], replacement_source=annotation_text(ann)) for ann in annotations if annotation_text(ann) != segment(module, ann)]
     head, *rest = geometry.source_with_replacements_in_span(start, header_end(module.source, start), [*renamed, *retyped]).split('\n')
     indent = ' ' * function.col_offset
     return [head, *(line.removeprefix(indent) for line in rest)]
@@ -797,10 +798,10 @@ class CasesFamily(Cases):
                     rewrite.span(module, end, end, '()')
                     handled.add(id(node))
 
-def provably_text(argument: ast.expr, call: ast.Call, parents: dict[ast.AST, ast.AST]) -> bool:
+def provably_text(argument: ast.expr, call: ast.Call, parents: Mapping[ast.AST, ast.AST]) -> bool:
     return isinstance(argument.value, str) if isinstance(argument, ast.Constant) else isinstance(argument, ast.Name) and is_name(declared_type(argument.id, call, parents), ['str'])
 
-def declared_type(name: str, node: ast.AST, parents: dict[ast.AST, ast.AST]) -> ast.expr | None:
+def declared_type(name: str, node: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> ast.expr | None:
     if (parent := parents.get(node)) is None:
         return None
     if isinstance(parent, ast.match_case) and isinstance((subject := parents.get(parent)), ast.Match) and any(isinstance(p, ast.MatchMapping) and any(isinstance(v, ast.MatchAs) and not match_patterns(v) and v.name == name for v in p.patterns) for p in ast.walk(parent.pattern)) and isinstance(subject.subject, ast.Name):

@@ -33,6 +33,14 @@ def _stable_id_authority_file_id(file_path):
 def _stable_id_authority_ast_target_id(*, file_path, node_kind, qualname, line, end_line):
     return _stable_id_authority_build('ast-target', (file_path, node_kind.value, qualname, line, end_line))
 
+@dataclass(frozen=True)
+class StableIdAuthority:
+    def build(self, namespace, parts): return _stable_id_authority_build(namespace, parts)
+    def file_id(self, file_path): return _stable_id_authority_file_id(file_path)
+    def ast_target_id(self, *, file_path, node_kind, qualname, line, end_line): return _stable_id_authority_ast_target_id(file_path=file_path, node_kind=node_kind, qualname=qualname, line=line, end_line=end_line)
+
+STABLE_ID_AUTHORITY = StableIdAuthority()
+
 class AstTargetNodeKind(AttributedStrEnum):
     MODULE = ('module', (ast.Module,))
     CLASS = ('class', (ast.ClassDef,))

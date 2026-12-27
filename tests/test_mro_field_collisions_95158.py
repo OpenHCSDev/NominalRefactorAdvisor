@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from nominal_refactor_advisor.query import run_query_argv
+from nominal_refactor_advisor.query import execute_query_argv, run_query_argv
 
 
 def _run_mro(
@@ -20,9 +20,9 @@ def _run_mro(
     exit_code = run_query_argv(base_args)
     assert exit_code == 0
     text = capsys.readouterr().out
-    exit_code_json = run_query_argv([*base_args, "--json"])
-    assert exit_code_json == 0
-    data = json.loads(capsys.readouterr().out)
+    res = execute_query_argv(base_args)
+    assert res.exit_code == 0
+    data = res.json_payload
     assert isinstance(data, dict)
     return text, data
 

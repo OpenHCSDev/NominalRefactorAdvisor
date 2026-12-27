@@ -484,7 +484,7 @@ class CollapseSoleSubclassOperation(ClassRedirectOperationABC):
                 continue
             if cfn.name in base_fn_by_name:
                 # Inline base's implementation of cfn.name into child's cfn using collapse_mixin's proven planner!
-                coop_spans, inlined_stmts = _plan_cooperative_super_inlines(base, base_source, child, child_source, type_param_subs={}, self_ref_reps=(), mixin_name=base_simple)
+                coop_spans, inlined_stmts, *_ = _plan_cooperative_super_inlines(base, base_source, child, child_source, type_param_subs={}, self_ref_reps=(), mixin_name=base_simple)
                 # Extract updated child method lines with super() replaced
                 fn_s, fn_e = statement_start_line(cfn), cfn.end_lineno or cfn.lineno
                 patched = list(child_lines[fn_s - 1:fn_e])

@@ -52,7 +52,7 @@ from nominal_refactor_advisor.ast_tools import ScopedAstObservation, ShapeEmissi
 FamilyItemT = TypeVar('FamilyItemT')
 class ShapeFamily(CollectedFamily[FamilyItemT], Generic[FamilyItemT]):
     _registry_root = True
-class TypedLiteralObservationFamily(CollectedFamily[FamilyItemT]):
+class TypedLiteralObservationFamily(CollectedFamily[LiteralDispatchObservation]):
     _registry_root = True
     literal_kind: ClassVar[LiteralKind]
     spec_root: ClassVar[type[AutoRegisteredModuleShapeSpec[LiteralDispatchObservation]]]
@@ -72,7 +72,7 @@ class SentinelTypeAssignmentObservationSpec(SentinelTypeObservationSpec, Observa
     def node_types(self): return (ast.Assign,)
     def build_from_observation(self, parsed_module, observation): return None if not isinstance((node := observation.node), ast.Assign) else observation.emit_module_assign(self, parsed_module, node)
     def build_scoped_assign(self, parsed_module, node, observation): return _sentinel_type_observation(parsed_module, node)
-class DynamicMethodInjectionObservationSpec(AutoRegisteredModuleShapeSpec[DynamicMethodInjectionObservation], ObservationShapeSpec[ShapeItemT]):
+class DynamicMethodInjectionObservationSpec(AutoRegisteredModuleShapeSpec[DynamicMethodInjectionObservation], ObservationShapeSpec[DynamicMethodInjectionObservation]):
     _registry_root = True
     shape_helper = staticmethod(_dynamic_method_injection_observations)
     def build_from_function(self, parsed_module, function, observation): return None if not self.accepts_function(function, observation) else type(self).wrap_helper_result(type(self).shape_helper(parsed_module, function))
@@ -83,7 +83,7 @@ class DynamicMethodInjectionObservationSpec(AutoRegisteredModuleShapeSpec[Dynami
     @property
     def node_types(self) -> tuple[type[ast.AST], ...]: return (ast.FunctionDef, ast.AsyncFunctionDef)
 
-    def build_from_observation(self, parsed_module: ParsedModule, observation: ScopedAstObservation) -> ShapeEmission[FamilyItemT] | None: return None if not isinstance((node := observation.node), (ast.FunctionDef, ast.AsyncFunctionDef)) else self.build_from_function(parsed_module, node, observation)
+    def build_from_observation(self, parsed_module: ParsedModule, observation: ScopedAstObservation) -> ShapeEmission[DynamicMethodInjectionObservation] | None: return None if not isinstance((node := observation.node), (ast.FunctionDef, ast.AsyncFunctionDef)) else self.build_from_function(parsed_module, node, observation)
 class SentinelTypeUsageObservationSpec(SentinelTypeObservationSpec):
     def collect(self, parsed_module): return list(_sentinel_type_usage_observations(parsed_module))
 
@@ -223,7 +223,7 @@ class RegistrationShapeSpec(AutoRegisteredModuleShapeSpec[RegistrationShape]):
 class AssignmentRegistrationShapeSpec(RegistrationShapeSpec):
     def collect_with_known_class_family(self, parsed_module, known_class_family): return [RegistrationShape.from_assignment(parsed_module, node, registry_name, key_fingerprint) for _node_index, node in parsed_module.syntax_index.indexed_nodes_of_type(ast.Assign) if not (not isinstance(node.value, ast.Name) or known_class_family.matching_name(node.value) is None) for target in node.targets if (registry_name := ExpressionReference.decoded(target).terminal_name) is not None if (key_fingerprint := _registration_key_fingerprint(target)) is not None]
 
-    def collect(self, parsed_module: ParsedModule) -> list[RegistrationShape]: return self.collect_with_known_class_family(parsed_module, _known_class_family(parsed_module))
+    def collect(self, parsed_module: ParsedModule) -> list[RegistrationShape | tuple[RegistrationShape, ...]]: return list(self.collect_with_known_class_family(parsed_module, _known_class_family(parsed_module)))
 
 class CallRegistrationShapeSpec(RegistrationShapeSpec):
     def collect_with_known_class_family(self, parsed_module: ParsedModule, known_class_family: AstNameFamily) -> list[RegistrationShape]:
@@ -234,7 +234,7 @@ class CallRegistrationShapeSpec(RegistrationShapeSpec):
             shapes.append(RegistrationShape.from_registration_call(parsed_module, node, registry_name, class_name, root_agnostic_expression_fingerprint(node.args[1] if len(node.args) >= 2 else node.args[0])))
         return shapes
 
-    def collect(self, parsed_module: ParsedModule) -> list[RegistrationShape]: return self.collect_with_known_class_family(parsed_module, _known_class_family(parsed_module))
+    def collect(self, parsed_module: ParsedModule) -> list[RegistrationShape | tuple[RegistrationShape, ...]]: return list(self.collect_with_known_class_family(parsed_module, _known_class_family(parsed_module)))
 
 class DecoratorRegistrationShapeSpec(RegistrationShapeSpec):
     def collect(self, parsed_module): return [RegistrationShape.from_decorator(parsed_module, node, decorator, registry_name, root_agnostic_expression_fingerprint(decorator.args[1] if len(decorator.args) >= 2 else ast.Constant(value=node.name))) for node, decorator, _matched_name in _iter_class_decorator_family_calls(parsed_module, REGISTRATION_DECORATOR_FAMILY) if decorator.args if (registry_name := ExpressionReference.decoded(decorator.args[0]).terminal_name) is not None]
@@ -279,14 +279,14 @@ class DataclassBodyFieldObservationSpec(FieldObservationSpec):
     def collect(
         self,
         parsed_module: ParsedModule,
-    ) -> list[FieldObservation]: return [_item for class_observation in CLASS_OBSERVATION_PROJECTION.project(parsed_module) for _item in self.collect_for_class(parsed_module, class_observation)]
+    ) -> list[FieldObservation | tuple[FieldObservation, ...]]: return [_item for class_observation in CLASS_OBSERVATION_PROJECTION.project(parsed_module) for _item in self.collect_for_class(parsed_module, class_observation)]
 class InitAssignmentFieldObservationSpec(FieldObservationSpec):
     def collect_for_class(self, parsed_module, class_observation): return [_item for stmt in class_observation.node.body if not (not isinstance(stmt, ast.FunctionDef) or stmt.name != '__init__') for _item in _init_field_observations(parsed_module, class_observation.node.name, class_observation.is_dataclass_family, stmt)]
 
     def collect(
         self,
         parsed_module: ParsedModule,
-    ) -> list[FieldObservation]: return [_item for class_observation in CLASS_OBSERVATION_PROJECTION.project(parsed_module) for _item in self.collect_for_class(parsed_module, class_observation)]
+    ) -> list[FieldObservation | tuple[FieldObservation, ...]]: return [_item for class_observation in CLASS_OBSERVATION_PROJECTION.project(parsed_module) for _item in self.collect_for_class(parsed_module, class_observation)]
 class BuilderCallShapeFamily(SingleSpecCollectedFamily[BuilderCallShape], ShapeFamily[BuilderCallShape]):
     item_type = BuilderCallShape
     spec = _BUILDER_CALL_SHAPE_SPEC
