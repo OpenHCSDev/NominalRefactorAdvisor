@@ -58,7 +58,7 @@ jobs:
           import json, sys
           replies = {r["id"]: r for r in map(json.loads, open(sys.argv[1])) if "id" in r}
           tools = {t["name"] for t in replies[2]["result"]["tools"]}
-          assert {"nra_query", "nra_query_batch", "nra_check", "nra_codemod"} <= tools, tools
+          assert {"nra_query", "nra_fix", "nra_check", "nra_codemod"} <= tools, tools
           call = replies[3]["result"]
           text = call["content"][0]["text"]
           assert not call.get("isError") and "SinksQueryVerb" in text, text[:600]

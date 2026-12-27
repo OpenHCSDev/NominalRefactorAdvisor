@@ -1952,6 +1952,7 @@ class EagerAnnotationOrderBackend(CPythonCreationBackend):
     attribute_flags = frozenset()
     application_prelude: tuple[type[NativeCreationOperation], ...] = ()
     call_operand_order = NativeCallOperandOrder.NULL_CALLEE
+    def proves_body(self, emission: NativeCodeEmission) -> bool: return False
     @classmethod
     @lru_cache(maxsize=None)
     def annotation_order(cls) -> NativeAnnotationOrder:
