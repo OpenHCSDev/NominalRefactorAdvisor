@@ -1,4 +1,5 @@
 from __future__ import annotations
+from .resident_store import ExecutionArgv
 from os.path import commonpath
 from nominal_refactor_advisor.ast_projection import visit_children
 import argparse
@@ -1732,7 +1733,7 @@ def run_codemod_argv(argv: Sequence[str], *, execution_options: SubmittedCodemod
 class SubmittedCodemodExecutionOptions(NativeExecutionOptions):
     roots: tuple[str, ...]
     source_policy: PythonSourcePathPolicy
-    verb: type[CodemodCliVerb]
+    verb_name: str
     auto_context: bool
     exclude_paths: tuple[str, ...]
     apply: bool
@@ -1742,12 +1743,17 @@ class SubmittedCodemodExecutionOptions(NativeExecutionOptions):
     read_only_paths: tuple[str, ...] = ()
 
     @property
+    def verb(self) -> type[CodemodCliVerb]:
+        return _registered_codemod_verbs()[self.verb_name]
+
+    @property
     def admission_lane(self):
         return CodemodFastLane()
     mutates_workspace = AliasProperty[bool]('apply')
 
     def invoke(self):
-        return run_codemod_argv(tuple(sys.argv[2:]), execution_options=self)
+        tail = ExecutionArgv.subcommand_tail('codemod')
+        return run_codemod_argv(tail if tail is not None else tuple(sys.argv[2:]), execution_options=self)
 
 @dataclass(frozen=True)
 class CodemodInvocation(AnalysisInvocation):
@@ -1766,7 +1772,7 @@ class CodemodInvocation(AnalysisInvocation):
         with _codemod_path_roots(tuple((Path(root) for root in primary_roots))):
             protected_paths = tuple((_resolved_posix(path) for path in self.args.read_only_paths))
             scoped_roots, auto_context = self.verb_cls.narrow_execution_scope(self.args, primary_roots, sibling_roots)
-        return SubmittedCodemodExecutionOptions(roots=scoped_roots, source_policy=PythonSourcePathPolicy(include_tests=True), verb=self.verb_cls, auto_context=auto_context, exclude_paths=(), apply=bool(self.args.apply), diff=bool(self.args.diff), context_roots=sibling_roots, mutate_siblings=bool(self.args.mutate_siblings), read_only_paths=protected_paths)
+        return SubmittedCodemodExecutionOptions(roots=scoped_roots, source_policy=PythonSourcePathPolicy(include_tests=True), verb_name=self.verb_cls.verb_name, auto_context=auto_context, exclude_paths=(), apply=bool(self.args.apply), diff=bool(self.args.diff), context_roots=sibling_roots, mutate_siblings=bool(self.args.mutate_siblings), read_only_paths=protected_paths)
     roots = AliasProperty[tuple[str, ...]]('execution_options.roots')
 
     @property

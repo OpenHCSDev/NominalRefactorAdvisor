@@ -1574,7 +1574,7 @@ class CodemodFixCliCommand(NativeSourceCliCommand, CodemodScanQueryCliCommand):
 
     @classmethod
     def requested(cls, args: argparse.Namespace) -> bool:
-        return args.codemod_fix_at is not None
+        return args.codemod_fix_at is not None or bool(args.codemod_synthesize_plan)
 
     @classmethod
     def resolve_scan_outcome(cls, args: argparse.Namespace, cold_scan_analysis: ColdScanAnalysis, default_outcome: Callable[[], ScanAnalysisOutcome]) -> ScanAnalysisOutcome:
@@ -1598,6 +1598,9 @@ class CodemodFixCliCommand(NativeSourceCliCommand, CodemodScanQueryCliCommand):
 
     def run(self) -> int:
         if (raw_target := self.args.codemod_fix_at) is None:
+            if self.args.codemod_synthesize_plan:
+                snapshot = self.required_source_snapshot()
+                return self.synthesis_execution(snapshot, self.picked_findings(tuple(self.findings), snapshot=snapshot)).run()
             self.parser.error('--codemod-fix-at requires a FILE:LINE anchor or finding stable_id')
         if (parsed_anchor := _try_parse_fix_anchor(raw_target)) is not None:
             anchor_label = str(parsed_anchor)
