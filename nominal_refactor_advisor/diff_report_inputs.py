@@ -5,7 +5,9 @@ from dataclasses import dataclass, field
 from importlib.metadata import distributions
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.heavy_run_messages import code_identity
-from nominal_refactor_advisor.submission_inputs import _DiscoveredDiffScope, SubmittedDiffSelectionFields, SubmittedGitRef
+from nominal_refactor_advisor.submission_inputs import DiffInvocation
+from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
+from nominal_refactor_advisor.submission_inputs import _DiscoveredDiffScope, SubmittedGitRef
 
 @dataclass(frozen=True)
 class DistributionReceipt:
@@ -53,15 +55,15 @@ class DiffCaptureProvenance:
     replay_archive: str = 'Not recorded: source and dependency bytes are not embedded; environment is report-process metadata.'
 
 
-@dataclass(frozen=True, kw_only=True)
-class DiffReportContext(SubmittedDiffSelectionFields, _DiscoveredDiffScope):
-    analysis_roots: tuple[str, ...]
-    config: DetectorConfig
-    environment: ReportEnvironment
-    submitted_git_ref: SubmittedGitRef
-
 @dataclass(frozen=True)
-class DiffInputReceipt(DiffReportContext):
+class DiffInputReceipt(_DiscoveredDiffScope):
+    invocation: DiffInvocation = field(kw_only=True)
+    source_policy: PythonSourcePathPolicy = field(kw_only=True)
+    untracked_paths: tuple[str, ...] = field(kw_only=True)
+    analysis_roots: tuple[str, ...] = field(kw_only=True)
+    config: DetectorConfig = field(kw_only=True)
+    environment: ReportEnvironment = field(kw_only=True)
+    submitted_git_ref: SubmittedGitRef = field(kw_only=True)
     head: DiffSourceInput | None
     base: DiffSourceInput | None
     project_declarations_identity: str | None

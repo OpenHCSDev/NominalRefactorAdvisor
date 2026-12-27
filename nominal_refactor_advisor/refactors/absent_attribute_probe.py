@@ -16,7 +16,6 @@ from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.direct_attribute_access import (
     _NONE_WORD_RE,
-    _AttributeProbeOperation,
     _ResolvedAttributeCall,
     _class_def_for_symbol,
     _class_provably_lacks_attribute,
@@ -25,6 +24,7 @@ from nominal_refactor_advisor.refactors.direct_attribute_access import (
 )
 from nominal_refactor_advisor.refactors.latent_roster import is_effectively_abstract_class
 from nominal_refactor_advisor.type_checker_session import InferredReceiverType
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 _ABSENT_SUMMARY_GROUP_RE = re.compile('^`([^`]+)` in ')
 _HASATTR_BUILTIN = 'hasattr'
 _GETATTR_BUILTIN = 'getattr'
@@ -126,7 +126,10 @@ class FoldAbsentAttributeProbeProof:
 
     def edits(self, snapshot, rationale): return (SourceTextGeometry(snapshot.sources_by_file_path[self.file_path]).nominal_edit(file_path=self.file_path, replacements=self.replacements, rationale=rationale),)
 @dataclass(frozen=True, kw_only=True)
-class FoldAbsentAttributeProbeOperation(_AttributeProbeOperation):
+class FoldAbsentAttributeProbeOperation(RepositorySourceReprovedOperation):
+    target: SourceRewriteTarget
+    receiver_source: str
+    site_lines: tuple[int, ...]
     operation_key_value: ClassVar[str] = 'fold_absent_attribute_probe'
     def source_edits_from_snapshot(self, snapshot): return (proof := FoldAbsentAttributeProbeProof.proved(snapshot, self.target, self.receiver_source, self.site_lines)).edits(snapshot, self.rationale_text(proof.rationale()))
 __all__ = ('AbsentAttributeProbeFindingRecipeSynthesizer', 'FoldAbsentAttributeProbeOperation', 'FoldAbsentAttributeProbeProof')

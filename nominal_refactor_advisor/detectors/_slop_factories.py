@@ -191,10 +191,12 @@ def _is_single_consumer_mixin_candidate(cls: CompactIndexedClass, sole_child: Co
     if cls.is_abstract and 'Mixin' not in cls.simple_name and cls.symbol not in sole_child.resolved_base_symbols: return False
     return cls.is_abstract or len(sole_child.declared_base_names) >= 2 or any((b in class_index.classes_by_symbol for b in cls.resolved_base_symbols)) or 'Mixin' in cls.simple_name
 
-class _SlopFactoryDetector(SingleProjectionSpecDetector[SlopFactoryModuleProjection]):
-    primary_projection_family = SlopFactoryModuleFamily
 
-class SingleConsumerMixinDetector(_SlopFactoryDetector, ClassTargetFindingRecipeSynthesizer):
+class SingleConsumerMixinDetector(
+    SingleProjectionSpecDetector[SlopFactoryModuleProjection],
+    ClassTargetFindingRecipeSynthesizer,
+):
+    primary_projection_family = SlopFactoryModuleFamily
     detector_id = 'single_consumer_mixin'
     recipe_reason = 'Fold single-consumer mixin back into its sole concrete owner.'
     collapse_operation_type = CollapseSingleConsumerMixinOperation
@@ -223,7 +225,8 @@ class SingleConsumerMixinDetector(_SlopFactoryDetector, ClassTargetFindingRecipe
 def _is_excluded_classitis_base(cls: CompactIndexedClass, class_index: CompactClassFamilyIndex) -> bool:
     return cls.simple_name in _CLASSITIS_EXCLUDED_BASE_NAMES or any((b in _CLASSITIS_EXCLUDED_BASE_NAMES for b in cls.declared_base_names)) or any(((anc := class_index.classes_by_symbol.get(a)) is not None and anc.simple_name in _CLASSITIS_EXCLUDED_BASE_NAMES for a in class_index.ancestors_by_symbol.get(cls.symbol, ())))
 
-class HorizontalSubclassExplosionDetector(_SlopFactoryDetector):
+class HorizontalSubclassExplosionDetector(SingleProjectionSpecDetector[SlopFactoryModuleProjection]):
+    primary_projection_family = SlopFactoryModuleFamily
     detector_id = 'horizontal_subclass_explosion'
     finding_spec = finding_spec_template(PatternId.HORIZONTAL_SUBCLASS_EXPLOSION, 'Base class has horizontal explosion of tiny hollow subclasses', 'A base class with many tiny leaf subclasses that each override at most 1 method and bind at most 2 attributes creates classitis boilerplate; collapse hollow wrappers into a parameterized instance, mixin on the authority, or declarative registration.', 'parameterized authority or declarative registration instead of tiny hollow subclasses', 'a base class with >= 6 tiny hollow leaf subclasses', (CapabilityTag.TYPE_LINEAGE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.CLASS_FAMILY,))
     def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[SlopFactoryModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
@@ -238,7 +241,8 @@ class HorizontalSubclassExplosionDetector(_SlopFactoryDetector):
             matches.append((f"Base class `{cls.simple_name}` has horizontal subclass explosion: {len(hollow)}/{len(direct_concrete)} direct concrete subclasses are tiny hollow wrappers (<= {_CLASSITIS_MAX_HOLLOW_METHODS} method, <= {_CLASSITIS_MAX_HOLLOW_ATTRS} attrs), e.g. {', '.join((f'`{c.simple_name}`' for c in hollow[:4]))}. Collapse hollow subclasses via `nra codemod collapse-hollow-subclasses {cls.file_path} {cls.qualname}` (or into a parameterized instance, mixin, or declarative registration on the authority).", (SourceLocation(cls.file_path, cls.line, cls.qualname), *(SourceLocation(c.file_path, c.line, c.qualname) for c in hollow))))
         return matches
 
-class CeremonyBoundWrapperDetector(_SlopFactoryDetector):
+class CeremonyBoundWrapperDetector(SingleProjectionSpecDetector[SlopFactoryModuleProjection]):
+    primary_projection_family = SlopFactoryModuleFamily
     detector_id = 'ceremony_bound_wrapper'
     finding_spec = finding_spec_template(PatternId.CEREMONY_BOUND_WRAPPER, 'Ceremony `(owner, arg)` wrapper adds net-positive LOC over too few call sites or methods', 'A frozen/slotted 2-field wrapper class that forwards `self.<arg>` into `self.<owner>.<m>(...)` and is instantiated at <= 2 distinct call sites or wraps <= 3 methods adds ceremony indirection without a real multi-caller cluster. Inline it back onto the owner or pass the argument directly.', 'direct owner methods or a genuine multi-caller bound object (>= 4 methods and >= 3 call sites)', 'a frozen/slotted 2-field delegating wrapper with <= 2 instantiation sites or <= 3 methods', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.TYPE_LINEAGE), (ObservationTag.CLASS_FAMILY,))
     def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[SlopFactoryModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:

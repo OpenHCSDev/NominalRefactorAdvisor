@@ -204,36 +204,32 @@ class AttributeWrite:
     value: ast.expr | None
     is_self_write: bool
 
-@dataclass(frozen=True)
-class AttributeWriteIndex(ParsedModuleSetFact):
-    writes_by_attribute: dict[str, tuple[AttributeWrite, ...]]
-    @staticmethod
-    def enclosing_class(module: ParsedModule, node: ast.AST) -> ast.ClassDef | None:
-        parents = module.syntax_index.parent_index
-        current: ast.AST | None = parents.get(node)
-        while current is not None:
-            if isinstance(current, ast.ClassDef): return current
-            current = parents.get(current)
-        return None
-    @classmethod
-    def derive(cls, modules: ParsedModuleSet) -> AttributeWriteIndex:
-        writes: dict[str, list[AttributeWrite]] = {}
-        for scanned in modules:
-            index = scanned.syntax_index
-            for _idx, node in index.indexed_nodes_of_type(ast.Assign):
-                value = node.value
-                for target in node.targets:
-                    if isinstance(target, ast.Attribute):
-                        owner = cls.enclosing_class(scanned, target)
-                        writes.setdefault(target.attr, []).append(AttributeWrite(module=scanned, enclosing_class=owner, receiver=target.value, value=value, is_self_write=owner is not None and isinstance(target.value, ast.Name) and (target.value.id == 'self')))
-            for _idx, node in index.indexed_nodes_of_type(ast.AugAssign):
-                if isinstance(node.target, ast.Attribute):
-                    writes.setdefault(node.target.attr, []).append(AttributeWrite(module=scanned, enclosing_class=cls.enclosing_class(scanned, node.target), receiver=node.target.value, value=None, is_self_write=False))
-            for _idx, node in index.indexed_nodes_of_type(ast.Call):
-                match node:
-                    case ast.Call(func=ast.Name(id='setattr'), args=[receiver, ast.Constant(value=str() as name), *rest]):
-                        writes.setdefault(name, []).append(AttributeWrite(module=scanned, enclosing_class=cls.enclosing_class(scanned, node), receiver=receiver, value=rest[0] if len(rest) == 1 and (not node.keywords) else None, is_self_write=False))
-        return cls({attr: tuple(entries) for attr, entries in writes.items()})
+def _attribute_write_index_enclosing_class(module: ParsedModule, node: ast.AST) -> ast.ClassDef | None:
+    parents = module.syntax_index.parent_index
+    current: ast.AST | None = parents.get(node)
+    while current is not None:
+        if isinstance(current, ast.ClassDef): return current
+        current = parents.get(current)
+    return None
+
+def _attribute_write_index_derive(modules: ParsedModuleSet) -> dict[str, tuple[AttributeWrite, ...]]:
+    writes: dict[str, list[AttributeWrite]] = {}
+    for scanned in modules:
+        index = scanned.syntax_index
+        for _idx, node in index.indexed_nodes_of_type(ast.Assign):
+            value = node.value
+            for target in node.targets:
+                if isinstance(target, ast.Attribute):
+                    owner = _attribute_write_index_enclosing_class(scanned, target)
+                    writes.setdefault(target.attr, []).append(AttributeWrite(module=scanned, enclosing_class=owner, receiver=target.value, value=value, is_self_write=owner is not None and isinstance(target.value, ast.Name) and (target.value.id == 'self')))
+        for _idx, node in index.indexed_nodes_of_type(ast.AugAssign):
+            if isinstance(node.target, ast.Attribute):
+                writes.setdefault(node.target.attr, []).append(AttributeWrite(module=scanned, enclosing_class=_attribute_write_index_enclosing_class(scanned, node.target), receiver=node.target.value, value=None, is_self_write=False))
+        for _idx, node in index.indexed_nodes_of_type(ast.Call):
+            match node:
+                case ast.Call(func=ast.Name(id='setattr'), args=[receiver, ast.Constant(value=str() as name), *rest]):
+                    writes.setdefault(name, []).append(AttributeWrite(module=scanned, enclosing_class=_attribute_write_index_enclosing_class(scanned, node), receiver=receiver, value=rest[0] if len(rest) == 1 and (not node.keywords) else None, is_self_write=False))
+    return ({attr: tuple(entries) for attr, entries in writes.items()})
 
 @dataclass(frozen=True)
 class NamespaceReaders(ClassAttributeReaders):
@@ -281,7 +277,7 @@ class NamespaceReaders(ClassAttributeReaders):
                 continue
             if (desc_val := single_assigned_class_constant_str(self.snapshot.parsed_module_for_source_path(desc_indexed.file_path), desc_indexed.qualname, attr_name)) is None or desc_val in deleted: return False
         owner_mro_universe = verdicts.mro_universe_for_family(owner_symbol)
-        return all((bool(self._write_value_avoids(entry, deleted)) for entry in self.snapshot.module_set.fact(AttributeWriteIndex).writes_by_attribute.get(attr_name, ()) if not self._write_receiver_outside_universe(entry, owner_mro_universe)))
+        return all((bool(self._write_value_avoids(entry, deleted)) for entry in self.snapshot.module_set.fact(_attribute_write_index_derive).get(attr_name, ()) if not self._write_receiver_outside_universe(entry, owner_mro_universe)))
     def _key_asks_other(self, module: ParsedModule, read: ast.expr, key: ast.AST | None, indexed: CompactIndexedClass, deleted: frozenset[str]) -> bool:
         if isinstance(key, ast.Constant) and isinstance(key.value, str): return key.value not in deleted
         match key:
@@ -569,7 +565,7 @@ class NamespaceReaders(ClassAttributeReaders):
                     case ast.Call(func=ast.Name(id='getattr'), args=[_, ast.Constant(value=str() as attr_val), *_]) if attr_val == field_name: return False
             for _idx, attr_node in scanned.syntax_index.indexed_nodes_of_type(ast.Attribute):
                 if attr_node.attr != field_name or not isinstance(attr_node.ctx, ast.Load): continue
-                if (isinstance((recv := attr_node.value), ast.Name) and recv.id == 'self') and ((encl_sym := (None if (encl := AttributeWriteIndex.enclosing_class(scanned, attr_node)) is None else self._class_symbol(scanned, encl))) is not None and encl_sym not in carrier_family):
+                if (isinstance((recv := attr_node.value), ast.Name) and recv.id == 'self') and ((encl_sym := (None if (encl := _attribute_write_index_enclosing_class(scanned, attr_node)) is None else self._class_symbol(scanned, encl))) is not None and encl_sym not in carrier_family):
                     continue
                 if self._expr_asks_other(scanned, attr_node, (attr_parent := parents.get(attr_node)), None if attr_parent is None else parents.get(attr_parent), indexed, deleted) or self._feeds_metadata_keyed_classmethod(scanned, attr_node, attr_parent, deleted) or self._isinstance_guard_disjoint(scanned, attr_node, carrier_symbol, carrier_family):
                     continue
@@ -728,7 +724,7 @@ class NamespaceReaders(ClassAttributeReaders):
         while scope is not None:
             if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 if len((stores := [node for node in ast.walk(scope) if isinstance(node, ast.Name) and node.id == receiver.id and isinstance(node.ctx, (ast.Store, ast.Del))])) == 1:
-                    return enclosing if isinstance((assigned := parents.get(stores[0])), ast.Assign) and assigned.targets == [stores[0]] and isinstance(assigned.value, ast.Name) and (assigned.value.id == 'self') and ((enclosing := AttributeWriteIndex.enclosing_class(module, assigned)) is not None) else None
+                    return enclosing if isinstance((assigned := parents.get(stores[0])), ast.Assign) and assigned.targets == [stores[0]] and isinstance(assigned.value, ast.Name) and (assigned.value.id == 'self') and ((enclosing := _attribute_write_index_enclosing_class(module, assigned)) is not None) else None
                 if stores: return None
             scope = parents.get(scope)
         return None
@@ -740,7 +736,7 @@ class NamespaceReaders(ClassAttributeReaders):
         return False
     def _write_value_avoids(self, entry: AttributeWrite, deleted: frozenset[str]) -> bool: return False if entry.value is None else self.text_avoids(entry.value, deleted) or self.non_string_value(entry.module, entry.value)
     def keys_avoid(self, module: ParsedModule, read: ast.expr, attribute: str, deleted: frozenset[str]) -> bool:
-        if (owner := AttributeWriteIndex.enclosing_class(module, read)) is None or not (entries := self.snapshot.module_set.fact(AttributeWriteIndex).writes_by_attribute.get(attribute, ())): return False
+        if (owner := _attribute_write_index_enclosing_class(module, read)) is None or not (entries := self.snapshot.module_set.fact(_attribute_write_index_derive).get(attribute, ())): return False
         owner_symbol = self._class_symbol(module, owner)
         owner_mro_universe = None if owner_symbol is None else self.snapshot.class_overlap_verdicts.mro_universe_for_family(owner_symbol)
         saw_owner_write = False

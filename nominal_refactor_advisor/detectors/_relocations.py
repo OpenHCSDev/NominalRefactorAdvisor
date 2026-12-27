@@ -36,10 +36,31 @@ from nominal_refactor_advisor.refactors.threaded_absence import ThreadedAbsenceP
 from nominal_refactor_advisor.refactors.type_test_dispatch import InstanceDispatchKind, TypeTestDispatchProof
 from nominal_refactor_advisor.refactors.zero_one_tuple import ZeroOneTupleProof, ZeroOneTupleToFamilyOperation
 from nominal_refactor_advisor.relocation_hints import member_reader_index_from_modules
-from nominal_refactor_advisor.relocation_observations import BranchRead, ChurchDispatchRole, ChurchDispatchSiteFamily, ChurchFamilySummary, ClassShape, ClassShapeFamily, ConstantAnswerSiteFamily, ConsumerShapeFamily, ConsumerShapesModule, IteratedAbsenceSiteFamily, LambdaCall, LambdaFoldSiteFamily, MemberUse, OptionalFieldTrampolineSiteFamily, OwnStateBoolSiteFamily, RestatingSiteFamily, RestatingSiteModule, ThreadedAbsenceSiteFamily, ZeroOneIterableClassFamily, ZeroOneIterableClassInfo, ZeroOneTupleSiteFamily
+from nominal_refactor_advisor.relocation_observations import (
+    BranchRead,
+    ChurchDispatchRole,
+    ChurchDispatchSiteFamily,
+    ChurchFamilySummary,
+    ClassShape,
+    ClassShapeFamily,
+    ConstantAnswerSiteFamily,
+    ConsumerShapeFamily,
+    ConsumerShapesModule,
+    IteratedAbsenceSiteFamily,
+    LambdaCall,
+    LambdaFoldSiteFamily,
+    OptionalFieldTrampolineSiteFamily,
+    OwnStateBoolSiteFamily,
+    RestatingSiteFamily,
+    RestatingSiteModule,
+    ThreadedAbsenceSiteFamily,
+    ZeroOneIterableClassFamily,
+    ZeroOneIterableClassInfo,
+    ZeroOneTupleSiteFamily,
+)
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-UseT = TypeVar('UseT', bound=MemberUse)
+UseT = TypeVar('UseT', bound=BranchRead | LambdaCall)
 
 @dataclass(frozen=True)
 class ReachingUses(Generic[UseT]):

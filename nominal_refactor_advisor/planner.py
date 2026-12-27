@@ -13,7 +13,14 @@ from pathlib import Path
 from typing import Callable, Sequence, TypeVar
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority, sorted_tuple
 from nominal_refactor_advisor.deadline import scan_deadline_checkpoint
-from nominal_refactor_advisor.models import CERTIFIED, ImpactDelta, STRONG_HEURISTIC, RefactorFinding, RefactorPatternEvidence, RefactorPatternEvidenceCarrier, RefactorPlan
+from nominal_refactor_advisor.models import (
+    CERTIFIED,
+    ImpactDelta,
+    STRONG_HEURISTIC,
+    RefactorFinding,
+    RefactorPatternEvidence,
+    RefactorPlan,
+)
 from nominal_refactor_advisor.relation_factorization import ExactSearchLimitExceeded, RelationFactorizationCertificate, RequiredRelation
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CertificationLevel
@@ -35,8 +42,10 @@ class RefactorExecutionEdge(SemanticRecord):
     weight: int
     reasons: tuple[str, ...]
 
+
 @dataclass(frozen=True)
-class RefactorExecutionClassSurface(RefactorPatternEvidenceCarrier):
+class RefactorExecutionClass(SemanticRecord):
+    pattern_evidence: RefactorPatternEvidence
     class_id: str
     subsystem: str
     finding_ids: tuple[str, ...]
@@ -49,10 +58,6 @@ class RefactorExecutionClassSurface(RefactorPatternEvidenceCarrier):
     graph_density: float
     supporting_findings: tuple[str, ...]
     evidence: tuple[SourceLocation, ...]
-
-@dataclass(frozen=True)
-class RefactorExecutionClass(RefactorExecutionClassSurface):
-    pass
 
 @dataclass(frozen=True)
 class RefactorExecutionPlanReport(SemanticRecord):
@@ -282,7 +287,20 @@ def _execution_class_input_authority_symbol_roots(*, _f_cluster: _FindingCluster
     return frozenset((root_symbol for finding in _f_cluster.findings for root_symbol in _f_relation_graph.facts_by_finding_id[finding.stable_id].symbol_roots))
 
 @dataclass(frozen=True)
-class _ExecutionClassInput(RefactorExecutionClassSurface):
+class _ExecutionClassInput(SemanticRecord):
+    pattern_evidence: RefactorPatternEvidence
+    class_id: str
+    subsystem: str
+    finding_ids: tuple[str, ...]
+    finding_count: int
+    evidence_file_count: int
+    evidence_site_count: int
+    symbol_root_count: int
+    internal_edge_count: int
+    internal_edge_weight: int
+    graph_density: float
+    supporting_findings: tuple[str, ...]
+    evidence: tuple[SourceLocation, ...]
     file_paths: frozenset[Path]
 
 @dataclass(frozen=True)

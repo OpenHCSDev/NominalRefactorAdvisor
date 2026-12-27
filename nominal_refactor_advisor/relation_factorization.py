@@ -7,7 +7,7 @@ from dataclasses import InitVar, dataclass
 from itertools import combinations
 from typing import ClassVar
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
-from nominal_refactor_advisor.factorization import FactorizationRow, FormalConceptLattice
+from nominal_refactor_advisor.factorization import FactorizationRow, formal_concept_lattice_from_rows
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 CERTIFICATE_SCHEMA = 'relation-factorization-certificate/v1'
 LEXICAL_TIE_BREAK = 'maximum-cardinality-then-lexical/v1'
@@ -322,8 +322,8 @@ def factor_provider_cover(relation: RequiredRelation, *, limits: ExactSearchLimi
     _validate_relation_limits(relation, limits)
     intent_count = 1 << len(sorted_tuple(frozenset((_pair.consumer for _pair in relation.pairs))))
     _bounded('fca_intent_subsets', intent_count, limits.max_fca_intent_subsets)
-    lattice = FormalConceptLattice.from_rows(tuple((FactorizationRow.from_mapping(implementation_key, dict.fromkeys(relation.consumers_for(implementation_key), True)) for implementation_key in relation.implementation_keys)))
-    exact_candidates = tuple((_rectangle for _rectangle in sorted_tuple({ProviderRectangle(implementation_keys=sorted_tuple(concept.extent), consumers=sorted_tuple((attribute_name for attribute_name, attribute_value in concept.intent if attribute_value is True))) for concept in lattice.concepts if concept.extent and any((attribute_value is True for _, attribute_value in concept.intent))}) if _rectangle.pairs <= frozenset(relation.pairs)))
+    lattice = formal_concept_lattice_from_rows(tuple((FactorizationRow.from_mapping(implementation_key, dict.fromkeys(relation.consumers_for(implementation_key), True)) for implementation_key in relation.implementation_keys)))
+    exact_candidates = tuple((_rectangle for _rectangle in sorted_tuple({ProviderRectangle(implementation_keys=sorted_tuple(concept.extent), consumers=sorted_tuple((attribute_name for attribute_name, attribute_value in concept.intent if attribute_value is True))) for concept in lattice if concept.extent and any((attribute_value is True for _, attribute_value in concept.intent))}) if _rectangle.pairs <= frozenset(relation.pairs)))
     _bounded('provider_candidates', len(exact_candidates), limits.max_provider_candidates)
     candidates, formal_statistics = (exact_candidates, FormalConceptSearchStatistics(intent_subsets_examined=intent_count, maximal_biclique_candidates=len(exact_candidates)))
     if not (target := frozenset(relation.pairs)):

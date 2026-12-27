@@ -40,7 +40,7 @@ from nominal_refactor_advisor.query_records import QueryClassRecord, QueryModule
 from nominal_refactor_advisor.query_report_rows import QueryPayload
 from nominal_refactor_advisor.query_verbs.analysis import ParallelPathsQueryVerb, _AnyModuleEdgeScope, _MotifClusterRow, _ParallelMethodCluster, _find_parallel_method_contracts, _find_parallel_motif_clusters
 from nominal_refactor_advisor.query_verbs.audit import AdoptionCells, AdoptionMatrixQueryVerb, ZeroCallerCapabilityMethod
-from nominal_refactor_advisor.query_verbs.base import PlanEmittingQueryMixin, SubtreeScoped
+from nominal_refactor_advisor.query_verbs.base import SubtreeScoped
 from nominal_refactor_advisor.query_verbs.family_shared_work import SingledispatchMatrixRow, find_singledispatch_matrices
 from nominal_refactor_advisor.query_verbs.mro import MroQueryVerb
 from nominal_refactor_advisor.query_verbs.shared_members import MemberKind, MethodKind, SharedDeclarations
@@ -2615,7 +2615,7 @@ class ClassDenominatorLedger(QueryPayload):
         )
 
 
-class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped):
+class LeverageQueryVerb(SubtreeScoped):
     verb_name = 'leverage'
     @classmethod
     def build_mcp_argv(cls, *, targets: Sequence[str], root: str) -> list[str]: return [cls.verb_name, root]
@@ -3199,3 +3199,6 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped):
             'mode': 'fast' if fast_only else 'full', 'auto_bounded': auto_bounded, 'total_resolve_ms': round(tot_ms, 1),
             'phase_timings_ms': [{'phase': p, 'elapsed_ms': round(ms, 1)} for p, ms in ranked_t],
         })
+
+    @classmethod
+    def suppresses_read_footer(cls, args): return bool(args.emit_plan)

@@ -12,9 +12,9 @@ from pathlib import Path
 from typing import ClassVar
 from nominal_refactor_advisor.refactors.parameter_rename import as_function_node
 from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod, AnsweredProperty, AnsweredUse
-from nominal_refactor_advisor.refactors.declaration_operations import DeclarationDecoratorsPayload, DeclarationMutationOperationABC
+from nominal_refactor_advisor.refactors.declaration_operations import DeclarationMutationOperationABC
 from nominal_refactor_advisor.codemod_call_source import DeclaredCallArgumentsRewrite, DeclaredCallExpressionRewrite, DeclaredCallRewriteABC, DeclaredCallTargetRewrite
-from nominal_refactor_advisor.codemod_declaration_source import AuthoredExpressionReadProjection, FunctionReadProjectionABC, ParameterAccessReadProjection, FunctionAliasSourceAuthority, FunctionBindingProjectionSourceAuthority, FunctionBodyPrefixSourceAuthority, FunctionBodySourceAuthority, FunctionDecoratorsSourceAuthority, FunctionRegionSourceAuthority, FunctionSignatureSourceAuthority
+from nominal_refactor_advisor.codemod_declaration_source import AuthoredExpressionReadProjection, FunctionReadProjectionABC, ParameterAccessReadProjection, FunctionAliasSourceAuthority, FunctionBindingProjectionSourceAuthority, FunctionBodyPrefixSourceAuthority, FunctionBodySourceAuthority, FunctionDecoratorsSourceAuthority, FunctionSignatureSourceAuthority
 from nominal_refactor_advisor.codemod_foreign_adapter_source import AdapterBindChainAuthority
 from nominal_refactor_advisor.codemod_foreign_family_source import ForeignFamilyFilterAuthority, ImportedClassReference
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
@@ -28,7 +28,7 @@ from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTab
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.refactors.parameter_object import _collect_symbol_references, _has_imported_target_name
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
-from nominal_refactor_advisor.codemod_selector_models import DeclaredCallSelection, SourceRewriteTarget
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, PhysicalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.codemod_static_projection_source import StaticProjection, StaticProjectionAuthority
 from nominal_refactor_advisor.declaration_dependencies import FunctionBindingABC, FunctionLocalBinding, FunctionParameterBinding
@@ -40,10 +40,10 @@ from nominal_refactor_advisor.product_flow import BareCallTargetReference
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 from nominal_refactor_advisor.semantic_match import as_ast, is_ast, iter_ast_nodes
+from nominal_refactor_advisor.codemod_payload import EmptyDefaultStringPayloadValueCodec, codemod_payload_field
+from nominal_refactor_advisor.codemod_selector_models import SelectionCountExpectation, SelectionCountPayloadValueCodec
+from nominal_refactor_advisor.codemod_payload import SinglePayloadRecordValueCodecABC, SinglePayloadRecordValueCodecABCKind
 
-@dataclass(frozen=True, kw_only=True)
-class FunctionMutationOperationABC(DeclarationMutationOperationABC):
-    source_authority: ClassVar[type[FunctionRegionSourceAuthority]]
 
 @dataclass(frozen=True, kw_only=True)
 class AliasFunctionOperation(RepositorySourceReprovedOperation):
@@ -64,26 +64,33 @@ class AliasFunctionOperation(RepositorySourceReprovedOperation):
             raise ValueError('Alias implementation is not the selected preceding definition')
         return authority.geometry.physical_edits(file_path=target.file_path, replacements=(authority.replacement(implementation_node.name),), rationale=self.rationale or f'Alias {target.qualname!r} to {implementation.qualname!r}.')
 @dataclass(frozen=True, kw_only=True)
-class ReplaceFunctionDecoratorsOperation(DeclarationDecoratorsPayload, FunctionMutationOperationABC):
+class ReplaceFunctionDecoratorsOperation(DeclarationMutationOperationABC):
+    decorators_source: str = codemod_payload_field(EmptyDefaultStringPayloadValueCodec(), default='')
+    replacement_source = AliasProperty[str]('decorators_source')
     source_authority = FunctionDecoratorsSourceAuthority
 @dataclass(frozen=True, kw_only=True)
-class ReplaceFunctionSignatureOperation(FunctionMutationOperationABC):
+class ReplaceFunctionSignatureOperation(DeclarationMutationOperationABC):
     signature_suffix: str
     source_authority = FunctionSignatureSourceAuthority
     replacement_source = AliasProperty[str]('signature_suffix')
 @dataclass(frozen=True, kw_only=True)
-class ReplaceFunctionBodyOperation(FunctionMutationOperationABC):
+class ReplaceFunctionBodyOperation(DeclarationMutationOperationABC):
     body_source: str
     replacement_source = AliasProperty[str]('body_source')
     source_authority = FunctionBodySourceAuthority
 @dataclass(frozen=True, kw_only=True)
-class PrependFunctionBodyOperation(FunctionMutationOperationABC):
+class PrependFunctionBodyOperation(DeclarationMutationOperationABC):
     body_source: str
     replacement_source = AliasProperty[str]('body_source')
     source_authority = FunctionBodyPrefixSourceAuthority
 
 @dataclass(frozen=True, kw_only=True)
-class DeclaredCallMutationOperationABC(DeclaredCallSelection, RepositorySourceReprovedOperation):
+class DeclaredCallMutationOperationABC(RepositorySourceReprovedOperation):
+    callee: SourceRewriteTarget = codemod_payload_field(SinglePayloadRecordValueCodecABC(
+        kind=SinglePayloadRecordValueCodecABCKind.PAYLOAD_RECORD_VALUE_CODEC,
+        record_type=SourceRewriteTarget,
+    ))
+    selection_count: SelectionCountExpectation = codemod_payload_field(SelectionCountPayloadValueCodec(), default_factory=SelectionCountExpectation)
     source_authority: ClassVar[type[DeclaredCallRewriteABC]]
     @property
     @abstractmethod

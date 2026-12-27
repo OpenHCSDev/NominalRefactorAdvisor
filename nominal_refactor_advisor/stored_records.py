@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 from typing import cast
-from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact, rewrite_ast
+from nominal_refactor_advisor.ast_tools import ParsedModule, rewrite_ast
 from nominal_refactor_advisor.class_index import CompactClassReferenceResolver
 from nominal_refactor_advisor.class_symbols import iter_class_definitions
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -14,17 +14,12 @@ from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 
 
-@dataclass(frozen=True)
-class _ModuleClassBodiesFact(ParsedModuleFact):
-    bodies: Mapping[str, tuple[ast.stmt, ...]]
-
-    @classmethod
-    def derive(cls, module: ParsedModule) -> _ModuleClassBodiesFact:
-        return cls({qn: tuple(cnode.body) for qn, cnode in iter_class_definitions(list(module.module.body))})
+def _module_class_bodies_fact_derive(module: ParsedModule) -> Mapping[str, tuple[ast.stmt, ...]]:
+    return ({qn: tuple(cnode.body) for qn, cnode in iter_class_definitions(list(module.module.body))})
 
 
 def _class_bodies_by_qualname(snapshot: CodemodSourceSnapshot, file_path: str) -> Mapping[str, tuple[ast.stmt, ...]]:
-    return snapshot.parsed_module_for_source_path(file_path).fact(_ModuleClassBodiesFact).bodies
+    return snapshot.parsed_module_for_source_path(file_path).fact(_module_class_bodies_fact_derive)
 
 
 @dataclass(frozen=True)

@@ -24,7 +24,17 @@ from nominal_refactor_advisor.source_operand_provenance import SnapshotSourceOpe
 from nominal_refactor_advisor.agent_tasks import CHANGE, render_sections
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, InvocationScope
 from nominal_refactor_advisor.move_string_audit import StringRewriteOutcome, format_string_audit_lines, format_string_rewrite_lines, infer_module_name_for_path, moved_module_names_for_result, rewrite_and_audit_moved_module_strings
-from nominal_refactor_advisor.codemod_arguments import AdoptMixinArguments, BindLeadingArgArguments, CodemodArguments, DEFAULT_CLOSURE_MAX_SYMBOLS, ExtractArguments, ExtractMixinArguments, HoistBaseArguments, MoveArguments, MovePackageArguments, RenameMemberArguments, RenameParamArguments, ReplacePatternArguments, add_shared_codemod_flags
+from nominal_refactor_advisor.codemod_arguments import (
+    AdoptMixinArguments,
+    CodemodArguments,
+    DEFAULT_CLOSURE_MAX_SYMBOLS,
+    ExtractArguments,
+    ExtractMixinArguments,
+    HoistBaseArguments,
+    RenameMemberArguments,
+    RenameParamArguments,
+    add_shared_codemod_flags,
+)
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import AllRows, FirstRows, ResultLimit
@@ -34,7 +44,7 @@ from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.class_symbols import iter_class_definitions
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet, PythonModuleInputs, PythonSourcePathPolicy, parse_python_module_roots, release_process_heap_pages
-from nominal_refactor_advisor.heavy_run_messages import NativeExecutionOptions, ParsedAnalysisInvocation
+from nominal_refactor_advisor.heavy_run_messages import NativeExecutionOptions
 from nominal_refactor_advisor.heavy_run_reservations import CodemodFastLane
 from nominal_refactor_advisor.heavy_run_client import heavy_run, HeavyRun
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
@@ -107,6 +117,8 @@ from nominal_refactor_advisor.refactors.parameter_addition import AddParameterOp
 from nominal_refactor_advisor.refactors.parameter_rename import RenameFunctionParameterOperation
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
+from nominal_refactor_advisor.heavy_run_messages import AnalysisInvocation
+from nominal_refactor_advisor.codemod_arguments import _add_move_string_rewrite_flags
 
 
 @dataclass(frozen=True)
@@ -1239,8 +1251,10 @@ class ExtractCodemodVerb(ExtractArguments, SingleOperationCodemodVerb):
         return extract_symbol_closure_operation(args.source, args.destination, _split_symbol_list(args.roots), stop_at=_split_symbol_list(args.stop), max_symbols=args.max_symbols, preserve_exports=bool(args.preserve_exports), prune_source_exports=not bool(args.no_prune_source_exports), destination_docstring=args.docstring, wire_package_init=bool(args.wire_package_init), import_destination_from_source=bool(args.import_destination_from_source), existing_destination_owner=bool(args.existing_destination_owner), extract_base_below_subclasses=bool(args.extract_base_below_subclasses), registration_anchors=tuple(args.registration_anchors), allow_source_module_observers=tuple(args.allow_source_module_observers))
 
 
-class MoveCodemodVerb(MoveArguments, SingleOperationCodemodVerb):
+class MoveCodemodVerb(SingleOperationCodemodVerb):
 
+    verb_name = 'move'
+    help_text = 'Relocate a whole Python module to a new or existing (--into-existing) path and rewrite all repo importers'
     @classmethod
     def moved_module_mapping(cls, *, args: argparse.Namespace, snapshot: CodemodSourceSnapshot, result: CodemodExecutionResult, roots: Sequence[str]) -> dict[str, str]:
         old_names = moved_module_names_for_result(snapshot, result.deleted_file_paths)
@@ -1263,8 +1277,17 @@ class MoveCodemodVerb(MoveArguments, SingleOperationCodemodVerb):
             apply=result.applied,
         )
 
-class MovePackageCodemodVerb(MovePackageArguments, CodemodCliVerb):
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument('source', help='Source Python module file path')
+        parser.add_argument('destination', help='Destination Python module file path')
+        parser.add_argument('--into-existing', action='store_true', help='Cut over to an already-existing destination module (e.g. merged external submodule): prove every imported symbol exists there, delete source, and retarget all consumers without overwriting destination')
+        _add_move_string_rewrite_flags(parser)
 
+class MovePackageCodemodVerb(CodemodCliVerb):
+
+    verb_name = 'move-package'
+    help_text = 'Relocate an entire Python package directory topologically (upstream-first) to a new or existing (--into-existing) package and rewrite all repo importers'
     @classmethod
     def moved_module_mapping(cls, *, args: argparse.Namespace, snapshot: CodemodSourceSnapshot, result: CodemodExecutionResult, roots: Sequence[str]) -> dict[str, str]:
         src_dir = Path(_resolved_posix(args.source_dir))
@@ -1301,6 +1324,13 @@ class MovePackageCodemodVerb(MovePackageArguments, CodemodCliVerb):
             rewrite_configs=bool(args.rewrite_configs),
             apply=result.applied,
         )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument('source_dir', help='Source Python package directory path')
+        parser.add_argument('destination_dir', help='Destination Python package directory path')
+        parser.add_argument('--into-existing', action='store_true', help='Cut over every module in source_dir to already-merged counterparts under destination_dir (e.g. external submodule): prove symbol coverage, delete source_dir modules, and retarget all consumers without touching destination_dir')
+        _add_move_string_rewrite_flags(parser)
 
 def _build_dissolve_op(args: argparse.Namespace) -> RefactorRecipeOperation:
     if args.into_existing:
@@ -1546,11 +1576,19 @@ _declare_target_verb('NormalizeRelativeImportsCodemodVerb', _TargetFileCodemodVe
 _declare_single_op_verb('RequireParamCodemodVerb', 'require-param', 'Make a `= None` parameter required: drop the default and `| None`, keep only the present branch of its None guards, and prove every caller passes a value', (_cli_arg('target_file', 'Python file declaring the function'), _cli_arg('function', 'Qualname of the function or method (`Class.method`)'), _cli_arg('parameter_name', 'The parameter to require')), lambda args: require_param_operation(args.target_file, args.function, args.parameter_name))
 _declare_single_op_verb('FoldKeywordsCodemodVerb', 'fold-kwargs', 'Fold the `field=source.field` keywords every construction copies into one `Class.from_<source>(source)` factory; other keywords go through `replace`', (_cli_arg('target_file', 'Python file declaring the class'), _cli_arg('target_class', 'Qualname of the class being constructed'), _cli_arg('--from', 'The variable the bundle reads (e.g. reading)', dest='source_name', required=True), _cli_arg('--factory', 'Factory name (default from_<source>)', dest='factory_name', default=''), _cli_arg('--source-type', 'Qualified class of the source to fold when it differs between constructions (e.g. pkg.mod.Reading)', dest='source_type', default='')), lambda args: fold_keywords_operation(args.target_file, args.target_class, args.source_name, factory_name=args.factory_name, source_type=args.source_type))
 
-class BindLeadingArgCodemodVerb(BindLeadingArgArguments, SingleOperationCodemodVerb):
+class BindLeadingArgCodemodVerb(SingleOperationCodemodVerb):
 
+    verb_name = 'bind-leading-arg'
+    help_text = 'Bind a parameter every family method takes right after its receiver into a copy of the receiver: `h.m(root)` becomes `h.at(root).m()`, and method bodies read `self.root`'
     @classmethod
     def build_operation(cls, args):
         return bind_leading_arg_operation(args.target_file, args.target_class, args.parameter)
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument('target_file', help='Python file declaring the family base')
+        parser.add_argument('target_class', help='Qualname of the family base')
+        parser.add_argument('parameter', help='The parameter to bind')
 _declare_single_op_verb('ClosureToOwnerCodemodVerb', 'closure-to-owner', "Declare the class a function's nested closures share (IMPL-8): the locals they read and rebind become its attributes, the closures its methods, built once and called through", (_cli_arg('target_file', 'Python file declaring the enclosing function'), _cli_arg('target_qualname', 'Class.method or function holding the closures'), _cli_arg('--closures', 'Comma-separated closure names to carve', required=True), _cli_arg('--owner', 'Name of the class to declare', required=True)), lambda args: ClosureToOwnerOperation(target=_qualified_rewrite_target(args.target_file, args.target_qualname), closures=tuple((name.strip() for name in args.closures.split(',') if name.strip())), owner=args.owner))
 _declare_single_op_verb('MergeFactPairCodemodVerb', 'merge-fact-pair', 'State a strict getter and its lenient view (the value, or a sentinel when unknown) as one fact: a Known/Unknown state family, one method returning it, `h.lenient(x)` -> `h.new(x).view()`', (_cli_arg('target_file', 'Python file declaring the family base'), _cli_arg('target_class', 'Qualname of the family base'), _cli_arg('strict', 'The getter that returns the fact or raises'), _cli_arg('lenient', "The view returning the fact's value or a sentinel"), _cli_arg('new_name', "The fact's method name; its state family is its PascalCase")), lambda args: merge_fact_pair_operation(args.target_file, args.target_class, args.strict, args.lenient, args.new_name))
 
@@ -1624,8 +1662,10 @@ class RenameParamCodemodVerb(RenameParamArguments, SingleOperationCodemodVerb):
     def build_operation(cls, args):
         return rename_function_parameter_operation(args.target_file, args.target_qualname, args.parameter_name, args.new_name, new_annotation=args.annotation, add_import=args.add_import)
 
-class ReplacePatternCodemodVerb(ReplacePatternArguments, SingleOperationCodemodVerb):
+class ReplacePatternCodemodVerb(SingleOperationCodemodVerb):
 
+    verb_name = 'replace-pattern'
+    help_text = 'Structurally match and rewrite an AST expression pattern ($X metavariables) across modules with automatic import insertion and dead-import pruning'
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
         return replace_expression_pattern_operation(args.pattern, args.replacement, bound_from_source=args.bound_from, add_import=args.add_import, prune_unused_imports=not bool(args.no_prune_unused_imports), file_paths=tuple(args.file), drop_dead_del=bool(args.drop_dead_del))
@@ -1635,6 +1675,16 @@ class ReplacePatternCodemodVerb(ReplacePatternArguments, SingleOperationCodemodV
         inputs = PythonModuleInputs.current()
         candidates = tuple((inputs.normalized_path(Path(_resolved_posix(path))) for path in args.file)) if args.file else tuple((inputs.normalized_path(Path(root)) for root in primary_roots))
         return (primary_roots, True) if not candidates or not all((inputs.is_file(path) and path.suffix == '.py' for path in candidates)) else (primary_roots, True) if args.add_import is not None and _add_import_touches_class_base(candidates, args.add_import) else (tuple(dict.fromkeys((str(path) for path in candidates))), False)
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument('pattern', help='Python expression template with $VAR metavariables')
+        parser.add_argument('replacement', help='Replacement expression template referencing matched $VAR metavariables')
+        parser.add_argument('--bound-from', default=None, help='Optional producer expression that the primary $VAR local must be assigned from')
+        parser.add_argument('--add-import', default=None, help='Optional import statement added to every modified module')
+        parser.add_argument('--no-prune-unused-imports', action='store_true', help='Disable automatic removal of imports whose last module reference was replaced')
+        parser.add_argument('--file', action='append', default=[], help='Restrict rewrites to specific Python file(s) (default: all modules under --root)')
+        parser.add_argument('--drop-dead-del', action='store_true', help='Remove a `del x` the replacement reads x after, in the same scope, when no original code reads x after it; any other `del` stays (and still refuses)')
 _declare_single_op_verb('AddParamCodemodVerb', 'add-param', "Add a keyword-only parameter to a function, or a method and every override in its family, and pass NAME=EXPR (read in each caller's scope) at every proved call", (_cli_arg('target_file', 'Python file declaring the function or method'), _cli_arg('target_qualname', 'Function name or Class.method qualname'), _cli_arg('parameter_name', 'The new parameter'), _cli_arg('--at-callers', "Expression each proved call passes, evaluated in the caller's scope (e.g. self.cache_dir)", dest='caller_source', required=True), _cli_arg('--default', 'Default for the parameter; it covers calls no proof resolves (getattr, dynamic dispatch), left as they are', dest='default_source', default=None), _cli_arg('--annotation', 'Optional type annotation of the parameter', default=None), _cli_arg('--add-import', 'Optional import statement added to the files declaring the function', default=None)), lambda args: add_parameter_operation(args.target_file, args.target_qualname, args.parameter_name, args.caller_source, annotation=args.annotation, default_source=args.default_source, add_import=args.add_import))
 _declare_single_op_verb('IntroduceParamObjectCodemodVerb', 'introduce-param-object', 'Convert a free function or Class.method family into a frozen dataclass parameter object (supporting overrides, super() calls, and preserved non-promoted --param arguments) and rewrite all proved callers', (_cli_arg('target_path', 'Python file declaring the free function or Class.method'), _cli_arg('function_name', 'Top-level function name or Class.method qualname'), _cli_arg('class_name', 'Name of the new dataclass parameter object'), _cli_arg('--method', 'Method name on the parameter object holding the old body (default: build)', default='build'), _cli_arg('--base', "Optional base class expression (e.g. 'CacheInputs[DistillCorpus]')", default=None), _cli_arg('--consumer', "Optional caller wrapper: '.method' for ClassName(...).method() or 'fn' for fn(ClassName(...))", default=None), _cli_arg('--add-import', 'Optional import added to the declaring module (e.g. for --base)', default=None), _cli_arg('--consumer-import', 'Optional import added to caller modules when --consumer is set', default=None), _cli_arg('--mutable', 'Emit `@dataclass` instead of `@dataclass(frozen=True)`', action='store_true'), _cli_arg('--param', 'Promote only selected parameter(s) (repeatable or comma-separated; default: all)', action='append', default=[])), lambda args: introduce_parameter_object_operation(args.target_path, args.function_name, args.class_name, method_name=args.method, base_class=args.base, consumer_expression=args.consumer, add_import=args.add_import, consumer_import=args.consumer_import, frozen=not bool(args.mutable), parameters=_split_symbol_list(args.param)))
 _declare_single_op_verb('ReturnRecordCodemodVerb', 'return-record', 'Replace a tuple-returning function with a frozen dataclass return record and migrate unpack callers', (_cli_arg('source', 'Source Python module containing the function'), _cli_arg('function_name', 'Target function or method qualname'), _cli_arg('record_name', 'New frozen dataclass return record name'), _cli_arg('--fields', 'Comma-separated field names matching the returned tuple arity', required=True), _cli_arg('--binding-name', 'Preferred local variable name for callers receiving the return record', default='')), lambda args: IntroduceReturnRecordOperation(target=_qualified_rewrite_target(args.source, args.function_name), record_name=str(args.record_name), field_names=tuple((part.strip() for part in str(args.fields).split(',') if part.strip())), binding_name=str(args.binding_name)))
@@ -1700,7 +1750,9 @@ class SubmittedCodemodExecutionOptions(NativeExecutionOptions):
         return run_codemod_argv(tuple(sys.argv[2:]), execution_options=self)
 
 @dataclass(frozen=True)
-class CodemodInvocation(ParsedAnalysisInvocation):
+class CodemodInvocation(AnalysisInvocation):
+    args: argparse.Namespace = field(kw_only=True)
+    argv: tuple[str, ...] = field(kw_only=True)
     verb_cls: type[CodemodCliVerb]
     submitted_options: SubmittedCodemodExecutionOptions | None = field(default=None, kw_only=True)
 

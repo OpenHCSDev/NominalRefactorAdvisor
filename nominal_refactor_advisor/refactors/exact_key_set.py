@@ -116,15 +116,13 @@ def import_dataclasses_edit(snapshot: CodemodSourceSnapshot, consumer_file_path:
             for alias in stmt.names:
                 if alias.name == 'dataclasses' and alias.asname is None: return ()
     return (ModuleImportMutation.from_source(file_path=consumer_file_path, import_source='import dataclasses', rationale=rationale),)
+
 @dataclass(frozen=True, kw_only=True)
-class FilePathImportEditsFields:
+class ExactKeySetDerivationProof:
     file_path: str
     owner: CompactIndexedClass
     replacement_expr: str
     import_edits: tuple[NominalSourceEdit, ...]
-
-@dataclass(frozen=True, kw_only=True)
-class ExactKeySetDerivationProof(FilePathImportEditsFields):
     literal_node: ast.expr
     authority_kind: str
     @classmethod

@@ -6,7 +6,7 @@ from pathlib import Path
 from nominal_refactor_advisor.codemod_cli import CodemodCliVerb, CodemodExecutionResult, CodemodOperationPreflightError, CodemodPlanPreflightError, RefactorRecipeOperation, _parse_chain_step_args, run_codemod, snapshot_from_paths
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
-from nominal_refactor_advisor.query_verbs.base import PlanEmittingQueryMixin, UnscopedQueryVerb
+from nominal_refactor_advisor.query_verbs.base import UnscopedQueryVerb
 from nominal_refactor_advisor.stratum_contract import StratumGraph
 from nominal_refactor_advisor.subgraph_leverage import LayerHubRank, compute_layer_hub_ranking, parse_layer_rule
 from nominal_refactor_advisor.symbol_graph import BoundaryPlan, SymbolDependencyGraph, SymbolStratumBounds
@@ -148,7 +148,7 @@ def execute_boundary_plan_steps(steps: Sequence[Sequence[str]], *, root: Path, a
     executed = tuple((step for step, _ in selected_steps))
     return BoundaryPlanExecutionResult(applied=apply, executed_steps=executed, dropped_steps=tuple(dropped)) if result is None else BoundaryPlanExecutionResult.from_codemod(result, applied=apply, executed_steps=executed, dropped_steps=dropped)
 
-class BoundaryQueryVerb(PlanEmittingQueryMixin, UnscopedQueryVerb):
+class BoundaryQueryVerb(UnscopedQueryVerb):
     verb_name = 'boundary'
     help_text = 'Global symbol-level boundary planner (pure hoists, mixed-file splits, min-cut inversion seams)'
     unscoped_because = 'Computes the global symbol-level min-cut boundary plan across the whole repository.'
@@ -243,4 +243,7 @@ class BoundaryQueryVerb(PlanEmittingQueryMixin, UnscopedQueryVerb):
             steps = steps
             return QueryResult.from_lines((outcome := execute_boundary_plan_steps(steps, root=index.root, apply=bool(args.apply), drop_failing=bool(args.drop_failing))).format_lines(), outcome.to_dict()) if should_execute else QueryResult.from_lines([repr((plan_payload := {'steps': steps}))], plan_payload)
         return QueryResult.from_lines(lines, {'plans': [p.to_dict() for p in plans], 'stratum_audit': bounds_payload})
+
+    @classmethod
+    def suppresses_read_footer(cls, args): return bool(args.emit_plan)
 __all__ = ('BoundaryPlanExecutionResult', 'BoundaryQueryVerb', 'BoundaryStepFailure', 'execute_boundary_plan_steps')

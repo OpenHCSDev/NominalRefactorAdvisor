@@ -2,7 +2,7 @@ from __future__ import annotations
 import ast
 import builtins
 import dataclasses
-from abc import ABC, abstractmethod
+from abc import abstractmethod
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -269,11 +269,8 @@ class NativeDataclassFactoryCall(NativeTypeCapture, NativeCallAuthority):
             else: self.environment.kernel._read_use(argument.values[0], self.context, frozenset()).require_constant_contents(None)
             NativeReturnedClosureFactorySource(self.python_source).require_returned_closure(parameter.argument.arg)
 
-class NativeDescriptorArgumentABC(ABC):
-    @abstractmethod
-    def require_descriptor_argument(self) -> None: raise NotImplementedError
 
-class NativeDescriptorResult(NativeDescriptorArgumentABC, OpaqueCapturedObjectOperations):
+class NativeDescriptorResult(OpaqueCapturedObjectOperations):
     native_declarations = CPythonCreationBackend.descriptor_wrappers
     violation = CapturedReferenceViolation.UNPROVED_ACCESS
     def result(self) -> CapturedReferenceResolution:

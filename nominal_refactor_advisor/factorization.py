@@ -40,24 +40,19 @@ class FormalConcept:
     @property
     def axis_names(self): return frozenset((axis_name for axis_name, _ in self.intent))
 
-@dataclass(frozen=True)
-class FormalConceptLattice:
-    concepts: tuple[FormalConcept, ...]
-    cover_elements = AliasProperty[tuple[FormalConcept, ...]]('concepts')
-    @classmethod
-    def from_rows(cls, rows: Iterable[FactorizationRow]) -> FormalConceptLattice:
-        row_tuple = tuple(rows)
-        objects = frozenset((row.object_name for row in row_tuple))
-        attributes = frozenset((attribute for row in row_tuple for attribute in row.axis_values))
-        rows_by_object = {row.object_name: row for row in row_tuple}
-        def shared_intent(extent: frozenset[str]) -> frozenset[ConceptAttribute]: return attributes if not extent else frozenset.intersection(*(frozenset(rows_by_object[object_name].axis_values) for object_name in extent))
-        def matching_extent(intent: frozenset[ConceptAttribute]) -> frozenset[str]: return frozenset((row.object_name for row in row_tuple if intent <= frozenset(row.axis_values)))
-        concepts = {FormalConcept(extent=matching_extent(intent), intent=shared_intent(matching_extent(intent))) for intent in (frozenset(attribute_subset) for size in range(len(attributes) + 1) for attribute_subset in combinations(attributes, size))}
-        if not row_tuple: concepts.add(FormalConcept(frozenset(), frozenset()))
-        elif objects: concepts.add(FormalConcept(objects, shared_intent(objects)))
-        return cls(sorted_tuple(concepts, key=lambda concept: (-len(concept.extent), len(concept.intent), sorted_tuple(concept.extent), repr(sorted_tuple(concept.intent, key=repr)))))
-    def refines(self, child: FormalConcept, parent: FormalConcept) -> bool: return child.refines(parent)
+formal_concept_lattice_cover_elements = AliasProperty[tuple[FormalConcept, ...]]('concepts')
 
+def formal_concept_lattice_from_rows(rows: Iterable[FactorizationRow]) -> tuple[FormalConcept, ...]:
+    row_tuple = tuple(rows)
+    objects = frozenset((row.object_name for row in row_tuple))
+    attributes = frozenset((attribute for row in row_tuple for attribute in row.axis_values))
+    rows_by_object = {row.object_name: row for row in row_tuple}
+    def shared_intent(extent: frozenset[str]) -> frozenset[ConceptAttribute]: return attributes if not extent else frozenset.intersection(*(frozenset(rows_by_object[object_name].axis_values) for object_name in extent))
+    def matching_extent(intent: frozenset[ConceptAttribute]) -> frozenset[str]: return frozenset((row.object_name for row in row_tuple if intent <= frozenset(row.axis_values)))
+    concepts = {FormalConcept(extent=matching_extent(intent), intent=shared_intent(matching_extent(intent))) for intent in (frozenset(attribute_subset) for size in range(len(attributes) + 1) for attribute_subset in combinations(attributes, size))}
+    if not row_tuple: concepts.add(FormalConcept(frozenset(), frozenset()))
+    elif objects: concepts.add(FormalConcept(objects, shared_intent(objects)))
+    return (sorted_tuple(concepts, key=lambda concept: (-len(concept.extent), len(concept.intent), sorted_tuple(concept.extent), repr(sorted_tuple(concept.intent, key=repr)))))
 
 def factorization_axis_catalog_certificate(rows: Iterable[FactorizationRow], *, shared_objects: tuple[str, ...]=('axis_catalog',), per_axis_objects: tuple[str, ...]=('axis_row',), residual_object_count: int=0) -> CompressionCertificate:
     row_tuple = tuple(rows)

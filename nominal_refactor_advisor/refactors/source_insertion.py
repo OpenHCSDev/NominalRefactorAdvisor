@@ -4,7 +4,7 @@ from abc import abstractmethod
 from dataclasses import dataclass
 from nominal_refactor_advisor.codemod_declaration_source import NamedDeclarationSourceAuthority
 from nominal_refactor_advisor.codemod_imports import ImportBoundNameProjection, ModuleImportMutation
-from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation, SourcePayloadOperation
+from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_payload import EmptyDefaultStringPayloadValueCodec, codemod_payload_field
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -16,7 +16,7 @@ from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTH
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 
 @dataclass(frozen=True, kw_only=True)
-class CreateFileOperation(SourcePayloadOperation):
+class CreateFileOperation(RefactorRecipeOperation):
     source: str = codemod_payload_field(EmptyDefaultStringPayloadValueCodec())
     def source_file_creations(self, context: CodemodSelectorContext) -> tuple[SourceFileCreation, ...]:
         if self.target.file_path is None: raise ValueError('create_file requires file_path')

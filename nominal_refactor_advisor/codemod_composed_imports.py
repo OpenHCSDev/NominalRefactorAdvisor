@@ -4,7 +4,7 @@ import ast
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import KW_ONLY, dataclass
 from functools import cached_property
-from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, ParsedModule, ParsedModuleFact
+from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, ParsedModule
 from nominal_refactor_advisor.codemod_module_declarations import SourceTopLevelDeclarationIndex
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
@@ -35,24 +35,19 @@ DeletedModuleImport = partial(UnresolvedImport, _fn_sentence=lambda self: f'{sel
 class ComposedImports:
     unresolved: tuple[UnresolvedImport, ...]
 
-@dataclass(frozen=True)
-class EveryNameImportable(ParsedModuleFact):
-    names: frozenset[str]
+def _every_name_importable_binds(self: frozenset[str], name):
+    return True
 
-    def binds(self, name):
-        return True
-
-    @classmethod
-    def derive(cls, parsed_module: ParsedModule) -> EveryNameImportable:
-        had_ast = 'module' in parsed_module.__dict__
-        had_decl_index = parsed_module.existing_fact(SourceTopLevelDeclarationIndex) is not None
-        names = frozenset(parsed_module.fact(SourceTopLevelDeclarationIndex).binding_statements_by_name)
-        has_star = '__getattr__' in names or any((alias.name == '*' for statement in ast_within(parsed_module.module.body, ast.ImportFrom) for alias in statement.names))
-        if not had_ast:
-            if not had_decl_index:
-                parsed_module._facts.pop(SourceTopLevelDeclarationIndex, None)
-            parsed_module.release_transient_ast_caches()
-        return EveryNameImportable(names) if has_star else cls(names)
+def _every_name_importable_derive(parsed_module: ParsedModule) -> frozenset[str]:
+    had_ast = 'module' in parsed_module.__dict__
+    had_decl_index = parsed_module.existing_fact(SourceTopLevelDeclarationIndex) is not None
+    names = frozenset(parsed_module.fact(SourceTopLevelDeclarationIndex).binding_statements_by_name)
+    has_star = '__getattr__' in names or any((alias.name == '*' for statement in ast_within(parsed_module.module.body, ast.ImportFrom) for alias in statement.names))
+    if not had_ast:
+        if not had_decl_index:
+            parsed_module._facts.pop(SourceTopLevelDeclarationIndex, None)
+        parsed_module.release_transient_ast_caches()
+    return (names) if has_star else (names)
 
 def _may_import_any_target(module: ParsedModule, stems: tuple[str, ...], prefixes: tuple[str, ...]) -> bool:
     if module.existing_fact(ModuleImportFromTargets) is not None:
@@ -103,7 +98,7 @@ class ModuleTree:
         return None
 
     def binds(self, module_name: str, name: str) -> bool:
-        return True if f'{module_name}.{name}' in self.by_name else module_name not in self.deleted_modules if (module := self.by_name.get(module_name)) is None else module.fact(EveryNameImportable).binds(name)
+        return True if f'{module_name}.{name}' in self.by_name else module_name not in self.deleted_modules if (module := self.by_name.get(module_name)) is None else _every_name_importable_binds(module.fact(_every_name_importable_derive), name)
 
     def unresolved(self, module: ParsedModule) -> Iterator[UnresolvedImport]:
         for node, target in module.fact(ModuleImportFromTargets).entries:

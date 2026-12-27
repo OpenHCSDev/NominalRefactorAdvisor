@@ -22,7 +22,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import Field, dataclass, field, fields, replace
-from enum import Enum, StrEnum
+from enum import Enum
 from functools import cache, cached_property
 from pathlib import Path
 from time import perf_counter
@@ -30,7 +30,7 @@ from typing import ClassVar, Self, TypeAlias, cast
 from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.agent_tasks import CHANGE, GATE, UNDERSTAND, render_sections
 from nominal_refactor_advisor.amortization import IntrospectionSource
-from nominal_refactor_advisor.analysis import analyze_path, CachedPathAnalysisRequest, CompactPathAnalysisResult, DetectorTypePartition, evidence_local_partial_detector_selection_from_detector_types, FastCacheReusePolicy, FastCachedPathAnalysisAuthority, PersistedAnalysisResult, SemanticDescentGraphAnalysisSource, SemanticDescentGraphCacheContext, analyze_compact_roots_with_cache, analyze_lean_export, analyze_module_detector_types_with_cache, analyze_modules, analyze_modules_with_cache, default_detector_types_for_analysis, sort
+from nominal_refactor_advisor.analysis import analyze_path, CachedPathAnalysisRequest, CompactPathAnalysisResult, detector_type_partition_compact_global_complete, detector_type_partition_detector_types_for, evidence_local_partial_detector_selection_from_detector_types, FastCacheReusePolicy, FastCachedPathAnalysisAuthority, PersistedAnalysisResult, SemanticDescentGraphAnalysisSource, SemanticDescentGraphCacheContext, analyze_compact_roots_with_cache, analyze_lean_export, analyze_module_detector_types_with_cache, analyze_modules, analyze_modules_with_cache, default_detector_types_for_analysis, sort
 from nominal_refactor_advisor.analysis_cache import AnalysisCacheIdentity, AnalysisCacheStatus, AnalysisExecutionPlanCacheIdentity, AnalysisFindingCache, AnalysisFindingSummaryCachePayload, Hit
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, InvocationScope
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet, PythonModuleInputs, PythonSourcePathPolicy, flush_family_sqlite_stores, parse_python_module_roots, parse_python_modules, python_source_paths_for_roots, release_process_heap_pages
@@ -61,7 +61,7 @@ from nominal_refactor_advisor.economics import (
 from nominal_refactor_advisor.finding_counts import FindingDetectorCount, FindingPatternCount, FindingSummary
 from nominal_refactor_advisor.finding_fix import FixAnchor, display_path, findings_matching_stable_id
 from nominal_refactor_advisor.ghost_telemetry import record_ghost_hit
-from nominal_refactor_advisor.heavy_run_messages import AnalysisInvocation, ExecutionOptions, NativeExecutionOptions, ParsedAnalysisInvocation
+from nominal_refactor_advisor.heavy_run_messages import AnalysisInvocation, ExecutionOptions, NativeExecutionOptions
 from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.lean_export import LeanExportError
@@ -473,9 +473,7 @@ class MetricStructuralOverlapAxis(AttributedStrEnum):
     def coordinate_values(self, metrics: FindingMetrics) -> tuple[str, ...]:
         return self._coordinate_projection(metrics)
 
-class SourceStructuralOverlapAxis(StrEnum):
-    AST_TARGET = 'ast-target'
-StructuralOverlapAxis: TypeAlias = MetricStructuralOverlapAxis | SourceStructuralOverlapAxis
+StructuralOverlapAxis: TypeAlias = MetricStructuralOverlapAxis | str
 
 
 def _optional_coordinate(value: str | None) -> tuple[str, ...]:
@@ -522,7 +520,7 @@ def build_structural_overlap_report(findings: Iterable[RefactorFinding], source_
     grouped: dict[StructuralOverlapKey, set[str]] = {}
     for finding in finding_tuple:
         keys = {StructuralOverlapKey(axis=axis, value=(val := '|'.join(vals)), label=val) for axis in MetricStructuralOverlapAxis if (vals := axis.coordinate_values(finding.metrics))}
-        keys.update((StructuralOverlapKey(axis=SourceStructuralOverlapAxis.AST_TARGET, value=t.target_id, label=t.label) for t in source_index.source_target_keys_for_finding(finding)))
+        keys.update((StructuralOverlapKey(axis='ast-target', value=t.target_id, label=t.label) for t in source_index.source_target_keys_for_finding(finding)))
         for key in keys:
             grouped.setdefault(key, set()).add(finding.stable_id)
     min_count = max(active_limits.minimum_finding_count, 1)
@@ -587,46 +585,6 @@ class DetectorContributionEvidence:
     contract: NominalDeclarationIdentity
     mro_resolution_path: tuple[NominalDeclarationIdentity, ...]
     member_evidence: tuple[NominalContractMemberEvidence, ...]
-
-@dataclass(frozen=True)
-class DetectorContributionSummary:
-    role: DetectorContributionRole
-    description: str
-    contract: NominalDeclarationIdentity
-    detector_count: int
-
-@dataclass(frozen=True)
-class DetectorRefactorCapability:
-    detector_type: type[IssueDetector] = field()
-
-    @property
-    def detector(self) -> NominalDeclarationIdentity:
-        return NominalDeclarationIdentity.from_declaration(self.detector_type)
-
-    @property
-    def detector_id(self) -> str:
-        if (detector_id := self.detector_type.effective_detector_id()) is None:
-            raise TypeError(f'{self.detector_type.__name__} is not a concrete detector declaration')
-        return detector_id
-
-    @property
-    def required_relation(self) -> NominalDeclarationIdentity:
-        return self.detector_type.required_relation_declaration_type().required_relation_identity()
-
-    @property
-    def required_relation_source(self) -> SourceLocation:
-        return self.detector_type.required_relation_source()
-
-    @cached_property
-    def contributions(self) -> tuple[DetectorContributionEvidence, ...]:
-        return tuple((evidence for role in DetectorContributionRole for evidence in (role.evidence_for(self.detector_type),) if evidence is not None))
-
-    def contribution_for(self, role: DetectorContributionRole) -> DetectorContributionEvidence | None:
-        return next((contribution for contribution in self.contributions if contribution.role is role), None)
-
-    @property
-    def recipe_synthesis_concept(self) -> NominalDeclarationIdentity | None:
-        return None if not DetectorContributionRole.RECIPE_SYNTHESIS_CAPABILITY.applies_to(self.detector_type) else NominalDeclarationIdentity.from_declaration(RefactorConcept.leaf_concept_for_declaration(self.detector_type))
 
 
 def finding_recipe_plan_summary_recipe_line(recipe: RefactorRecipe) -> str:
@@ -1066,7 +1024,9 @@ class SubmittedNativeCliExecutionOptions(NativeExecutionOptions, SubmittedCliExe
     pass
 
 @dataclass(frozen=True)
-class CliCommand(ParsedAnalysisInvocation, metaclass=AutoRegisterMeta):
+class CliCommand(AnalysisInvocation, metaclass=AutoRegisterMeta):
+    args: argparse.Namespace = field(kw_only=True)
+    argv: tuple[str, ...] = field(kw_only=True)
     parser: argparse.ArgumentParser
     options: ParsedCliExecutionOptions | SubmittedCliExecutionOptions = field(default_factory=ParsedCliExecutionOptions, kw_only=True)
 
@@ -1612,51 +1572,8 @@ class CodemodScanQueryCliCommand(CodemodScanCliCommand, CodemodSourceSnapshotReq
     def requires_source_snapshot(cls) -> bool:
         return True
 
-class CodemodSynthesisExecutionCliCommand(NativeSourceCliCommand, CodemodScanQueryCliCommand):
 
-    @classmethod
-    def scan_detector_config(cls, args: argparse.Namespace, config: DetectorConfig) -> DetectorConfig:
-        return replace(config, included_detector_ids=tuple(sorted(set(args.codemod_goal_detectors)))) if args.codemod_goal_detectors else replace(config, included_detector_ids=tuple(sorted(fast_local_codemod_detector_ids()))) if args.codemod_fast else config
-    apply_flag: ClassVar[str] = '--codemod-apply'
-
-    def explicit_owner_picks(self, findings: tuple[RefactorFinding, ...]) -> OwnerPicks | None:
-        return self.execution_options.owner_picks
-
-    def picked_findings(self, findings: tuple[RefactorFinding, ...], *, snapshot: CodemodSourceSnapshot | None=None) -> tuple[RefactorFinding, ...]:
-        explicit = self.explicit_owner_picks(findings)
-        if self.args.require_owner_picks:
-            if explicit is None:
-                return findings
-            picked, _report = explicit.applied(findings)
-            return tuple(picked)
-        picked, _report = OwnerPicks.with_defaults(findings, explicit=explicit, used_names=self._existing_declared_names(snapshot)).applied(findings)
-        return tuple(picked)
-
-    @property
-    def apply_command(self) -> str:
-        return shlex.join(('nra', *ExecutionArgv.current(), self.apply_flag))
-
-    def run(self) -> int:
-        snapshot = self.required_source_snapshot()
-        return self.synthesis_execution(snapshot, self.picked_findings(tuple(self.findings), snapshot=snapshot)).run()
-
-    def synthesis_execution(self, snapshot: CodemodSourceSnapshot, findings: tuple[RefactorFinding, ...]) -> FindingRecipePlanSynthesisExecution:
-        workflow_scan = CodemodWorkflowScan(modules=self.modules, findings=findings)
-        return replace((execution := self.build_synthesis_execution(snapshot=snapshot, findings=findings, detector_ids=tuple(self.args.codemod_goal_detectors), workflow_scan=workflow_scan)), execution_request=self.execution_request.for_sequence(CodemodPlanSequence.from_document(execution.finding_plan.document)), summary_apply_command=None if False else self.apply_command)
-
-    @abstractmethod
-    def build_synthesis_execution(self, *, snapshot: CodemodSourceSnapshot, findings: tuple[RefactorFinding, ...], detector_ids: tuple[str, ...], workflow_scan: CodemodWorkflowScan) -> FindingRecipePlanSynthesisExecution:
-        raise NotImplementedError
-
-    @classmethod
-    def accepts_codemod_execution_mode(cls) -> bool:
-        return True
-
-    @classmethod
-    def supports_plan_output(cls) -> bool:
-        return True
-
-class CodemodFixCliCommand(CodemodSynthesisExecutionCliCommand):
+class CodemodFixCliCommand(NativeSourceCliCommand, CodemodScanQueryCliCommand):
     command_id = 'codemod_fix'
     apply_flag = '--apply'
 
@@ -1673,7 +1590,7 @@ class CodemodFixCliCommand(CodemodSynthesisExecutionCliCommand):
 
     def explicit_owner_picks(self, findings: tuple[RefactorFinding, ...]) -> OwnerPicks | None:
         if not self.args.codemod_fix_picks:
-            return super().explicit_owner_picks(findings)
+            return self._codemodsynthesisexecutionclicommand_explicit_owner_picks(findings)
         named = {name: value for name, _equals, value in (pair.partition('=') for pair in self.args.codemod_fix_picks)}
         try:
             return OwnerPicks.from_named_values(findings, named)
@@ -1721,6 +1638,39 @@ class CodemodFixCliCommand(CodemodSynthesisExecutionCliCommand):
 
     def build_synthesis_execution(self, *, snapshot: CodemodSourceSnapshot, findings: tuple[RefactorFinding, ...], detector_ids: tuple[str, ...], workflow_scan: CodemodWorkflowScan) -> FindingRecipePlanSynthesisExecution:
         return FindingRecipePlanSynthesisExecution(snapshot=snapshot, execution_request=self.execution_request, plan_out=self.args.codemod_plan_out, workflow_scan=workflow_scan, plan=snapshot.plan_from_findings(findings, detector_ids=detector_ids), owner_picks_template_out=self.args.emit_owner_picks_template)
+
+    @classmethod
+    def scan_detector_config(cls, args: argparse.Namespace, config: DetectorConfig) -> DetectorConfig:
+        return replace(config, included_detector_ids=tuple(sorted(set(args.codemod_goal_detectors)))) if args.codemod_goal_detectors else replace(config, included_detector_ids=tuple(sorted(fast_local_codemod_detector_ids()))) if args.codemod_fast else config
+
+    def picked_findings(self, findings: tuple[RefactorFinding, ...], *, snapshot: CodemodSourceSnapshot | None=None) -> tuple[RefactorFinding, ...]:
+        explicit = self.explicit_owner_picks(findings)
+        if self.args.require_owner_picks:
+            if explicit is None:
+                return findings
+            picked, _report = explicit.applied(findings)
+            return tuple(picked)
+        picked, _report = OwnerPicks.with_defaults(findings, explicit=explicit, used_names=self._existing_declared_names(snapshot)).applied(findings)
+        return tuple(picked)
+
+    @property
+    def apply_command(self) -> str:
+        return shlex.join(('nra', *ExecutionArgv.current(), self.apply_flag))
+
+    def synthesis_execution(self, snapshot: CodemodSourceSnapshot, findings: tuple[RefactorFinding, ...]) -> FindingRecipePlanSynthesisExecution:
+        workflow_scan = CodemodWorkflowScan(modules=self.modules, findings=findings)
+        return replace((execution := self.build_synthesis_execution(snapshot=snapshot, findings=findings, detector_ids=tuple(self.args.codemod_goal_detectors), workflow_scan=workflow_scan)), execution_request=self.execution_request.for_sequence(CodemodPlanSequence.from_document(execution.finding_plan.document)), summary_apply_command=None if False else self.apply_command)
+
+    @classmethod
+    def accepts_codemod_execution_mode(cls) -> bool:
+        return True
+
+    @classmethod
+    def supports_plan_output(cls) -> bool:
+        return True
+
+    def _codemodsynthesisexecutionclicommand_explicit_owner_picks(self, findings: tuple[RefactorFinding, ...]) -> OwnerPicks | None:
+        return self.execution_options.owner_picks
 
 
 @dataclass(frozen=True)
@@ -1895,7 +1845,7 @@ class ColdScanAnalysis:
         return self._focused_local() if self.focused_loop_cold_enabled else self.cold_outcome_method(self)
 
     def compact_or_full(self) -> ScanAnalysisOutcome:
-        if not self.args.include_structural_overlap and DetectorTypePartition(default_detector_types_for_analysis()).compact_global_complete:
+        if not self.args.include_structural_overlap and detector_type_partition_compact_global_complete((default_detector_types_for_analysis())):
             need_graph = False
             held = self.semantic_descent_cache_context.cached_graph() if need_graph else None
             compact_result = self.compact_global(need_graph and held is None)
@@ -1922,7 +1872,7 @@ class ColdScanAnalysis:
     def local_fix_anchor_outcome(self, parsed_anchor: FixAnchor) -> ScanAnalysisOutcome | None:
         if not parsed_anchor.file_path.is_file():
             return None
-        local_detector_types = DetectorTypePartition(default_detector_types_for_analysis()).detector_types_for(DetectorCacheGranularity.PER_MODULE)
+        local_detector_types = detector_type_partition_detector_types_for((default_detector_types_for_analysis()), DetectorCacheGranularity.PER_MODULE)
         local_detector_ids = {detector_type.detector_id for detector_type in local_detector_types}
         requested_ids = self.config.included_detector_ids
         local_only_request = bool(requested_ids) and set(requested_ids).issubset(local_detector_ids)
@@ -1947,7 +1897,7 @@ class ColdScanAnalysis:
 
     def _focused_local(self) -> ScanAnalysisOutcome:
         detector_types = default_detector_types_for_analysis()
-        local_detector_types = DetectorTypePartition(detector_types).detector_types_for(DetectorCacheGranularity.PER_MODULE)
+        local_detector_types = detector_type_partition_detector_types_for((detector_types), DetectorCacheGranularity.PER_MODULE)
         parse_elapsed = 0.0
         analysis_elapsed = 0.0
         findings = []

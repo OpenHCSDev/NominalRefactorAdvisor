@@ -19,7 +19,7 @@ from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.declared_receivers import DeclaredReceiverTyping
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.detectors._base import CandidateFindingRenderer, CompactClassIndexMultiProjectionDetector, CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, IssueDetector, finding_spec_template, high_confidence_spec
-from nominal_refactor_advisor.detectors._relocation_escapes import FileScopedEscapeDetector, is_test_module_path
+from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, SingleFamilyRestatedFactDetector, _listed
 from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.installed_source import InstalledModule
@@ -41,6 +41,9 @@ from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from pathlib import Path
+from nominal_refactor_advisor.detectors._restated_facts import ContextT
+from nominal_refactor_advisor.relocation_escape_observations import ScanFactsT, ScanSiteT
+from nominal_refactor_advisor.detectors._relocation_escapes import ScanJoinedEscapeDetector
 
 _DESCRIPTOR_DECORATORS = frozenset({'property', 'abstractmethod', 'setter', 'getter', 'deleter'})
 _CLASS_LEVEL_ANNOTATIONS = frozenset({'ClassVar', 'InitVar'})
@@ -277,7 +280,7 @@ class HotLoopDeviceSyncSiteFamily(ScanSiteFamily[RestatingSite, SyncSiblingFacts
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if is_test_module_path(parsed_module.file_path) or ('synchronize' not in (source := parsed_module.source) and 'backward' not in source): return
         yield from _scan_hot_loops(parsed_module.module, parsed_module)
-class HotLoopDeviceSyncDetector(FileScopedEscapeDetector[RestatingSite, SyncSiblingFacts, dict[str, tuple[str, ...]]]):
+class HotLoopDeviceSyncDetector(ScanJoinedEscapeDetector[ScanSiteT, ScanFactsT, ContextT]):
     module_projection_family = HotLoopDeviceSyncSiteFamily
     supports_focused_report_scope = True
     @classmethod
@@ -298,6 +301,8 @@ class HotLoopDeviceSyncDetector(FileScopedEscapeDetector[RestatingSite, SyncSibl
     finding_spec = restated.spec(PatternId.HOT_LOOP_DEVICE_SYNC, 'Unguarded host-device sync inside training or step loop', 'on-device tensor accumulation with cadence-gated host flush', 'training loop calls `.item()`/`.tolist()`/`.cpu()`/`cuda.synchronize()` or discards a sync call with a `*_tensor`/`*_deferred` sibling', (CapabilityTag.PROVENANCE, CapabilityTag.FAIL_LOUD_CONTRACTS), (ObservationTag.PARTIAL_VIEW, ObservationTag.DATAFLOW_ROOT))
     def describe(self, sites: Sequence[RestatingSite], context: dict[str, tuple[str, ...]]) -> str:
         return f"{len(sites)} unguarded host-device sync(s) inside training/step loop: {_listed((f'`{site.detail[0]}` (use `{"/".join(alts)}`)' if (alts := context.get(site.group, ())[:2]) else f'`{site.detail[0]}`' for site in sites))} — stalls the GPU every step."
+
+    def restater_of(self, site, context): return (site.file_path, '', '')
 @dataclass(frozen=True)
 class ClassContractSite(RestatingSite):
     abstract: tuple[str, ...]

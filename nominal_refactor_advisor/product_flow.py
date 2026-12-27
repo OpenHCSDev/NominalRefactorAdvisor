@@ -508,7 +508,7 @@ class CompactBindingTarget(CompactLexicalBindingTargetABC):
 
 @dataclass(frozen=True, slots=True)
 class CompactDefinitionTarget(CompactLexicalBindingTargetABC):
-    owner: CompactDefinitionFlowOwner
+    owner: CompactClassDeclaration | CompactFunctionDeclaration
     decorator_uses: tuple[CompactValueUse, ...]
     input_uses: tuple[CompactValueUse, ...]
     header_position: CompactFlowPosition
@@ -516,7 +516,7 @@ class CompactDefinitionTarget(CompactLexicalBindingTargetABC):
     @property
     def header_uses(self) -> tuple[CompactValueUse, ...]: return (*self.decorator_uses, *self.input_uses)
     def __post_init__(self) -> None:
-        if not isinstance(self.owner, CompactDefinitionFlowOwner): raise TypeError('Definition targets require their source declaration')
+        if not isinstance(self.owner, (CompactClassDeclaration, CompactFunctionDeclaration)): raise TypeError('Definition targets require their source declaration')
     def is_definition_target(self) -> bool: return True
 
 @dataclass(frozen=True, slots=True)
@@ -899,22 +899,18 @@ class CompactFlowOwner(ABC):
     def local_binding_source_for(self, flow: CompactFunctionFlow, name: str, position: CompactFlowPosition) -> CompactMutation | None: return None
     declaration = ConstantProperty(None)
 
-class CompactDefinitionFlowOwner(CompactFlowOwner):
-    __slots__ = ()
-    source_span: SourceByteSpan
-    @property
-    def bound_name(self) -> str: return self.qualname.rsplit('.', 1)[-1]
-    @abstractmethod
-    def resolve_definition(self, resolver: CompactDefinitionResolverABC[TargetResolutionT], symbol: str, binding: CompactMutation[CompactDefinitionTarget]) -> TargetResolutionT: raise NotImplementedError
 
 @dataclass(frozen=True, slots=True)
-class CompactClassDeclaration(CompactDefinitionFlowOwner):
+class CompactClassDeclaration(CompactFlowOwner):
     qualname: str
     capture: object
     source_span = AliasProperty[SourceByteSpan]('capture.source_span')
     kind = ClassBody
     def resolve_frame(self, resolver, context, position): return resolver._class_flow_frame(context, position)
     def resolve_definition(self, resolver, symbol, binding): return resolver._selected_class_resolution(symbol, binding)
+
+    @property
+    def bound_name(self) -> str: return self.qualname.rsplit('.', 1)[-1]
 
 @dataclass(frozen=True, slots=True)
 class CompactNamespaceFlowOwner(CompactFlowOwner):
@@ -944,7 +940,7 @@ class OwnerClass(ABC):
     def leaves_method_family_incomplete(self, authority, declaration, participant_symbols): return authority.method_family_leaves_participants(f'{declaration.identity.module_name}.{self.qualname}', declaration.identity.qualname.rsplit('.', 1)[-1], participant_symbols)
 
 @dataclass(frozen=True)
-class CompactFunctionDeclaration(StoredDataclassState, CompactDefinitionFlowOwner):
+class CompactFunctionDeclaration(StoredDataclassState, CompactFlowOwner):
     identity: CompactFunctionIdentity
     execution: NativeFunctionExecution
     owner_class: NoOwnerClass | OwnerClass
@@ -984,6 +980,9 @@ class CompactFunctionDeclaration(StoredDataclassState, CompactDefinitionFlowOwne
     def for_declaration_through_receiver_binding(self, names, owner, resolution, position: CompactFlowPosition, context: CompactFlowContext):
         if self.nominal_receiver_name is None: return owner._receiver_attribute_target(names, resolution.possible_symbols, CompactFunctionTargetResolutionViolation.UNSUPPORTED_RECEIVER)
         return owner._receiver_attribute_target(names, resolution.possible_symbols, CompactFunctionTargetResolutionViolation.DYNAMIC_BINDING) if context.flow.value_origin_for((reference := LexicalValueReference(self.nominal_receiver_name)), position).exact_origin != reference else resolution
+
+    @property
+    def bound_name(self) -> str: return self.qualname.rsplit('.', 1)[-1]
 
 @dataclass(frozen=True, slots=True)
 class CompactNativeCapture(DataclassGraphNode):
@@ -1103,7 +1102,7 @@ class CompactProductFlowModuleProjection(StoredDataclassState, CompactModuleIden
     def value_captures_by_identity(self) -> dict[int, CompactFlowValue]:
         return UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle((CompactFlowValue(context, value) for context in self.flow_contexts for value in context.flow.graph_nodes_by_identity.values() if isinstance(value, CompactValueUse)), lambda capture: id(capture.use))
     @cached_property
-    def definition_sources_by_owner(self) -> dict[CompactDefinitionFlowOwner, CompactDefinitionSource]:
+    def definition_sources_by_owner(self) -> dict[CompactClassDeclaration | CompactFunctionDeclaration, CompactDefinitionSource]:
         sources = UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(((context, cast(CompactMutation[CompactDefinitionTarget], mutation)) for context in self.flow_contexts for mutation in context.flow.mutations if mutation.kind.is_definition_binding), lambda source: source[1].target.owner)
         contexts = self.flow_contexts_by_owner
         return {owner: source for owner, source in sources.items() if owner in contexts and contexts.get(source[0].flow.owner) is source[0]}
@@ -1134,7 +1133,7 @@ _DECLARATION_LEAF_STATEMENTS: frozenset[type[ast.AST]] = frozenset((ast.Return, 
 
 class _DeclarationCollector:
     @cached_property
-    def owners_by_node(self) -> dict[ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef, CompactDefinitionFlowOwner]: return {context.node: context.declaration for context in chain(self.function_contexts, self.class_contexts)}
+    def owners_by_node(self) -> dict[ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef, CompactClassDeclaration | CompactFunctionDeclaration]: return {context.node: context.declaration for context in chain(self.function_contexts, self.class_contexts)}
     def __init__(self, module: ParsedModule) -> None:
         self.module = module
         self.scope_names: list[str] = []
@@ -1358,7 +1357,7 @@ class _CompactFlowCollector(EagerFunctionAnnotationVisitor):
         return use
     def _capture_value(self, expression: ValueExpressionNode) -> CompactValueUse: return self._capture_evaluated_value(expression, CompactValueExpression.project(expression) if (value := self.visit(expression)) is None else value)
     def _capture_callable_value(self, expression: ast.expr) -> CompactValueUse: return self._capture_evaluated_value(expression, AttributeResultValue(self._capture_value(expression.value), expression.attr)) if isinstance(expression, ast.Attribute) else self._capture_value(expression)
-    def __init__(self, *, owner: CompactFlowOwner, definition_owners: dict[ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef, CompactDefinitionFlowOwner], module_identity: PythonModulePathIdentity, annotation_mode: type[ModuleAnnotationEvaluationMode], lexical_scope_qualnames: tuple[str, ...], current_class_qualname: str | None, current_class_receiver_name: str | None) -> None:
+    def __init__(self, *, owner: CompactFlowOwner, definition_owners: dict[ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef, CompactClassDeclaration | CompactFunctionDeclaration], module_identity: PythonModulePathIdentity, annotation_mode: type[ModuleAnnotationEvaluationMode], lexical_scope_qualnames: tuple[str, ...], current_class_qualname: str | None, current_class_receiver_name: str | None) -> None:
         self.owner = owner
         self.definition_owners = definition_owners
         self.module_identity = module_identity

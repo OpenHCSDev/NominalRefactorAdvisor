@@ -341,13 +341,8 @@ def _collect_callable_headers(root: ast.Module, module_name: str, lines: tuple[s
     walk_suite(root.body, None)
     return headers
 
-@dataclass(frozen=True)
-class _ModuleCallableHeaders(ParsedModuleFact):
-    headers: Mapping[str, tuple[_CallableHeaderEntry, ...]]
-
-    @classmethod
-    def derive(cls, module):
-        return cls(MappingProxyType({symbol: tuple(entries) for symbol, entries in _collect_callable_headers(module.module, module.module_name, tuple(module.source.splitlines(keepends=True))).items()}))
+def _module_callable_headers_derive(module) -> Mapping[str, tuple[_CallableHeaderEntry, ...]]:
+    return (MappingProxyType({symbol: tuple(entries) for symbol, entries in _collect_callable_headers(module.module, module.module_name, tuple(module.source.splitlines(keepends=True))).items()}))
 
 def _is_abstractmethod_dropped(before: _CallableHeaderEntry, after: _CallableHeaderEntry) -> bool:
     if before.owner_class_qualname is None or before.owner_class_qualname != after.owner_class_qualname:
@@ -477,18 +472,18 @@ class ChangedCallBindingProof:
             if (module.file_path, module.module_name) in unchanged:
                 unchanged_by_name.setdefault(module.module_name, []).append(module)
                 continue
-            for symbol, entries in module.fact(_ModuleCallableHeaders).headers.items():
+            for symbol, entries in module.fact(_module_callable_headers_derive).items():
                 before_headers.setdefault(symbol, []).extend(entries)
         changed_after_modules = tuple((module for module in after_modules if (module.file_path, module.module_name) not in unchanged))
         for module in changed_after_modules:
-            for symbol, entries in module.fact(_ModuleCallableHeaders).headers.items():
+            for symbol, entries in module.fact(_module_callable_headers_derive).items():
                 after_headers.setdefault(symbol, []).extend(entries)
 
         def _exists_in_unchanged(symbol: str) -> bool:
             parts = symbol.split('.')
             for length in range(1, len(parts) + 1):
                 for module in unchanged_by_name.get('.'.join(parts[:length]), ()):
-                    if symbol in module.fact(_ModuleCallableHeaders).headers:
+                    if symbol in module.fact(_module_callable_headers_derive):
                         return True
             return False
         after_enum_owners = _enum_class_qualnames(after_modules)

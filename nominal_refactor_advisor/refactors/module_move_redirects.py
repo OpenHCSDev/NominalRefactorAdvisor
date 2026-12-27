@@ -15,7 +15,7 @@ from nominal_refactor_advisor.class_creation_store import FunctionNode
 from nominal_refactor_advisor.class_index import module_import_aliases, nominal_reference_root
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
-from nominal_refactor_advisor.codemod_imports import ImportFromSource, ImportLayout, ModuleImportInsertionPoint, ModuleImportMutation
+from nominal_refactor_advisor.codemod_imports import import_from_source_source, ImportLayout, ModuleImportInsertionPoint, ModuleImportMutation
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpan, SourceTextSpanReplacement, TextFileEdit
@@ -105,8 +105,8 @@ class ModuleNameRedirect:
                     import_index = next((index for index, token in enumerate(tokens) if token.string == 'import'))
                     replacements.append((_statement, _geometry.source_with_replacements_in_span(_start, _end, (SourceTextSpanReplacement.from_offsets(start_offset=_geometry.token_position_offset(tokens[1].start), end_offset=_geometry.token_position_offset(tokens[import_index - 1].end), replacement_source=_module_name),))))
                     continue
-                lines = [ImportFromSource(module_name=_scope_2.required_module_reference(import_graph, importing_file_path=consumer_path, imported_file_path=destination_path, imported_name=owned[0].name), aliases=owned, layout=ImportLayout.of(_statement, consumer_path)).source.strip() for destination_path in sorted({self.destinations[_alias.name] for _alias in moved}) for owned in (tuple((self._remapped_alias(_alias) for _alias in moved if self.destinations[_alias.name] == destination_path)),)]
-                if kept: lines.append(ImportFromSource(module_name=ImportFromModuleName.from_node(_statement).source, aliases=kept, layout=ImportLayout.of(_statement, consumer_path)).source.strip())
+                lines = [import_from_source_source(_f_module_name=_scope_2.required_module_reference(import_graph, importing_file_path=consumer_path, imported_file_path=destination_path, imported_name=owned[0].name), _f_aliases=owned, _f_layout=ImportLayout.of(_statement, consumer_path)).strip() for destination_path in sorted({self.destinations[_alias.name] for _alias in moved}) for owned in (tuple((self._remapped_alias(_alias) for _alias in moved if self.destinations[_alias.name] == destination_path)),)]
+                if kept: lines.append(import_from_source_source(_f_module_name=ImportFromModuleName.from_node(_statement).source, _f_aliases=kept, _f_layout=ImportLayout.of(_statement, consumer_path)).strip())
                 replacements.append((_statement, '\n'.join(lines).replace('\n', '\n' + ' ' * _statement.col_offset)))
             local_imports = tuple(replacements)
             edits.extend(self.import_string_edits(context, consumer_path))
@@ -152,8 +152,8 @@ class ModuleNameRedirect:
                 continue
             if not (moved := tuple((alias for alias in statement.names if alias.name in self.destinations))): continue
             kept = tuple((alias for alias in statement.names if alias.name not in self.destinations))
-            lines = [ImportFromSource(module_name=import_graph.required_module_name_for_file_path(destination_path), aliases=tuple((alias for alias in moved if self.destinations[alias.name] == destination_path)), layout=ImportLayout.in_string()).source.strip() for destination_path in sorted({self.destinations[alias.name] for alias in moved})]
-            if kept: lines.append(ImportFromSource(module_name=source_module_name, aliases=kept, layout=ImportLayout.in_string()).source.strip())
+            lines = [import_from_source_source(_f_module_name=import_graph.required_module_name_for_file_path(destination_path), _f_aliases=tuple((alias for alias in moved if self.destinations[alias.name] == destination_path)), _f_layout=ImportLayout.in_string()).strip() for destination_path in sorted({self.destinations[alias.name] for alias in moved})]
+            if kept: lines.append(import_from_source_source(_f_module_name=source_module_name, _f_aliases=kept, _f_layout=ImportLayout.in_string()).strip())
             start, end = geometry.required_node_offsets(node)
             quote = source[start]
             text = '\n'.join(lines)
@@ -184,7 +184,7 @@ class ModuleNameRedirect:
     def _owner_imports(self, import_graph: SourceModuleImportGraph, consumer_path: str, scope: ModuleImportScope, aliases: tuple[ast.alias, ...], layout: ImportLayout | None=None) -> Iterator[ModuleImportMutation]:
         for destination_path in sorted({self.destinations[alias.name] for alias in aliases}):
             owned = tuple((self._remapped_alias(alias) for alias in aliases if self.destinations[alias.name] == destination_path))
-            yield ModuleImportMutation.from_source(file_path=consumer_path, import_source=ImportFromSource(module_name=scope.required_module_reference(import_graph, importing_file_path=consumer_path, imported_file_path=destination_path, imported_name=owned[0].name), aliases=owned, layout=layout or ImportLayout.fitted(consumer_path)).source, scope=scope)
+            yield ModuleImportMutation.from_source(file_path=consumer_path, import_source=import_from_source_source(_f_module_name=scope.required_module_reference(import_graph, importing_file_path=consumer_path, imported_file_path=destination_path, imported_name=owned[0].name), _f_aliases=owned, _f_layout=layout or ImportLayout.fitted(consumer_path)), scope=scope)
 _WHOLE_MODULE_OBJECT_DUNDERS: frozenset[str] = frozenset(('__name__', '__doc__', '__package__', '__spec__', '__loader__', '__cached__', '__file__', '__all__', '__annotations__', '__dict__'))
 
 @dataclass(frozen=True)

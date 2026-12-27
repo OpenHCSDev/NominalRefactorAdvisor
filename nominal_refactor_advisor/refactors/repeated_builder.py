@@ -33,7 +33,7 @@ from nominal_refactor_advisor.local_dataflow import FunctionNode, names_stored_i
 from nominal_refactor_advisor.refactors.type_test_dispatch import _always_terminates, _class_append_edits
 from nominal_refactor_advisor.codemod import NominalConstructorCall
 from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
-from nominal_refactor_advisor.codemod_declaration_source import ClassBodySourceAuthority, PythonExpressionSourceFormatter
+from nominal_refactor_advisor.codemod_declaration_source import ClassBodySourceAuthority, python_expression_source_formatter_replacement_source
 from nominal_refactor_advisor.codemod_paths import SourcePathResolutionAuthority
 from nominal_refactor_advisor.codemod_runtime import DelegatedRecipeDeclaration, CodemodSourceSnapshot, ExecutableRecipeEvaluation, FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
@@ -212,7 +212,7 @@ class ConsumerFamilyBuilderCallProjection:
             raise ValueError('Inherited builder descent will not discard constructor comments')
         parameter_values = tuple(((parameter_name, ast_name_template_match_required_value_for(self.match, parameter_name)) for parameter_name in self.parameter_names))
         replacement_call = ast.Call(func=ast.Attribute(value=ast.Name(id=self.receiver_name, ctx=ast.Load()), attr=candidate.method.name, ctx=ast.Load()), args=[], keywords=[ast.keyword(arg=name, value=copy.deepcopy(value)) for name, value in parameter_values])
-        return SourceTextSpanReplacement.from_offsets(start_offset=span.start_offset, end_offset=span.end_offset, replacement_source=PythonExpressionSourceFormatter().replacement_source(ast.fix_missing_locations(replacement_call), line_prefix=geometry.line_indent(span.start_offset)))
+        return SourceTextSpanReplacement.from_offsets(start_offset=span.start_offset, end_offset=span.end_offset, replacement_source=python_expression_source_formatter_replacement_source((88), ast.fix_missing_locations(replacement_call), line_prefix=geometry.line_indent(span.start_offset)))
 
 class RepeatedBuilderSourceDerivation(ABC):
     authority: DataclassPayloadAuthorityTarget

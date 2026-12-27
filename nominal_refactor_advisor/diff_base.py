@@ -32,10 +32,27 @@ from nominal_refactor_advisor.detectors._near_duplicate_sibling_template import 
 from nominal_refactor_advisor.detectors._orphaned_noop_hook import _no_op
 from nominal_refactor_advisor.detectors._sibling_family_duplication import find_parallel_unrooted_peers, repeated_sibling_methods_for_base
 from nominal_refactor_advisor.diff_base_reuse import DiffCommitBaselineKey, DiffRootBaselineKey, carry_forward_pure_compact_detector_findings, relative_module_sources_digest
-from nominal_refactor_advisor.diff_compression_gate import AutoFixPlanCoverage, ChangedCodeSizeDelta, CodeSizeDelta, CompressionGateVerdict, CrossRepoProdNetLoc, GeneralizationTaxRecord, ThinLeafCreationRecord, UncompressedHierarchySplitRecord, YieldGateVerdict, certify_nominal_composition_compression, compute_changed_code_size_delta, compute_cross_repo_prod_net_loc, detect_generalization_tax, detect_uncompressed_hierarchy_split, evaluate_compression_gate, evaluate_yield_gate, is_low_leverage_micro_finding
+from nominal_refactor_advisor.diff_compression_gate import (
+    AutoFixPlanCoverage,
+    ChangedCodeSizeDelta,
+    CompressionGateVerdict,
+    CrossRepoProdNetLoc,
+    GeneralizationTaxRecord,
+    ThinLeafCreationRecord,
+    UncompressedHierarchySplitRecord,
+    YieldGateVerdict,
+    certify_nominal_composition_compression,
+    compute_changed_code_size_delta,
+    compute_cross_repo_prod_net_loc,
+    detect_generalization_tax,
+    detect_uncompressed_hierarchy_split,
+    evaluate_compression_gate,
+    evaluate_yield_gate,
+    is_low_leverage_micro_finding,
+)
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.diff_report_grouping import format_compact_new_summary, format_grouped_type_errors, group_type_and_name_cascades, partition_new_findings
-from nominal_refactor_advisor.diff_report_inputs import DiffInputReceipt, DiffReportContext, DiffSourceInput, ReportEnvironment
+from nominal_refactor_advisor.diff_report_inputs import DiffInputReceipt, DiffSourceInput, ReportEnvironment
 from nominal_refactor_advisor.finding_fix import FixAnchor
 from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.fork_point_types import ForkPointKey
@@ -74,6 +91,7 @@ from nominal_refactor_advisor.worker_plan import NraHostProcesses
 from pathlib import Path
 from typing import cast
 from dataclasses import KW_ONLY
+from nominal_refactor_advisor.submission_inputs import SubmittedGitRef, _DiscoveredDiffScope
 UNRESOLVED_NAME_RULES = ('F821', 'F823')
 "ruff's undefined-name and local-read-before-assignment rules."
 
@@ -710,7 +728,10 @@ def _measure_changed_modules(modules: ParsedModuleSet, target_paths: frozenset[s
     return (class_defs, none_checks, type_checks, frozenset(edges))
 
 @dataclass(frozen=True)
-class StructuralCouplingDelta(CodeSizeDelta):
+class StructuralCouplingDelta:
+    class_delta: int = 0
+    loc_delta: int = 0
+    ast_node_delta: int = 0
     none_check_delta: int = 0
     type_check_delta: int = 0
     new_cross_package_edges: tuple[str, ...] = ()
@@ -2650,7 +2671,14 @@ def _module_sources_digest(modules: ParsedModuleSet) -> str:
     return digest.hexdigest()
 
 @dataclass(frozen=True)
-class DiffReportKey(DiffReportContext, ReuseKey[DiffBaseReport]):
+class DiffReportKey(_DiscoveredDiffScope, ReuseKey[DiffBaseReport]):
+    invocation: DiffInvocation = field(kw_only=True)
+    source_policy: PythonSourcePathPolicy = field(kw_only=True)
+    untracked_paths: tuple[str, ...] = field(kw_only=True)
+    analysis_roots: tuple[str, ...] = field(kw_only=True)
+    config: DetectorConfig = field(kw_only=True)
+    environment: ReportEnvironment = field(kw_only=True)
+    submitted_git_ref: SubmittedGitRef = field(kw_only=True)
     fork_point: str
     code: str
     repo_root: str

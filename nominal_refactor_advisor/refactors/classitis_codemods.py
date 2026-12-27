@@ -18,11 +18,31 @@ from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
 from nominal_refactor_advisor.refactors.collapse_mixin import _REGISTERING_FAMILY_BASE_NAMES, _ancestor_init_subclass_is_non_enumerating, _append_import_lines_edit, _bindings_for_parsed_module, _class_line_bounds, _non_direct_import_refusal_reason, _open_extension_ancestor_refusal_reason, _registered_family_refusal_reason, _string_import_refusal_reason
 from nominal_refactor_advisor.refactors.collapse_protocol import _decorator_leaf_name
 from nominal_refactor_advisor.refactors.hollow_enum_collapse import CollapseHollowHierarchyToEnumOperation, TrivialReturnMethodDecl, _class_deletion_end_line, _class_keyword_refusal_reason, _derive_member_names, _extract_affix_keyword, _extract_class_body_attrs, _extract_declared_name, _format_func_params, _is_zero_field_dataclass_leaf, extract_trivial_return_method_decl, merge_base_method_signature
-from nominal_refactor_advisor.refactors.horizontal_collapse import _active_targets_in_module, _all_mro_non_init_method_names, _annotation_is_classvar_or_initvar, _coalesce_line_span_edits, _collect_enum_compat_df_apis, _CollapsedClassTarget, _dataclass_field_is_kw_only, _dataclass_params_for_class, _dataclass_rhs_flags, _extra_imports_for_expr_sources, _find_declared_family_usage_hit, _has_dataclass_decorator, _node_accesses_subclasses_dunder, _normalize_type_expr, _ParamSpec, _prune_all_exports_edits, _prune_dropped_imports_and_add_canonical, _source_segment_single_line, _TextSpanEdit
+from nominal_refactor_advisor.refactors.horizontal_collapse import (
+    _active_targets_in_module,
+    _all_mro_non_init_method_names,
+    _annotation_is_classvar_or_initvar,
+    _coalesce_line_span_edits,
+    _collect_enum_compat_df_apis,
+    _dataclass_field_is_kw_only,
+    _dataclass_params_for_class,
+    _dataclass_rhs_flags,
+    _extra_imports_for_expr_sources,
+    _find_declared_family_usage_hit,
+    _has_dataclass_decorator,
+    _node_accesses_subclasses_dunder,
+    _normalize_type_expr,
+    _ParamSpec,
+    _prune_all_exports_edits,
+    _prune_dropped_imports_and_add_canonical,
+    _source_segment_single_line,
+    _TextSpanEdit,
+)
 from nominal_refactor_advisor.refactors.record_contracts import RecordContractIndex
 from nominal_refactor_advisor.semantic_match import as_ast, base_simple_name as _base_simple_name, is_load_context, name_id
 from typing import ClassVar
 from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import DynamicTargetLoweringOperation
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 _MAX_STATEFUL_LEAF_EXTRA_FIELDS = 6
 _MAX_BODY_METHOD_STMTS = 45
@@ -165,7 +185,10 @@ class _DataclassFieldDecl:
             raise NeedsInput(f'Field `{self.name}` needs the identity and descriptor/default protocol of its initializer; equal source spelling is not a proof.', NeededInput.PROOF) from error
 
 @dataclass(frozen=True, slots=True)
-class _StatefulLeafSpec(_CollapsedClassTarget):
+class _StatefulLeafSpec:
+    cls_obj: OverlapClass
+    module_name: str
+    simple_name = AliasProperty[str]('cls_obj.facts.simple_name')
     enum_member: str
     tag_value: str
     declared_name: str

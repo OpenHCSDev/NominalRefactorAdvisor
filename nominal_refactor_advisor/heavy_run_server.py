@@ -55,13 +55,23 @@ from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress, Reside
 from nominal_refactor_advisor.heavy_run_memory_cost import WorkloadMemoryCost
 from nominal_refactor_advisor.heavy_run_reservations import HostMemory, HostMemoryReservations, ResidentDiffLane
 from nominal_refactor_advisor.worker_plan import process_tree_memory_read
-from nominal_refactor_advisor.heavy_run_zygote import InterruptJob, RunJob, StopZygote, Zygote, ZygoteCommand, ZygoteReply, _FORK_RESIDENT_OP, _REAP_RESIDENT_OP, _STILL_RUNNING_CODE, run_zygote
+from nominal_refactor_advisor.heavy_run_zygote import (
+    InterruptJob,
+    RunJob,
+    StopZygote,
+    Zygote,
+    _FORK_RESIDENT_OP,
+    _REAP_RESIDENT_OP,
+    _STILL_RUNNING_CODE,
+    run_zygote,
+)
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.operation_journal import OperationJournal
 from nominal_refactor_advisor.resident_analyzer import ResidentAnalyzer, run_resident_analyzer
 from nominal_refactor_advisor.resident_store import ExecutionArgv, ExecutionWorkingDirectory
 from nominal_refactor_advisor.result_reuse import ResultReuse
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
+from nominal_refactor_advisor.heavy_run_zygote import FinishedJob, WorkerReady, ProgressedJob
 
 class OtherNraCode(RuntimeError): """The admitted request failed its code/zygote proof; it is never run a second time."""
 
@@ -209,7 +219,7 @@ class _WorkerBackend:
     conn: Connection
     dead: bool = False
     pid = AliasProperty[int]('proc.pid')
-    def send(self, command: ZygoteCommand[HeavyRequest, HeavyAnswer]) -> bool:
+    def send(self, command: RunJob[HeavyRequest, HeavyAnswer] | InterruptJob[HeavyRequest, HeavyAnswer] | StopZygote[HeavyRequest, HeavyAnswer]) -> bool:
         try: self.conn.send(command)
         except (BrokenPipeError, EOFError, OSError): return False
         return True
@@ -807,7 +817,7 @@ class HeavyRunServer(ExecutionServer):
         backend_pid = proc.pid
         try:
             while True:
-                if not isinstance((reply := conn.recv()), ZygoteReply): raise TypeError(f'Expected a zygote reply, got {type(reply).__name__}')
+                if not isinstance((reply := conn.recv()), (FinishedJob, WorkerReady, ProgressedJob)): raise TypeError(f'Expected a zygote reply, got {type(reply).__name__}')
                 reply.deliver(self)
         except (EOFError, OSError):
             with self._sending:

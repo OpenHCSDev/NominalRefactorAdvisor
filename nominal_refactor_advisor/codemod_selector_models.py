@@ -9,16 +9,17 @@ from typing import ClassVar, Self, cast
 from nominal_refactor_advisor.codemod_paths import SourcePathResolutionAuthority
 from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord, IntegerPayloadValueCodec, OptionalStringArrayPayloadValueCodec, OptionalStringPayloadValueCodec, PayloadValueCodec, RequiredStringPayloadValueCodec, codemod_payload_field
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeKind, SourceIndex, SourceTargetIdentity
+from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeKind, SourceIndex
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.source_operand_provenance import SourceOperandOrigin
 from nominal_refactor_advisor.codemod_payload import SinglePayloadRecordValueCodecABC, SinglePayloadRecordValueCodecABCKind
+from dataclasses import field
 
 @dataclass(frozen=True)
-class SourceRewriteTarget(SourceTargetIdentity[str | None], CodemodPayloadRecord):
+class SourceRewriteTarget(CodemodPayloadRecord):
     target_id: str | None = None
-    qualname: str | None = codemod_payload_field(OptionalStringPayloadValueCodec(), field_name='target_qualname', default=None)
     file_path: str | None = None
+    qualname: str | None = codemod_payload_field(OptionalStringPayloadValueCodec(), field_name='target_qualname', default=None)
     source_inputs: tuple[CodemodPayloadRecord, ...] = ()
 
     def __post_init__(self) -> None:
@@ -77,15 +78,13 @@ class SourcePathPayloadValueCodec(RequiredStringPayloadValueCodec):
 class SourceRewriteTargetPreflightDetail(CodemodPayloadRecord):
     target: SourceRewriteTarget
 
-@dataclass(frozen=True, kw_only=True)
-class SourceRewriteTargetReference(CodemodPayloadRecord):
-    target: SourceRewriteTarget = codemod_payload_field(SinglePayloadRecordValueCodecABC(kind=SinglePayloadRecordValueCodecABCKind.FLATTENED_PAYLOAD_RECORD_VALUE_CODEC, record_type=SourceRewriteTarget), default_factory=SourceRewriteTarget)
-
-    def referenced_source_targets(self):
-        return self.records_of_type(SourceRewriteTarget)
 
 @dataclass(frozen=True, kw_only=True)
-class SourceRewritePlanItem(SourceRewriteTargetReference):
+class SourceRewritePlanItem(CodemodPayloadRecord):
+    target: SourceRewriteTarget = codemod_payload_field(
+        SinglePayloadRecordValueCodecABC(kind=SinglePayloadRecordValueCodecABCKind.FLATTENED_PAYLOAD_RECORD_VALUE_CODEC, record_type=SourceRewriteTarget),
+        default_factory=SourceRewriteTarget,
+    )
     rationale: str = ''
 
     def rationale_text(self, default: str) -> str:
@@ -96,16 +95,8 @@ class SourceRewritePlanItem(SourceRewriteTargetReference):
     def operation_key(cls) -> str:
         raise NotImplementedError
 
-@dataclass(frozen=True)
-class CodemodTargetSelection:
-    target_ids: tuple[str, ...]
-
-    @property
-    def is_empty(self):
-        return not self.target_ids
-
-    def digests(self, source_index):
-        return tuple((source_index.target_by_id[target_id] for target_id in self.target_ids))
+    def referenced_source_targets(self):
+        return self.records_of_type(SourceRewriteTarget)
 
 @dataclass(frozen=True)
 class SelectionCountExpectation(CodemodPayloadRecord):
@@ -160,24 +151,15 @@ def _selectioncountpayloadvaluecodec_serialize(self, value: object) -> PayloadVa
     return None if value.is_empty else value.to_payload()
 SelectionCountPayloadValueCodec = PayloadValueCodec(_fn_serialize=_selectioncountpayloadvaluecodec_serialize, _fn_read=lambda self, payload, field_name: SelectionCountExpectation() if (value := payload.get(field_name)) is None else SelectionCountExpectation.from_json_value(value))
 
-@dataclass(frozen=True, kw_only=True)
-class DeclaredCallSelection:
-    callee: SourceRewriteTarget = codemod_payload_field(SinglePayloadRecordValueCodecABC(kind=SinglePayloadRecordValueCodecABCKind.PAYLOAD_RECORD_VALUE_CODEC, record_type=SourceRewriteTarget))
-    selection_count: SelectionCountExpectation = codemod_payload_field(SelectionCountPayloadValueCodec(), default_factory=SelectionCountExpectation)
 
-@dataclass(frozen=True)
-class RegexPatternSet:
-    patterns: tuple[re.Pattern[str], ...] = ()
+def regex_pattern_set_from_patterns(patterns: Iterable[str]) -> tuple[re.Pattern[str], ...]:
+    try:
+        return (tuple((re.compile(pattern) for pattern in patterns)))
+    except re.error as error:
+        raise ValueError(f'Invalid selector regex pattern: {error}') from error
 
-    @classmethod
-    def from_patterns(cls, patterns: Iterable[str]) -> RegexPatternSet:
-        try:
-            return cls(tuple((re.compile(pattern) for pattern in patterns)))
-        except re.error as error:
-            raise ValueError(f'Invalid selector regex pattern: {error}') from error
-
-    def matches(self, value: str) -> bool:
-        return True if not self.patterns else any((pattern.search(value) is not None for pattern in self.patterns))
+def regex_pattern_set_matches(self: tuple[re.Pattern[str], ...], value: str) -> bool:
+    return True if not self else any((pattern.search(value) is not None for pattern in self))
 
 @dataclass(frozen=True)
 class CallSiteDigest:

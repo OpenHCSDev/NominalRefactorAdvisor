@@ -10,7 +10,7 @@ from typing import ClassVar
 from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex
 from nominal_refactor_advisor.codemod_payload import ClassNamedDiscriminatorMixin, DiscriminatedPayloadRecord, OptionalStringArrayPayloadValueCodec, codemod_payload_field
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.codemod_selector_models import CallSiteDigest, CodemodTargetSelection, NodeKindArrayPayloadValueCodec, RegexPatternSet, SourceRewriteTarget
+from nominal_refactor_advisor.codemod_selector_models import CallSiteDigest, NodeKindArrayPayloadValueCodec, regex_pattern_set_from_patterns, regex_pattern_set_matches, SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import SourceTargetEditor
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeKind, SourceIndex
@@ -22,8 +22,8 @@ class CodemodTargetSelector(ClassNamedDiscriminatorMixin, DiscriminatedPayloadRe
     discriminator_field_name: ClassVar[str] = 'selector'
     discriminator_label: ClassVar[str] = 'target selector'
 
-    def select(self, context: CodemodSelectorContext) -> CodemodTargetSelection:
-        return CodemodTargetSelection(self.target_ids(context))
+    def select(self, context: CodemodSelectorContext) -> tuple[str, ...]:
+        return (self.target_ids(context))
 
     @abstractmethod
     def target_ids(self, context: CodemodSelectorContext) -> tuple[str, ...]:
@@ -76,10 +76,10 @@ class SourceIndexTargetSelector(CodemodTargetSelector):
         node_kinds = frozenset(self.node_kinds)
         file_paths = context.resolve_source_paths(self.file_paths)
         qualnames = frozenset(self.qualnames)
-        file_path_patterns = RegexPatternSet.from_patterns(self.file_path_patterns)
-        name_patterns = RegexPatternSet.from_patterns(self.name_patterns)
-        qualname_patterns = RegexPatternSet.from_patterns(self.qualname_patterns)
-        return sorted_tuple((target.target_id for target in self.candidate_targets(context, file_paths) if (not node_kinds or target.node_kind in node_kinds) and (not file_paths or target.file_path in file_paths) and (not qualnames or target.qualname in qualnames) and file_path_patterns.matches(target.file_path) and name_patterns.matches(target.name) and qualname_patterns.matches(target.qualname)))
+        file_path_patterns = regex_pattern_set_from_patterns(self.file_path_patterns)
+        name_patterns = regex_pattern_set_from_patterns(self.name_patterns)
+        qualname_patterns = regex_pattern_set_from_patterns(self.qualname_patterns)
+        return sorted_tuple((target.target_id for target in self.candidate_targets(context, file_paths) if (not node_kinds or target.node_kind in node_kinds) and (not file_paths or target.file_path in file_paths) and (not qualnames or target.qualname in qualnames) and regex_pattern_set_matches(file_path_patterns, target.file_path) and regex_pattern_set_matches(name_patterns, target.name) and regex_pattern_set_matches(qualname_patterns, target.qualname)))
 
     @staticmethod
     def candidate_targets(context: CodemodSelectorContext, file_paths: frozenset[str]) -> tuple[AstTargetDigest, ...]:
@@ -134,20 +134,16 @@ class InheritanceEdgeTargetSelector(CodemodTargetSelector):
                     selected_symbols.add(child_symbol)
         return ClassFamilyTargetSelector.target_ids_for_symbols(context.source_index, class_index, selected_symbols)
 
-@dataclass(frozen=True)
-class CallSiteSelector:
-    callee_names: tuple[str, ...]
-
-    def call_sites(self, context: CodemodSelectorContext) -> tuple[CallSiteDigest, ...]:
-        allowed_names = frozenset(self.callee_names)
-        return sorted_tuple([_ext_item for file_path, source in context.sources_by_file_path.items() for _ext_item in _call_site_selector_visitor(ast.parse(source, filename=file_path), file_path=file_path, source_index=context.source_index, allowed_names=allowed_names)], key=lambda item: (item.file_path, item.line, item.symbol))
+def call_site_selector_call_sites(self: tuple[str, ...], context: CodemodSelectorContext) -> tuple[CallSiteDigest, ...]:
+    allowed_names = frozenset(self)
+    return sorted_tuple([_ext_item for file_path, source in context.sources_by_file_path.items() for _ext_item in _call_site_selector_visitor(ast.parse(source, filename=file_path), file_path=file_path, source_index=context.source_index, allowed_names=allowed_names)], key=lambda item: (item.file_path, item.line, item.symbol))
 
 @dataclass(frozen=True)
 class CallSiteTargetSelector(CodemodTargetSelector):
     callee_names: tuple[str, ...] = codemod_payload_field(OptionalStringArrayPayloadValueCodec())
 
     def target_ids(self, context):
-        return sorted_tuple({site.enclosing_target_id for site in CallSiteSelector(self.callee_names).call_sites(context) if site.enclosing_target_id is not None})
+        return sorted_tuple({site.enclosing_target_id for site in call_site_selector_call_sites((self.callee_names), context) if site.enclosing_target_id is not None})
 
 @dataclass(frozen=True)
 class CodemodSelectorResolutionReport:

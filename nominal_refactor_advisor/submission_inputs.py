@@ -37,11 +37,6 @@ class DiffInvocation:
     cache_dir: str | None
     analysis_workers: int
 
-@dataclass(frozen=True, kw_only=True)
-class SubmittedDiffSelectionFields:
-    invocation: DiffInvocation
-    source_policy: PythonSourcePathPolicy
-    untracked_paths: tuple[str, ...]
 
 @dataclass(frozen=True)
 class SubmittedGitRef:
@@ -222,7 +217,10 @@ def LiveDiffInputs() -> DiffInputSelection:
     return DiffInputSelection(_fn_resolve=lambda invocation, base_ref, policy: SubmittedDiffInputs.capture(invocation, base_ref, policy))
 
 @dataclass(frozen=True)
-class SubmittedDiffInputs(DiffInputSelection, SubmittedDiffSelectionFields):
+class SubmittedDiffInputs(DiffInputSelection):
+    invocation: DiffInvocation = field(kw_only=True)
+    source_policy: PythonSourcePathPolicy = field(kw_only=True)
+    untracked_paths: tuple[str, ...] = field(kw_only=True)
     submitted_ref: SubmittedGitRef
     changes: _GitPythonDiffChanges
     diff_scope: _DiscoveredDiffScope

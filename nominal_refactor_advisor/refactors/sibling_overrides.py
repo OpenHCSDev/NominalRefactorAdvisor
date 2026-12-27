@@ -10,9 +10,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from nominal_refactor_advisor.ast_field_decoders import alias_names, optional_values, statement_start_line
 from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference
-from nominal_refactor_advisor.ast_tools import ParsedModuleSet, ParsedModuleSetFact, PythonSourcePathPolicy
+from nominal_refactor_advisor.ast_tools import ParsedModuleSet, PythonSourcePathPolicy
 from nominal_refactor_advisor.audit.family import Family
-from nominal_refactor_advisor.class_body import ClassBodyDeclaration
 from nominal_refactor_advisor.class_index import PER_CLASS_NAMES, ClassBodyDeclarationKind, CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjection
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.scan_cache import ScanCache
@@ -33,7 +32,18 @@ from nominal_refactor_advisor.registration_facets import _direct_class_assignmen
 from nominal_refactor_advisor.class_creation_store import ABSTRACT_HOOKS_META, AUTO_REGISTER_META
 from nominal_refactor_advisor.refactors.class_creation import MroWalk, declared_names, resolve_constant_str_expr, resolve_module_call_expr
 from nominal_refactor_advisor.refactors.class_member_authority import ClassMemberMoveProofContext
-from nominal_refactor_advisor.refactors.class_overlap import ClassReferenceSites, DeclaredIntermediateBaseMixin, KeptDocumentation, OverlapClass, RestatedDeclarations, is_typing_self_qualified_name, movable_members, obsolete_import_edits, require_static_c3, required_name_imports, source_rewrite_target
+from nominal_refactor_advisor.refactors.class_overlap import (
+    ClassReferenceSites,
+    KeptDocumentation,
+    OverlapClass,
+    RestatedDeclarations,
+    is_typing_self_qualified_name,
+    movable_members,
+    obsolete_import_edits,
+    require_static_c3,
+    required_name_imports,
+    source_rewrite_target,
+)
 from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, PrewarmTypeCheckerMixin, SourceContextFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.restated_overrides import HeaderAnnotationSlot, MemberDeletionCreationProof, NamespaceReaders, RETURN_ANNOTATION_SLOT, RestatedOverrideDeletion, ReturnAnnotationSlot, method_header_annotations, next_binder
 from nominal_refactor_advisor.source_location import SourceLocation
@@ -41,6 +51,7 @@ from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConce
 from nominal_refactor_advisor.semantic_match import is_classvar_annotation as _is_classvar_annotation
 from nominal_refactor_advisor.class_overlap import c3_merge as _c3_merge
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
+from nominal_refactor_advisor.class_body import ProvedClassBodyDeclaration, UnprovedClassBodyDeclaration
 
 @dataclass(frozen=True)
 class SiblingOverrideCandidate:
@@ -92,10 +103,10 @@ class SiblingOverrideCandidate:
 @dataclass(frozen=True)
 class Override:
     symbol: str
-    declaration: ClassBodyDeclaration
+    declaration: ProvedClassBodyDeclaration | UnprovedClassBodyDeclaration
     ordered: bool
 
-def _restates_next_binder(verdicts: ClassOverlapVerdicts, order: tuple[str, ...], name: str, mine: ClassBodyDeclaration) -> bool: return (inherited := next_binder(verdicts, order[1:], name)) is not None and mine.same_declaration_as(verdicts.bodies.declarations_of(inherited)[name])
+def _restates_next_binder(verdicts: ClassOverlapVerdicts, order: tuple[str, ...], name: str, mine: ProvedClassBodyDeclaration | UnprovedClassBodyDeclaration) -> bool: return (inherited := next_binder(verdicts, order[1:], name)) is not None and mine.same_declaration_as(verdicts.bodies.declarations_of(inherited)[name])
 
 def _shared_answers(index, overrides: list[Override]) -> list[list[Override]]:
     shared: list[list[Override]] = []
@@ -155,7 +166,7 @@ def _symbol_overrides(verdicts: ClassOverlapVerdicts, symbol: str) -> tuple[tupl
     index, bodies = (verdicts.class_index, verdicts.bodies)
     if not (own_decls := bodies.declarations_of(symbol)) or not (ancestors := tuple((ancestor for ancestor in index.ancestor_symbols(symbol) if ancestor in bodies.declarations_by_symbol))): return ()
     ancestor_decls = tuple(((ancestor, bodies.declarations_of(ancestor)) for ancestor in ancestors))
-    candidates: list[tuple[str, ClassBodyDeclaration, list[str]]] = []
+    candidates: list[tuple[str, ProvedClassBodyDeclaration | UnprovedClassBodyDeclaration, list[str]]] = []
     for name, mine in own_decls.items():
         if name in PER_CLASS_NAMES or mine.declaration.reads_its_class or mine.kind.is_field: continue
         matched_ancestors = [ancestor for ancestor, decls in ancestor_decls if (theirs := decls.get(name)) is not None and (not theirs.declaration.reads_its_class)]
@@ -891,18 +902,14 @@ def _require_intermediate_init_subclass_safe(snapshot: CodemodSourceSnapshot, pa
         if not ((indexed := index.class_for(symbol)) is None or '__init_subclass__' not in indexed.method_names or _init_subclass_skips_indirect_intermediate((ancestor := (parent if symbol == parent.symbol else OverlapClass.for_symbol(snapshot, symbol))).node, ancestor.qualname.rsplit('.', 1)[-1], is_direct_parent=symbol == parent.symbol)):
             raise NeedsInput(f'`{indexed.qualname}` declares `__init_subclass__` and `{parent.qualname}` declares no `None` creation keyword that keeps an unnamed intermediate out of it', NeededInput.PROOF)
 
-@dataclass(frozen=True)
-class DirectSubclassReadIndex(ParsedModuleSetFact):
-    first_read_by_name: dict[str, tuple[str, int]]
-    @classmethod
-    def derive(cls, modules: ParsedModuleSet) -> DirectSubclassReadIndex:
-        first_read: dict[str, tuple[str, int]] = {}
-        for parsed_module in modules:
-            if '__subclasses__' in parsed_module.source:
-                for node in ast.walk(parsed_module.module):
-                    match node:
-                        case ast.Attribute(attr='__subclasses__', value=value): first_read.setdefault(ast.unparse(value).rsplit('.', 1)[-1], (parsed_module.file_path, node.lineno))
-        return cls(first_read)
+def _direct_subclass_read_index_derive(modules: ParsedModuleSet) -> dict[str, tuple[str, int]]:
+    first_read: dict[str, tuple[str, int]] = {}
+    for parsed_module in modules:
+        if '__subclasses__' in parsed_module.source:
+            for node in ast.walk(parsed_module.module):
+                match node:
+                    case ast.Attribute(attr='__subclasses__', value=value): first_read.setdefault(ast.unparse(value).rsplit('.', 1)[-1], (parsed_module.file_path, node.lineno))
+    return (first_read)
 
 @dataclass(frozen=True, kw_only=True)
 class ChildBaseRebase(ABC):
@@ -935,7 +942,7 @@ class SiblingBaseRebase:
     def replaced_base_nodes(self, child_index: int) -> tuple[ast.AST, ...]: return self.children_rebases[child_index].replaced_base_nodes()
     def new_base_symbols_for(self, child_index: int, child: OverlapClass, new_symbol: str, verdicts: ClassOverlapVerdicts) -> tuple[str, ...]: return self.children_rebases[child_index].new_base_symbols(verdicts.bases(child.symbol), new_symbol)
     def require_parent_safe(self, snapshot: CodemodSourceSnapshot) -> None:
-        if any((child_rebase.replaces_parent for child_rebase in self.children_rebases)) and (found := snapshot.module_set.fact(DirectSubclassReadIndex).first_read_by_name.get((parent_simple_name := self.parent.facts.simple_name))) is not None:
+        if any((child_rebase.replaces_parent for child_rebase in self.children_rebases)) and (found := snapshot.module_set.fact(_direct_subclass_read_index_derive).get((parent_simple_name := self.parent.facts.simple_name))) is not None:
             path, lineno = found
             raise NeedsInput(f'`{parent_simple_name}.__subclasses__()` is read at {path}:{lineno}, and rebasing the siblings moves them out of it', NeededInput.SOURCE_CHANGE)
     def direct_base_spelling_for(self, child_index: int) -> str | None: return self.children_rebases[child_index].direct_base_spelling()
@@ -1024,7 +1031,10 @@ class ParentModuleAfterParent(NewBasePlacement):
     def extra_imports(self, snapshot, base_name, parent, children, rationale): return _base_imports_into_sibling_modules(snapshot, self.file_path, base_name, children, rationale)
 
 @dataclass(frozen=True)
-class SiblingOverrideBaseExtraction(DeclaredIntermediateBaseMixin, SiblingOverrideMove):
+class SiblingOverrideBaseExtraction(SiblingOverrideMove):
+    base_name: str
+    docstring: str
+    creation_keywords: tuple[str, ...]
     rebase: SiblingBaseRebase
     placement: NewBasePlacement
     parent_spelling: str
@@ -1113,6 +1123,11 @@ class SiblingOverrideBaseExtraction(DeclaredIntermediateBaseMixin, SiblingOverri
         rationale = documentation.rationale(rationale)
         return (self.placement.insertion_edit(snapshot, self.base_name, self.parent_spelling, self.creation_keywords, self.docstring, first, documentation, rationale, self.annotation_plan), *required_name_imports(snapshot, self.annotation_plan.rewritten_statements(first.statements, strip_typing_self=True), first.restating, self.placement.anchor, rationale), *self.annotation_plan.extra_imports(self.placement.file_path, rationale), *self.placement.extra_imports(snapshot, self.base_name, self.rebase.parent, self.children, rationale), *RebasedSiblingCopies(self.rebase, self.restated).edits(snapshot, self.base_name, self.placement.file_path, rationale))
     def rationale(self) -> str: return f"Declares `{self.base_name}` beneath `{self.rebase.parent.qualname}` holding `{self.candidate.name}` once and deletes the identical sibling copies from {', '.join((f'`{child.qualname}`' for child in self.children))}."
+
+    def class_header_lines(self, parent_spelling, indent): return (
+        f"class {self.base_name}({parent_spelling}{''.join((f', {keyword}=None' for keyword in self.creation_keywords))}):",
+        f'{indent}"""{self.docstring}"""',
+    )
 
 @dataclass(frozen=True, kw_only=True)
 class ExtractSiblingOverrideBaseOperation(RepositorySourceReprovedOperation):

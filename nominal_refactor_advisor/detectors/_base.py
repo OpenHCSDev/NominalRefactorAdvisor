@@ -18,7 +18,7 @@ from typing import Any, Callable, ClassVar, Concatenate, Generic, Iterable, Para
 from metaclass_registry import AutoRegisterMeta, LazyDiscoveryDict, RegistryConfig
 from nominal_refactor_advisor.ast_field_decoders import ParameterAnnotations, end_line_numbers
 from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference
-from nominal_refactor_advisor.ast_tools import BuilderCallShape, CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleFact, ParsedModuleSet, SourceModule, _builder_call_shape, _walk_nodes, collect_family_items, statements_without_docstring, structural_ast_hash, walk_function_body_nodes
+from nominal_refactor_advisor.ast_tools import BuilderCallShape, CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, SourceModule, _builder_call_shape, _walk_nodes, collect_family_items, statements_without_docstring, structural_ast_hash, walk_function_body_nodes
 from nominal_refactor_advisor.call_binding import CompactFunctionSignature
 from nominal_refactor_advisor.class_index import ClsRegistryMembership, CompactClassFamilyIndex, CompactModuleClassProjection, CompactModuleClassProjectionFamily, CompactRepeatedKeyedFamilyRoot, DeclaredFamilyBase, LatentRosterMatch, LatentRosterObservation, ModuleNominalBindingAuthority, RegistryLookupShape, RegistryLookupStyle, build_compact_class_family_index, repository_settled_projections
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
@@ -1322,19 +1322,14 @@ def _derive_builder_call_shapes(module: ParsedModule) -> tuple[BuilderCallShape,
         shapes.extend((s for n in walk_function_body_nodes(fn.body) if isinstance(n, ast.Call) if (s := _builder_call_shape(module, n, owner, fn.name, module_class_names)) is not None))
     return tuple(shapes)
 
-@dataclass(frozen=True)
-class ModuleBuilderCallShapes(ParsedModuleFact):
-    shapes: tuple[BuilderCallShape, ...]
+def module_builder_call_shapes_derive(parsed_module) -> tuple[BuilderCallShape, ...]:
+    return (_derive_builder_call_shapes(parsed_module))
 
-    @classmethod
-    def derive(cls, parsed_module):
-        return cls(_derive_builder_call_shapes(parsed_module))
-
-    def calling(self, callee_names):
-        return tuple((s for s in self.shapes if s.callee_name in callee_names))
+def module_builder_call_shapes_calling(self: tuple[BuilderCallShape, ...], callee_names):
+    return tuple((s for s in self if s.callee_name in callee_names))
 
 def _module_builder_call_shapes(module: ParsedModule) -> tuple[BuilderCallShape, ...]:
-    return module.fact(ModuleBuilderCallShapes).shapes
+    return module.fact(module_builder_call_shapes_derive)
 
 def _enum_projection_table_value_summary(value: ast.AST) -> str | None:
     if isinstance(value, ast.Lambda):

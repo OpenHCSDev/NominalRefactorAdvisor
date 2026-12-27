@@ -11,7 +11,7 @@ import selectors
 import signal
 import sys
 import traceback
-from abc import ABC, abstractmethod
+from abc import ABC
 from collections import deque
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field, replace
@@ -85,37 +85,10 @@ def edit_tokens(before: Mapping[str, str], after: Mapping[str, str]) -> int:
                 characters += sum(map(len, new_mid[new_start:new_end]))
     return -(-characters // CHARACTERS_PER_TOKEN)
 
+
 @dataclass(frozen=True)
-class SearchMove(SemanticRecord, ABC):
+class UnscoredMove(SemanticRecord, ABC):
     concept: str
-
-    @abstractmethod
-    def dominates(self, other: ScoredMove) -> bool:
-        raise NotImplementedError
-
-    @abstractmethod
-    def front_member(self, moves: tuple[SearchMove, ...]) -> tuple[ScoredMove, ...]:
-        raise NotImplementedError
-
-    @abstractmethod
-    def looked_past(self, search: RefactorSearch, scan: CodemodWorkflowScan, widened: frozenset[str], depth: int) -> SearchMove:
-        raise NotImplementedError
-
-    def capped_entry(self) -> tuple[CappedMove, ...]:
-        return ()
-
-    @abstractmethod
-    def off_front(self, front: tuple[ScoredMove, ...]) -> tuple[str, ...]:
-        raise NotImplementedError
-
-    def reused_for_subconcept(self, concept_key: str) -> SearchMove | None:
-        return None
-
-    def encode_for_worker(self, scan):
-        return self
-
-@dataclass(frozen=True)
-class UnscoredMove(SearchMove):
     reason: str
 
     def dominates(self, other):
@@ -130,6 +103,15 @@ class UnscoredMove(SearchMove):
     def off_front(self, front):
         return (f'not played {self.concept}: {self.reason}',)
 
+    def capped_entry(self) -> tuple[CappedMove, ...]:
+        return ()
+
+    def reused_for_subconcept(self, concept_key: str) -> UnscoredMove | ScoredMove | None:
+        return None
+
+    def encode_for_worker(self, scan):
+        return self
+
 @dataclass(frozen=True)
 class CappedMove(UnscoredMove):
     target_count: int
@@ -139,7 +121,8 @@ class CappedMove(UnscoredMove):
         return (self,)
 
 @dataclass(frozen=True)
-class ScoredMove(SearchMove):
+class ScoredMove(SemanticRecord, ABC):
+    concept: str
     stages: int
     tokens: int
     before: StateScore
@@ -178,6 +161,15 @@ class ScoredMove(SearchMove):
     def off_front(self, front):
         return () if self in front else (f'dominated {self.concept}: -{self.findings_removed} finding(s) for {self.tokens} token(s), -{self.add_member_edits_removed} add-member edit(s), +{self.derived_gained} derived',)
 
+    def capped_entry(self) -> tuple[CappedMove, ...]:
+        return ()
+
+    def reused_for_subconcept(self, concept_key: str) -> UnscoredMove | ScoredMove | None:
+        return None
+
+    def encode_for_worker(self, scan):
+        return self
+
 @dataclass(frozen=True)
 class EndState:
     sources: Mapping[str, str]
@@ -201,7 +193,7 @@ class AchievedOneStagePlayableMove(ScoredMove):
     def reused_for_subconcept(self, concept_key):
         return replace(self, concept=concept_key)
 
-    def looked_past(self, search: RefactorSearch, scan: CodemodWorkflowScan, widened: frozenset[str], depth: int) -> SearchMove:
+    def looked_past(self, search: RefactorSearch, scan: CodemodWorkflowScan, widened: frozenset[str], depth: int) -> UnscoredMove | ScoredMove:
         played = ScoredMove(concept=self.concept, stages=self.stages, tokens=self.tokens, before=self.before, after=self.after)
         return played if self.concept not in widened else replace(played, following=search.turn(self.end.scan_from(scan), self.after, depth).front)
 
@@ -211,7 +203,7 @@ class AchievedOneStagePlayableMove(ScoredMove):
 @dataclass(frozen=True)
 class SearchTurn(SemanticRecord):
     start: StateScore
-    moves: tuple[SearchMove, ...]
+    moves: tuple[UnscoredMove | ScoredMove, ...]
     front = property(lambda self: tuple(sorted((member for move in self.moves for member in move.front_member(self.moves)), key=lambda move: move.front_order)))
     capped_concepts = property(lambda self: tuple((capped for move in self.moves for capped in move.capped_entry())))
     frontier_status = property(lambda self: 'moves_available' if self.front else 'capped_unexplored' if self.capped_concepts else 'exhausted')
@@ -426,8 +418,8 @@ class RefactorSearch:
             widened = frozenset((move.concept for move in turn.front[:self.budget.width]))
             return replace(turn, moves=tuple((move.looked_past(self, scan, widened, depth - 1) for move in turn.moves)))
 
-    def played(self, scan: CodemodWorkflowScan, start: StateScore, concepts: tuple[type[RefactorConcept], ...]) -> tuple[SearchMove, ...]:
-        moves: dict[type[RefactorConcept], SearchMove] = {}
+    def played(self, scan: CodemodWorkflowScan, start: StateScore, concepts: tuple[type[RefactorConcept], ...]) -> tuple[UnscoredMove | ScoredMove, ...]:
+        moves: dict[type[RefactorConcept], UnscoredMove | ScoredMove] = {}
         playable: list[type[RefactorConcept]] = []
         for concept in concepts:
             if (unplayed := self.unplayed(scan, concept)) is None:
@@ -491,7 +483,7 @@ class RefactorSearch:
         key = concept.concept_key()
         return UnscoredMove(key, 'no targets') if not (targets := len(scan.concept_findings(concept))) else CappedMove(key, f'{targets} targets exceed the per-concept cap of {self.budget.max_targets}', target_count=targets, max_targets=self.budget.max_targets) if targets > self.budget.max_targets else None
 
-    def move(self, scan: CodemodWorkflowScan, start: StateScore, concept: type[RefactorConcept]) -> SearchMove:
+    def move(self, scan: CodemodWorkflowScan, start: StateScore, concept: type[RefactorConcept]) -> UnscoredMove | ScoredMove:
         key = concept.concept_key()
         if not (report := BudgetedCodemodRefactorGoalRunner(roots=self.roots, config=self.config, dry_run=True, guard_suite=ArchitectureGuardSuite(), initial_scan=scan, migration_type=concept, trajectory_budget=CodemodRefactorTrajectoryBudget(), worker_budget=SearchWorkerBudget.current()).run()).stop_reason.completed or not report.stages:
             return UnscoredMove(key, f'goal search stopped: {report.stop_reason.value}')
@@ -614,7 +606,7 @@ class ForkedPlay:
         self.answer += chunk
         return not chunk
 
-    def move(self, scan: CodemodWorkflowScan) -> SearchMove:
+    def move(self, scan: CodemodWorkflowScan) -> UnscoredMove | ScoredMove:
         os.close(self.reader)
         key = self.concept.concept_key()
         if not self.answer:

@@ -308,24 +308,29 @@ class TypeAliasSourceTopLevelDeclaration(SourceTopLevelDeclaration):
     @property
     def assigned_binding_names(self): return frozenset(self.bound_names)
 @dataclass(frozen=True)
-class WrappedSourceTopLevelDeclaration(SourceTopLevelDeclaration):
+class DocumentedAssignedSourceTopLevelDeclaration(SourceTopLevelDeclaration):
     declaration: SourceTopLevelDeclaration
-    @classmethod
-    def from_supported_statement(cls, source_path, statement): return None
     name = AliasProperty[str]('declaration.name')
     bound_names = AliasProperty[tuple[str, ...]]('declaration.bound_names')
-    def name_span(self, source): return self.declaration.name_span(source)
     assigned_binding_names = AliasProperty[frozenset[str]]('declaration.assigned_binding_names')
     destination_boundary = AliasProperty[SourceInsertionBoundary]('declaration.destination_boundary')
-@dataclass(frozen=True)
-class DocumentedAssignedSourceTopLevelDeclaration(WrappedSourceTopLevelDeclaration):
     docstring: ast.Expr
     @cached_property
     def source_span(self): return ExtendedNodeSpan(self.node, decorator_policy=Include, through=self.docstring)
     @property
     def statements(self): return (*self.declaration.statements, self.docstring)
+
+    @classmethod
+    def from_supported_statement(cls, source_path, statement): return None
+
+    def name_span(self, source): return self.declaration.name_span(source)
 @dataclass(frozen=True)
-class SingledispatchSourceTopLevelDeclaration(WrappedSourceTopLevelDeclaration):
+class SingledispatchSourceTopLevelDeclaration(SourceTopLevelDeclaration):
+    declaration: SourceTopLevelDeclaration
+    name = AliasProperty[str]('declaration.name')
+    bound_names = AliasProperty[tuple[str, ...]]('declaration.bound_names')
+    assigned_binding_names = AliasProperty[frozenset[str]]('declaration.assigned_binding_names')
+    destination_boundary = AliasProperty[SourceInsertionBoundary]('declaration.destination_boundary')
     companions: tuple[ast.stmt, ...]
     statement_runs: tuple[tuple[ast.stmt, ...], ...]
     handlers = AliasProperty[tuple[ast.stmt, ...]]('companions')
@@ -335,8 +340,18 @@ class SingledispatchSourceTopLevelDeclaration(WrappedSourceTopLevelDeclaration):
     def source_spans(self): return tuple((SourceNodeSpan(run[0], decorator_policy=Include) if len(run) == 1 else ExtendedNodeSpan(run[0], decorator_policy=Include, through=run[-1]) for run in self.statement_runs))
     @property
     def statements(self): return (*self.declaration.statements, *self.companions)
+
+    @classmethod
+    def from_supported_statement(cls, source_path, statement): return None
+
+    def name_span(self, source): return self.declaration.name_span(source)
 @dataclass(frozen=True)
-class CarryingSourceTopLevelDeclaration(WrappedSourceTopLevelDeclaration):
+class CarryingSourceTopLevelDeclaration(SourceTopLevelDeclaration):
+    declaration: SourceTopLevelDeclaration
+    name = AliasProperty[str]('declaration.name')
+    bound_names = AliasProperty[tuple[str, ...]]('declaration.bound_names')
+    assigned_binding_names = AliasProperty[frozenset[str]]('declaration.assigned_binding_names')
+    destination_boundary = AliasProperty[SourceInsertionBoundary]('declaration.destination_boundary')
     carried: tuple[ast.stmt, ...]
     @cached_property
     def source_span(self): return ExtendedNodeSpan(self.node, decorator_policy=Include, through=self.carried[-1])
@@ -344,6 +359,11 @@ class CarryingSourceTopLevelDeclaration(WrappedSourceTopLevelDeclaration):
     def source_spans(self): return (*(base_spans := self.declaration.source_spans)[:-1], ExtendedNodeSpan(base_spans[-1].node, decorator_policy=Include, through=self.carried[-1]))
     @property
     def statements(self): return (*self.declaration.statements, *self.carried)
+
+    @classmethod
+    def from_supported_statement(cls, source_path, statement): return None
+
+    def name_span(self, source): return self.declaration.name_span(source)
 
 def _top_level_function_names(module: ast.Module) -> frozenset[str]: return frozenset((statement.name for statement in module.body if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) and statement.name != '_'))
 

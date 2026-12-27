@@ -465,20 +465,21 @@ class DetectorTypeShardRunner:
 
 def default_detector_types_for_analysis() -> tuple[type[IssueDetector], ...]: return tuple((type(detector) for detector in default_detectors()))
 
-@dataclass(frozen=True)
-class DetectorTypePartition:
-    detector_types: tuple[type[IssueDetector], ...]
-    def detector_types_for(self, granularity: DetectorCacheGranularity) -> tuple[type[IssueDetector], ...]: return granularity.select_detector_types(self.detector_types)
-    @property
-    def context_dependent_detector_types(self) -> tuple[type[IssueDetector], ...]: return tuple((detector_type for detector_type in self.detector_types if detector_type.cache_granularity.retains_repository_context))
-    @property
-    def compact_global_detector_types(self) -> tuple[type[IssueDetector], ...]: return tuple((detector_type for detector_type in self.context_dependent_detector_types if issubclass(detector_type, CompactModuleProjectionDetectorMixin)))
-    @property
-    def compact_global_complete(self) -> bool: return not self.ast_retaining_context_detector_types
-    @property
-    def ast_retaining_context_detector_types(self) -> tuple[type[IssueDetector], ...]:
-        compact_detector_types = frozenset(self.compact_global_detector_types)
-        return tuple((detector_type for detector_type in self.context_dependent_detector_types if detector_type not in compact_detector_types))
+def detector_type_partition_detector_types_for(self: tuple[type[IssueDetector], ...], granularity: DetectorCacheGranularity) -> tuple[type[IssueDetector], ...]:
+    return granularity.select_detector_types(self)
+
+def detector_type_partition_context_dependent_detector_types(self: tuple[type[IssueDetector], ...]) -> tuple[type[IssueDetector], ...]:
+    return tuple((detector_type for detector_type in self if detector_type.cache_granularity.retains_repository_context))
+
+def detector_type_partition_compact_global_detector_types(self: tuple[type[IssueDetector], ...]) -> tuple[type[IssueDetector], ...]:
+    return tuple((detector_type for detector_type in detector_type_partition_context_dependent_detector_types(self) if issubclass(detector_type, CompactModuleProjectionDetectorMixin)))
+
+def detector_type_partition_compact_global_complete(self: tuple[type[IssueDetector], ...]) -> bool:
+    return not detector_type_partition_ast_retaining_context_detector_types(self)
+
+def detector_type_partition_ast_retaining_context_detector_types(self: tuple[type[IssueDetector], ...]) -> tuple[type[IssueDetector], ...]:
+    compact_detector_types = frozenset(detector_type_partition_compact_global_detector_types(self))
+    return tuple((detector_type for detector_type in detector_type_partition_context_dependent_detector_types(self) if detector_type not in compact_detector_types))
 
 @dataclass(frozen=True)
 class PerModuleDetectorBundle:
@@ -1114,8 +1115,8 @@ def analyze_compact_roots_with_cache(roots: tuple[Path, ...], config: DetectorCo
 def _analyze_compact_roots_with_cache_body(roots: tuple[Path, ...], config: DetectorConfig | None=None, *, cache_dir: Path | None=None, analysis_cache_dir: Path | None=None, use_parse_cache: bool=True, parse_workers: int=1, source_policy: PythonSourcePathPolicy | None=None, report_scope: AnalysisPathScope | None=None, detector_types: tuple[type[IssueDetector], ...] | None=None, include_semantic_descent_graph: bool=False) -> CompactPathAnalysisResult:
     config = config or DetectorConfig()
     if detector_types is None: detector_types = default_detector_types_for_analysis()
-    if (partition := DetectorTypePartition((detector_types := config.selected_detector_types(detector_types)))).ast_retaining_context_detector_types:
-        raise ValueError(f"compact root analysis requires every context-dependent detector to declare compact projections; remaining: {', '.join((detector_type.__name__ for detector_type in partition.ast_retaining_context_detector_types))}")
+    if (partition := (detector_types := config.selected_detector_types(detector_types))).ast_retaining_context_detector_types:
+        raise ValueError(f"compact root analysis requires every context-dependent detector to declare compact projections; remaining: {', '.join((detector_type.__name__ for detector_type in detector_type_partition_ast_retaining_context_detector_types(partition)))}")
     started = perf_counter()
     active_source_policy = source_policy or PythonSourcePathPolicy()
     source_paths: list[Path] = []
@@ -1141,7 +1142,7 @@ def _analyze_compact_roots_with_cache_body(roots: tuple[Path, ...], config: Dete
     def extend_report_findings(detector_findings: Iterable[RefactorFinding]) -> None: global_findings.extend((finding for finding in detector_findings if finding_is_in_report_scope(finding)))
     if not aggregate_lookup.status.is_hit:
         has_compact_report_filter = report_scope is not None and report_scope.has_report_filter
-        for detector_type in partition.compact_global_detector_types:
+        for detector_type in detector_type_partition_compact_global_detector_types(partition):
             if has_compact_report_filter:
                 unfocused_detector_lookup = analysis_cache.load(GlobalDetectorAnalysisCacheIdentity.from_global_context(config, detector_type, global_context_signature, roots))
                 if (unfocused_detector_findings := unfocused_detector_lookup.status.cached_findings(unfocused_detector_lookup.findings)) is not None:
@@ -1159,7 +1160,7 @@ def _analyze_compact_roots_with_cache_body(roots: tuple[Path, ...], config: Dete
     local_findings: list[RefactorFinding] = []
     local_analysis_seconds = 0.0
     local_cache_hit_count = 0
-    per_module_detector_types = partition.detector_types_for(DetectorCacheGranularity.PER_MODULE)
+    per_module_detector_types = detector_type_partition_detector_types_for(partition, DetectorCacheGranularity.PER_MODULE)
     detector_bundle_plan = PerModuleDetectorBundlePlan.from_detector_types(per_module_detector_types)
     local_identity_by_path: dict[Path, PerModuleAnalysisCacheFamilyIdentity] = {}
     local_cached_findings_by_path: dict[Path, tuple[tuple[RefactorFinding, ...] | None, ...]] = {}
@@ -1461,7 +1462,7 @@ def _analyze_compact_roots_with_cache_body(roots: tuple[Path, ...], config: Dete
     return CompactPathAnalysisResult(findings=findings, cache_status=aggregate_lookup.status.after_analysis(local_cache_hit_count + global_cache_hit_count), cache_identity=cache_identity, preparation_seconds=preparation_seconds, analysis_seconds=analysis_seconds, projection_count=projection_manifest.projection_count, semantic_descent_graph=semantic_descent_graph)
 
 def evidence_local_partial_detector_selection_from_detector_types(detector_types: tuple[type[IssueDetector], ...]) -> tuple[type[IssueDetector], ...]:
-    return (DetectorTypePartition(detector_types).detector_types_for(DetectorCacheGranularity.PER_MODULE))
+    return (detector_type_partition_detector_types_for((detector_types), DetectorCacheGranularity.PER_MODULE))
 
 def sort(findings: Iterable[RefactorFinding]) -> list[RefactorFinding]: return list(numbered(sorted(findings, key=sort_key)))
 
@@ -1692,7 +1693,7 @@ class IncrementalAnalysisCacheResolver:
         self._report_scope = report_scope
         self._carried_detector_findings = {} if carried_detector_findings is None else carried_detector_findings
         self._detector_types = config.selected_detector_types(default_detector_types_for_analysis())
-        self._detector_partition = DetectorTypePartition(self._detector_types)
+        self._detector_partition = (self._detector_types)
         self._focused_target_items_by_family: dict[type[CollectedFamily], tuple[object, ...]] = {}
         self._focused_narrowing_by_detector: dict[type[IssueDetector], Mapping[type[CollectedFamily], frozenset[str] | None] | None] = {}
         self._shared_class_projections: tuple[CompactModuleClassProjection, ...] | None = None

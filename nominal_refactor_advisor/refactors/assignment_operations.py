@@ -2,7 +2,6 @@ from __future__ import annotations
 from abc import abstractmethod
 from dataclasses import dataclass
 from functools import cached_property
-from nominal_refactor_advisor.codemod_operations import SourcePayloadOperation
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import PhysicalSourceEdit
@@ -11,7 +10,8 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 @dataclass(frozen=True, kw_only=True)
-class ReplaceModuleAssignmentOperation(SourceReprovedOperation, SourcePayloadOperation):
+class ReplaceModuleAssignmentOperation(SourceReprovedOperation):
+    source: str
     selected_name = AliasProperty[str]('assignment_source.name')
     def source_authority(self, snapshot): return AssignmentReplacementSource(source=snapshot.sources_by_file_path[(path := self.required_source_path(snapshot, self.operation_key()))], node=snapshot.module_nodes_by_file_path[path], file_path=path)
 
@@ -26,7 +26,8 @@ class ReplaceModuleAssignmentOperation(SourceReprovedOperation, SourcePayloadOpe
         )
 
 @dataclass(frozen=True, kw_only=True)
-class ReplaceScopeAssignmentOperation(SourceReprovedOperation, SourcePayloadOperation):
+class ReplaceScopeAssignmentOperation(SourceReprovedOperation):
+    source: str
     assignment_name: str
     selected_name = AliasProperty[str]('assignment_name')
     def source_authority(self, snapshot: CodemodSourceSnapshot) -> AssignmentReplacementSource:

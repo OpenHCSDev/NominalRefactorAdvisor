@@ -12,9 +12,10 @@ from typing import ClassVar, Generic, TypeVar
 from nominal_refactor_advisor.ast_tools import CollectedFamilySpec, ModuleSyntaxIndex, ParsedModule, _site_items_have_sites
 from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.observation_shapes import RestatingSite
-from nominal_refactor_advisor.restated_fact_observations import RestatingSiteModule, SiteModuleFamily
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteModule
 from nominal_refactor_advisor.semantic_match import as_ast, is_ast
 from functools import partial
+from nominal_refactor_advisor.observation_families import ShapeFamily
 MODULE_SYMBOL = '<module>'
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -41,7 +42,7 @@ class ScanModule(RestatingSiteModule, Generic[ScanSiteT, ScanFactsT]):
     sites: tuple[ScanSiteT, ...]
     facts: ScanFactsT
 
-class ScanSiteFamily(SiteModuleFamily[ScanModule[ScanSiteT, ScanFactsT]], Generic[ScanSiteT, ScanFactsT]):
+class ScanSiteFamily(ShapeFamily[ScanModule[ScanSiteT, ScanFactsT]], Generic[ScanSiteT, ScanFactsT]):
     report_presence_predicate = staticmethod(_site_items_have_sites)
     _registry_skip = True
     @classmethod
@@ -52,6 +53,15 @@ class ScanSiteFamily(SiteModuleFamily[ScanModule[ScanSiteT, ScanFactsT]], Generi
     @classmethod
     @abstractmethod
     def facts(cls, parsed_module: ParsedModule) -> ScanFactsT: """What this module says that decides another module's sites."""
+
+    @staticmethod
+    def site(
+        parsed_module: ParsedModule,
+        node: ast.expr | ast.stmt | ast.arg | ast.alias,
+        symbol: str,
+        group: str,
+        detail: tuple[str, ...],
+    ) -> RestatingSite: return RestatingSite(file_path=parsed_module.file_path, lineno=node.lineno, symbol=symbol, group=group, detail=detail)
 
 def scan_site_family(name: str, sites_fn: Callable[[ParsedModule], Iterable[ScanSiteT]], facts_fn: Callable[[ParsedModule], ScanFactsT], *, item_type: type[ScanModule[ScanSiteT, ScanFactsT]]=ScanModule) -> CollectedFamilySpec[ScanModule[ScanSiteT, ScanFactsT]]:
     return CollectedFamilySpec(name=name, module_name=sites_fn.__module__, item_type=item_type, sites_fn=sites_fn, facts_fn=facts_fn, report_presence_predicate=_site_items_have_sites, firstlineno=getattr(getattr(sites_fn, '__code__', None), 'co_firstlineno', 0))

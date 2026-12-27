@@ -32,7 +32,7 @@ from nominal_refactor_advisor.query_records import AccessMode, WriteAccess, Call
 from nominal_refactor_advisor.query_summary_cache import CapturedSourceQuerySource, _CachedModuleSummaries, _CapturedQuerySource, _CapturedSourceTextBase, _DiskQuerySource, _ModuleSummaries, _QuerySource, _RecordedQuerySource
 from nominal_refactor_advisor.query_syntax import QuerySourceText
 from nominal_refactor_advisor.source_identity import PythonSourcePathDiscovery, PythonSourcePathPolicy, SourceRoot
-from nominal_refactor_advisor.query_compilation import PendingModuleSummary
+from nominal_refactor_advisor.query_compilation import ModuleSummaryRequest, SourceModuleSummaryRequest
 
 class _ContainerHop(ABC, metaclass=AutoRegisterMeta):
     __registry__: ClassVar[dict[str, type[_ContainerHop]]]
@@ -369,7 +369,7 @@ class RepositoryQueryIndex:
         with suspend_cyclic_gc():
             bound_records: list[QueryModuleRecord] = []
             bound_summaries: dict[str, ModuleSummary] = {}
-            pending_pairs: list[tuple[_QuerySource, PendingModuleSummary | ModuleSummary]] = []
+            pending_pairs: list[tuple[_QuerySource, ModuleSummaryRequest | SourceModuleSummaryRequest | ModuleSummary]] = []
             pre_mod: list[bytes] = []
             pre_refs: dict[str, bytes] = {}
             pre_fields: dict[str, bytes] = {}
@@ -868,12 +868,12 @@ class RepositoryQueryIndex:
             parsed += sib.parsed_count
             load_s += sib.load_seconds
         return type(self)(root=self.root, include_tests=self.include_tests, modules=tuple(merged_modules), cache_hit_count=cache_hits, parsed_count=parsed, load_seconds=load_s, _summaries=merged_summaries, _summary_authority=self._summary_authority, _source_bases=tuple(source_bases))
-    def module_source_snapshot(self, module_name: str) -> PendingModuleSummary | ModuleSummary | ExternalModuleClasses: return self._summaries[self.module_source_path(module_name)]
-    def external_module_source_snapshot(self, module_name: str) -> PendingModuleSummary | ModuleSummary | ExternalModuleClasses: return self._external_module_sources[module_name]
-    def module_source_tree(self, source: PendingModuleSummary | ModuleSummary | ExternalModuleClasses) -> ast.Module: return self._summary_authority.tree_for(source)
+    def module_source_snapshot(self, module_name: str) -> ModuleSummaryRequest | SourceModuleSummaryRequest | ModuleSummary | ExternalModuleClasses: return self._summaries[self.module_source_path(module_name)]
+    def external_module_source_snapshot(self, module_name: str) -> ModuleSummaryRequest | SourceModuleSummaryRequest | ModuleSummary | ExternalModuleClasses: return self._external_module_sources[module_name]
+    def module_source_tree(self, source: ModuleSummaryRequest | SourceModuleSummaryRequest | ModuleSummary | ExternalModuleClasses) -> ast.Module: return self._summary_authority.tree_for(source)
     @cached_property
     def _member_source_spans_memo(self) -> dict[str, dict[int, tuple[int, int]]]: return {}
-    def member_source_span(self, source: PendingModuleSummary | ModuleSummary | ExternalModuleClasses, member_line: int) -> tuple[int, int]:
+    def member_source_span(self, source: ModuleSummaryRequest | SourceModuleSummaryRequest | ModuleSummary | ExternalModuleClasses, member_line: int) -> tuple[int, int]:
         if (key := source.syntax_input.cache_key) not in self._member_source_spans_memo: self._member_source_spans_memo[key] = member_source_spans(self.module_source_tree(source), source.source_text.text)
         return self._member_source_spans_memo[key][member_line]
     _MAX_RETAINED_PARSED_SOURCES: ClassVar[int] = 64

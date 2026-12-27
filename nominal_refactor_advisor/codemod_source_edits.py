@@ -21,12 +21,11 @@ from nominal_refactor_advisor.codemod_paths import SourceCreationPathAuthority a
 from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord, DataclassPayloadProjection, PayloadRecordArrayValueCodec, codemod_payload_field
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewritePlanItem
-from nominal_refactor_advisor.codemod_semantics import RewriteOperation
 from nominal_refactor_advisor.codemod_spacing import SourceInsertionBoundary, SourceInsertionLayer
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.source_geometry import SourceByteSpan, SourceLineSegmentAuthority, read_source_text
 from nominal_refactor_advisor.source_identity import python_source_cache_signature
-from nominal_refactor_advisor.source_index import AstTargetDigest, SourceIndex, SourceTargetSpan
+from nominal_refactor_advisor.source_index import AstTargetDigest, SourceIndex
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 from functools import partial
 from dataclasses import KW_ONLY
@@ -1351,7 +1350,7 @@ def _joined_rationales(rationales: Iterable[str]) -> str:
 
 @dataclass(frozen=True, kw_only=True)
 class SourceRewriteDelta(ReplacementSource):
-    operation: ClassVar[RewriteOperation] = RewriteOperation.REPLACE_TARGET
+    operation: ClassVar[str] = 'replace_target'
     rationale: str = ''
     contributors: tuple[SourceRewriteContributor, ...] = ()
 
@@ -1360,7 +1359,12 @@ class PlannedSourceRewrite(SourceRewriteDelta):
     target_id: str
 
 @dataclass(frozen=True, kw_only=True)
-class SimulatedSourceRewrite(SourceTargetSpan, SourceRewriteDelta):
+class SimulatedSourceRewrite(SourceRewriteDelta):
+    qualname: str
+    line: int
+    end_line: int
+    target_id: str
+    file_path: str
     replacement_source: str = field()
     original_source: str = field()
     report_operation = property(lambda self: self.operation)

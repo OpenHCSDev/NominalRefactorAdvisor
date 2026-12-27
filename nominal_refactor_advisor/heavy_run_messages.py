@@ -1,5 +1,4 @@
 from __future__ import annotations
-import argparse
 import hashlib
 from importlib import import_module
 import pickle
@@ -100,7 +99,3 @@ class AnalysisInvocation(ABC):
     def create_request(self) -> AnalysisRequest: return AnalysisRequest(argv=self.argv, scope=SubmittedAnalysisPathScope.capture(self.path_scope), reader_roots=self.reader_roots, execution_options=self.execution_options)
     @property
     def heavy_request(self) -> AnalysisRequest: return self.request_owner.create_request()
-@dataclass(frozen=True, kw_only=True)
-class ParsedAnalysisInvocation(AnalysisInvocation):
-    args: argparse.Namespace
-    argv: tuple[str, ...]

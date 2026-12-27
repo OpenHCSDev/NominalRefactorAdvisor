@@ -278,18 +278,21 @@ def _class_shape_family_collect(parsed_module: ParsedModule) -> list[ClassShapes
 ClassShapeFamily = collected_family('ClassShapeFamily', _class_shape_family_collect, item_type=ClassShapesModule)
 
 @dataclass(frozen=True)
-class MemberUse(LinenoSymbolObservationMixin):
+class BranchRead(LinenoSymbolObservationMixin):
     file_path: str
     lineno: int
     symbol: str
     member: str
     receiver: ProbeOwner
-@dataclass(frozen=True)
-class BranchRead(MemberUse):
     called: bool
     body_sources: tuple[str, ...]
 @dataclass(frozen=True)
-class LambdaCall(MemberUse):
+class LambdaCall(LinenoSymbolObservationMixin):
+    file_path: str
+    lineno: int
+    symbol: str
+    member: str
+    receiver: ProbeOwner
     lambdas: int
 @dataclass(frozen=True)
 class ConsumerShapesModule:

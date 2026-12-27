@@ -36,7 +36,7 @@ class SummaryInput(PythonImportNamespace, QuerySyntaxInput):
         ...
 
     @abstractmethod
-    def recontext_request(self, next_inputs: SummaryInput, summary: ModuleSummary, syntax_bytes_for: Callable[[QuerySyntaxInput], bytes], source_path: str) -> PendingModuleSummary:
+    def recontext_request(self, next_inputs: SummaryInput, summary: ModuleSummary, syntax_bytes_for: Callable[[QuerySyntaxInput], bytes], source_path: str) -> ModuleSummaryRequest | SourceModuleSummaryRequest:
         ...
 
     def cache_records(self, summary: ModuleSummary, syntax: bytes) -> tuple[tuple[str, str, object], ...]:
@@ -83,7 +83,7 @@ class SourceSummaryInput(SummaryInput):
     def recontext_inputs(self, identity: PythonImportNamespace, repo_roots: frozenset[str]) -> SourceSummaryInput:
         return SourceSummaryInput.from_source(identity, repo_roots, source_digest=self.source_digest, producer_revision=self.producer_revision)
 
-    def recontext_request(self, next_inputs: SummaryInput, summary: ModuleSummary, syntax_bytes_for: Callable[[QuerySyntaxInput], bytes], source_path: str) -> PendingModuleSummary:
+    def recontext_request(self, next_inputs: SummaryInput, summary: ModuleSummary, syntax_bytes_for: Callable[[QuerySyntaxInput], bytes], source_path: str) -> ModuleSummaryRequest | SourceModuleSummaryRequest:
         assert isinstance(next_inputs, SourceSummaryInput)
         return SourceModuleSummaryRequest(inputs=next_inputs, source_text=summary.source_text, source_path=source_path)
 
@@ -111,7 +111,7 @@ class ModuleSummaryInput(SummaryInput):
     def recontext_inputs(self, identity: PythonImportNamespace, repo_roots: frozenset[str]) -> ModuleSummaryInput:
         return ModuleSummaryInput.from_digest(identity, self.syntax_digest, repo_roots, source_digest=self.source_digest, producer_revision=self.producer_revision)
 
-    def recontext_request(self, next_inputs: SummaryInput, summary: ModuleSummary, syntax_bytes_for: Callable[[QuerySyntaxInput], bytes], source_path: str) -> PendingModuleSummary:
+    def recontext_request(self, next_inputs: SummaryInput, summary: ModuleSummary, syntax_bytes_for: Callable[[QuerySyntaxInput], bytes], source_path: str) -> ModuleSummaryRequest | SourceModuleSummaryRequest:
         assert isinstance(next_inputs, ModuleSummaryInput)
         return ModuleSummaryRequest(inputs=next_inputs, syntax=syntax_bytes_for(self), source_text=summary.source_text)
 
@@ -124,23 +124,19 @@ class ModuleSummaryInput(SummaryInput):
 
 
 @dataclass(frozen=True)
-class PendingModuleSummary(ABC):
-    inputs: SummaryInput
+class ModuleSummaryRequest(ABC):
+    inputs: ModuleSummaryInput
     source_text: QuerySourceText
     syntax_input = AliasProperty[QuerySyntaxInput]('inputs')
     parsed_source_count: ClassVar[int] = 0
+    syntax: bytes
+    display_source_path = AliasProperty[str]('inputs.import_name')
 
-    @abstractmethod
-    def prepare(self) -> tuple[SummaryInput, QuerySourceText, bytes, ast.Module]:
-        ...
+    def prepare(self):
+        return (self.inputs, self.source_text, self.syntax, self.inputs.decode_tree(self.syntax))
 
-    def pending(self) -> tuple[PendingModuleSummary, ...]:
+    def pending(self) -> tuple[ModuleSummaryRequest | SourceModuleSummaryRequest, ...]:
         return (self,)
-
-    @property
-    @abstractmethod
-    def display_source_path(self) -> str:
-        ...
 
     def finish(self, compiled: Mapping[SummaryInput, ModuleSummary]) -> ModuleSummary:
         return compiled[self.inputs]
@@ -152,18 +148,11 @@ class PendingModuleSummary(ABC):
     def recover_snapshot_tree(self, syntax_bytes_for): return self.syntax_input.recover_tree(self.source_text, syntax_bytes_for)
 
 @dataclass(frozen=True)
-class ModuleSummaryRequest(PendingModuleSummary):
-    inputs: ModuleSummaryInput
-    syntax: bytes
-    display_source_path = AliasProperty[str]('inputs.import_name')
-
-    def prepare(self):
-        return (self.inputs, self.source_text, self.syntax, self.inputs.decode_tree(self.syntax))
-
-@dataclass(frozen=True)
-class SourceModuleSummaryRequest(PendingModuleSummary):
-    parsed_source_count = 1
+class SourceModuleSummaryRequest(ABC):
     inputs: SourceSummaryInput
+    source_text: QuerySourceText
+    syntax_input = AliasProperty[QuerySyntaxInput]('inputs')
+    parsed_source_count = 1
     source_path: str
     display_source_path = AliasProperty[str]('source_path')
 
@@ -171,6 +160,18 @@ class SourceModuleSummaryRequest(PendingModuleSummary):
         if query_runtime_identity() != self.inputs.interpreter:
             raise ValueError('Worker interpreter differs from admitted source context')
         return (self.inputs, self.source_text, b'', self.source_text.parse(self.source_path))
+
+    def pending(self) -> tuple[ModuleSummaryRequest | SourceModuleSummaryRequest, ...]:
+        return (self,)
+
+    def finish(self, compiled: Mapping[SummaryInput, ModuleSummary]) -> ModuleSummary:
+        return compiled[self.inputs]
+
+    def deliver_to(self, compiled: Mapping[SummaryInput, ModuleSummary], on_summary: Callable[[ModuleSummary], None]) -> None:
+        if (summary := compiled.get(self.inputs)) is not None:
+            on_summary(summary)
+
+    def recover_snapshot_tree(self, syntax_bytes_for): return self.syntax_input.recover_tree(self.source_text, syntax_bytes_for)
 
 @dataclass(frozen=True, kw_only=True)
 class ModuleCompilationOutcome(ABC):

@@ -7,7 +7,8 @@ from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from nominal_refactor_advisor.class_overlap import ClassOverlapMetrics, ExtractMixin
 from nominal_refactor_advisor.models import ConsumerMethodPick, DeclaredBasePickMetrics, ProductAxisPick, RefactorFinding, DefaultSynthesizedBasePick
-from nominal_refactor_advisor.owner_candidates import BlockOwnerCandidate, OwnerPick, OwnerPickOutcome, PickedOwner
+from nominal_refactor_advisor.owner_candidates import SharedBaseOwner, ExistingClassOwner, ComposeExistingOwner, DeleteAndRedirectOwner, HoldSourceOwner, NewMixinOwner
+from nominal_refactor_advisor.owner_candidates import OwnerPick, OwnerPickOutcome, PickedOwner
 
 @dataclass(frozen=True)
 class OwnerPickReport(SemanticRecord):
@@ -37,7 +38,7 @@ class OwnerPicks:
         covered_mixin_groups: list[tuple[frozenset[str], str]] = []
         for finding in list(findings):
             if finding.stable_id in by_finding:
-                if (pick := by_finding[finding.stable_id]).owner is not None and isinstance(finding.metrics, ClassOverlapMetrics) and (finding.metrics.move is ExtractMixin) and isinstance((match_cand := next((c for c in finding.metrics.owner_candidates if c.candidate_id == pick.owner), None)), BlockOwnerCandidate):
+                if (pick := by_finding[finding.stable_id]).owner is not None and isinstance(finding.metrics, ClassOverlapMetrics) and (finding.metrics.move is ExtractMixin) and isinstance((match_cand := next((c for c in finding.metrics.owner_candidates if c.candidate_id == pick.owner), None)), (SharedBaseOwner, ExistingClassOwner, ComposeExistingOwner, DeleteAndRedirectOwner, HoldSourceOwner, NewMixinOwner)):
                     covered_mixin_groups.append((frozenset(match_cand.composers), match_cand.candidate_id))
                 continue
             if isinstance((metrics := finding.metrics), ClassOverlapMetrics) and metrics.move is ExtractMixin:
@@ -45,7 +46,7 @@ class OwnerPicks:
                 if any((classes <= composers and any((c.candidate_id == cid for c in metrics.owner_candidates)) for composers, cid in covered_mixin_groups)) or not (permitted := [candidate for candidate in metrics.owner_candidates if candidate.permitted or candidate.keyword_cure]) or (default := (best := max(permitted, key=lambda c: c.confidence)).default_pick(finding.stable_id, reserved)) is None:
                     continue
                 synthesized.append(default)
-                if isinstance(best, BlockOwnerCandidate):
+                if isinstance(best, (SharedBaseOwner, ExistingClassOwner, ComposeExistingOwner, DeleteAndRedirectOwner, HoldSourceOwner, NewMixinOwner)):
                     covered_mixin_groups.append((frozenset(best.composers), best.candidate_id))
             elif isinstance(metrics, DeclaredBasePickMetrics):
                 if (spec := metrics.default_base_pick_spec(finding.authority_evidence, reserved)) is None:

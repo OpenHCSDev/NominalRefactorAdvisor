@@ -16,8 +16,10 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_escape_observations import ScanModule
 from nominal_refactor_advisor.semantic_match import base_simple_name
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from nominal_refactor_advisor.detectors._relocation_escapes import FileScopedEscapeDetector
 from nominal_refactor_advisor.relocation_escape_observations import ScanFactsT
+from nominal_refactor_advisor.detectors._restated_facts import ContextT
+from nominal_refactor_advisor.detectors._relocation_escapes import ScanJoinedEscapeDetector
+from nominal_refactor_advisor.relocation_escape_observations import ScanSiteT
 _KNOWN_NON_EXCEPTION_BASES = frozenset({'object', 'ABC', 'Protocol', 'Generic', 'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'NamedTuple', 'TypedDict', 'dict', 'list', 'tuple', 'set', 'frozenset', 'str', 'int', 'float', 'bytes'})
 
 def _builtin_exception_names() -> frozenset[str]:
@@ -65,7 +67,7 @@ def _non_exception_except_handler_site_family_sites(parsed_module: ParsedModule)
                     yield restating_site(parsed_module, h, name, name, (name,))
 NonExceptionExceptHandlerSiteFamily = scan_site_family('NonExceptionExceptHandlerSiteFamily', _non_exception_except_handler_site_family_sites, _non_exception_except_handler_site_family_facts, item_type=ScanModule)
 
-class NonExceptionExceptHandlerDetector(FileScopedEscapeDetector[RestatingSite, ScanFactsT, frozenset[str]]):
+class NonExceptionExceptHandlerDetector(ScanJoinedEscapeDetector[ScanSiteT, ScanFactsT, ContextT]):
     module_projection_family = NonExceptionExceptHandlerSiteFamily
     supports_focused_report_scope = True
     restated = RestatedFact(fact='This `except` handler catches a scanned class whose closed inheritance hierarchy does not inherit `BaseException`: the first time the guarded block raises, Python crashes with `TypeError: catching classes that do not inherit from BaseException is not allowed` (BOUND-7 / IMPL-10).', owner='Exception classes must inherit `Exception` / `BaseException`, and `except` clauses must catch real exception types rather than plain records or aliases.', factoring='Either inherit `Exception` on the caught class (`class MyError(Exception): ...`) or replace the non-exception class in `except (...):` with the actual `BaseException` subclass raised by the `try` block.')
@@ -103,5 +105,7 @@ class NonExceptionExceptHandlerDetector(FileScopedEscapeDetector[RestatingSite, 
     def describe(self, sites: Sequence[RestatingSite], context: frozenset[str]) -> str: return f"{len(sites)} `except` handler(s) catch non-`BaseException` class(es) {_listed((f'`{s.group}`' for s in sites))} — guaranteed `TypeError` crash the first time the `try` block raises."
 
     def restates(self, site, context): return site.group in context
+
+    def restater_of(self, site, context): return (site.file_path, '', '')
 
 __all__ = ['ClassBaseHierarchyFacts', 'NonExceptionExceptHandlerDetector', 'NonExceptionExceptHandlerSiteFamily']

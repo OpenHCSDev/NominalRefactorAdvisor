@@ -43,16 +43,10 @@ def _class_owner_symbol(module: ParsedModule, parents: Mapping[ast.AST, ast.AST]
         cursor = parents.get(cursor)
     return f"{module.module_name}.{'.'.join(reversed(parts))}" if isinstance(cursor, ast.Module) else None
 
-@dataclass(frozen=True)
-class _ModuleKeyExtractorReads(ParsedModuleFact):
-    has_reads: bool
-    @classmethod
-    def derive(cls, module): return cls(has_reads=False) if _KEY_EXTRACTOR_ATTRIBUTE not in module.source else cls(has_reads=any((isinstance(n, ast.Attribute) and n.attr == _KEY_EXTRACTOR_ATTRIBUTE and isinstance(n.ctx, ast.Load) or (isinstance(n, ast.Constant) and n.value == _KEY_EXTRACTOR_ATTRIBUTE) for n in ast.walk(module.module))))
-@dataclass(frozen=True)
-class _KeyExtractorAttributeReads(ParsedModuleSetFact):
-    has_reads: bool
-    @classmethod
-    def derive(cls, modules): return cls(has_reads=any((m.fact(_ModuleKeyExtractorReads).has_reads for m in modules)))
+def _module_key_extractor_reads_derive(module) -> bool:
+    return (False) if _KEY_EXTRACTOR_ATTRIBUTE not in module.source else (any((isinstance(n, ast.Attribute) and n.attr == _KEY_EXTRACTOR_ATTRIBUTE and isinstance(n.ctx, ast.Load) or (isinstance(n, ast.Constant) and n.value == _KEY_EXTRACTOR_ATTRIBUTE) for n in ast.walk(module.module))))
+def _key_extractor_attribute_reads_derive(modules) -> bool:
+    return (any((m.fact(_module_key_extractor_reads_derive) for m in modules)))
 
 def _module_base_list_reads_fact(module: ParsedModule) -> tuple[tuple[ParsedModule, ast.expr, ast.AST | None], ...]:
     if not any((a in module.source for a in BASES_ATTRIBUTES)) or not (reads := tuple(BaseListReads.found(module.module))):
@@ -448,7 +442,7 @@ class ClassAttributeReaders:
                         except NeedsInput: continue
         return False
     def _key_extractor_owner_family(self, module: ParsedModule, parents: Mapping[ast.AST, ast.AST], load_node: ast.Name, param_index: int, is_direct_param: bool) -> str | None:
-        if not is_direct_param or param_index != 1 or self.snapshot.module_set.fact(_KeyExtractorAttributeReads).has_reads: return None
+        if not is_direct_param or param_index != 1 or self.snapshot.module_set.fact(_key_extractor_attribute_reads_derive): return None
         assigned_value: ast.AST = load_node
         if (parent := parents.get(load_node)) is None: return None
         if isinstance(parent, ast.Call) and not parent.keywords and len(parent.args) == 1 and parent.args[0] is load_node:

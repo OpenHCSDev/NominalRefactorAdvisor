@@ -38,7 +38,7 @@ from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyInde
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassProjection, CompactModuleClassProjectionFamily, repository_settled_projections, build_compact_class_family_index
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
 from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGuardReport, ArchitectureGuardRule, ArchitectureGuardSuite, ArchitectureGuardSuitePayloadValueCodec
-from nominal_refactor_advisor.codemod_authority_claims import AuthorityClaimContextPreflightDetail, AuthorityClaimDeclarationPreflightDetail, AuthorityClaimPayload, AuthorityClaimResolutionPreflightDetail, AuthorityClaimSourceIndexResolver, SourceCreationConflictPreflightDetail, unresolved_resolution
+from nominal_refactor_advisor.codemod_authority_claims import AuthorityClaimContextPreflightDetail, AuthorityClaimDeclarationPreflightDetail, authority_claim_payload_field_name, AuthorityClaimResolutionPreflightDetail, authority_claim_source_index_resolver_resolve, SourceCreationConflictPreflightDetail, unresolved_resolution
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph, TopLevelRuntimeImportSpecsFamily, _LazyParsedModuleAstMap, _TopLevelRuntimeImportSpec
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord, PayloadRecordArrayValueCodec, codemod_payload_field
@@ -61,7 +61,7 @@ from nominal_refactor_advisor.refactor_concepts import RefactorConcept
 from nominal_refactor_advisor.semantic_algebra import ConfusabilityGraph, VertexIndexEdge
 from nominal_refactor_advisor.semantic_descent import AuthorityClaim
 from nominal_refactor_advisor.source_identity import canonical_source_mapping
-from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeIndex, CodemodSourceIndexReport, IndexedSourceAuthority, SourceIndex, SourceIndexBuildArtifacts, build_lazy_source_index_artifacts
+from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeIndex, SourceIndex, SourceIndexBuildArtifacts, build_lazy_source_index_artifacts
 from nominal_refactor_advisor.codemod_target_selectors import CodemodSelectorResolutionReport, CodemodTargetSelector, CodemodTargetSourceReport
 from nominal_refactor_advisor.product_flow_authority import SourceProductFlowRepository
 import importlib.metadata as importlib_metadata
@@ -1364,8 +1364,8 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
     def plan_from_findings(self, findings: Iterable[RefactorFinding], *, detector_ids: Iterable[str]=(), frontier_budget: FindingRecipeFrontierBudget | None=None) -> FindingRecipePlan:
         return codemod_plan_from_findings(findings, detector_ids=detector_ids, frontier_budget=frontier_budget, selector_context=self)
 
-    def source_index_report(self) -> CodemodSourceIndexReport:
-        return CodemodSourceIndexReport(self.source_index)
+    def source_index_report(self) -> SourceIndex:
+        return (self.source_index)
 
     def resolve_selector(self, selector: CodemodTargetSelector) -> CodemodSelectorResolutionReport:
         return CodemodSelectorResolutionReport.from_selector_context(selector, self)
@@ -1583,15 +1583,15 @@ class RefactorRecipe(CodemodPayloadRecord):
         try:
             declared_claims = self.declared_authority_claims(context) if context is not None else ()
         except CodemodOperationPreflightError as error:
-            return CodemodOperationPreflightReport(operation=AuthorityClaimPayload.field_name, status=CodemodPreflightStatus.FAILED, message=error.report.message, detail=AuthorityClaimDeclarationPreflightDetail(recipe_id=self.recipe_id, declaration_preflight=error.report), needs=error.needs)
+            return CodemodOperationPreflightReport(operation=authority_claim_payload_field_name, status=CodemodPreflightStatus.FAILED, message=error.report.message, detail=AuthorityClaimDeclarationPreflightDetail(recipe_id=self.recipe_id, declaration_preflight=error.report), needs=error.needs)
         if not (claims := tuple(dict.fromkeys((*self.authority_claims, *declared_claims)))):
             return None
         if context is None:
-            return CodemodOperationPreflightReport(operation=AuthorityClaimPayload.field_name, status=CodemodPreflightStatus.FAILED, message='generated recipe authority claims require source-index preflight context', detail=AuthorityClaimContextPreflightDetail(self.recipe_id), needs=(NeededInput.OPERATION,))
-        resolver = AuthorityClaimSourceIndexResolver(context.source_index, declared_claims=declared_claims)
-        resolutions = tuple((resolver.resolve(claim) for claim in claims))
+            return CodemodOperationPreflightReport(operation=authority_claim_payload_field_name, status=CodemodPreflightStatus.FAILED, message='generated recipe authority claims require source-index preflight context', detail=AuthorityClaimContextPreflightDetail(self.recipe_id), needs=(NeededInput.OPERATION,))
+        _resolver_source_index, _resolver_declared_claims = context.source_index, declared_claims
+        resolutions = tuple((authority_claim_source_index_resolver_resolve(claim, _f_source_index=_resolver_source_index, _f_declared_claims=_resolver_declared_claims) for claim in claims))
         failed_resolutions = tuple((resolution for resolution in resolutions if not resolution.is_actionable))
-        return CodemodOperationPreflightReport(operation=AuthorityClaimPayload.field_name, status=CodemodPreflightStatus.FAILED if failed_resolutions else CodemodPreflightStatus.PASSED, message='authority claims unresolved or ambiguous' if failed_resolutions else 'authority claims resolved', detail=AuthorityClaimResolutionPreflightDetail(recipe_id=self.recipe_id, resolutions=resolutions, findings=tuple((unresolved_resolution(self.recipe_id, resolution) for resolution in failed_resolutions))), needs=(NeededInput.OPERATION,) if failed_resolutions else ())
+        return CodemodOperationPreflightReport(operation=authority_claim_payload_field_name, status=CodemodPreflightStatus.FAILED if failed_resolutions else CodemodPreflightStatus.PASSED, message='authority claims unresolved or ambiguous' if failed_resolutions else 'authority claims resolved', detail=AuthorityClaimResolutionPreflightDetail(recipe_id=self.recipe_id, resolutions=resolutions, findings=tuple((unresolved_resolution(self.recipe_id, resolution) for resolution in failed_resolutions))), needs=(NeededInput.OPERATION,) if failed_resolutions else ())
 
     def declared_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]:
         return tuple((claim for operation in self.operations for claim in operation.declared_authority_claims(context)))
@@ -2627,19 +2627,12 @@ class FindingRecipeEvaluation(ABC):
         raise TypeError('Finding recipe evaluation has no executable declaration')
 MissingRecipeEvaluatorEvaluation = partial(FindingRecipeEvaluation, _fn_rejection_reason=lambda self: self.status.default_reason)
 
+
 @dataclass(frozen=True, kw_only=True)
-class DeclaredRecipeEvaluation(FindingRecipeEvaluation):
+class RejectedRecipeEvaluation(FindingRecipeEvaluation):
     evaluation_declaration_type: type[object]
     evaluation_declaration_name = AliasProperty[str]('evaluation_declaration_type.__name__')
     required_evaluation_declaration_type = AliasProperty[type[object]]('evaluation_declaration_type')
-
-    @property
-    def refactor_concept_type(self):
-        return None if not issubclass(self.evaluation_declaration_type, RefactorConcept) else RefactorConcept.leaf_concept_for_declaration(self.evaluation_declaration_type)
-
-
-@dataclass(frozen=True, kw_only=True)
-class RejectedRecipeEvaluation(DeclaredRecipeEvaluation):
     reason: str
     rejection_reason = AliasProperty[str]('reason')
     needs: tuple[NeededInput, ...] = field()
@@ -2647,8 +2640,15 @@ class RejectedRecipeEvaluation(DeclaredRecipeEvaluation):
     status = FindingRecipeSynthesisStatus.REJECTED_BY_SAFETY_CHECK
     proof_obstacles = AliasProperty[tuple[FindingRecipeProofObstacle, ...]]('obstacles')
 
+    @property
+    def refactor_concept_type(self):
+        return None if not issubclass(self.evaluation_declaration_type, RefactorConcept) else RefactorConcept.leaf_concept_for_declaration(self.evaluation_declaration_type)
+
 @dataclass(frozen=True, kw_only=True)
-class CoveredRecipeEvaluation(DeclaredRecipeEvaluation):
+class CoveredRecipeEvaluation(FindingRecipeEvaluation):
+    evaluation_declaration_type: type[object]
+    evaluation_declaration_name = AliasProperty[str]('evaluation_declaration_type.__name__')
+    required_evaluation_declaration_type = AliasProperty[type[object]]('evaluation_declaration_type')
     status = FindingRecipeSynthesisStatus.COVERED_BY_CANDIDATE
     rejection_reason: str
     covering_finding_id: str = ''
@@ -2658,8 +2658,15 @@ class CoveredRecipeEvaluation(DeclaredRecipeEvaluation):
             return self
         return self if (carrier := records_by_id.get(self.covering_finding_id)) is None or carrier.status.candidate or any((need.covers_sibling_pick for need in carrier.needs)) else RejectedRecipeEvaluation(reason=f'blocked with owner pick on {self.covering_finding_id}: {carrier.reason}', evaluation_declaration_type=self.evaluation_declaration_type, needs=carrier.needs)
 
+    @property
+    def refactor_concept_type(self):
+        return None if not issubclass(self.evaluation_declaration_type, RefactorConcept) else RefactorConcept.leaf_concept_for_declaration(self.evaluation_declaration_type)
+
 @dataclass(frozen=True, kw_only=True)
-class RejectedRecipeProposalEvaluation(DeclaredRecipeEvaluation):
+class RejectedRecipeProposalEvaluation(FindingRecipeEvaluation):
+    evaluation_declaration_type: type[object]
+    evaluation_declaration_name = AliasProperty[str]('evaluation_declaration_type.__name__')
+    required_evaluation_declaration_type = AliasProperty[type[object]]('evaluation_declaration_type')
     status = FindingRecipeSynthesisStatus.REJECTED_BY_SAFETY_CHECK
     proposed_recipe: RefactorRecipe
     preflight: CodemodPlanPreflightReport
@@ -2678,13 +2685,20 @@ class RejectedRecipeProposalEvaluation(DeclaredRecipeEvaluation):
     def needs(self) -> tuple[NeededInput, ...]:
         return NeededInput.distinct((need for report in self.preflight.reports if report.status.is_failed for need in report.needs))
 
+    @property
+    def refactor_concept_type(self):
+        return None if not issubclass(self.evaluation_declaration_type, RefactorConcept) else RefactorConcept.leaf_concept_for_declaration(self.evaluation_declaration_type)
+
 @dataclass(frozen=True)
 class RecipeEditConflictPreflightDetail:
     recipe_id: str
     conflict_reason: str
 
 @dataclass(frozen=True, kw_only=True)
-class ExecutableRecipeEvaluation(DeclaredRecipeEvaluation):
+class ExecutableRecipeEvaluation(FindingRecipeEvaluation):
+    evaluation_declaration_type: type[object]
+    evaluation_declaration_name = AliasProperty[str]('evaluation_declaration_type.__name__')
+    required_evaluation_declaration_type = AliasProperty[type[object]]('evaluation_declaration_type')
     status = FindingRecipeSynthesisStatus.EXECUTABLE_CANDIDATE
     executable_recipe: RefactorRecipe
 
@@ -2748,6 +2762,10 @@ class ExecutableRecipeEvaluation(DeclaredRecipeEvaluation):
 
     def gated_by_effective_claims(self, context):
         return self._fn_gated_by_effective_claims(self, context) if self._fn_gated_by_effective_claims is not None else super().gated_by_effective_claims(context)
+
+    @property
+    def refactor_concept_type(self):
+        return None if not issubclass(self.evaluation_declaration_type, RefactorConcept) else RefactorConcept.leaf_concept_for_declaration(self.evaluation_declaration_type)
 CurrentSnapshotBatchCandidateEvaluation = partial(ExecutableRecipeEvaluation, planning_horizon=FindingRecipePlanningHorizon.CURRENT_SNAPSHOT)
 
 @dataclass(frozen=True, kw_only=True)
@@ -3564,11 +3582,11 @@ def format_codemod_unified_diff(simulation: CodemodSimulationReport, source_by_p
     for file_path in simulation.changed_file_paths:
         original_source = original_by_path.get(file_path, '')
         rewritten_source = simulation.rewritten_source(file_path)
-        diff_lines.extend(difflib.unified_diff(original_source.splitlines(keepends=True), (rewritten_source or '').splitlines(keepends=True), fromfile=DiffPathPrefixAuthority(fromfile_prefix).path(file_path), tofile='/dev/null' if rewritten_source is None else DiffPathPrefixAuthority(tofile_prefix).path(file_path)))
+        diff_lines.extend(difflib.unified_diff(original_source.splitlines(keepends=True), (rewritten_source or '').splitlines(keepends=True), fromfile=diff_path_prefix_authority_path((fromfile_prefix), file_path), tofile='/dev/null' if rewritten_source is None else diff_path_prefix_authority_path((tofile_prefix), file_path)))
     return ''.join(diff_lines)
 
 def apply_codemod_simulation(simulation: CodemodSimulationReport, *, encoding: str='utf-8') -> tuple[str, ...]:
-    return CodemodSimulationWriter(simulation, encoding=encoding).apply()
+    return codemod_simulation_writer_apply(_f_simulation=simulation, _f_encoding=encoding)
 
 @dataclass(frozen=True)
 class CommittedCodemodSource:
@@ -3585,98 +3603,88 @@ class CommittedCodemodSource:
         if self.backup_path is not None:
             self.backup_path.unlink(missing_ok=True)
 
-@dataclass(frozen=True)
-class CodemodSimulationWriter:
-    simulation: CodemodSimulationReport
-    encoding: str = 'utf-8'
-
-    def apply(self) -> tuple[str, ...]:
+def codemod_simulation_writer_apply(*, _f_simulation: CodemodSimulationReport, _f_encoding: str) -> tuple[str, ...]:
+    ExecutionCancelled.require_live_caller(action='codemod writeback')
+    _f_simulation.require_current_sources(encoding=_f_encoding)
+    staged_paths = codemod_simulation_writer_stage_sources(_f_simulation=_f_simulation, _f_encoding=_f_encoding)
+    committed_sources: list[CommittedCodemodSource] = []
+    try:
         ExecutionCancelled.require_live_caller(action='codemod writeback')
-        self.simulation.require_current_sources(encoding=self.encoding)
-        staged_paths = self.stage_sources()
-        committed_sources: list[CommittedCodemodSource] = []
-        try:
-            ExecutionCancelled.require_live_caller(action='codemod writeback')
-            self.simulation.require_current_sources(encoding=self.encoding)
-            for file_path in self.simulation.changed_file_paths:
-                revision = self.simulation.base_revision_by_file_path[file_path]
-                committed_sources.append(self.commit_deletion(revision) if file_path in self.simulation.removed_file_paths else self.commit_source(revision, staged_paths[file_path]))
-        except BaseException:
-            for committed_source in reversed(committed_sources):
-                committed_source.rollback()
-            raise
-        finally:
-            for staged_path in staged_paths.values():
+        _f_simulation.require_current_sources(encoding=_f_encoding)
+        for file_path in _f_simulation.changed_file_paths:
+            revision = _f_simulation.base_revision_by_file_path[file_path]
+            committed_sources.append(codemod_simulation_writer_commit_deletion(revision, _f_simulation=_f_simulation, _f_encoding=_f_encoding) if file_path in _f_simulation.removed_file_paths else codemod_simulation_writer_commit_source(revision, staged_paths[file_path], _f_simulation=_f_simulation, _f_encoding=_f_encoding))
+    except BaseException:
+        for committed_source in reversed(committed_sources):
+            committed_source.rollback()
+        raise
+    finally:
+        for staged_path in staged_paths.values():
+            staged_path.unlink(missing_ok=True)
+    for committed_source in committed_sources:
+        committed_source.unlink_backup()
+    return _f_simulation.changed_file_paths
+
+def codemod_simulation_writer_stage_sources(*, _f_simulation: CodemodSimulationReport, _f_encoding: str) -> Mapping[str, Path]:
+    staged_paths: dict[str, Path] = {}
+    try:
+        for file_path, source in _f_simulation.written_sources.items():
+            target_path = Path(file_path)
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            file_descriptor, staged_path_value = tempfile.mkstemp(prefix=f'.{target_path.name}.nra-stage-', dir=target_path.parent, text=True)
+            staged_path = Path(staged_path_value)
+            try:
+                with os.fdopen(file_descriptor, 'w', encoding=_f_encoding, newline='') as staged_file:
+                    staged_file.write(source)
+                    staged_file.flush()
+                    os.fsync(staged_file.fileno())
+                staged_path.chmod(stat.S_IMODE(target_path.stat().st_mode) if target_path.exists() else 420)
+            except BaseException:
                 staged_path.unlink(missing_ok=True)
-        for committed_source in committed_sources:
-            committed_source.unlink_backup()
-        return self.simulation.changed_file_paths
+                raise
+            staged_paths[file_path] = staged_path
+    except BaseException:
+        for staged_path in staged_paths.values():
+            staged_path.unlink(missing_ok=True)
+        raise
+    return staged_paths
 
-    def stage_sources(self) -> Mapping[str, Path]:
-        staged_paths: dict[str, Path] = {}
-        try:
-            for file_path, source in self.simulation.written_sources.items():
-                target_path = Path(file_path)
-                target_path.parent.mkdir(parents=True, exist_ok=True)
-                file_descriptor, staged_path_value = tempfile.mkstemp(prefix=f'.{target_path.name}.nra-stage-', dir=target_path.parent, text=True)
-                staged_path = Path(staged_path_value)
-                try:
-                    with os.fdopen(file_descriptor, 'w', encoding=self.encoding, newline='') as staged_file:
-                        staged_file.write(source)
-                        staged_file.flush()
-                        os.fsync(staged_file.fileno())
-                    staged_path.chmod(stat.S_IMODE(target_path.stat().st_mode) if target_path.exists() else 420)
-                except BaseException:
-                    staged_path.unlink(missing_ok=True)
-                    raise
-                staged_paths[file_path] = staged_path
-        except BaseException:
-            for staged_path in staged_paths.values():
-                staged_path.unlink(missing_ok=True)
-            raise
-        return staged_paths
+def codemod_simulation_writer_commit_source(revision: CodemodSourceRevision, staged_path: Path, *, _f_simulation: CodemodSimulationReport, _f_encoding: str) -> CommittedCodemodSource:
+    target_path = Path(revision.file_path)
+    if revision.source_hash is None:
+        os.link(staged_path, target_path)
+        staged_path.unlink()
+        return CommittedCodemodSource(target_path, None)
+    backup_path = codemod_simulation_writer_reserve_backup_path(target_path)
+    os.replace(target_path, backup_path)
+    try:
+        revision.require_path_state(backup_path, encoding=_f_encoding)
+        os.replace(staged_path, target_path)
+    except BaseException:
+        os.replace(backup_path, target_path)
+        raise
+    return CommittedCodemodSource(target_path, backup_path)
 
-    def commit_source(self, revision: CodemodSourceRevision, staged_path: Path) -> CommittedCodemodSource:
-        target_path = Path(revision.file_path)
-        if revision.source_hash is None:
-            os.link(staged_path, target_path)
-            staged_path.unlink()
-            return CommittedCodemodSource(target_path, None)
-        backup_path = self.reserve_backup_path(target_path)
-        os.replace(target_path, backup_path)
-        try:
-            revision.require_path_state(backup_path, encoding=self.encoding)
-            os.replace(staged_path, target_path)
-        except BaseException:
-            os.replace(backup_path, target_path)
-            raise
-        return CommittedCodemodSource(target_path, backup_path)
+def codemod_simulation_writer_commit_deletion(revision: CodemodSourceRevision, *, _f_simulation: CodemodSimulationReport, _f_encoding: str) -> CommittedCodemodSource:
+    target_path = Path(revision.file_path)
+    backup_path = codemod_simulation_writer_reserve_backup_path(target_path)
+    os.replace(target_path, backup_path)
+    try:
+        revision.require_path_state(backup_path, encoding=_f_encoding)
+    except BaseException:
+        os.replace(backup_path, target_path)
+        raise
+    return CommittedCodemodSource(target_path, backup_path)
 
-    def commit_deletion(self, revision: CodemodSourceRevision) -> CommittedCodemodSource:
-        target_path = Path(revision.file_path)
-        backup_path = self.reserve_backup_path(target_path)
-        os.replace(target_path, backup_path)
-        try:
-            revision.require_path_state(backup_path, encoding=self.encoding)
-        except BaseException:
-            os.replace(backup_path, target_path)
-            raise
-        return CommittedCodemodSource(target_path, backup_path)
+def codemod_simulation_writer_reserve_backup_path(target_path: Path) -> Path:
+    file_descriptor, backup_path_value = tempfile.mkstemp(prefix=f'.{target_path.name}.nra-backup-', dir=target_path.parent)
+    os.close(file_descriptor)
+    backup_path = Path(backup_path_value)
+    backup_path.unlink()
+    return backup_path
 
-    @staticmethod
-    def reserve_backup_path(target_path: Path) -> Path:
-        file_descriptor, backup_path_value = tempfile.mkstemp(prefix=f'.{target_path.name}.nra-backup-', dir=target_path.parent)
-        os.close(file_descriptor)
-        backup_path = Path(backup_path_value)
-        backup_path.unlink()
-        return backup_path
-
-@dataclass(frozen=True)
-class DiffPathPrefixAuthority:
-    prefix: str
-
-    def path(self, file_path):
-        return file_path if not self.prefix else f"{self.prefix}{file_path.removeprefix('/')}"
+def diff_path_prefix_authority_path(self: str, file_path):
+    return file_path if not self else f"{self}{file_path.removeprefix('/')}"
 
 def _resolved_rewrite_span(lines: list[str], resolved_rewrite: ResolvedSourceRewrite) -> tuple[int, int]:
     target = resolved_rewrite.target
@@ -3690,7 +3698,9 @@ def _resolved_rewrite_span(lines: list[str], resolved_rewrite: ResolvedSourceRew
     return (start_index, end_index)
 
 @dataclass(frozen=True)
-class SourceRewriteSimulationAuthority(IndexedSourceAuthority):
+class SourceRewriteSimulationAuthority:
+    source_index: SourceIndex
+    sources_by_file_path: Mapping[str, str]
     backend: CodemodBackend
     known_hashes: Mapping[str, str] | None = None
 

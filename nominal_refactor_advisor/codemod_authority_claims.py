@@ -9,8 +9,7 @@ from nominal_refactor_advisor.source_index import AstTargetDigest, SourceIndex
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CertificationLevel, ConfidenceLevel
 
-class AuthorityClaimPayload:
-    field_name = 'authority_claims'
+authority_claim_payload_field_name = 'authority_claims'
 file_path: str = '<codemod-plan>'
 line: int = 0
 
@@ -48,12 +47,7 @@ class AuthorityClaimResolutionPreflightDetail:
 def ast_target_authority_claim_from_target(target: AstTargetDigest, *, authority_kind: SemanticAuthorityKind | None=None) -> AuthorityClaim:
     return AuthorityClaim(claimed_symbol=target.name, authority_kind=authority_kind, file_path=target.file_path, qualname=target.qualname, authority_id=target.target_id)
 
-@dataclass(frozen=True)
-class AuthorityClaimSourceIndexResolver:
-    source_index: SourceIndex
-    declared_claims: tuple[AuthorityClaim, ...] = ()
-
-    def resolve(self, claim: AuthorityClaim) -> AuthorityClaimResolution:
-        candidates = (() if (_target := self.source_index.target_by_id.get(claim.authority_id)) is None else (_target,) if claim.matches_source_identity(authority_id=_target.target_id, name=_target.name, file_path=_target.file_path, qualname=_target.qualname) else ()) if claim.authority_id else tuple((_target for _target in {_target.target_id: _target for symbol in claim.searched_symbols for _target in self.source_index.targets_matching_symbol(symbol)}.values() if not _target.node_kind.is_module and claim.matches_source_identity(authority_id=_target.target_id, name=_target.name, file_path=_target.file_path, qualname=_target.qualname)))
-        searched_symbols = claim.searched_symbols
-        return AuthorityClaimResolution.from_proof_edges(claim, tuple((AuthorityProofEdge(edge_kind=AuthorityProofEdgeKind.SOURCE_INDEX_TARGET, authority_id=target.target_id, authority_kind=claim.authority_kind, file_path=target.file_path, line=target.line, symbol=target.qualname, detail='claim matched source-index AST target') for target in candidates)), searched_symbols=searched_symbols, ambiguity_reason='multiple source-index targets match the authority claim') if candidates else AuthorityClaimResolution.declared(claim, detail='recipe operation declares this authority boundary') if any((claim.matches_declared_claim(declared_claim) for declared_claim in self.declared_claims)) else AuthorityClaimResolution.unresolved(claim, searched_symbols=searched_symbols, reason='no source-index target or declaring operation matched the claim')
+def authority_claim_source_index_resolver_resolve(claim: AuthorityClaim, *, _f_source_index: SourceIndex, _f_declared_claims: tuple[AuthorityClaim, ...]) -> AuthorityClaimResolution:
+    candidates = (() if (_target := _f_source_index.target_by_id.get(claim.authority_id)) is None else (_target,) if claim.matches_source_identity(authority_id=_target.target_id, name=_target.name, file_path=_target.file_path, qualname=_target.qualname) else ()) if claim.authority_id else tuple((_target for _target in {_target.target_id: _target for symbol in claim.searched_symbols for _target in _f_source_index.targets_matching_symbol(symbol)}.values() if not _target.node_kind.is_module and claim.matches_source_identity(authority_id=_target.target_id, name=_target.name, file_path=_target.file_path, qualname=_target.qualname)))
+    searched_symbols = claim.searched_symbols
+    return AuthorityClaimResolution.from_proof_edges(claim, tuple((AuthorityProofEdge(edge_kind=AuthorityProofEdgeKind.SOURCE_INDEX_TARGET, authority_id=target.target_id, authority_kind=claim.authority_kind, file_path=target.file_path, line=target.line, symbol=target.qualname, detail='claim matched source-index AST target') for target in candidates)), searched_symbols=searched_symbols, ambiguity_reason='multiple source-index targets match the authority claim') if candidates else AuthorityClaimResolution.declared(claim, detail='recipe operation declares this authority boundary') if any((claim.matches_declared_claim(declared_claim) for declared_claim in _f_declared_claims)) else AuthorityClaimResolution.unresolved(claim, searched_symbols=searched_symbols, reason='no source-index target or declaring operation matched the claim')

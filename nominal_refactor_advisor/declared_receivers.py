@@ -66,17 +66,9 @@ class DeclaredType(ABC):
     def join_foreign(self, other: DeclaredForeignInstance) -> DeclaredType: return self.heterogeneous(other)
     def heterogeneous(self, other: DeclaredType) -> DeclaredType: return UndeclaredType(f'a union of {self.spelled()} and {other.spelled()} is no one family')
 
-class DeclaredScannedClasses(DeclaredType):
-    symbols: tuple[str, ...]
-    def class_symbols(self) -> tuple[str, ...]: return self.symbols
-    def reaches_method_owner(self, reaching_symbols: frozenset[str], reaching_ancestors: frozenset[str], is_nominal_class: Callable[[str], bool]) -> bool | None:
-        return True if any((sym in reaching_symbols for sym in self.symbols)) else False if self.symbols and all((sym not in reaching_ancestors and is_nominal_class(sym) for sym in self.symbols)) else None
-    @abstractmethod
-    def with_symbols(self, symbols: tuple[str, ...]) -> DeclaredType: raise NotImplementedError
-    def family_joined(self, other: DeclaredScannedClasses, typing: DeclaredReceiverTyping) -> DeclaredType: return self.with_symbols(symbols) if typing.one_family((symbols := tuple(sorted({*self.symbols, *other.symbols})))) else self.heterogeneous(other)
 
 @dataclass(frozen=True)
-class DeclaredInstance(DeclaredScannedClasses):
+class DeclaredInstance(DeclaredType):
     symbols: tuple[str, ...]
     def attribute(self, typing, name): return typing.joined((typing.member_read(symbol, name, self) for symbol in self.symbols))
     def called(self, typing, name): return typing.joined((typing.method_call(symbol, name, self) for symbol in self.symbols))
@@ -87,6 +79,17 @@ class DeclaredInstance(DeclaredScannedClasses):
     def spelled(self): return ' | '.join((f'`{symbol}`' for symbol in self.symbols))
     def join(self, other, typing): return other.join_instance(self, typing)
     def join_instance(self, other, typing): return self.family_joined(other, typing)
+
+    def class_symbols(self) -> tuple[str, ...]: return self.symbols
+
+    def reaches_method_owner(self, reaching_symbols: frozenset[str], reaching_ancestors: frozenset[str], is_nominal_class: Callable[[str], bool]) -> bool | None:
+        return True if any((sym in reaching_symbols for sym in self.symbols)) else False if self.symbols and all((sym not in reaching_ancestors and is_nominal_class(sym) for sym in self.symbols)) else None
+
+    def family_joined(
+        self,
+        other: DeclaredInstance | DeclaredClassObject,
+        typing: DeclaredReceiverTyping,
+    ) -> DeclaredType: return self.with_symbols(symbols) if typing.one_family((symbols := tuple(sorted({*self.symbols, *other.symbols})))) else self.heterogeneous(other)
 @dataclass(frozen=True)
 class DeclaredForeignInstance(DeclaredType):
     qualified_names: tuple[str, ...]
@@ -96,7 +99,7 @@ class DeclaredForeignInstance(DeclaredType):
     def join(self, other, typing): return other.join_foreign(self)
     def join_foreign(self, other): return DeclaredForeignInstance(tuple(sorted({*self.qualified_names, *other.qualified_names})))
 @dataclass(frozen=True)
-class DeclaredClassObject(DeclaredScannedClasses):
+class DeclaredClassObject(DeclaredType):
     symbols: tuple[str, ...]
     def attribute(self, typing, name): return typing.joined((typing.class_member_read(symbol, name, DeclaredInstance((symbol,))) for symbol in self.symbols))
     def called(self, typing, name): return typing.joined((typing.method_call(symbol, name, DeclaredInstance((symbol,))) for symbol in self.symbols))
@@ -106,6 +109,17 @@ class DeclaredClassObject(DeclaredScannedClasses):
     def spelled(self): return ' | '.join((f'the class `{symbol}`' for symbol in self.symbols))
     def join(self, other, typing): return other.join_class_object(self, typing)
     def join_class_object(self, other, typing): return self.family_joined(other, typing)
+
+    def class_symbols(self) -> tuple[str, ...]: return self.symbols
+
+    def reaches_method_owner(self, reaching_symbols: frozenset[str], reaching_ancestors: frozenset[str], is_nominal_class: Callable[[str], bool]) -> bool | None:
+        return True if any((sym in reaching_symbols for sym in self.symbols)) else False if self.symbols and all((sym not in reaching_ancestors and is_nominal_class(sym) for sym in self.symbols)) else None
+
+    def family_joined(
+        self,
+        other: DeclaredInstance | DeclaredClassObject,
+        typing: DeclaredReceiverTyping,
+    ) -> DeclaredType: return self.with_symbols(symbols) if typing.one_family((symbols := tuple(sorted({*self.symbols, *other.symbols})))) else self.heterogeneous(other)
 @dataclass(frozen=True)
 class DeclaredCollection(DeclaredType):
     item: DeclaredType

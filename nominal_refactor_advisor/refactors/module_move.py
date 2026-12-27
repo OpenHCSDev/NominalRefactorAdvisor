@@ -20,7 +20,7 @@ from nominal_refactor_advisor.refactors.module_move_redirects import _NOQA_F401_
 from nominal_refactor_advisor.refactors.module_move_registration_wiring import DestinationRegistrationWiring, NoDestinationRegistrationWiring, _left_behind_registered_source_subclasses, registration_anchor_edits, _moved_class_statements, _moved_selection_is_self_owned_registration_family, _source_runtime_imports_package, _stranded_import_side_effect_declarations, _table_runtime_imports_module
 from nominal_refactor_advisor.refactors.module_move_sibling_data import _ModuleSiblingData, project_manifests_governing
 from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME
-from nominal_refactor_advisor.ast_tools import ModuleAnnotationEvaluationMode, ParsedModule, ParsedModuleFact
+from nominal_refactor_advisor.ast_tools import ModuleAnnotationEvaluationMode, ParsedModule
 from nominal_refactor_advisor.module_node_index import ModuleImportStatements, ModuleNodeIndex
 from nominal_refactor_advisor.codemod_import_bindings import DirectModuleImportBindingIdentity, FromModuleImportBindingIdentity, ModuleImportBinding, ModuleImportBindingIdentity
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
@@ -28,7 +28,7 @@ from nominal_refactor_advisor.hidden_imports import GuardedImport
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.source_index import SourceFileDigest
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope, TypeCheckingGuardProjection
-from nominal_refactor_advisor.codemod_imports import ImportFromSource, ImportLayout, ModuleImportMutation, RequestedImportStatement
+from nominal_refactor_advisor.codemod_imports import import_from_source_source, ImportLayout, ModuleImportMutation, RequestedImportStatement
 from nominal_refactor_advisor.codemod_module_declarations import is_script_guard, ModuleLoggerDeclaration, ModuleOptionalImportBlock, stays_in_shell, ModuleSymbolTable, MovedTopLevelDeclarationSource, WholeModuleSymbolMoveSelection
 from nominal_refactor_advisor.codemod_module_move_reports import ModuleMoveDependencyReport, ModuleMoveImportDependency, ModuleMoveObstacle, ModuleMoveObstacleKind, ModuleMoveSourceLocalDependency, ModuleMoveSourceLocalDependencyResolution
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
@@ -51,26 +51,21 @@ from nominal_refactor_advisor.python_module_identity import PythonModulePathIden
 from nominal_refactor_advisor.semantic_match import is_ast
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
-@dataclass(frozen=True)
-class ModuleProseDocstrings(ParsedModuleFact):
-    constants: frozenset[ast.Constant]
+def _module_prose_docstrings_derive(parsed_module: ParsedModule) -> frozenset[ast.Constant]:
+    constants: set[ast.Constant] = set()
+    parser = DocTestParser()
+    for node in ast.walk(parsed_module.module):
+        match node:
+            case ast.Module(body=body) | ast.ClassDef(body=body) | ast.FunctionDef(body=body) | ast.AsyncFunctionDef(body=body):
+                if body:
+                    match body[0]:
+                        case ast.Expr(value=ast.Constant(value=str() as text) as constant):
+                            if not parser.get_examples(text):
+                                constants.add(constant)
+    return (frozenset(constants))
 
-    @classmethod
-    def derive(cls, parsed_module: ParsedModule) -> ModuleProseDocstrings:
-        constants: set[ast.Constant] = set()
-        parser = DocTestParser()
-        for node in ast.walk(parsed_module.module):
-            match node:
-                case ast.Module(body=body) | ast.ClassDef(body=body) | ast.FunctionDef(body=body) | ast.AsyncFunctionDef(body=body):
-                    if body:
-                        match body[0]:
-                            case ast.Expr(value=ast.Constant(value=str() as text) as constant):
-                                if not parser.get_examples(text):
-                                    constants.add(constant)
-        return cls(frozenset(constants))
-
-    def excluding(self, constants: Iterable[ast.Constant]) -> tuple[ast.Constant, ...]:
-        return tuple((node for node in constants if node not in self.constants))
+def _module_prose_docstrings_excluding(self: frozenset[ast.Constant], constants: Iterable[ast.Constant]) -> tuple[ast.Constant, ...]:
+    return tuple((node for node in constants if node not in self))
 
 @dataclass(frozen=True, kw_only=True)
 class PromoteGuardedImportOperation(RefactorRecipeOperation):
@@ -420,7 +415,7 @@ class SourceTopLevelSymbolClosureMovePlan:
             parent = index.parents.get(statement)
             block = next((body for field in ('body', 'orelse', 'finalbody') if isinstance((body := getattr(parent, field, None)), list) and statement in body), [statement])
             indent = ' ' * statement.col_offset
-            replacement = (indent + ImportFromSource(module_name=ImportFromModuleName.from_node(statement).source, aliases=kept, layout=ImportLayout.of(statement, destination_path)).source.strip().replace('\n', '\n' + indent) + '\n',) if kept else (indent + 'pass\n',) if block == [statement] else ()
+            replacement = (indent + import_from_source_source(_f_module_name=ImportFromModuleName.from_node(statement).source, _f_aliases=kept, _f_layout=ImportLayout.of(statement, destination_path)).strip().replace('\n', '\n' + indent) + '\n',) if kept else (indent + 'pass\n',) if block == [statement] else ()
             edits.append(SourceSpanEdit.from_replacement_lines(file_path=destination_path, start_line=statement.lineno, end_line=statement.end_lineno or statement.lineno, replacement_lines=replacement, rationale=rationale))
         return tuple(edits)
 
@@ -647,15 +642,6 @@ class ModuleSymbolMoveOperation(DestinationModuleOperationABC):
     def source_edits_from_snapshot(self, context: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         return (*self.source_file_creations(context), *self.move_source_edits(context))
 
-@dataclass(frozen=True, kw_only=True)
-class ExplicitModuleSymbolSelectionOperationABC(ModuleSymbolMoveOperation):
-    symbol_qualnames: tuple[str, ...]
-
-    def moved_symbol_count_limit(self):
-        return None
-
-    def move_selection(self, context, source_path):
-        return WholeModuleSymbolMoveSelection.exact(source_path, context.module_nodes_by_file_path[source_path], self.symbol_qualnames)
 
 @dataclass(frozen=True, kw_only=True)
 class DependencyClosureModuleSymbolSelectionOperationABC(ModuleSymbolMoveOperation):
@@ -669,11 +655,6 @@ class DependencyClosureModuleSymbolSelectionOperationABC(ModuleSymbolMoveOperati
     def move_selection(self, context, source_path):
         return WholeModuleSymbolMoveSelection.dependency_closure(source_path, context.module_nodes_by_file_path[source_path], self.root_symbol_qualnames, stop_at_source_symbols=self.stop_at_source_symbols)
 
-@dataclass(frozen=True, kw_only=True)
-class ExistingModuleSymbolMoveOperationABC(ModuleSymbolMoveOperation):
-
-    def source_file_creations(self, context):
-        return self.required_reproof(lambda: tuple((SourceFileCreation.from_operation(self, requested_path=init_path, source_index=context.source_index, source='') for init_path in self.extra_package_inits(context))))
 
 @dataclass(frozen=True, kw_only=True)
 class NewModuleSymbolMoveOperationABC(NewModuleCreationOperationABC, ModuleSymbolMoveOperation):
@@ -899,32 +880,82 @@ class SourceBindingRelocatingModuleSymbolMoveOperationABC(ModuleSymbolMoveOperat
         return tuple((context.module_import_graph.required_import_source(importing_file_path=source_path, imported_file_path=destination_path, imported_name=name) for name in sorted(retained_names)))
 
 @dataclass(frozen=True, kw_only=True)
-class MoveSymbolsToModuleOperation(ExistingModuleSymbolMoveOperationABC, ExplicitModuleSymbolSelectionOperationABC, SourceBindingPreservingModuleSymbolMoveOperationABC):
-    pass
+class MoveSymbolsToModuleOperation(SourceBindingPreservingModuleSymbolMoveOperationABC):
+    symbol_qualnames: tuple[str, ...]
+    def source_file_creations(self, context):
+        return self.required_reproof(lambda: tuple((SourceFileCreation.from_operation(
+            self,
+            requested_path=init_path,
+            source_index=context.source_index,
+            source='',
+        ) for init_path in self.extra_package_inits(context))))
+
+    def moved_symbol_count_limit(self):
+        return None
+
+    def move_selection(self, context, source_path):
+        return WholeModuleSymbolMoveSelection.exact(source_path, context.module_nodes_by_file_path[source_path], self.symbol_qualnames)
 
 @dataclass(frozen=True, kw_only=True)
-class RelocateSymbolsToModuleOperation(ExistingModuleSymbolMoveOperationABC, ExplicitModuleSymbolSelectionOperationABC, SourceBindingRelocatingModuleSymbolMoveOperationABC):
-    pass
+class RelocateSymbolsToModuleOperation(SourceBindingRelocatingModuleSymbolMoveOperationABC):
+    symbol_qualnames: tuple[str, ...]
+    def source_file_creations(self, context):
+        return self.required_reproof(lambda: tuple((SourceFileCreation.from_operation(
+            self,
+            requested_path=init_path,
+            source_index=context.source_index,
+            source='',
+        ) for init_path in self.extra_package_inits(context))))
+
+    def moved_symbol_count_limit(self):
+        return None
+
+    def move_selection(self, context, source_path):
+        return WholeModuleSymbolMoveSelection.exact(source_path, context.module_nodes_by_file_path[source_path], self.symbol_qualnames)
 
 @dataclass(frozen=True, kw_only=True)
-class RelocateSymbolsToNewModuleOperation(NewModuleSymbolMoveOperationABC, ExplicitModuleSymbolSelectionOperationABC, SourceBindingRelocatingModuleSymbolMoveOperationABC):
-    pass
+class RelocateSymbolsToNewModuleOperation(NewModuleSymbolMoveOperationABC, SourceBindingRelocatingModuleSymbolMoveOperationABC):
+    symbol_qualnames: tuple[str, ...]
+
+    def moved_symbol_count_limit(self):
+        return None
+
+    def move_selection(self, context, source_path):
+        return WholeModuleSymbolMoveSelection.exact(source_path, context.module_nodes_by_file_path[source_path], self.symbol_qualnames)
 
 @dataclass(frozen=True, kw_only=True)
-class MoveSymbolClosureToModuleOperation(ExistingModuleSymbolMoveOperationABC, DependencyClosureModuleSymbolSelectionOperationABC, SourceBindingPreservingModuleSymbolMoveOperationABC):
-    pass
+class MoveSymbolClosureToModuleOperation(DependencyClosureModuleSymbolSelectionOperationABC, SourceBindingPreservingModuleSymbolMoveOperationABC):
+    def source_file_creations(self, context):
+        return self.required_reproof(lambda: tuple((SourceFileCreation.from_operation(
+            self,
+            requested_path=init_path,
+            source_index=context.source_index,
+            source='',
+        ) for init_path in self.extra_package_inits(context))))
 
 @dataclass(frozen=True, kw_only=True)
-class ExtractSymbolsToNewModuleOperation(NewModuleSymbolMoveOperationABC, ExplicitModuleSymbolSelectionOperationABC, SourceBindingPreservingModuleSymbolMoveOperationABC):
-    pass
+class ExtractSymbolsToNewModuleOperation(NewModuleSymbolMoveOperationABC, SourceBindingPreservingModuleSymbolMoveOperationABC):
+    symbol_qualnames: tuple[str, ...]
+
+    def moved_symbol_count_limit(self):
+        return None
+
+    def move_selection(self, context, source_path):
+        return WholeModuleSymbolMoveSelection.exact(source_path, context.module_nodes_by_file_path[source_path], self.symbol_qualnames)
 
 @dataclass(frozen=True, kw_only=True)
 class ExtractSymbolClosureToNewModuleOperation(NewModuleSymbolMoveOperationABC, DependencyClosureModuleSymbolSelectionOperationABC, SourceBindingPreservingModuleSymbolMoveOperationABC):
     pass
 
 @dataclass(frozen=True, kw_only=True)
-class RelocateSymbolClosureToModuleOperation(ExistingModuleSymbolMoveOperationABC, DependencyClosureModuleSymbolSelectionOperationABC, SourceBindingRelocatingModuleSymbolMoveOperationABC):
-    pass
+class RelocateSymbolClosureToModuleOperation(DependencyClosureModuleSymbolSelectionOperationABC, SourceBindingRelocatingModuleSymbolMoveOperationABC):
+    def source_file_creations(self, context):
+        return self.required_reproof(lambda: tuple((SourceFileCreation.from_operation(
+            self,
+            requested_path=init_path,
+            source_index=context.source_index,
+            source='',
+        ) for init_path in self.extra_package_inits(context))))
 
 @dataclass(frozen=True, kw_only=True)
 class RelocateSymbolClosureToNewModuleOperation(NewModuleSymbolMoveOperationABC, DependencyClosureModuleSymbolSelectionOperationABC, SourceBindingRelocatingModuleSymbolMoveOperationABC):
@@ -1361,7 +1392,7 @@ class _ModuleIdentityStrings:
                 continue
             matching_strings, node_index = self._matching_string_constants(parsed, may_mention_value)
             if matching_strings:
-                matching_strings = parsed.fact(ModuleProseDocstrings).excluding(matching_strings)
+                matching_strings = _module_prose_docstrings_excluding(parsed.fact(_module_prose_docstrings_derive), matching_strings)
             geometry: SourceTextGeometry | None = None
             replacements: list[SourceTextSpanReplacement] = []
             if matching_strings:

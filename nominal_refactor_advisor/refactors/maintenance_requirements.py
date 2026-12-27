@@ -9,11 +9,13 @@ from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflight
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
-from nominal_refactor_advisor.codemod_selector_models import DeclaredCallSelection, SourceRewriteTarget
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from functools import partial
+from nominal_refactor_advisor.codemod_selector_models import SelectionCountExpectation, SelectionCountPayloadValueCodec
+from nominal_refactor_advisor.codemod_payload import SinglePayloadRecordValueCodecABC, SinglePayloadRecordValueCodecABCKind, codemod_payload_field
 
 @dataclass(frozen=True)
 class CallRequirementResolution:
@@ -57,8 +59,13 @@ class MaintenanceRequirementOperation(RepositorySourceReprovedOperation):
         ...
 
 @dataclass(frozen=True, kw_only=True)
-class RequireDeclaredCallOperation(DeclaredCallSelection, MaintenanceRequirementOperation):
+class RequireDeclaredCallOperation(MaintenanceRequirementOperation):
 
+    callee: SourceRewriteTarget = codemod_payload_field(SinglePayloadRecordValueCodecABC(
+        kind=SinglePayloadRecordValueCodecABCKind.PAYLOAD_RECORD_VALUE_CODEC,
+        record_type=SourceRewriteTarget,
+    ))
+    selection_count: SelectionCountExpectation = codemod_payload_field(SelectionCountPayloadValueCodec(), default_factory=SelectionCountExpectation)
     def requirement_resolution(self, snapshot: CodemodSourceSnapshot) -> CallRequirementResolution:
         _consumer_id, consumer = self.target_digest(snapshot)
         return DeclaredCallRequirementResolution(consumer=consumer.qualname, provider=(provider := snapshot.source_index.target_by_id[self.callee.required_target_id(snapshot.source_index)]).qualname, call_count=len(DeclaredCallAuthority(snapshot, consumer, provider).calls(self.selection_count)))
@@ -103,8 +110,13 @@ class ForbidInheritanceOperation(InheritanceRequirementOperation):
         return resolution
 
 @dataclass(frozen=True, kw_only=True)
-class RequireCallOutsideIterationOperation(DeclaredCallSelection, MaintenanceRequirementOperation):
+class RequireCallOutsideIterationOperation(MaintenanceRequirementOperation):
 
+    callee: SourceRewriteTarget = codemod_payload_field(SinglePayloadRecordValueCodecABC(
+        kind=SinglePayloadRecordValueCodecABCKind.PAYLOAD_RECORD_VALUE_CODEC,
+        record_type=SourceRewriteTarget,
+    ))
+    selection_count: SelectionCountExpectation = codemod_payload_field(SelectionCountPayloadValueCodec(), default_factory=SelectionCountExpectation)
     def requirement_resolution(self, snapshot: CodemodSourceSnapshot) -> CallRequirementResolution:
         consumer_id, consumer = self.target_digest(snapshot)
         provider = snapshot.source_index.target_by_id[self.callee.required_target_id(snapshot.source_index)]

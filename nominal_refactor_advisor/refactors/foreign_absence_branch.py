@@ -149,8 +149,6 @@ class PrefixGuardedAndAssigningAbsenceBranchSite(_SingleGuardExprMixin, PrefixGu
 class TernaryAbsenceBranchSite(_SingleExprAbsenceBranchSite):
     node: ast.IfExp
 @dataclass(frozen=True)
-class _PrefixGuardedTernaryBase(_SingleGuardExprMixin, PrefixGuardedTernarySiteMixin, TernaryAbsenceBranchSite): pass
-@dataclass(frozen=True)
 class _PrefixGuardedOrSite(_SingleGuardExprMixin, PrefixGuardedOrSiteMixin, _StatementAbsenceBranchSite): pass
 @dataclass(frozen=True)
 class _OrElseGuardedSite(OrElseGuardedRenderMixin, _PrefixGuardedOrSite): pass
@@ -160,9 +158,19 @@ class _PrefixGuardedAndSite(_SingleGuardExprMixin, PrefixGuardedAndStatementSite
 @dataclass(frozen=True)
 class _PrefixGuardedAndReturningSite(_SingleGuardExprMixin, PrefixGuardedAndReturningSiteMixin, _StatementAbsenceBranchSite): pass
 @dataclass(frozen=True)
-class _PrefixGuardedOrTernarySite(PrefixGuardedOrTernaryRenderMixin, _PrefixGuardedTernaryBase): pass
+class _PrefixGuardedOrTernarySite(
+    PrefixGuardedOrTernaryRenderMixin,
+    _SingleGuardExprMixin,
+    PrefixGuardedTernarySiteMixin,
+    TernaryAbsenceBranchSite,
+): pass
 @dataclass(frozen=True)
-class _PrefixGuardedAndTernarySite(PrefixGuardedAndTernaryRenderMixin, _PrefixGuardedTernaryBase): pass
+class _PrefixGuardedAndTernarySite(
+    PrefixGuardedAndTernaryRenderMixin,
+    _SingleGuardExprMixin,
+    PrefixGuardedTernarySiteMixin,
+    TernaryAbsenceBranchSite,
+): pass
 
 @dataclass(frozen=True)
 class _TemplatedStatementSite(LocalEscapeCheckedNonPropagatingSiteMixin, _StatementAbsenceBranchSite):

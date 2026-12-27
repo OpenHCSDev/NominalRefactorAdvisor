@@ -143,9 +143,6 @@ class _OptionalTargetQueryVerb(SubtreeScoped):
         if targets: argv.append(targets[0])
         argv.extend(('--root', root))
         return argv
-class PlanEmittingQueryMixin:
-    @classmethod
-    def suppresses_read_footer(cls, args): return bool(args.emit_plan)
 
 @dataclass(frozen=True, slots=True)
 class IndexRepoMap:

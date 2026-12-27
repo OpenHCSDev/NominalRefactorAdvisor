@@ -10,7 +10,10 @@ from dataclasses import dataclass
 from itertools import combinations
 from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.ast_projection import CallKeywords
-from nominal_refactor_advisor.codemod_arguments import ExtractArguments, MoveArguments, MovePackageArguments, ReplacePatternArguments
+from nominal_refactor_advisor.codemod_arguments import ExtractArguments
+from nominal_refactor_advisor.codemod_cli import MovePackageCodemodVerb
+from nominal_refactor_advisor.codemod_cli import MoveCodemodVerb
+from nominal_refactor_advisor.codemod_cli import ReplacePatternCodemodVerb
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.foreign_family import FunctionDefinition, NestedScope, ast_within
 from nominal_refactor_advisor.import_cycle_cuts import CycleCutEdge, TopLevelImportEdge, rank_scc_cut_edges
@@ -330,7 +333,7 @@ class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
         lines.extend(limit.more(len(colliding_families), '    '))
         if roster_hits or colliding_families:
             lines.append('')
-            lines.append(f'Next: derive rosters from {family_cls.short_name}.members_with(...) or rewrite repeated call sites via `{ReplacePatternArguments.example_command(root=str(index.root))}`')
+            lines.append(f'Next: derive rosters from {family_cls.short_name}.members_with(...) or rewrite repeated call sites via `{ReplacePatternCodemodVerb.example_command(root=str(index.root))}`')
         return QueryResult.from_lines(lines, {'family': family_cls.fqn, 'file': rel_file, 'line': family_cls.start_line, 'in_subtrees': list(subtrees), 'min_overlap': min_overlap, 'members': dict(sorted(member_names.items())), 'rosters': [{'file': item[0], 'line': item[1], 'scope': item[2], 'kind': item[3], 'via_member_attr': item[7], 'matched_names': list(item[4]), 'total_keys': item[5], 'extra_keys': list(item[6])} for item in roster_hits], 'colliding_families': [{'fqn': item[0], 'file': item[1], 'line': item[2], 'matched_names': list(item[3]), 'total_members': item[4]} for item in colliding_families]})
     @classmethod
     def enrich_result(cls, index: RepositoryQueryIndex, result: QueryResult, args: argparse.Namespace) -> QueryResult: return attach_family_keys_companion_joins(index, result, lambda redirected: cls.execute_one(index, redirected, args))
@@ -592,8 +595,8 @@ class DepsQueryVerb(UnscopedQueryVerb):
         if cycle_scc:
             lines.append(f'Next: {SliceQueryVerb.example_command(targets=(mod.import_name,), root_override=str(index.root), min_lines=40)}  |  {ExtractArguments.example_command(source=source_path, root=str(index.root))}')
         else:
-            hints = [MoveArguments.example_command(source=source_path, root=str(index.root))]
-            if Path(rel_file).parent.as_posix() != '.': hints.append(MovePackageArguments.example_command(source_dir=str(Path(source_path).parent), root=str(index.root)))
+            hints = [MoveCodemodVerb.example_command(source=source_path, root=str(index.root))]
+            if Path(rel_file).parent.as_posix() != '.': hints.append(MovePackageCodemodVerb.example_command(source_dir=str(Path(source_path).parent), root=str(index.root)))
             lines.append('Next: ' + '  |  '.join(hints))
         return QueryResult.from_lines(lines, {'module': mod.import_name, 'file': rel_file, 'direct_upstream': list(direct_up), 'direct_downstream': list(direct_down), 'transitive_upstream': transitive_up, 'direct_external_roots': list(mod.external_roots), 'cycle_scc': list(cycle_scc), 'symbol_cycle_classification': cycle_class_payload, 'cheapest_cut_edges': [edge.to_json_dict() for edge in cut_edges]})
 def _resolve_prefix_tokens(tokens: Sequence[str], stratum_graph: StratumGraph) -> tuple[tuple[str, ...], str]:

@@ -12,7 +12,13 @@ from functools import cached_property
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.case_root import Case
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, CollectionAttributeProjection
-from nominal_refactor_advisor.class_body import ClassBodyDeclaration, ClassBodyDeclarationIdentity, ResolvedClassBodyDeclaration, SharedClassBodyDeclaration, ClassBodyIndex, ClassBodyOverlap
+from nominal_refactor_advisor.class_body import (
+    ClassBodyDeclarationIdentity,
+    ResolvedClassBodyDeclaration,
+    SharedClassBodyDeclaration,
+    ClassBodyIndex,
+    ClassBodyOverlap,
+)
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.field_order_reads import FieldOrderReads
 from nominal_refactor_advisor.class_index import ClassBodyDeclarationKind, ClassCreationOrderProof, CompactClassFamilyIndex, CompactClassReferenceResolver, CompactIndexedClass, CompactModuleClassProjection, CompactRepositoryPublicExposureIndex, DataclassFrozenness, installed_class_declarations_declaration
@@ -27,6 +33,7 @@ from nominal_refactor_advisor.models import FindingMetrics, ImpactDelta, Refacto
 from nominal_refactor_advisor.source_location import SourceLocation
 from dataclasses import KW_ONLY
 from nominal_refactor_advisor.descriptor_algebra import DualMethod as _DualMethod
+from nominal_refactor_advisor.class_body import ProvedClassBodyDeclaration, UnprovedClassBodyDeclaration
 @dataclass(frozen=True)
 class ClassReceiverBound:
     dataclass_only: bool = False
@@ -984,7 +991,7 @@ class ClassOverlapVerdicts:
                 resolved = self.resolved_declarations(ancestor)
                 if all((name in resolved and resolved[name].owner.symbol == owner for name, owner in owners.items())): return True
         return False
-    def declaration(self, symbol: str, name: str) -> ClassBodyDeclaration: return self.resolved_declarations(symbol)[name].declaration
+    def declaration(self, symbol: str, name: str) -> ProvedClassBodyDeclaration | UnprovedClassBodyDeclaration: return self.resolved_declarations(symbol)[name].declaration
     def copyable_block_fields(self, symbol: str, block: Iterable[str]) -> frozenset[str]:
         resolved = self.resolved_declarations(symbol)
         field_names: set[str] = {name for name in block if not ((found := resolved.get(name)) is None or not found.declaration.kind.is_field) if not ((field_decl := next((item for item in found.owner.dataclass_declaration.fields if item.name == name), None)) is not None and (not field_decl.role.contributes_semantic_field) and field_decl.role.has_known_field_position)}

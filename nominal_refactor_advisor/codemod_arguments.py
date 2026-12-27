@@ -53,25 +53,6 @@ def _add_move_string_rewrite_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument('--rewrite-strings', action='store_true', default=False, help='Opt-in: rewrite exact-boundary moved module paths in non-docstring, non-f-string Python string literals across all scanned roots (including --with sibling repos)')
     parser.add_argument('--rewrite-configs', action='store_true', default=False, help='Opt-in: rewrite exact-boundary moved module paths in config files (.toml, .yaml, .yml, .json, .ini, .cfg) across all scanned roots (including --with sibling repos)')
 
-class MoveArguments(CodemodArguments):
-    verb_name = 'move'
-    help_text = 'Relocate a whole Python module to a new or existing (--into-existing) path and rewrite all repo importers'
-    @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument('source', help='Source Python module file path')
-        parser.add_argument('destination', help='Destination Python module file path')
-        parser.add_argument('--into-existing', action='store_true', help='Cut over to an already-existing destination module (e.g. merged external submodule): prove every imported symbol exists there, delete source, and retarget all consumers without overwriting destination')
-        _add_move_string_rewrite_flags(parser)
-
-class MovePackageArguments(CodemodArguments):
-    verb_name = 'move-package'
-    help_text = 'Relocate an entire Python package directory topologically (upstream-first) to a new or existing (--into-existing) package and rewrite all repo importers'
-    @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument('source_dir', help='Source Python package directory path')
-        parser.add_argument('destination_dir', help='Destination Python package directory path')
-        parser.add_argument('--into-existing', action='store_true', help='Cut over every module in source_dir to already-merged counterparts under destination_dir (e.g. external submodule): prove symbol coverage, delete source_dir modules, and retarget all consumers without touching destination_dir')
-        _add_move_string_rewrite_flags(parser)
 
 class HoistBaseArguments(CodemodArguments):
     verb_name = 'hoist-base'
@@ -117,14 +98,6 @@ class ComposeBasesArguments(CodemodArguments):
         parser.add_argument('--doc', default='', help="The composite's one-line docstring: what it is (default names the bases)")
         parser.add_argument('--partial', action='store_true', help='When 3+ `--from` classes are given and some are blocked, rebase the largest clean subset (>= 2 classes) and report skipped classes')
 
-class BindLeadingArgArguments(CodemodArguments):
-    verb_name = 'bind-leading-arg'
-    help_text = 'Bind a parameter every family method takes right after its receiver into a copy of the receiver: `h.m(root)` becomes `h.at(root).m()`, and method bodies read `self.root`'
-    @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument('target_file', help='Python file declaring the family base')
-        parser.add_argument('target_class', help='Qualname of the family base')
-        parser.add_argument('parameter', help='The parameter to bind')
 
 class RenameMemberArguments(CodemodArguments):
     verb_name = 'rename-member'
@@ -148,16 +121,3 @@ class RenameParamArguments(CodemodArguments):
         parser.add_argument('parameter_name', help='Existing parameter name')
         parser.add_argument('new_name', help='Replacement parameter name')
         add_annotation_import_flags(parser)
-
-class ReplacePatternArguments(CodemodArguments):
-    verb_name = 'replace-pattern'
-    help_text = 'Structurally match and rewrite an AST expression pattern ($X metavariables) across modules with automatic import insertion and dead-import pruning'
-    @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument('pattern', help='Python expression template with $VAR metavariables')
-        parser.add_argument('replacement', help='Replacement expression template referencing matched $VAR metavariables')
-        parser.add_argument('--bound-from', default=None, help='Optional producer expression that the primary $VAR local must be assigned from')
-        parser.add_argument('--add-import', default=None, help='Optional import statement added to every modified module')
-        parser.add_argument('--no-prune-unused-imports', action='store_true', help='Disable automatic removal of imports whose last module reference was replaced')
-        parser.add_argument('--file', action='append', default=[], help='Restrict rewrites to specific Python file(s) (default: all modules under --root)')
-        parser.add_argument('--drop-dead-del', action='store_true', help='Remove a `del x` the replacement reads x after, in the same scope, when no original code reads x after it; any other `del` stays (and still refuses)')

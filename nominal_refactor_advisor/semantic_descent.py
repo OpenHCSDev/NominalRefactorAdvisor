@@ -8,14 +8,13 @@ import heapq
 import keyword
 import re
 from abc import abstractmethod
-from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Flag, StrEnum, auto
 from functools import cached_property
 from itertools import groupby
 from pathlib import Path
-from typing import ClassVar, TypeAlias, TypeVar, cast
+from typing import TypeAlias, TypeVar, cast
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations, variadic_parameters
 from nominal_refactor_advisor.ast_projection import ExpressionReference, CallKeywords
@@ -564,18 +563,8 @@ class PresentationAuthorityConstruction:
     def queries_authority(self, authority):
         return authority.name in self.call_target_parts[:-1]
 
-@dataclass(frozen=True, slots=True)
-class ProjectionOwnerSymbol:
-    module_owner_value: ClassVar[str] = '<module>'
-    value: str
+_projection_owner_symbol_module_owner_value = '<module>'
 
-    @property
-    def module_level(self):
-        return self.value == self.module_owner_value
-
-    @property
-    def qualname_parts(self):
-        return () if self.module_level else tuple(self.value.split('.'))
 ConstructionAuthorityPredicate: TypeAlias = Callable[[PresentationAuthorityConstruction, SemanticAuthority], bool]
 
 @dataclass(frozen=True)
@@ -635,7 +624,7 @@ class PresentationProjection(SemanticProjectionReference):
 
     @cached_property
     def owner(self):
-        return ProjectionOwnerSymbol(self.owner_symbol)
+        return (self.owner_symbol)
 
     @property
     def is_public_export_contract(self):
@@ -1205,15 +1194,6 @@ class SemanticDescentGraph(SemanticDescentGraphSpace):
     def overlay_modules(self, modules, changed_modules):
         return self if not changed_modules or not self.supports_incremental_overlay else _overlay_semantic_descent_graph(self, modules, changed_modules)
 
-@dataclass(frozen=True)
-class SemanticDescentAuthorityKindCount(SemanticRecord):
-    authority_kind: SemanticAuthorityKind
-    count: int
-
-@dataclass(frozen=True)
-class SemanticDescentProjectionKindCount(SemanticRecord):
-    projection_kind: PresentationProjectionKind
-    count: int
 
 @dataclass(frozen=True, kw_only=True)
 class SemanticDescentCertificateSummary(SemanticRecord):
@@ -1236,22 +1216,6 @@ class SemanticDescentCertificateSummary(SemanticRecord):
         authority = resolved.authority
         projection = resolved.projection
         return cls(authority_name=authority.name, authority_kind=authority.kind, projection_label=projection.label, projection_kind=projection.kind, projection_owner_symbol=projection.owner_symbol, file_path=projection.location.file_path, line=projection.location.line, matched_fact_count=edge.match.fact_count, coverage_ratio=edge.match.coverage_ratio, matched_tokens=edge.match.tokens, missing_derivation_path=certificate.missing_derivation_path)
-
-@dataclass(frozen=True)
-class SemanticDescentGraphReport(SemanticRecord):
-    authority_count: int
-    fact_count: int
-    projection_count: int
-    relation_count: int
-    missing_descent_count: int
-    authorities_by_kind: tuple[SemanticDescentAuthorityKindCount, ...]
-    projections_by_kind: tuple[SemanticDescentProjectionKindCount, ...]
-    top_certificates: tuple[SemanticDescentCertificateSummary, ...]
-
-    @classmethod
-    def from_graph(cls, graph: SemanticDescentGraph, *, certificate_limit: int=10) -> SemanticDescentGraphReport:
-        resolved_certificates = sorted_tuple((ResolvedDescentCertificate.from_graph(graph, certificate) for certificate in graph.missing_descent_certificates), key=lambda item: (-item.certificate.edge.match.fact_count, item.authority.name, item.projection.label))
-        return cls(authority_count=len(graph.authorities), fact_count=len(graph.facts), projection_count=len(graph.projections), relation_count=len(graph.relations), missing_descent_count=len(graph.missing_descent_relations), authorities_by_kind=tuple((SemanticDescentAuthorityKindCount(authority_kind, count) for authority_kind, count in sorted(Counter((authority.kind for authority in graph.authorities)).items()))), projections_by_kind=tuple((SemanticDescentProjectionKindCount(projection_kind, count) for projection_kind, count in sorted(Counter((projection.kind for projection in graph.projections)).items()))), top_certificates=tuple((SemanticDescentCertificateSummary.from_resolved_certificate(resolved) for resolved in resolved_certificates[:certificate_limit])))
 
 
 def semantic_descent_finding_authority_id(finding: RefactorFinding) -> str:
@@ -2638,7 +2602,7 @@ class ProjectionClassSymbolLineageIndex:
         return cache[class_symbol]
 
     def _resolve_class_symbol(self, projection: PresentationProjection) -> str | None:
-        if projection.owner_symbol == ProjectionOwnerSymbol.module_owner_value:
+        if projection.owner_symbol == _projection_owner_symbol_module_owner_value:
             return None
         owner_qualname_parts = tuple(projection.owner_symbol.split('.'))
         for end_index in range(len(owner_qualname_parts), 0, -1):

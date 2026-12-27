@@ -16,8 +16,9 @@ from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryInd
 from nominal_refactor_advisor.query_records import UseAccess, ClassMemberTuple, DataclassFieldTuple, QueryClassRecord, matches_subtrees, normalize_subtree_prefixes
 from nominal_refactor_advisor.query_verbs.base import _BatchTargetQueryVerb
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
-from nominal_refactor_advisor.query_compilation import PendingModuleSummary, ModuleSummary
+from nominal_refactor_advisor.query_compilation import ModuleSummary
 from nominal_refactor_advisor.query_external import ExternalModuleClasses
+from nominal_refactor_advisor.query_compilation import ModuleSummaryRequest, SourceModuleSummaryRequest
 @dataclass(frozen=True)
 class DirectInheritedReceiverCall:
     queried_class: str
@@ -198,7 +199,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
                 payload['callee_effects'] = effect_entries
         return QueryResult.from_lines(lines, payload)
     @staticmethod
-    def _format_member_source(index: RepositoryQueryIndex, source: PendingModuleSummary | ModuleSummary | ExternalModuleClasses, cls_file: str, m_line: int, include_source: bool) -> tuple[str, int, int, str]:
+    def _format_member_source(index: RepositoryQueryIndex, source: ModuleSummaryRequest | SourceModuleSummaryRequest | ModuleSummary | ExternalModuleClasses, cls_file: str, m_line: int, include_source: bool) -> tuple[str, int, int, str]:
         if include_source:
             start_line, end_line = index.member_source_span(source, m_line)
             return (f'{cls_file}:{start_line}-{end_line} ({end_line - start_line + 1} lines)', start_line, end_line, '\n'.join(source.source_text.numbered_lines(start_line, end_line)))
@@ -226,7 +227,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             groups.append((root_cls, root_row, sorted(overrides_by_root[root_fqn], key=lambda item: item[0].fqn)))
         return groups
     @classmethod
-    def _render_member_result(cls, index: RepositoryQueryIndex, args: argparse.Namespace, requested_cls: QueryClassRecord, owner_cls: QueryClassRecord, member_row: ClassMemberTuple, *, source: PendingModuleSummary | ModuleSummary | ExternalModuleClasses, owner_source_path: str='', is_external_owner: bool=False, family_overrides: Sequence[tuple[QueryClassRecord, ClassMemberTuple]]=()) -> QueryResult:
+    def _render_member_result(cls, index: RepositoryQueryIndex, args: argparse.Namespace, requested_cls: QueryClassRecord, owner_cls: QueryClassRecord, member_row: ClassMemberTuple, *, source: ModuleSummaryRequest | SourceModuleSummaryRequest | ModuleSummary | ExternalModuleClasses, owner_source_path: str='', is_external_owner: bool=False, family_overrides: Sequence[tuple[QueryClassRecord, ClassMemberTuple]]=()) -> QueryResult:
         m_name, m_kind, m_line, m_sig, _m_abs, _m_call = member_row
         subtrees = normalize_subtree_prefixes(args.in_subtrees)
         mod_path = owner_source_path or index.module_source_path(owner_cls.owner_module)
@@ -426,7 +427,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             cls_matches = index.find_classes(cls_query)
             if subtrees and len(cls_matches) > 1 and (scoped_cls := tuple((item for item in cls_matches if matches_subtrees(index.relpath(index.module_source_path(item.owner_module)), subtrees)))):
                 cls_matches = scoped_cls
-            resolved: list[tuple[QueryClassRecord, QueryClassRecord, ClassMemberTuple, str, bool, PendingModuleSummary | ModuleSummary | ExternalModuleClasses]] = []
+            resolved: list[tuple[QueryClassRecord, QueryClassRecord, ClassMemberTuple, str, bool, ModuleSummaryRequest | SourceModuleSummaryRequest | ModuleSummary | ExternalModuleClasses]] = []
             seen_owners: set[tuple[str, str]] = set()
             for requested_cls in cls_matches:
                 if (hit := cls._resolve_mro_member(index, requested_cls, method_name)) is not None:

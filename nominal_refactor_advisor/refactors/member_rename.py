@@ -24,11 +24,18 @@ from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.answered_method import AnsweredUse, FieldWalk, MethodReference, NamedFamilyMember, ReceiverBinding, TypedReceiver
+from nominal_refactor_advisor.refactors.answered_method import (
+    AnsweredUse,
+    FieldWalk,
+    MethodReference,
+    ReceiverBinding,
+    TypedReceiver,
+)
 from nominal_refactor_advisor.read_sources import ModuleSource, ReadSource
 from nominal_refactor_advisor.refactors.class_overlap import ClassReferenceSites
 from nominal_refactor_advisor.stored_records import StoredRecords
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+from nominal_refactor_advisor.refactors.answered_method import FamilySuperReads
 _Declaration = ast.FunctionDef | ast.AsyncFunctionDef | ast.AnnAssign | ast.Assign
 _CLASS_SCOPES = NestedScope.__args__
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
@@ -45,7 +52,9 @@ class FieldReplacingCall(FieldPassingCall):
     def positional_fields(self): return self.call.args[1:]
 
 @dataclass(frozen=True)
-class FamilyMember(NamedFamilyMember, ABC):
+class FamilyMember(FamilySuperReads, ABC):
+    member_name: str
+    name = AliasProperty[str]('member_name')
     FIELD_NAME_READERS: ClassVar[frozenset[str]] = frozenset({'asdict', 'astuple', 'fields'})
     NAME_KEYED_BASES: ClassVar[frozenset[str]] = frozenset({'NamedTuple', 'TypedDict'})
     @property

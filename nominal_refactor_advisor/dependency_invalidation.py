@@ -46,11 +46,6 @@ class _ModuleDeltaAccumulator:
     changed_unannotated: set[str] = field(default_factory=set)
     has_side_effect: bool = False
     has_non_function_change: bool = False
-class _TrackedUsageUnit:
-    @classmethod
-    def collect_used_key(cls, key, target): return (target.append(key), None)[1]
-    @classmethod
-    def is_selected_by_reads(cls, key, qualified, path, reads): return key in reads.used
 
 class DeclarationUnit(Case):
     @_DualMethod
@@ -66,7 +61,7 @@ class DeclarationUnit(Case):
             acc.interface_names.add(qualified.split('.', 1)[0])
             acc.interface_names.add(qualified.rsplit('.', 1)[-1])
 
-class FunctionUnit(_TrackedUsageUnit, DeclarationUnit):
+class FunctionUnit(DeclarationUnit):
     value = 'function'
     @classmethod
     def classify_delta(cls, qualified: str, acc: _ModuleDeltaAccumulator, unannotated_pool: frozenset[str]) -> None:
@@ -77,6 +72,12 @@ class FunctionUnit(_TrackedUsageUnit, DeclarationUnit):
             acc.interface_names.add(qualified.split('.', 1)[0])
             acc.interface_names.add(qualified.rsplit('.', 1)[-1])
 
+    @classmethod
+    def collect_used_key(cls, key, target): return (target.append(key), None)[1]
+
+    @classmethod
+    def is_selected_by_reads(cls, key, qualified, path, reads): return key in reads.used
+
 class BindingUnit(DeclarationUnit):
     value = 'binding'
     @classmethod
@@ -84,7 +85,7 @@ class BindingUnit(DeclarationUnit):
         super().classify_delta(qualified, acc, unannotated_pool)
         acc.top_level.add(qualified.split('.', 1)[0])
 
-class ClassHeaderUnit(_TrackedUsageUnit, DeclarationUnit):
+class ClassHeaderUnit(DeclarationUnit):
     value = 'class_header'
     @classmethod
     def classify_delta(cls, qualified: str, acc: _ModuleDeltaAccumulator, unannotated_pool: frozenset[str]) -> None:
@@ -92,8 +93,14 @@ class ClassHeaderUnit(_TrackedUsageUnit, DeclarationUnit):
         acc.classes.add(qualified)
         acc.top_level.add(qualified.split('.', 1)[0])
 
+    @classmethod
+    def collect_used_key(cls, key, target): return (target.append(key), None)[1]
+
+    @classmethod
+    def is_selected_by_reads(cls, key, qualified, path, reads): return key in reads.used
+
 @dataclass(frozen=True, kw_only=True)
-class _ClassMemberDeclarationUnit(_TrackedUsageUnit, DeclarationUnit):
+class _ClassMemberDeclarationUnit(DeclarationUnit):
     @classmethod
     def classify_delta(cls, qualified: str, acc: _ModuleDeltaAccumulator, unannotated_pool: frozenset[str]) -> None:
         super().classify_delta(qualified, acc, unannotated_pool)
@@ -101,10 +108,22 @@ class _ClassMemberDeclarationUnit(_TrackedUsageUnit, DeclarationUnit):
         acc.members.add(qualified.rsplit('.', 1)[-1])
     value: object | None = None
     def __call__(self): return self
+
+    @classmethod
+    def collect_used_key(cls, key, target): return (target.append(key), None)[1]
+
+    @classmethod
+    def is_selected_by_reads(cls, key, qualified, path, reads): return key in reads.used
 MemberUnit = _ClassMemberDeclarationUnit(value='member')
 FieldUnit = _ClassMemberDeclarationUnit(value='field')
-class FamilyUnit(_TrackedUsageUnit, DeclarationUnit):
+class FamilyUnit(DeclarationUnit):
     value = 'family'
+
+    @classmethod
+    def collect_used_key(cls, key, target): return (target.append(key), None)[1]
+
+    @classmethod
+    def is_selected_by_reads(cls, key, qualified, path, reads): return key in reads.used
 
 class SideEffectUnit(DeclarationUnit):
     value = 'side_effect'

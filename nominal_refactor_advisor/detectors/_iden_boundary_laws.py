@@ -359,10 +359,9 @@ def _iden_boundary_module_family_collect(parsed_module: ParsedModule) -> list[Id
     return [IdenBoundaryModuleProjection(file_path, mod_name, tuple(nominal_schemas), tuple(dict_read_groups), tuple(carrier_classes), tuple(dead_derived_reads), tuple(emission_calls), frozenset(non_init_attr_writes), frozenset(attr_load_reads), frozenset(string_literals), frozenset(reflected_class_names), tuple(class_bool_flags), tuple(((a, loc) for a, _r, loc in branched_attr_sites)), tuple(_collect_unit_scope_sites(mod_nodes, file_path)), frozenset(reflected_owner_symbols), frozenset(projected_target_names), tuple(replace_kwarg_writes), tuple(class_field_type_names), tuple(branched_attr_sites))]
 IdenBoundaryModuleFamily = collected_family('IdenBoundaryModuleFamily', _iden_boundary_module_family_collect, item_type=IdenBoundaryModuleProjection, focused_report_local_only=False)
 
-class _IdenBoundaryDetector(SingleProjectionSpecDetector[IdenBoundaryModuleProjection]):
-    primary_projection_family = IdenBoundaryModuleFamily
 
-class StringlyTypedWireReadDetector(_IdenBoundaryDetector):
+class StringlyTypedWireReadDetector(SingleProjectionSpecDetector[IdenBoundaryModuleProjection]):
+    primary_projection_family = IdenBoundaryModuleFamily
     detector_id = 'stringly_typed_wire_read'
     finding_spec = finding_spec_template(PatternId.STRINGLY_TYPED_WIRE_READ, 'Stringly-typed wire/dict read bypasses an existing nominal record schema', 'Reading raw string keys via `d[...]` or `d.get(...)` on wire/JSON rows or schema dicts when a nominal record class already declares those fields silently hides key renames and wrong-key defaults. Decode once at the boundary into the nominal record and read typed attributes.', 'boundary decode into the declared nominal record followed by typed attribute access', 'raw string-key dict subscripting or `.get()` matching a declared nominal record schema', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.FAIL_LOUD_CONTRACTS), (ObservationTag.CLASS_FAMILY,))
     def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[IdenBoundaryModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
@@ -397,7 +396,8 @@ def _inherits_external_framework_base(indexed: CompactIndexedClass, class_index:
     lineage = [indexed, *(anc for anc_sym in class_index.ancestor_symbols(indexed.symbol) if (anc := class_index.classes_by_symbol.get(anc_sym)) is not None)]
     return any((sum((1 for b in c.declared_base_names if b.rsplit('.', 1)[-1] not in _BUILTIN_CARRIER_BASES)) > sum((1 for s in c.resolved_base_symbols if s in class_index.classes_by_symbol)) for c in lineage))
 
-class _CarrierFieldBoundaryDetector(_IdenBoundaryDetector):
+class _CarrierFieldBoundaryDetector(SingleProjectionSpecDetector[IdenBoundaryModuleProjection]):
+    primary_projection_family = IdenBoundaryModuleFamily
     @staticmethod
     def _effective_reflected_symbols(class_index: CompactClassFamilyIndex, reflected_owner_symbols: frozenset[str], reflected_names: frozenset[str], field_type_names_by_symbol: dict[str, tuple[str, ...]]) -> frozenset[str]:
         direct: set[str] = set(reflected_owner_symbols)
@@ -493,12 +493,14 @@ class DroppedCarrierFieldDetector(_CarrierFieldBoundaryDetector):
                         matches.append((f'`{call.function_name}` emits `{call.record_name}(...)` without passing optional field `{opt_f}` (never populated anywhere in production) despite computing/reading `{matching_sym}` in the same scope: forward `{opt_f}` into `{call.record_name}` or delete the dead field.', (call.location, schema.location)))
         return matches
 
-class BarePrimitiveUnitScopeConflationDetector(_IdenBoundaryDetector):
+class BarePrimitiveUnitScopeConflationDetector(SingleProjectionSpecDetector[IdenBoundaryModuleProjection]):
+    primary_projection_family = IdenBoundaryModuleFamily
     detector_id = 'bare_primitive_unit_scope_conflation'
     finding_spec = finding_spec_template(PatternId.BARE_PRIMITIVE_UNIT_SCOPE_CONFLATION, 'Bare-primitive comparison, ratio, or delta conflates distinct unit or scope qualifiers', 'Comparing, dividing, or subtracting two bare `float`/`int` fields or variables carrying distinct unit suffixes or opposing measurement/split scope qualifiers invites silent unit or scope conflation. Wrap distinct units and scopes in nominal types with explicit conversion methods.', 'distinct nominal unit/scope types with explicit conversion methods', 'a comparison, ratio, or delta between bare primitives with distinct unit or scope qualifiers', (CapabilityTag.UNIT_RATE_COHERENCE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.CLASS_FAMILY,))
     def _match_specs(self, class_index, projections, in_scope_paths): return [(f'Bare-primitive `{site.left_name} {site.operator_label} {site.right_name}` mixes {site.mismatch_detail}: introduce distinct nominal unit/scope types with explicit conversion instead of comparing bare numbers.', (site.location,)) for proj in sorted(projections, key=lambda item: item.file_path) if not _path_outside_scope((proj.file_path,), in_scope_paths) for site in proj.unit_scope_sites]
 
-class BooleanCapabilityPatchDetector(_IdenBoundaryDetector):
+class BooleanCapabilityPatchDetector(SingleProjectionSpecDetector[IdenBoundaryModuleProjection]):
+    primary_projection_family = IdenBoundaryModuleFamily
     detector_id = 'boolean_capability_patch'
     finding_spec = finding_spec_template(PatternId.BOOLEAN_CAPABILITY_PATCH, 'Base hierarchy boolean opt-out flag patched onto subtypes instead of nominal dispatch', 'Declaring a `ClassVar[bool]` or class-level boolean flag on a base hierarchy that subclasses flip and consumers branch on (`if x.<flag>:`) patches around a capability mismatch instead of modeling distinct nominal subtypes or protocols. Replace the boolean flag with subtype methods or a dedicated capability protocol.', 'distinct nominal subtypes or capability protocols without boolean opt-out flags', 'a base-class boolean flag flipped by subclasses and branched on by consumers', (CapabilityTag.CAPABILITY_MARKER_IDENTITY, CapabilityTag.CLOSED_FAMILY_DISPATCH), (ObservationTag.CLASS_FAMILY,))
     def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[IdenBoundaryModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:

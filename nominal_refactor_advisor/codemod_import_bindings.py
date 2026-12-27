@@ -6,7 +6,7 @@ from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, replace
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
-from nominal_refactor_advisor.codemod_imports import ImportFromSource, ImportLayout, RequestedImportStatement
+from nominal_refactor_advisor.codemod_imports import import_from_source_source, ImportLayout, RequestedImportStatement
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 def _explicit_register_candidate(binding: ModuleImportBinding, *, key: tuple[ModuleImportBindingIdentity, ModuleImportScope], identity: ModuleImportBindingIdentity, explicit_by_key: dict[tuple[ModuleImportBindingIdentity, ModuleImportScope], tuple[ModuleImportBinding, ModuleImportBindingIdentity]], fallback_by_key: dict[tuple[ModuleImportBindingIdentity, ModuleImportScope], tuple[ModuleImportBinding, ModuleImportBindingIdentity]]) -> None:
@@ -168,4 +168,4 @@ class FromModuleImportBindingIdentity(ModuleImportBindingIdentity):
         return (self.imported_name, self.imported_name)
 
     def _render_source_for_alias(self, import_graph: SourceModuleImportGraph, *, importing_file_path: str, scope: ModuleImportScope, alias: ast.alias) -> str:
-        return ImportFromSource(module_name=scope.required_module_reference(import_graph, importing_file_path=importing_file_path, imported_file_path=imported_file.file_path, imported_name=self.imported_name) if (imported_file := import_graph.unique_source_file_for_module_name(self.module_name)) is not None else self.module_name, aliases=(alias,), layout=ImportLayout.fitted(importing_file_path)).source
+        return import_from_source_source(_f_module_name=scope.required_module_reference(import_graph, importing_file_path=importing_file_path, imported_file_path=imported_file.file_path, imported_name=self.imported_name) if (imported_file := import_graph.unique_source_file_for_module_name(self.module_name)) is not None else self.module_name, _f_aliases=(alias,), _f_layout=ImportLayout.fitted(importing_file_path))

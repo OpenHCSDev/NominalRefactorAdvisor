@@ -449,13 +449,13 @@ class AnsweredMethod:
         if (cached := cache.get(name)) is not None:
             return cached
         attr_pattern = re.compile(f'\\.\\s*{re.escape(name)}\\b')
-        mutated = any(name in p.source and attr_pattern.search(p.source) is not None and name in p.fact(_ModuleMutatedAttributesFact).names for p in self.snapshot.parsed_modules)
+        mutated = any(name in p.source and attr_pattern.search(p.source) is not None and name in p.fact(_module_mutated_attributes_fact_derive) for p in self.snapshot.parsed_modules)
         cache[name] = mutated
         return mutated
     def _receiver_is_bound_once(self, parsed: ParsedModule, read: ast.Name) -> bool:
         if parsed.fact(ModuleNodeIndex).bound_once(read):
             return True
-        return read.id in parsed.fact(_ModuleSingleBoundNamesFact).names and not self._attribute_name_is_mutated(read.id) and _is_unshadowed_in_enclosing_scopes(parsed, read, include_module=False)
+        return read.id in parsed.fact(_module_single_bound_names_fact_derive) and not self._attribute_name_is_mutated(read.id) and _is_unshadowed_in_enclosing_scopes(parsed, read, include_module=False)
     @staticmethod
     def _multi_bound_value_spans(parsed: ParsedModule, read: ast.AST, name: str) -> tuple[ReceiverSpan, ...] | None:
         parents = parsed.fact(ModuleNodeIndex).parents
@@ -797,7 +797,7 @@ class AnsweredMethod:
                 tok_re = re.compile(r'[A-Za-z0-9_]+')
                 buckets: dict[str, list[str]] = {}
                 for parsed in self.snapshot.parsed_modules:
-                    entries = parsed.fact(_ModuleNonDocstringStringsFact).entries
+                    entries = parsed.fact(_module_non_docstring_strings_fact_derive)
                     fp = parsed.file_path
                     for lineno, text in entries:
                         loc = f'{fp}:{lineno}'
@@ -811,7 +811,7 @@ class AnsweredMethod:
             for parsed in self.snapshot.parsed_modules:
                 if name not in parsed.source:
                     continue
-                entries = parsed.fact(_ModuleNonDocstringStringsFact).entries
+                entries = parsed.fact(_module_non_docstring_strings_fact_derive)
                 found.extend(f'{parsed.file_path}:{lineno}' for lineno, text in entries if name in text and word.search(text))
             return tuple(found)
         return self.snapshot.retained_operation_derivation(('answered_method_string_spelling', name), _build)
@@ -1029,14 +1029,10 @@ def _function_returns(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[
     return found
 
 
-@dataclass(frozen=True, slots=True)
-class _ModuleNonDocstringStringsFact(ParsedModuleFact):
-    entries: tuple[tuple[int, str], ...]
-    @classmethod
-    def derive(cls, module: ParsedModule) -> _ModuleNonDocstringStringsFact:
-        index = module.fact(ModuleNodeIndex)
-        items = tuple((c.lineno, s) for c in index.string_constants if (s := CompactValueExpression.project(c).constant_string) and not _is_docstring(c, index.parents))
-        return cls(items)
+def _module_non_docstring_strings_fact_derive(module: ParsedModule) -> tuple[tuple[int, str], ...]:
+    index = module.fact(ModuleNodeIndex)
+    items = tuple((c.lineno, s) for c in index.string_constants if (s := CompactValueExpression.project(c).constant_string) and not _is_docstring(c, index.parents))
+    return (items)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1418,23 +1414,16 @@ def _compute_field_literal_names(snapshot: CodemodSourceSnapshot, class_symbol: 
     return frozenset(collected)
 
 
-@dataclass(frozen=True)
-class _ModuleSingleBoundNamesFact(ParsedModuleFact):
-    names: frozenset[str]
-    @classmethod
-    def derive(cls, module: ParsedModule) -> _ModuleSingleBoundNamesFact:
-        collector = ScopeBindingCollector()
-        for stmt in module.module.body:
-            collector.visit(stmt)
-        globals_written = frozenset(n for node in ast.walk(module.module) if isinstance(node, ast.Global) for n in node.names)
-        return cls(frozenset(n for n, bs in collector.binding_nodes.items() if len(bs) == 1 and n not in globals_written))
+def _module_single_bound_names_fact_derive(module: ParsedModule) -> frozenset[str]:
+    collector = ScopeBindingCollector()
+    for stmt in module.module.body:
+        collector.visit(stmt)
+    globals_written = frozenset(n for node in ast.walk(module.module) if isinstance(node, ast.Global) for n in node.names)
+    return (frozenset(n for n, bs in collector.binding_nodes.items() if len(bs) == 1 and n not in globals_written))
 
 
-@dataclass(frozen=True)
-class _ModuleMutatedAttributesFact(ParsedModuleFact):
-    names: frozenset[str]
-    @classmethod
-    def derive(cls, module): return cls(frozenset((n.attr for n in ast.walk(module.module) if isinstance(n, ast.Attribute) and isinstance(n.ctx, (ast.Store, ast.Del)))))
+def _module_mutated_attributes_fact_derive(module) -> frozenset[str]:
+    return (frozenset((n.attr for n in ast.walk(module.module) if isinstance(n, ast.Attribute) and isinstance(n.ctx, (ast.Store, ast.Del)))))
 
 
 @dataclass(frozen=True)
@@ -1464,15 +1453,20 @@ class ClassBinding(ReceiverBinding):
 
 
 @dataclass(frozen=True)
-class ForeignClass(ClassBinding):
+class OutsideScan(ClassBinding):
     def reaches_family(self): return False
+
     def record_if_reaching(self, reached, receiver): return None
 @dataclass(frozen=True)
-class OutsideScan(ForeignClass): pass
+class OtherClass(ClassBinding):
+    def reaches_family(self): return False
+
+    def record_if_reaching(self, reached, receiver): return None
 @dataclass(frozen=True)
-class OtherClass(ForeignClass): pass
-@dataclass(frozen=True)
-class OtherModule(ForeignClass): pass
+class OtherModule(ClassBinding):
+    def reaches_family(self): return False
+
+    def record_if_reaching(self, reached, receiver): return None
 
 
 @dataclass(frozen=True)
@@ -1916,13 +1910,9 @@ class FamilySuperReads(AnsweredMethod):
 
 
 @dataclass(frozen=True)
-class NamedFamilyMember(FamilySuperReads):
+class MroResolvedMember(FamilySuperReads):
     member_name: str
     name = AliasProperty[str]('member_name')
-
-
-@dataclass(frozen=True)
-class MroResolvedMember(NamedFamilyMember):
     def namespace_reads(self, sites: _DynamicAttributeLookupFact) -> tuple[tuple[TypedReceiver, _LookupNames], ...]:
         return ()
     def resolving_reads(self) -> tuple[str, ...]:

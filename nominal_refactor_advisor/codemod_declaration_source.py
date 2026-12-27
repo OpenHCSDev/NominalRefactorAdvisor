@@ -21,30 +21,30 @@ from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTH
 from nominal_refactor_advisor.source_geometry import ClassHeaderSourceSpan
 from nominal_refactor_advisor.value_expression import LexicalValueReference
 
-@dataclass(frozen=True)
-class PythonExpressionSourceFormatter:
-    line_length: int = 88
-    def replacement_source(self, node: ast.expr, *, line_prefix: str='') -> str: return self.prefixed_continuation_source(self.black_expression_source((expression_source := ast.unparse(node)), line_prefix=line_prefix) or expression_source, line_prefix=line_prefix)
-    def black_expression_source(self, expression_source: str, *, line_prefix: str='') -> str | None:
-        if find_spec('black') is None: return None
-        black = import_module_by_name('black')
-        mode = black.Mode(line_length=max(40, self.line_length - len(line_prefix)), target_versions={black.TargetVersion.PY311})
-        try: formatted = black.format_str(f'def _nra_expression():\n    return {expression_source}\n', mode=mode)
-        except (black.InvalidInput, black.NothingChanged, SyntaxError, ValueError): return None
-        return self.return_expression_source(formatted)
-    @staticmethod
-    def return_expression_source(formatted_wrapper_source: str) -> str | None:
-        return_prefix = '    return '
-        body_prefix = '    '
-        lines = formatted_wrapper_source.splitlines()
-        for index, line in enumerate(lines):
-            if not line.startswith(return_prefix): continue
-            expression_lines = [line.removeprefix(return_prefix)]
-            expression_lines.extend((continuation_line.removeprefix(body_prefix) for continuation_line in lines[index + 1:] if continuation_line.startswith(body_prefix)))
-            return '\n'.join(expression_lines)
-        return None
-    @staticmethod
-    def prefixed_continuation_source(source: str, *, line_prefix: str) -> str: return source if len((lines := source.splitlines())) <= 1 or not line_prefix else '\n'.join((line if index == 0 else f'{line_prefix}{line}' for index, line in enumerate(lines)))
+def python_expression_source_formatter_replacement_source(self: int, node: ast.expr, *, line_prefix: str = '') -> str:
+    return python_expression_source_formatter_prefixed_continuation_source(python_expression_source_formatter_black_expression_source(self, (expression_source := ast.unparse(node)), line_prefix=line_prefix) or expression_source, line_prefix=line_prefix)
+
+def python_expression_source_formatter_black_expression_source(self: int, expression_source: str, *, line_prefix: str = '') -> str | None:
+    if find_spec('black') is None: return None
+    black = import_module_by_name('black')
+    mode = black.Mode(line_length=max(40, self - len(line_prefix)), target_versions={black.TargetVersion.PY311})
+    try: formatted = black.format_str(f'def _nra_expression():\n    return {expression_source}\n', mode=mode)
+    except (black.InvalidInput, black.NothingChanged, SyntaxError, ValueError): return None
+    return python_expression_source_formatter_return_expression_source(formatted)
+
+def python_expression_source_formatter_return_expression_source(formatted_wrapper_source: str) -> str | None:
+    return_prefix = '    return '
+    body_prefix = '    '
+    lines = formatted_wrapper_source.splitlines()
+    for index, line in enumerate(lines):
+        if not line.startswith(return_prefix): continue
+        expression_lines = [line.removeprefix(return_prefix)]
+        expression_lines.extend((continuation_line.removeprefix(body_prefix) for continuation_line in lines[index + 1:] if continuation_line.startswith(body_prefix)))
+        return '\n'.join(expression_lines)
+    return None
+
+def python_expression_source_formatter_prefixed_continuation_source(source: str, *, line_prefix: str) -> str:
+    return source if len((lines := source.splitlines())) <= 1 or not line_prefix else '\n'.join((line if index == 0 else f'{line_prefix}{line}' for index, line in enumerate(lines)))
 
 @dataclass(frozen=True)
 class NamedDeclarationSourceAuthority:

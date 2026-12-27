@@ -63,11 +63,6 @@ class _ParamSpec:
     kw_only: bool = False
     annotation: str = ''
 @dataclass(frozen=True, slots=True)
-class _CollapsedClassTarget:
-    cls_obj: OverlapClass
-    module_name: str
-    simple_name = AliasProperty[str]('cls_obj.facts.simple_name')
-@dataclass(frozen=True, slots=True)
 class _ConstantGetterSpec:
     name: str
     is_property: bool
@@ -82,7 +77,10 @@ class _AbsorbedOptionalField:
     source_file_path: str
     expr_nodes: tuple[ast.AST, ...]
 @dataclass(frozen=True, slots=True)
-class _DuplicateClassSpec(_CollapsedClassTarget):
+class _DuplicateClassSpec:
+    cls_obj: OverlapClass
+    module_name: str
+    simple_name = AliasProperty[str]('cls_obj.facts.simple_name')
     params: tuple[_ParamSpec, ...]
     needs_positional_to_kw: bool
     absorbed_fields: tuple[_AbsorbedOptionalField, ...] = ()
@@ -355,7 +353,10 @@ def _all_mro_non_init_method_names(snapshot: CodemodSourceSnapshot, cls_obj: Ove
 # Operation 1: CollapseHollowSubclassesOperation (`collapse-hollow-subclasses`)
 # ---------------------------------------------------------------------------
 @dataclass(frozen=True, slots=True)
-class _HollowSubclassSpec(_CollapsedClassTarget):
+class _HollowSubclassSpec:
+    cls_obj: OverlapClass
+    module_name: str
+    simple_name = AliasProperty[str]('cls_obj.facts.simple_name')
     attr_bindings: tuple[tuple[str, str, ast.expr], ...]
     getters: tuple[_ConstantGetterSpec, ...]
     def kwarg_pairs(self) -> tuple[tuple[str, str, ast.expr], ...]:

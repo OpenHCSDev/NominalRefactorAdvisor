@@ -38,14 +38,12 @@ def _module_size_stats(tree: ast.AST) -> tuple[int, dict[str, int]]:
                 classes.setdefault(syn.name, getattr(syn, 'lineno', stmt.lineno))
     return (node_count, classes)
 
+
 @dataclass(frozen=True)
-class CodeSizeDelta:
+class ChangedCodeSizeDelta:
     class_delta: int = 0
     loc_delta: int = 0
     ast_node_delta: int = 0
-
-@dataclass(frozen=True)
-class ChangedCodeSizeDelta(CodeSizeDelta):
     added_classes: tuple[tuple[str, str, int], ...] = ()
 
     def detect_thin_leaf_creation(self, *, repo_root: Path, head_modules: Sequence[ParsedModule]) -> tuple[ThinLeafCreationRecord, ...]:

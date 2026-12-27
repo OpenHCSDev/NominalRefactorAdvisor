@@ -17,13 +17,13 @@ from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.ast_tools import REGISTERED_TYPE_LINEAGE, ParsedModule, PythonSourcePathPolicy
 from nominal_refactor_advisor.class_index import PROPERTY_DECORATOR, CompactModuleClassProjectionFamily, ModuleNominalBindingAuthority
 from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGuardRule, ArchitectureGuardTargetScope, ForbiddenAttributeArchitectureGuardConstraint
-from nominal_refactor_advisor.codemod_imports import ImportFromSource, ImportLayout
+from nominal_refactor_advisor.codemod_imports import import_from_source_source, ImportLayout
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_source_edits import Include, NominalSourceEdit, SourceNodeSpan, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.enum_keyed_query import EnumKeyedDerivedMapFacadeComponent, EnumKeyedDerivedMapFacadeComponentBuilder
+from nominal_refactor_advisor.enum_keyed_query import EnumKeyedDerivedMapFacadeComponent, enum_keyed_derived_map_facade_component_builder_proven_components
 from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY, ImportBoundNameProjection, ImportFromModuleName
 from nominal_refactor_advisor.semantic_descent import AuthorityClaim, SemanticAuthorityKind
@@ -238,7 +238,7 @@ class Rewrite:
         earlier = [statement for statement in from_imports if self.import_order(module, ImportFromModuleName.from_node(statement)) < order]
         later = [statement for statement in from_imports if statement not in earlier]
         geometry = self.geometry(module)
-        rendered = ImportFromSource(source, tuple((ast.alias(name) for name in missing)), ImportLayout.fitted(module.file_path)).source
+        rendered = import_from_source_source(_f_module_name=source, _f_aliases=tuple((ast.alias(name) for name in missing)), _f_layout=ImportLayout.fitted(module.file_path))
         sections = {id(statement): self.import_order(module, ImportFromModuleName.from_node(statement))[0] for statement in from_imports}
         if earlier and sections[id(earlier[-1])] == order[0]: offset = geometry.line_offsets[earlier[-1].end_lineno]
         elif later and sections[id(later[0])] == order[0]: offset = geometry.line_offsets[later[0].lineno - 1]
@@ -283,7 +283,7 @@ class Rewrite:
             if (authored := [alias.name for alias in statement.names]) == sorted(authored, key=alias_order): aliases.sort(key=lambda alias: alias_order(alias.name))
             if [ast.dump(alias) for alias in aliases] == [ast.dump(alias) for alias in statement.names]: continue
             start, end = self.geometry(module).node_span_offsets(SourceNodeSpan(statement))
-            self.span(module, start, end, ImportFromSource(ImportFromModuleName.from_node(statement).source, tuple(aliases), ImportLayout.of(statement, module.file_path)).source)
+            self.span(module, start, end, import_from_source_source(_f_module_name=ImportFromModuleName.from_node(statement).source, _f_aliases=tuple(aliases), _f_layout=ImportLayout.of(statement, module.file_path)))
     def edits(self, rationale: str) -> tuple[NominalSourceEdit, ...]:
         for file_path, needed in self.imports.items():
             module = self.module_at(file_path)
@@ -611,7 +611,7 @@ class KeyedMirror(Enumerated):
                 raise NeedsInput(f'handback: {module.file_path}:{node.lineno}: map {keyed.method.name} read outside an index or reverse query', NeededInput.SOURCE_CHANGE)
             if isinstance(node, ast.Name) and node.id in names.enum: self.enum_read(rewrite, module, node, parents.get(node), id(node) in annotations, keyed.values, keyed.root, shadowed)
     def keyed(self, snapshot: CodemodSourceSnapshot, enum: EnumDeclaration) -> KeyedMap:
-        components = tuple((component for component in EnumKeyedDerivedMapFacadeComponentBuilder(enum.module, snapshot.parsed_modules).proven_components() if component.enum_symbol == enum.symbol))
+        components = tuple((component for component in enum_keyed_derived_map_facade_component_builder_proven_components(_f_module=enum.module, _f_repository_modules=snapshot.parsed_modules) if component.enum_symbol == enum.symbol))
         if len((maps := {(component.map_owner_symbol, component.map_method_name) for component in components})) != 1:
             raise NeedsInput(f'{enum.name} keys {len(maps)} proven map(s); a mirror needs exactly one', NeededInput.OPERATION)
         component = components[0]

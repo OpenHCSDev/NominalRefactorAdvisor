@@ -227,23 +227,20 @@ class JobAdmission[Request]:
         if expired: self.waiting = kept
         return tuple(expired)
 
-class ZygoteReply[Answer](ABC):
-    @abstractmethod
-    def deliver(self, target: object[Answer]) -> None: ...
 
 @dataclass(frozen=True)
-class FinishedJob[Answer](ZygoteReply[Answer]):
+class FinishedJob[Answer](ABC):
     job_id: str
     answer: Answer
     def deliver(self, target: object[Answer]) -> None: target.job_completed(self.job_id, self.answer)
 
 @dataclass(frozen=True)
-class WorkerReady[Answer](ZygoteReply[Answer]):
+class WorkerReady[Answer](ABC):
     job_id: str
     def deliver(self, target: object[Answer]) -> None: target.worker_ready(self.job_id)
 
 @dataclass(frozen=True)
-class ProgressedJob[Answer](ZygoteReply[Answer]):
+class ProgressedJob[Answer](ABC):
     job_id: str
     progress: HeavyRunProgress
     def deliver(self, target: object[Answer]) -> None: target.job_progressed(self.job_id, self.progress)
@@ -256,12 +253,9 @@ class JobCommandTarget[Request, Answer](ABC):
     @abstractmethod
     def stop_all(self) -> None: ...
 
-class ZygoteCommand[Request, Answer](ABC):
-    @abstractmethod
-    def apply(self, target: JobCommandTarget[Request, Answer]) -> bool: """Carry out this command on `target`; return False to stop serving."""
 
 @dataclass(frozen=True)
-class RunJob[Request, Answer](ZygoteCommand[Request, Answer]):
+class RunJob[Request, Answer](ABC):
     job_id: str
     directory: str
     request: Request
@@ -285,14 +279,14 @@ class RunJob[Request, Answer](ZygoteCommand[Request, Answer]):
     def memory_cost(self) -> WorkloadMemoryCost: return WorkloadMemoryCost.for_workload(self.repository, self.memory_workload_identity, lane=self.admission_lane, module_count=self.module_count) if self.memory_workload_identity is not None else WorkloadMemoryCost.at(self.repository)
 
 @dataclass(frozen=True)
-class InterruptJob[Request, Answer](ZygoteCommand[Request, Answer]):
+class InterruptJob[Request, Answer](ABC):
     job_id: str
     def apply(self, target: JobCommandTarget[Request, Answer]) -> bool:
         target.interrupt(self.job_id)
         return True
 
 @dataclass(frozen=True)
-class StopZygote[Request, Answer](ZygoteCommand[Request, Answer]):
+class StopZygote[Request, Answer](ABC):
     def apply(self, target: JobCommandTarget[Request, Answer]) -> bool:
         target.stop_all()
         return False
@@ -301,17 +295,14 @@ class StopZygote[Request, Answer](ZygoteCommand[Request, Answer]):
 class WorkerAdmission:
     peak_kib: int
 
-class WorkerEvent[Answer](ABC):
-    @abstractmethod
-    def apply[Request](self, zygote: Zygote[Request, Answer], running: RunningJob[Request]) -> None: ...
 
 @dataclass(frozen=True)
-class ReportedProgress[Answer](WorkerEvent[Answer]):
+class ReportedProgress[Answer](ABC):
     progress: HeavyRunProgress
     def apply[Request](self, zygote: Zygote[Request, Answer], running: RunningJob[Request]) -> None: zygote.server.send(ProgressedJob[Answer](running.job.job_id, self.progress))
 
 @dataclass(frozen=True)
-class CompletedWork[Answer](WorkerEvent[Answer]):
+class CompletedWork[Answer](ABC):
     answer: Answer
     produced: ProducedReuse
     def apply[Request](self, zygote: Zygote[Request, Answer], running: RunningJob[Request]) -> None:
@@ -320,7 +311,7 @@ class CompletedWork[Answer](WorkerEvent[Answer]):
         zygote.server.send(FinishedJob(running.job.job_id, self.answer))
 
 @dataclass(frozen=True)
-class LookupWarmBuild[Answer](WorkerEvent[Answer]):
+class LookupWarmBuild[Answer](ABC):
     key: ForkPointKey
     def apply[Request](self, zygote: Zygote[Request, Answer], running: RunningJob[Request]) -> None:
         if (slot := zygote.warm_builds.lookup(self.key, running.pid, running.answers.send)) is None:
@@ -329,12 +320,12 @@ class LookupWarmBuild[Answer](WorkerEvent[Answer]):
         zygote._attach_baseline(running, slot)
 
 @dataclass(frozen=True)
-class RequestedWarmBuild[Answer](WorkerEvent[Answer]):
+class RequestedWarmBuild[Answer](ABC):
     seed: ForkPointSeed
     def apply[Request](self, zygote: Zygote[Request, Answer], running: RunningJob[Request]) -> None: zygote._attach_baseline(running, zygote.warm_builds.request(self.seed, running.pid, running.answers.send))
 
 @dataclass(frozen=True)
-class ReleasedWarmBuild[Answer](WorkerEvent[Answer]):
+class ReleasedWarmBuild[Answer](ABC):
     key: ForkPointKey
     def apply[Request](self, zygote: Zygote[Request, Answer], running: RunningJob[Request]) -> None:
         zygote.admission.observe()
@@ -437,7 +428,7 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
             return False, True
         changed = False
         for message in messages:
-            if not isinstance(message, ZygoteCommand): raise TypeError(f"Expected a zygote command, got {type(message).__name__}")
+            if not isinstance(message, (RunJob, InterruptJob, StopZygote)): raise TypeError(f"Expected a zygote command, got {type(message).__name__}")
             changed = True
             if not message.apply(self): return False, True
         if eof:
@@ -722,7 +713,7 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
         changed = False
         for event in messages:
             if running.pid not in self.admission.running: return True
-            if not isinstance(event, WorkerEvent): raise TypeError(f'Expected a worker event, got {type(event).__name__}')
+            if not isinstance(event, (ReportedProgress, CompletedWork, LookupWarmBuild, RequestedWarmBuild, ReleasedWarmBuild)): raise TypeError(f'Expected a worker event, got {type(event).__name__}')
             changed = True
             event.apply(self, running)
         if eof and running.pid in self.admission.running:

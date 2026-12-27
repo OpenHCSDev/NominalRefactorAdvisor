@@ -7,8 +7,6 @@ from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty, AliasProperty
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
-class RewriteOperation(StrEnum):
-    REPLACE_TARGET = 'replace_target'
 
 class CodemodSourceDependencyScope(AttributedStrEnum):
     EXPLICIT_TARGETS = ('explicit_targets', True)

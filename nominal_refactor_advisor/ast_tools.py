@@ -866,29 +866,38 @@ ContextShapeHelperArg: TypeAlias = ast.AST | str | None
 LiteralDispatchScalar: TypeAlias = str | int
 LiteralConstantValue: TypeAlias = str | int | float | complex | bool | bytes | None
 
+
 @dataclass(frozen=True)
-class _CollectedFamilyCacheMetadata(ABC):
+class _SplitCollectedFamilyCacheHeader(ABC):
     identity: CollectedFamilyCacheIdentity
     ast_free: bool
     checkout_root: str | None = None
+    def decode_cached_items(self, *, content_signature, raw_bytes, stream, context): return () if content_signature == _EMPTY_TUPLE_CACHE_DIGEST.signature else cast(tuple[object, ...], pickle.load(stream)) if self.checkout_root is not None else cast(tuple[object, ...], context.decode_portable_stream(raw_bytes, stream))
+
     @property
     def is_portable(self): return self.checkout_root is None
-    def accepts_relocation(self, relocation): return self.checkout_root is None or self.checkout_root in relocation.root_texts
-    def matches_cache_entry(self, expected_identity, context): return self.identity == expected_identity and self.ast_free is True and context.accepts_metadata(self)
-    @abstractmethod
-    def decode_cached_items(self, *, content_signature, raw_bytes, stream, context): return None
 
+    def accepts_relocation(self, relocation): return self.checkout_root is None or self.checkout_root in relocation.root_texts
+
+    def matches_cache_entry(self, expected_identity, context): return self.identity == expected_identity and self.ast_free is True and context.accepts_metadata(self)
 @dataclass(frozen=True)
-class _SplitCollectedFamilyCacheHeader(_CollectedFamilyCacheMetadata):
-    def decode_cached_items(self, *, content_signature, raw_bytes, stream, context): return () if content_signature == _EMPTY_TUPLE_CACHE_DIGEST.signature else cast(tuple[object, ...], pickle.load(stream)) if self.checkout_root is not None else cast(tuple[object, ...], context.decode_portable_stream(raw_bytes, stream))
-@dataclass(frozen=True)
-class _PreSerializedFamilyCachePayload(_CollectedFamilyCacheMetadata):
+class _PreSerializedFamilyCachePayload(ABC):
+    identity: CollectedFamilyCacheIdentity
+    ast_free: bool
+    checkout_root: str | None = None
     items: tuple[ShapeItemT, ...] = ()
     pickled_items: bytes = b''
     portable: bool = True
     def serialized_payload_bytes(self, owner, prefix): return owner.serialize_preserialized_payload(self, prefix)
 
     def decode_cached_items(self, *, content_signature, raw_bytes, stream, context): return self.items
+
+    @property
+    def is_portable(self): return self.checkout_root is None
+
+    def accepts_relocation(self, relocation): return self.checkout_root is None or self.checkout_root in relocation.root_texts
+
+    def matches_cache_entry(self, expected_identity, context): return self.identity == expected_identity and self.ast_free is True and context.accepts_metadata(self)
 def _registry_member_key(registered_type: type[_TRegistered] | CollectedFamilySpec[object]) -> tuple[str, int, str]:
     firstlineno = registered_type.firstlineno if isinstance(registered_type, CollectedFamilySpec) else cast(int, registered_type.__dict__.get('__firstlineno__', 0))
     return (registered_type.__module__, firstlineno, registered_type.__qualname__)
@@ -1638,7 +1647,7 @@ class CollectedFamilyCacheContext(ModulePathRecord):
             header_bytes, header_portable = self.relocation.portable_dumps(header)
             return prefix + header_bytes + items_bytes if header_portable else prefix + pickle.dumps(_SplitCollectedFamilyCacheHeader(identity=payload.identity, ast_free=payload.ast_free, checkout_root=self.relocation.root_texts[0]), protocol=pickle.HIGHEST_PROTOCOL) + pickle.dumps(payload.items, protocol=pickle.HIGHEST_PROTOCOL)
         return prefix + pickle.dumps(header, protocol=pickle.HIGHEST_PROTOCOL) + items_bytes
-    def accepts_metadata(self, metadata: _CollectedFamilyCacheMetadata) -> bool: return metadata.is_portable if self.relocation is None else metadata.accepts_relocation(self.relocation)
+    def accepts_metadata(self, metadata: _SplitCollectedFamilyCacheHeader | _PreSerializedFamilyCachePayload) -> bool: return metadata.is_portable if self.relocation is None else metadata.accepts_relocation(self.relocation)
     def decode_portable_stream(self, raw_bytes: bytes, stream: io.BytesIO) -> object: return pickle.load(stream) if self.relocation is None else self.relocation.load_with_relocation_context(stream) if not self.relocation.stream_needs_relocation(raw_bytes, stream.tell()) else self.relocation.load(stream)
     def read_signature(self, path: Path) -> str | None:
         with path.open("rb") as handle: prefix = handle.read(self.SIGNATURE_BYTES)
@@ -1661,7 +1670,7 @@ class CollectedFamilyCacheContext(ModulePathRecord):
             content_signature = raw_bytes[:self.SIGNATURE_BYTES].decode('ascii')
             buf = io.BytesIO(raw_bytes)
             buf.seek(self.SIGNATURE_BYTES)
-            if not isinstance((loaded := (self.relocation.load(buf) if (self.relocation is not None and (not raw_bytes.find(b'_SplitCollectedFamilyCacheHeader', self.SIGNATURE_BYTES, self.SIGNATURE_BYTES + 128) != -1) and self.relocation.stream_needs_relocation(raw_bytes, self.SIGNATURE_BYTES)) and self.relocation is not None else pickle.load(buf))), _CollectedFamilyCacheMetadata) or not loaded.matches_cache_entry(identity, self):
+            if not isinstance((loaded := (self.relocation.load(buf) if (self.relocation is not None and (not raw_bytes.find(b'_SplitCollectedFamilyCacheHeader', self.SIGNATURE_BYTES, self.SIGNATURE_BYTES + 128) != -1) and self.relocation.stream_needs_relocation(raw_bytes, self.SIGNATURE_BYTES)) and self.relocation is not None else pickle.load(buf))), (_SplitCollectedFamilyCacheHeader, _PreSerializedFamilyCachePayload)) or not loaded.matches_cache_entry(identity, self):
                 return None
             items = loaded.decode_cached_items(content_signature=content_signature, raw_bytes=raw_bytes, stream=buf, context=self)
         except (OSError, pickle.PickleError, EOFError, TypeError, ValueError, AttributeError, ImportError, UnicodeDecodeError): return None

@@ -32,7 +32,7 @@ from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.declaration_dependencies import ModuleLexicalDependencyProjection
 from nominal_refactor_advisor.declared_family import ForeignAdapter
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
-from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactClassProjectionContextCandidateDetector, CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, CompactModuleProjectionDetectorMixin, CompactMultiProjectionCandidateDetector, CompactProjectionGroups, ConcreteConfigFieldProbeCandidate, ConfiguredModuleCollectorCandidateDetector, DetectorConfig, FocusedCompactScopeContext, IssueDetector, LatentImplementationRosterCandidate, LineWitnessCandidate, ManualConcreteSubclassRosterCandidate, ModuleBuilderCallShapes, ModuleCollectorCandidateDetector, PerModuleIssueDetector, PredicateSelectedConcreteFamilyCandidate, RequireAnyTargetProjectionMixin, SemanticMirrorIssueDetector, SsotAuthorityBoundaryDetector, _module_builder_call_shapes, _typed_family_items, _zipped_evidence, certified_spec, finding_spec_template, high_confidence_certified_spec, high_confidence_spec
+from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactClassProjectionContextCandidateDetector, CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, CompactModuleProjectionDetectorMixin, CompactMultiProjectionCandidateDetector, CompactProjectionGroups, ConcreteConfigFieldProbeCandidate, ConfiguredModuleCollectorCandidateDetector, DetectorConfig, FocusedCompactScopeContext, IssueDetector, LatentImplementationRosterCandidate, LineWitnessCandidate, ManualConcreteSubclassRosterCandidate, module_builder_call_shapes_calling, module_builder_call_shapes_derive, ModuleCollectorCandidateDetector, PerModuleIssueDetector, PredicateSelectedConcreteFamilyCandidate, RequireAnyTargetProjectionMixin, SemanticMirrorIssueDetector, SsotAuthorityBoundaryDetector, _module_builder_call_shapes, _typed_family_items, _zipped_evidence, certified_spec, finding_spec_template, high_confidence_certified_spec, high_confidence_spec
 from nominal_refactor_advisor.detectors._helpers import _concrete_config_field_probe_candidates, _guarded_wrapper_spec_pairs
 from nominal_refactor_advisor.detectors._substrate_support import _constant_string
 from nominal_refactor_advisor.enum_keyed_query import EnumKeyedDerivedMapFacadeComponent, EnumKeyedDerivedMapFacadeModuleProjectionFamily
@@ -423,7 +423,7 @@ class RepeatedBuilderCallShapeProjectionFamily(CollectedFamily[BuilderCallShape]
     report_presence_predicate = staticmethod(lambda items, config: bool(items))
     source_collector = staticmethod(_native_repeated_builder_call_shapes)
     source_demand_collector = staticmethod(lambda sm, si, d: None if (bs := _native_repeated_builder_call_shapes(sm, si)) is None else list(_require_builder_demand(d).project(tuple(bs))))
-    ast_demand_collector = staticmethod(lambda m, d: list((rd := _require_builder_demand(d)).project(m.fact(ModuleBuilderCallShapes).calling(rd.callee_names))))
+    ast_demand_collector = staticmethod(lambda m, d: list((rd := _require_builder_demand(d)).project(module_builder_call_shapes_calling(m.fact(module_builder_call_shapes_derive), rd.callee_names))))
 
     @classmethod
     def project_cached_demand(cls, items: tuple[object, ...], demand: object) -> tuple[BuilderCallShape, ...]:

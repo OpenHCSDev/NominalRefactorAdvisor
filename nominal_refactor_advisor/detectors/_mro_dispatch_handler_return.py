@@ -7,12 +7,15 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import cast
 from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.detectors._relocation_escapes import FileScopedEscapeDetector, is_test_module_path
+from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_escape_observations import ScanModule
 from nominal_refactor_advisor.restated_fact_observations import RestatingSite
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.detectors._restated_facts import ContextT
+from nominal_refactor_advisor.relocation_escape_observations import ScanFactsT, ScanSiteT
+from nominal_refactor_advisor.detectors._relocation_escapes import ScanJoinedEscapeDetector
 _MRO_DISPATCH_BASE = 'MroDispatch'
 _DISPATCH_CONTRACT_OVERRIDES = frozenset({'dispatch', 'consume_handlers', 'replace_value'})
 _ALLOWED_RETURN_NAMES = frozenset({'None', 'Any', 'object', 'Self', 'NoReturn', 'Never'})
@@ -183,7 +186,7 @@ def _mro_dispatch_handler_return_site_family_sites(parsed_module: ParsedModule) 
         yield restating_site(parsed_module, node, node.name, site_key, (site_key,))
 MroDispatchHandlerReturnSiteFamily = scan_site_family('MroDispatchHandlerReturnSiteFamily', _mro_dispatch_handler_return_site_family_sites, _mro_dispatch_handler_return_site_family_facts, item_type=cast(type[ScanModule[RestatingSite, MroDispatchModuleFacts]], ScanModule))
 
-class MroDispatchIncompatibleHandlerReturnDetector(FileScopedEscapeDetector[RestatingSite, MroDispatchModuleFacts, MroDispatchContractContext]):
+class MroDispatchIncompatibleHandlerReturnDetector(ScanJoinedEscapeDetector[ScanSiteT, ScanFactsT, ContextT]):
     module_projection_family = MroDispatchHandlerReturnSiteFamily
     def restates(self, site: RestatingSite, context: MroDispatchContractContext) -> bool: return site.group in context.incompatible_details
     def joined(self, modules: Sequence[ScanModule[RestatingSite, MroDispatchModuleFacts]]) -> MroDispatchContractContext:
@@ -210,4 +213,6 @@ class MroDispatchIncompatibleHandlerReturnDetector(FileScopedEscapeDetector[Rest
     restated = RestatedFact(fact='This `@handles(EventType)` handler belongs to an `MroDispatch` class whose `.dispatch(...)` loop is called, but returns a type incompatible with the handled event — `MroDispatch.replace_value` will raise `TypeError` at runtime (BOUND-7 / IMPL-10).', owner='`MroDispatch.consume_handlers` enforces `replace_value`: every dispatched `@handles(EventType)` handler must return `None` (preserve event), `self.DISCARD` (drop event), or an instance of the same event type.', factoring='Return `None` from observer handlers (`-> None`), return `self.DISCARD` to drop the event, or return a replacement instance of the handled event type.')
     finding_spec = restated.spec(PatternId.MRO_DISPATCH_INCOMPATIBLE_HANDLER_RETURN, 'MroDispatch @handles handler returns incompatible type', 'every dispatched `@handles(EventType)` handler returns `None`, `self.DISCARD`, or the handled event type', '`@handles(EventType)` handler on a dispatched `MroDispatch` returns a type rejected by `replace_value`', (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.PARTIAL_VIEW, ObservationTag.DATAFLOW_ROOT))
     def describe(self, sites: Sequence[RestatingSite], context: MroDispatchContractContext) -> str: return f"{len(sites)} dispatched `MroDispatch` `@handles` handler(s) return type(s) incompatible with `MroDispatch.replace_value`: {_listed((context.incompatible_details.get(site.group, f'`{site.symbol}`') for site in sites))}."
+
+    def restater_of(self, site, context): return (site.file_path, '', '')
 __all__ = ['MroDispatchClassFact', 'MroDispatchContractContext', 'MroDispatchHandlerFact', 'MroDispatchHandlerReturnSiteFamily', 'MroDispatchIncompatibleHandlerReturnDetector', 'MroDispatchModuleFacts']

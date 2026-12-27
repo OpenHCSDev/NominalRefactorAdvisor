@@ -13,8 +13,8 @@ from nominal_refactor_advisor.ast_tools import (
     eager_name_load_collector_collect,
 )
 from nominal_refactor_advisor.class_families.parsed_index import IndexedClass
-from nominal_refactor_advisor.class_index import ABSTRACT_METHOD_DECORATOR, ClassLineBindingSnapshots, CLASS_METHOD_OWNERSHIP_HOOK_NAMES
-from nominal_refactor_advisor.class_member_lookup import ClassMemberLookupProof, ClassNamespaceDelta
+from nominal_refactor_advisor.class_index import ABSTRACT_METHOD_DECORATOR, class_line_binding_snapshots_derive, CLASS_METHOD_OWNERSHIP_HOOK_NAMES
+from nominal_refactor_advisor.class_member_lookup import class_member_lookup_proof_owner_of, class_member_lookup_proof_require_owner, ClassNamespaceDelta
 from nominal_refactor_advisor.class_method_facets import class_method_promotion_safety_profile_failure_at, class_method_promotion_safety_profile_from_method, class_method_receiver_requirements_from_method
 from nominal_refactor_advisor.class_namespace import PROMOTABLE_METHOD_DECORATOR_IDENTITIES
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
@@ -98,7 +98,7 @@ class ClassMemberPromotionTargets(CodemodSourceSnapshot):
         if any(('.' in target.qualname for target in self.targets)): return 'Method promotion requires top-level class targets'
         for class_target in self.targets:
             source_lines = tuple(self.source_for(class_target.file_path).splitlines(keepends=True))
-            binding_snapshot = self.parsed_module_for_source_path(class_target.file_path).fact(ClassLineBindingSnapshots).snapshots[class_target.node.lineno]
+            binding_snapshot = self.parsed_module_for_source_path(class_target.file_path).fact(class_line_binding_snapshots_derive)[class_target.node.lineno]
             class_bound_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(class_target.node.body)
             for statement in ast_within(class_target.node.body, FunctionDefinition):
                 if statement.name in method_names and (profile := class_method_promotion_safety_profile_from_method(statement, binding_snapshot, class_bound_names, source_lines=source_lines, admit_mro_pickle_hooks=ClassMemberMoveProofContext.is_plain_mro_class(class_target))):
@@ -170,17 +170,13 @@ class ClassMemberDeletionReplacementPlan(ClassMemberSetSpec):
         return tuple(replacements)
     def promoted_statements(self, node: ast.ClassDef) -> tuple[ast.stmt, ...]: return tuple((statement for statement in node.body if self.statement_type(statement).name in self.member_names))
 
-@dataclass(frozen=True)
-class ClassBaseAdditionReplacementPlan:
-    base_name: str
-    rationale: str
-    def source_edits(self, targets: ClassMemberPromotionTargets) -> tuple[PhysicalSourceEdit, ...]:
-        replacements = []
-        for class_target in targets.targets:
-            if self.base_name in _class_base_source_names(class_target.node): continue
-            header_authority = ClassHeaderSpanSourceAuthority(node=class_target.node, source=targets.source_for(class_target.file_path))
-            replacements.extend(header_authority.source_edits(header_authority.with_prepended_base(self.base_name), file_path=class_target.file_path, rationale=self.rationale or f'Add base {self.base_name!r} to {class_target.qualname!r}.'))
-        return tuple(replacements)
+def class_base_addition_replacement_plan_source_edits(targets: ClassMemberPromotionTargets, *, _f_base_name: str, _f_rationale: str) -> tuple[PhysicalSourceEdit, ...]:
+    replacements = []
+    for class_target in targets.targets:
+        if _f_base_name in _class_base_source_names(class_target.node): continue
+        header_authority = ClassHeaderSpanSourceAuthority(node=class_target.node, source=targets.source_for(class_target.file_path))
+        replacements.extend(header_authority.source_edits(header_authority.with_prepended_base(_f_base_name), file_path=class_target.file_path, rationale=_f_rationale or f'Add base {_f_base_name!r} to {class_target.qualname!r}.'))
+    return tuple(replacements)
 
 @dataclass(frozen=True)
 class ClassMemberPromotionReplacementPlanABC(ClassMemberSetSpec, ABC):
@@ -192,7 +188,7 @@ class ClassMemberPromotionReplacementPlanABC(ClassMemberSetSpec, ABC):
     def promoted_base_header(self) -> str: return self._fn_promoted_base_header(self)
     def promoted_member_source(self, targets: ClassMemberPromotionTargets) -> str: return ''.join(ClassMemberSourceSelection(member_names=self.member_names, statement_type=self.statement_type, source_text=targets.first_source, source_class=targets.insertion_target.node).member_sources)
     def source_edits(self, targets: ClassMemberPromotionTargets) -> tuple[PhysicalSourceEdit, ...]:
-        return (self.base_insertion_replacement(targets), *ClassBaseAdditionReplacementPlan(base_name=self.base_name, rationale=self.rationale).source_edits(targets), *ClassMemberDeletionReplacementPlan(member_names=self.member_names, statement_type=self.statement_type, rationale=self.rationale).source_edits(targets))
+        return (self.base_insertion_replacement(targets), *class_base_addition_replacement_plan_source_edits(targets, _f_base_name=self.base_name, _f_rationale=self.rationale), *ClassMemberDeletionReplacementPlan(member_names=self.member_names, statement_type=self.statement_type, rationale=self.rationale).source_edits(targets))
     def base_insertion_replacement(self, targets: ClassMemberPromotionTargets) -> SourceInsertion:
         return SourceInsertion(file_path=targets.insertion_target.file_path, insertion_line=targets.insertion_line, inserted_lines=SourceTargetEditor.source_lines(f'{self.promoted_base_source(targets)}\n\n'), rationale=self.rationale or f'Insert promoted-member base {self.base_name!r}.')
 
@@ -334,7 +330,7 @@ class ModuleDeclarationRelocation:
             raise ValueError(f'{self.name!r} reads {read_while_declared} while declared, bound only after the new position')
     def source_edits(self, rationale: str) -> tuple[PhysicalSourceEdit, ...]:
         return () if not self.requires_relocation else (SourceInsertion(file_path=self.file_path, insertion_line=self.insertion_line, inserted_lines=(*SourceTargetEditor.source_lines(self.span.source_from(self.source)), '\n', '\n'), rationale=rationale), SourceSpanDeletion(file_path=self.file_path, span=SourceLineSpan(self.span.start_line - 2, self.span.end_line), rationale=rationale))
-def __existingdataclassfieldauthoritysourcerewrite_source_edits(self): return (*self._state[0].relocation_edits(), *ClassBaseAdditionReplacementPlan(base_name=self._state[0].authority_name, rationale=self._state[1]).source_edits(self._state[0].participants), *ClassMemberDeletionReplacementPlan(member_names=self._state[0].component.field_names, statement_type=ClassDeclarationPromotionStatement, rationale=self._state[1]).source_edits(self._state[0].participants))
+def __existingdataclassfieldauthoritysourcerewrite_source_edits(self): return (*self._state[0].relocation_edits(), *class_base_addition_replacement_plan_source_edits(self._state[0].participants, _f_base_name=self._state[0].authority_name, _f_rationale=self._state[1]), *ClassMemberDeletionReplacementPlan(member_names=self._state[0].component.field_names, statement_type=ClassDeclarationPromotionStatement, rationale=self._state[1]).source_edits(self._state[0].participants))
 def _ExistingDataclassFieldAuthoritySourceRewrite(targets: ExistingDataclassFieldAuthorityTargets, rationale: str) -> ClassMemberAuthoritySourceRewriteABC: return ClassMemberAuthoritySourceRewriteABC(_state=(targets, rationale), _fn_source_edits=__existingdataclassfieldauthoritysourcerewrite_source_edits)
 
 @dataclass(frozen=True, kw_only=True)
@@ -458,7 +454,7 @@ class ClassMemberMoveProofContext(SourceTextGeometry):
     def is_plain_mro_class(target): return False if target.node.decorator_list else not any((keyword.arg == 'metaclass' for keyword in target.node.keywords))
     def into_new_abc(self): return replace(self, admitted_decorators=self.admitted_decorators | {ABSTRACT_METHOD_DECORATOR}, admit_zero_arg_super=True)
     @classmethod
-    def between(cls, snapshot, source_class, destination_class): return cls(source_class=source_class, destination_class=destination_class, source=snapshot.sources_by_file_path[source_class.file_path], destination_source=snapshot.sources_by_file_path[destination_class.file_path], binding_snapshots=tuple((snapshot.parsed_module_for_source_path(target.file_path).fact(ClassLineBindingSnapshots).snapshots[target.node.lineno] for target in (source_class, destination_class))), admit_mro_pickle_hooks=cls.is_plain_mro_class(source_class) and cls.is_plain_mro_class(destination_class))
+    def between(cls, snapshot, source_class, destination_class): return cls(source_class=source_class, destination_class=destination_class, source=snapshot.sources_by_file_path[source_class.file_path], destination_source=snapshot.sources_by_file_path[destination_class.file_path], binding_snapshots=tuple((snapshot.parsed_module_for_source_path(target.file_path).fact(class_line_binding_snapshots_derive)[target.node.lineno] for target in (source_class, destination_class))), admit_mro_pickle_hooks=cls.is_plain_mro_class(source_class) and cls.is_plain_mro_class(destination_class))
     def with_preceding_promoted_names(self, names): return replace(self, preceding_promoted_names=names)
     @cached_property
     def class_bound_names(self): return self.source_class.bound_names | self.destination_class.bound_names
@@ -591,7 +587,7 @@ class ClassMemberMoveSelection:
                     if not owner.class_decorators_are_promotion_safe: raise ValueError(f'Source class creation remains unproved for {location}: class decorators require class-creation evidence')
                     if not CLASS_METHOD_OWNERSHIP_HOOK_NAMES.isdisjoint(owner.member_binding_names):
                         raise ValueError(f'Source class creation remains unproved for {location}: declared ownership hooks {sorted(CLASS_METHOD_OWNERSHIP_HOOK_NAMES.intersection(owner.member_binding_names))!r} require class-creation evidence')
-                    line_snapshot = snapshot.parsed_module_for_source_path(owner.file_path).fact(ClassLineBindingSnapshots).snapshots[owner.node.lineno]
+                    line_snapshot = snapshot.parsed_module_for_source_path(owner.file_path).fact(class_line_binding_snapshots_derive)[owner.node.lineno]
                     bases: list[str] = []
                     for base in owner.node.bases:
                         if not (chain := (decoded.attribute_chain if (decoded := ExpressionReference.decoded(ClassSymbolResolutionAuthority.reference_node(base))) is not None else None)):
@@ -606,10 +602,10 @@ class ClassMemberMoveSelection:
                 except (CycleError, TypeError) as error: raise ValueError('Hierarchy has no consistent native C3 order') from error
                 if not isinstance((result := projected[_source_class.symbol]), DeclarationMroType): raise ValueError('Target is not a source class')
                 mro_type = result
-            before = ClassMemberLookupProof(mro_type)
-            after = ClassMemberLookupProof(mro_type, namespace_changes)
+            _before_mro_type, _before_namespace_changes = mro_type, ()
+            _after_mro_type, _after_namespace_changes = mro_type, namespace_changes
             for name in resolved_names:
-                if (previous_owner := before.owner_of(name)) is not None: after.require_owner(name, destination_declaration if previous_owner is source_declaration else previous_owner)
+                if (previous_owner := class_member_lookup_proof_owner_of(name, _f_mro_type=_before_mro_type, _f_namespace_changes=_before_namespace_changes)) is not None: class_member_lookup_proof_require_owner(name, destination_declaration if previous_owner is source_declaration else previous_owner, _f_mro_type=_after_mro_type, _f_namespace_changes=_after_namespace_changes)
         return cls(context=context, members=members, required_import_lines=required_import_lines, destination_import_insertion_line=destination_import_insertion_line)
     def source_edits(self, rationale: str) -> tuple[PhysicalSourceEdit, ...]:
         source = self.context.source

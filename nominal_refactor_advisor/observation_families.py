@@ -38,7 +38,7 @@ from nominal_refactor_advisor.ast_tools import (
     _sentinel_type_usage_observations,
 )
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
-from nominal_refactor_advisor.class_index import CompactModuleClassProjection, ModuleImportBindings, ModuleNominalBindingAuthority, NominalReferences, ModuleNominalBindingSnapshot, module_import_names, import_aliases_map, CLASS_METHOD_DECORATOR, STATIC_METHOD_DECORATOR
+from nominal_refactor_advisor.class_index import CompactModuleClassProjection, module_import_bindings_derive, ModuleNominalBindingAuthority, NominalReferences, ModuleNominalBindingSnapshot, module_import_names, import_aliases_map, CLASS_METHOD_DECORATOR, STATIC_METHOD_DECORATOR
 from nominal_refactor_advisor.declared_family import DECLARED_NAME
 from nominal_refactor_advisor.foreign_family import AssignmentStatement, FunctionDefinition, ast_within
 from nominal_refactor_advisor.installed_source import InstalledModule
@@ -337,7 +337,7 @@ def _is_runtime_process_state_subscript(node: ast.AST, module_targets: Mapping[s
 
 def _module_expression_shapes(parsed_module: ParsedModule) -> list[ModuleExpressionShape]:
     if not (module_names := module_import_names(parsed_module)): return []
-    module_targets = {local_name: binding.qualified_name for local_name, binding in parsed_module.fact(ModuleImportBindings).bindings.items() if binding.kind.binds_module}
+    module_targets = {local_name: binding.qualified_name for local_name, binding in parsed_module.fact(module_import_bindings_derive).items() if binding.kind.binds_module}
     index = parsed_module.syntax_index
     shapes: list[ModuleExpressionShape] = []
     for node_index, node in sorted((*index.indexed_nodes_of_type(ast.Tuple), *((sub_index, sub_node) for sub_index, sub_node in index.indexed_nodes_of_type(ast.Subscript) if not _is_runtime_process_state_subscript(sub_node, module_targets)), *((cmp_index, cmp_node) for cmp_index, cmp_node in index.indexed_nodes_of_type(ast.Compare) if not _is_runtime_platform_compare(cmp_node, module_targets)))):

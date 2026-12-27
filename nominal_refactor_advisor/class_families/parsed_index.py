@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Iterable
 from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, FunctionDefinitionNode, ParsedModule, ParsedModuleSet, ParsedModuleSetFact
-from nominal_refactor_advisor.class_index import ModuleClassHeaderCore, ClassDeclaration, ClassDeclarationIndex, ClassLineBindingSnapshots, ClassMethodPromotionSafeDecorator, ClassRegistryFacts, CompactClassFamilyIndexBuilder, CompactModuleClassProjectionFamily, CompactRepositoryPublicExposureIndex, ModuleClassOverlapProjection, RegisteringMetaclassAuthority, _class_scope_qualified_import_name, _dataclass_declaration, _single_assignment_target_name, module_import_aliases
+from nominal_refactor_advisor.class_index import ModuleClassHeaderCore, ClassDeclaration, ClassDeclarationIndex, class_line_binding_snapshots_derive, ClassMethodPromotionSafeDecorator, ClassRegistryFacts, compact_class_family_index_builder_resolved_bound_symbol, CompactModuleClassProjectionFamily, CompactRepositoryPublicExposureIndex, ModuleClassOverlapProjection, RegisteringMetaclassAuthority, _class_scope_qualified_import_name, _dataclass_declaration, _single_assignment_target_name, module_import_aliases
 from nominal_refactor_advisor.class_namespace import ClassNamespaceExecutionEvidence
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority, _unique_known_symbol_by_suffix, _UniqueKnownSymbolSuffixIndex, iter_class_definitions
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority, sorted_tuple
@@ -80,7 +80,7 @@ def _module_indexed_classes_fact(parsed_module: ParsedModule) -> tuple[IndexedCl
     projection = parsed_module.family_batch(CompactModuleClassProjectionFamily).items[0] if parsed_module.has_family_batch(CompactModuleClassProjectionFamily) else overlap.projection if (overlap := parsed_module.existing_fact(ModuleClassOverlapProjection)) is not None else None
     if projection is not None and len(projection.classes) == len(indexed_class_nodes):
         return tuple((IndexedClass(symbol=compact.symbol, module_name=compact.module_name, qualname=compact.qualname, simple_name=compact.simple_name, file_path=compact.file_path, line=compact.line, node=node, declared_base_names=compact.declared_base_names, resolved_base_symbols=compact.resolved_base_symbols, dataclass_declaration=compact.dataclass_declaration, class_decorators_are_promotion_safe=compact.class_decorators_are_promotion_safe, registry_facts=compact.registry_facts, declares_autoregister_meta=compact.declares_autoregister_meta) for compact, (_qualname, node) in zip(projection.classes, indexed_class_nodes, strict=True)))
-    binding_snapshots = parsed_module.fact(ClassLineBindingSnapshots).snapshots
+    binding_snapshots = parsed_module.fact(class_line_binding_snapshots_derive)
     return tuple((IndexedClass.from_parsed_class(parsed_module, qualname, node, binding_snapshots[node.lineno]) for qualname, node in indexed_class_nodes))
 
 def build_class_family_index(modules: Sequence[ParsedModule]) -> ClassFamilyIndex: return ClassFamilyIndexBuilder(tuple(modules)).build()
@@ -172,4 +172,4 @@ class ClassFamilyIndexBuilder:
     def module_by_file_path(self) -> dict[str, ParsedModule]: return {module.file_path: module for module in self.modules}
     def module_class_records(self) -> tuple[IndexedClass, ...]: return tuple((record for parsed_module in self.modules for record in parsed_module.fact(_module_indexed_classes_fact)))
     def resolved_record(self, record: IndexedClass, known_symbols: frozenset[str], unique_symbols_by_suffix: _UniqueKnownSymbolSuffixIndex) -> IndexedClass:
-        return record.with_resolved_base_symbols(tuple((resolved for reference in record.registry_facts.base_references if (resolved := CompactClassFamilyIndexBuilder._resolved_bound_symbol(reference, record.module_name, known_symbols, unique_symbols_by_suffix)) is not None)))
+        return record.with_resolved_base_symbols(tuple((resolved for reference in record.registry_facts.base_references if (resolved := compact_class_family_index_builder_resolved_bound_symbol(reference, record.module_name, known_symbols, unique_symbols_by_suffix)) is not None)))

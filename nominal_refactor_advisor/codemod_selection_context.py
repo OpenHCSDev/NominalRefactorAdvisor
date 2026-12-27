@@ -19,8 +19,15 @@ from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.declaration_dependencies import ModuleLexicalDependencyProjection
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.source_geometry import SourceLineSegmentAuthority
-from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNode, AstTargetNodeIndex, AstTargetNodeKind, IndexedSourceAuthority, SourceFileDigest
+from nominal_refactor_advisor.source_index import (
+    AstTargetDigest,
+    AstTargetNode,
+    AstTargetNodeIndex,
+    AstTargetNodeKind,
+    SourceFileDigest,
+)
 from nominal_refactor_advisor.source_location import SourceLocation
+from nominal_refactor_advisor.source_index import SourceIndex
 
 if TYPE_CHECKING:
     from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -56,7 +63,9 @@ class _LazyAstTargetNodeMapping(Mapping[str, AstTargetNode]):
     def __contains__(self, target_id: object) -> bool: return target_id in self._declaration_ids
 
 @dataclass(frozen=True)
-class CodemodSelectorContext(IndexedSourceAuthority, ABC):
+class CodemodSelectorContext(ABC):
+    source_index: SourceIndex
+    sources_by_file_path: Mapping[str, str]
     class_family_index: ClassFamilyIndex | None = None
     module_node_cache: Mapping[str, ast.Module] | None = field(default=None, repr=False, compare=False)
     ast_target_node_cache: Mapping[str, AstTargetNode] | None = field(default=None, repr=False, compare=False)
@@ -158,21 +167,10 @@ class ResolvedClassTarget(AstTargetDigest):
             return () if not isinstance(decorator, ast.Call) else (*(ast.unparse(argument) for argument in decorator.args), *(CallKeyword.decoded(keyword).source() for keyword in decorator.keywords))
         return None
 
-@dataclass(frozen=True)
-class DirectClassDeclarationAuthority:
-    source_segments: SourceLineSegmentAuthority
-    node: ast.ClassDef
-    def annotated_field(self, name: str) -> ast.AnnAssign:
-        statement, = named_assignment_selection_statements(((name,)), self.node.body)
-        if not isinstance(statement, ast.AnnAssign) or not isinstance(statement.target, ast.Name): raise ValueError(f'Class member {name!r} is not one direct annotated field')
-        return statement
-    def declarations_by_name(self) -> dict[str, str]:
-        declaration_by_name: dict[str, str] = {}
-        for statement in self.node.body:
-            if not isinstance(statement, ast.AnnAssign) or not isinstance(statement.target, ast.Name): continue
-            if (source_segment := self.source_segments.segment_for_node(statement)) is None: return {}
-            declaration_by_name[statement.target.id] = source_segment.strip()
-        return declaration_by_name
+def direct_class_declaration_authority_annotated_field(name: str, *, _f_source_segments: SourceLineSegmentAuthority, _f_node: ast.ClassDef) -> ast.AnnAssign:
+    statement, = named_assignment_selection_statements(((name,)), _f_node.body)
+    if not isinstance(statement, ast.AnnAssign) or not isinstance(statement.target, ast.Name): raise ValueError(f'Class member {name!r} is not one direct annotated field')
+    return statement
 
 @dataclass(frozen=True)
 class ClassDirectDeclarationIndex:

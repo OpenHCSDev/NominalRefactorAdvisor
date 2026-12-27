@@ -121,8 +121,8 @@ class ImportAlias:
     declares_reexport = ConstantProperty[bool](False)
     def legacy_marker_spellings(self) -> tuple[str, ...]: return ()
     def renamed(self, new_name: str) -> ImportAlias: return ImportAlias(new_name)
-    def bound_name_in(self, declaration: ImportDeclarationABC) -> str: return declaration._unaliased_bound_name(self)
-    def bound_names_in(self, declaration: ImportDeclarationABC) -> tuple[str, ...]: return (self.bound_name_in(declaration),)
+    def bound_name_in(self, declaration: ModuleImportDeclaration | FromImportDeclaration) -> str: return declaration._unaliased_bound_name(self)
+    def bound_names_in(self, declaration: ModuleImportDeclaration | FromImportDeclaration) -> tuple[str, ...]: return (self.bound_name_in(declaration),)
     def module_reference_in(self, declaration: ModuleImportDeclaration) -> str: return declaration._unaliased_bound_name(self)
     @property
     def module_spellings(self) -> tuple[tuple[str, str], ...]:
@@ -149,8 +149,8 @@ class RenamedImportAlias(ImportAlias):
 
 @dataclass(frozen=True, slots=True)
 class StarImportAlias(ImportAlias):
-    def bound_name_in(self, declaration: ImportDeclarationABC) -> str: raise ValueError('A star request has no explicit individual binding')
-    def bound_names_in(self, declaration: ImportDeclarationABC) -> tuple[str, ...]: return ()
+    def bound_name_in(self, declaration: ModuleImportDeclaration | FromImportDeclaration) -> str: raise ValueError('A star request has no explicit individual binding')
+    def bound_names_in(self, declaration: ModuleImportDeclaration | FromImportDeclaration) -> tuple[str, ...]: return ()
 
 @dataclass(frozen=True, slots=True)
 class ImportFromModuleName:
@@ -185,34 +185,10 @@ class ImportOriginResolverABC(ABC, Generic[ImportContextT, ImportResolutionT]):
     @abstractmethod
     def _member_import_resolution(self, origin: ImportedNameOrigin, context: ImportContextT) -> ImportResolutionT: raise NotImplementedError
 
-@dataclass(frozen=True, slots=True)
-class ImportDeclarationABC(ABC):
-    aliases: tuple[ImportAlias, ...]
-    @property
-    @abstractmethod
-    def module_references(self) -> tuple[ImportFromModuleName, ...]: raise NotImplementedError
-    @property
-    @abstractmethod
-    def is_future_import(self) -> bool: raise NotImplementedError
-    @property
-    @abstractmethod
-    def source_prefix(self) -> str: raise NotImplementedError
-    def source_for(self, aliases: tuple[ImportAlias, ...]) -> str: return f"{self.source_prefix} {', '.join((alias.source for alias in aliases))}\n"
-    @property
-    def source(self) -> str: return self.source_for(self.aliases)
-    @abstractmethod
-    def _unaliased_bound_name(self, alias: ImportAlias) -> str: raise NotImplementedError
-    @abstractmethod
-    def requested_module_name(self, alias: ImportAlias, module_identity: PythonImportNamespace) -> str | None: raise NotImplementedError
-    @abstractmethod
-    def qualified_name(self, alias: ImportAlias, module_identity: PythonImportNamespace) -> str | None: raise NotImplementedError
-    @abstractmethod
-    def resolve_origin(self, resolver: ImportOriginResolverABC[ImportContextT, ImportResolutionT], origin: ImportedNameOrigin, context: ImportContextT) -> ImportResolutionT: raise NotImplementedError
-    def names(self) -> tuple[str, ...]: return tuple((name for alias in self.aliases for name in alias.bound_names_in(self)))
-    def origins(self, module_identity: PythonModulePathIdentity) -> tuple[ImportedNameOrigin, ...]: return tuple((ImportedNameOrigin(self, index, module_identity) for index, alias in enumerate(self.aliases) for _name in alias.bound_names_in(self)))
-    def name_sources(self) -> tuple[tuple[str, str], ...]: return tuple(((name, self.source_for((alias,))) for alias in self.aliases for name in alias.bound_names_in(self)))
 
-class ModuleImportDeclaration(ImportDeclarationABC):
+@dataclass(frozen=True, slots=True)
+class ModuleImportDeclaration(ABC):
+    aliases: tuple[ImportAlias, ...]
     source_prefix = 'import'
     is_future_import = False
     @property
@@ -221,8 +197,20 @@ class ModuleImportDeclaration(ImportDeclarationABC):
     def _unaliased_bound_name(self, alias): return alias.name.partition('.')[0]
     def requested_module_name(self, alias, module_identity): return alias.name
     def qualified_name(self, alias, module_identity): return alias.module_reference_in(self)
+
+    def source_for(self, aliases: tuple[ImportAlias, ...]) -> str: return f"{self.source_prefix} {', '.join((alias.source for alias in aliases))}\n"
+
+    @property
+    def source(self) -> str: return self.source_for(self.aliases)
+
+    def names(self) -> tuple[str, ...]: return tuple((name for alias in self.aliases for name in alias.bound_names_in(self)))
+
+    def origins(self, module_identity: PythonModulePathIdentity) -> tuple[ImportedNameOrigin, ...]: return tuple((ImportedNameOrigin(self, index, module_identity) for index, alias in enumerate(self.aliases) for _name in alias.bound_names_in(self)))
+
+    def name_sources(self) -> tuple[tuple[str, str], ...]: return tuple(((name, self.source_for((alias,))) for alias in self.aliases for name in alias.bound_names_in(self)))
 @dataclass(frozen=True, slots=True)
-class FromImportDeclaration(ImportDeclarationABC):
+class FromImportDeclaration(ABC):
+    aliases: tuple[ImportAlias, ...]
     module_name: ImportFromModuleName
     @property
     def module_references(self): return (self.module_name,)
@@ -235,9 +223,20 @@ class FromImportDeclaration(ImportDeclarationABC):
     def requested_module_name(self, alias, module_identity): return self.module_name.resolve(module_identity)
     def qualified_name(self, alias, module_identity): return None if (module_name := self.requested_module_name(alias, module_identity)) is None else f'{module_name}.{alias.name}'
 
+    def source_for(self, aliases: tuple[ImportAlias, ...]) -> str: return f"{self.source_prefix} {', '.join((alias.source for alias in aliases))}\n"
+
+    @property
+    def source(self) -> str: return self.source_for(self.aliases)
+
+    def names(self) -> tuple[str, ...]: return tuple((name for alias in self.aliases for name in alias.bound_names_in(self)))
+
+    def origins(self, module_identity: PythonModulePathIdentity) -> tuple[ImportedNameOrigin, ...]: return tuple((ImportedNameOrigin(self, index, module_identity) for index, alias in enumerate(self.aliases) for _name in alias.bound_names_in(self)))
+
+    def name_sources(self) -> tuple[tuple[str, str], ...]: return tuple(((name, self.source_for((alias,))) for alias in self.aliases for name in alias.bound_names_in(self)))
+
 @dataclass(frozen=True, slots=True)
 class ImportedNameOrigin:
-    declaration: ImportDeclarationABC
+    declaration: ModuleImportDeclaration | FromImportDeclaration
     alias_index: int
     module_identity: PythonModulePathIdentity
     def resolve(self, resolver: ImportOriginResolverABC[ImportContextT, ImportResolutionT], context: ImportContextT) -> ImportResolutionT: return self.declaration.resolve_origin(resolver, self, context)
@@ -259,7 +258,7 @@ class ImportedNameOrigin:
 class ImportBoundNameProjection:
     statement: ast.Import | ast.ImportFrom
     @cached_property
-    def declaration(self) -> ImportDeclarationABC:
+    def declaration(self) -> ModuleImportDeclaration | FromImportDeclaration:
         aliases = tuple((ImportAlias.from_alias(alias) for alias in self.statement.names))
         return ModuleImportDeclaration(aliases) if isinstance(self.statement, ast.Import) else FromImportDeclaration(aliases, ImportFromModuleName.from_node(self.statement))
     def names(self) -> tuple[str, ...]: return self.declaration.names()

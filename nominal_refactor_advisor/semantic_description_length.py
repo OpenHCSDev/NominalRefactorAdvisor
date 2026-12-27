@@ -119,21 +119,39 @@ class ClassFamilyCompressionProfile(SemanticDescription):
         return CompressionCertificate.from_object_family(manual_object_count=self.manual_object_count, replacement_shape=ObjectFamilyShape(shared_objects=('abc_base', 'template_method'), per_axis_objects=('leaf_declaration',)), semantic_axes=self.semantic_axes, residual_object_count=self.residual_object_count, provenance_object_count=self.provenance_object_count)
     description_cost = AliasProperty[SemanticCostVector]('compression_certificate.description_cost')
 
+
 @dataclass(frozen=True)
-class MethodCompressionProfile(SemanticDescription):
+class ExactMethodRoleCompressionProfile(SemanticDescription):
     class_count: int
     method_line_count: int
-    shared_objects: ClassVar[tuple[str, ...]]
+    description_cost = AliasProperty[SemanticCostVector]('compression_certificate.description_cost')
+    shared_objects: ClassVar[tuple[str, ...]] = ('nominal_mixin', 'layout_neutral_base')
 
     @property
     def compression_certificate(self) -> CompressionCertificate:
-        return CompressionCertificate.from_object_family(manual_object_count=self.class_count * self.method_line_count, replacement_shape=ObjectFamilyShape(shared_objects=self.shared_objects), residual_object_count=self.method_line_count, wiring_object_count=0, provenance_object_count=1, independent_source_count=self.class_count)
+        return CompressionCertificate.from_object_family(
+            manual_object_count=self.class_count * self.method_line_count,
+            replacement_shape=ObjectFamilyShape(shared_objects=self.shared_objects),
+            residual_object_count=self.method_line_count,
+            wiring_object_count=0,
+            provenance_object_count=1,
+            independent_source_count=self.class_count,
+        )
+
+@dataclass(frozen=True)
+class ExistingAuthorityMethodPromotionCompressionProfile(SemanticDescription):
+    class_count: int
+    method_line_count: int
     description_cost = AliasProperty[SemanticCostVector]('compression_certificate.description_cost')
-
-@dataclass(frozen=True)
-class ExactMethodRoleCompressionProfile(MethodCompressionProfile):
-    shared_objects: ClassVar[tuple[str, ...]] = ('nominal_mixin', 'layout_neutral_base')
-
-@dataclass(frozen=True)
-class ExistingAuthorityMethodPromotionCompressionProfile(MethodCompressionProfile):
     shared_objects: ClassVar[tuple[str, ...]] = ('existing_authority_method_ownership',)
+
+    @property
+    def compression_certificate(self) -> CompressionCertificate:
+        return CompressionCertificate.from_object_family(
+            manual_object_count=self.class_count * self.method_line_count,
+            replacement_shape=ObjectFamilyShape(shared_objects=self.shared_objects),
+            residual_object_count=self.method_line_count,
+            wiring_object_count=0,
+            provenance_object_count=1,
+            independent_source_count=self.class_count,
+        )

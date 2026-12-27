@@ -50,26 +50,28 @@ class ArchitectureGuardConstraint(DiscriminatedPayloadRecord, metaclass=AutoRegi
     def matches(self, module: ast.Module) -> tuple[ArchitectureGuardMatch, ...]:
         raise NotImplementedError
 
+
 @dataclass(frozen=True)
-class ForbiddenNameArchitectureGuardConstraint(ArchitectureGuardConstraint):
+class ForbiddenCallArchitectureGuardConstraint(ArchitectureGuardConstraint):
     names: tuple[str, ...]
-
-    def may_match_source(self, source):
-        return any((name.rsplit('.', 1)[-1] in source for name in self.names))
-
-@dataclass(frozen=True)
-class ForbiddenCallArchitectureGuardConstraint(ForbiddenNameArchitectureGuardConstraint):
     constraint_key_value: ClassVar[str] = 'forbidden_calls'
 
     def matches(self, module):
         return tuple((self.match(node, call_name, f'Forbidden call {call_name!r}') for node in ast.walk(module) if isinstance(node, ast.Call) for call_name in (ExpressionReference.decoded(node.func).qualified_name,) if call_name in self.names))
 
+    def may_match_source(self, source):
+        return any((name.rsplit('.', 1)[-1] in source for name in self.names))
+
 @dataclass(frozen=True)
-class ForbiddenAttributeArchitectureGuardConstraint(ForbiddenNameArchitectureGuardConstraint):
+class ForbiddenAttributeArchitectureGuardConstraint(ArchitectureGuardConstraint):
+    names: tuple[str, ...]
     constraint_key_value: ClassVar[str] = 'forbidden_attributes'
 
     def matches(self, module):
         return tuple((self.match(node, node.attr, f'Forbidden attribute {node.attr!r}') for node in ast.walk(module) if isinstance(node, ast.Attribute) and node.attr in self.names))
+
+    def may_match_source(self, source):
+        return any((name.rsplit('.', 1)[-1] in source for name in self.names))
 
 @dataclass(frozen=True)
 class ArchitectureGuardDispatchSubject:

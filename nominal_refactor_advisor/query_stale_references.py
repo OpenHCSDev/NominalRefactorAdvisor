@@ -45,12 +45,10 @@ class StaleReference(QueryReportRow, DiffGateFinding):
     def evidence(self): return (SourceLocation(self.path, self.line_number, self.symbol),)
     def line(self): return f'  {self.location}  {self.summary}'
 @dataclass(frozen=True)
-class _MemberRead(StaleReference):
+class StaleMemberRead(StaleReference):
     expression: str
     member: str
     symbol = AliasProperty[str]('expression')
-@dataclass(frozen=True)
-class StaleMemberRead(_MemberRead):
     receiver: str
     title = 'Diff writes a read of a member no class of its receiver declares'
     why = 'No class the receiver can be an instance of declares the member, so the read raises `AttributeError` when it runs, and no test that skips it can tell (Paper1 Theorem 4.7, Corollary 4.10).'
@@ -60,7 +58,10 @@ class StaleMemberRead(_MemberRead):
     @property
     def summary(self): return f'`{self.expression}` in `{self.scope}` reads `{self.member}`, which neither `{self.receiver}` nor any class in its MRO or among its subclasses declares.'
 @dataclass(frozen=True)
-class DeletedMemberRead(_MemberRead):
+class DeletedMemberRead(StaleReference):
+    expression: str
+    member: str
+    symbol = AliasProperty[str]('expression')
     owners: tuple[str, ...]
     receiver_text: str
     no_owner_text: str

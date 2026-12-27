@@ -316,13 +316,6 @@ class AggregateSiteCountMetrics(FindingMetrics):
     def has_fewer_sites_than(self, head_site_count: int) -> bool:
         return (count := self.aggregate_site_count()) is not None and count < head_site_count
 
-@dataclass(frozen=True)
-class ForeignTypeSwitchMetrics(AggregateSiteCountMetrics):
-    foreign_owner: str
-    module_count: int
-
-    def aggregate_identity_key(self):
-        return f'foreign_owner={self.foreign_owner}'
 
 @dataclass(frozen=True)
 class RepeatedModuleExpressionMetrics(AggregateSiteCountMetrics):
@@ -556,15 +549,13 @@ class ProductAxisPick(SemanticRecord):
         home_module = raw.get('home_module')
         return cls(members=tuple((str(member) for member in raw_members)), name=str(raw['name']), judgement=str(raw['judgement']), home_module=None if home_module is None else str(home_module))
 
-@dataclass(frozen=True, kw_only=True)
-class BasePickExtensions:
-    hoisted_name: str | None = None
-    hoisted_judgement: str | None = None
-    consumer_methods: tuple[ConsumerMethodPick, ...] = ()
-    product_axes: tuple[ProductAxisPick, ...] = ()
 
 @dataclass(frozen=True)
-class DefaultSynthesizedBasePick(BasePickExtensions, SemanticRecord):
+class DefaultSynthesizedBasePick(SemanticRecord):
+    hoisted_name: str | None = field(default=None, kw_only=True)
+    hoisted_judgement: str | None = field(default=None, kw_only=True)
+    consumer_methods: tuple[ConsumerMethodPick, ...] = field(default=(), kw_only=True)
+    product_axes: tuple[ProductAxisPick, ...] = field(default=(), kw_only=True)
     name: str
     judgement: str
 
@@ -594,7 +585,11 @@ def _clean_pick_docstring(text: str) -> str:
     return ' '.join(text.replace('"', '').replace("'", '').split()) or 'Nominal shared declaration.'
 
 @dataclass(frozen=True)
-class DefaultBasePickSpec(BasePickExtensions):
+class DefaultBasePickSpec:
+    hoisted_name: str | None = field(default=None, kw_only=True)
+    hoisted_judgement: str | None = field(default=None, kw_only=True)
+    consumer_methods: tuple[ConsumerMethodPick, ...] = field(default=(), kw_only=True)
+    product_axes: tuple[ProductAxisPick, ...] = field(default=(), kw_only=True)
     owner: str
     name: str
     judgement: str
@@ -1061,12 +1056,10 @@ class RefactorPatternEvidence(SemanticRecord):
         if self.pattern_ids != tuple(sorted(set(self.pattern_ids))):
             raise ValueError('RefactorPatternEvidence requires unique patterns in stable id order.')
 
-@dataclass(frozen=True)
-class RefactorPatternEvidenceCarrier(SemanticRecord):
-    pattern_evidence: RefactorPatternEvidence
 
 @dataclass(frozen=True)
-class RefactorPlan(RefactorPatternEvidenceCarrier):
+class RefactorPlan(SemanticRecord):
+    pattern_evidence: RefactorPatternEvidence
     subsystem: str
     summary: str
     current_partial_view: str

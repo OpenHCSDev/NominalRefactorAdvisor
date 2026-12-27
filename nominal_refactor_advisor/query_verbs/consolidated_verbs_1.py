@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
 from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.codemod_arguments import BindLeadingArgArguments
+from nominal_refactor_advisor.codemod_cli import BindLeadingArgCodemodVerb
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.dependency_invalidation import SourceDependencyGraph
 from nominal_refactor_advisor.ghost_telemetry import GhostHitRecord, GhostTelemetryStore
@@ -610,7 +610,7 @@ def bound_argument_families_families(_wrapper_index: RepositoryQueryIndex, min_m
         record = index.classes_by_fqn[cls]
         sites = [f"{path} {scope.rpartition('.')[2]}: `{arg}` -> {', '.join(sorted(calls))}" for (path, scope, arg), calls in sorted(co_called[cls, leading].items()) if len({call.partition('@')[0] for call in calls}) >= 2]
         annotation = next((text for _cls, text in methods.values() if text), '')
-        rows.append(BoundArgumentFamily(location=f'{index.relpath(index.module_source_path(record.owner_module))}:{record.start_line}', owner=cls, parameter=f'{leading}: {annotation}' if annotation else leading, methods=tuple(sorted(methods)), introducers=tuple(sorted({introducer.rsplit('.', 1)[-1] for introducer, _ in methods.values()})), co_calls=tuple(sites), derived_pairs=tuple(sorted(derived[cls, leading], key=str)), wrapper_pairs=tuple(sorted((WrapperPair(name, sibling, fallback) for name, (introducer, _annotation) in methods.items() for sibling, fallback in [_wrapper_index.answered_from.get(f'{introducer}.{name}', ('', ''))] if sibling in methods and sibling != name), key=str)), codemod_hint=BindLeadingArgArguments.example_command(target_file=str(index.module_source_path(record.owner_module)), target_class=record.local_qualname, parameter=leading, root=str(index.root))))
+        rows.append(BoundArgumentFamily(location=f'{index.relpath(index.module_source_path(record.owner_module))}:{record.start_line}', owner=cls, parameter=f'{leading}: {annotation}' if annotation else leading, methods=tuple(sorted(methods)), introducers=tuple(sorted({introducer.rsplit('.', 1)[-1] for introducer, _ in methods.values()})), co_calls=tuple(sites), derived_pairs=tuple(sorted(derived[cls, leading], key=str)), wrapper_pairs=tuple(sorted((WrapperPair(name, sibling, fallback) for name, (introducer, _annotation) in methods.items() for sibling, fallback in [_wrapper_index.answered_from.get(f'{introducer}.{name}', ('', ''))] if sibling in methods and sibling != name), key=str)), codemod_hint=BindLeadingArgCodemodVerb.example_command(target_file=str(index.module_source_path(record.owner_module)), target_class=record.local_qualname, parameter=leading, root=str(index.root))))
     return sorted(rows, key=lambda row: row.strength, reverse=True)
 class BoundArgumentsQueryVerb(SubtreeScopedQueryVerb):
     verb_name = 'bound-arguments'

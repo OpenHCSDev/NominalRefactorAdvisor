@@ -288,10 +288,9 @@ def _class_ancestor_simple_names(class_index: CompactClassFamilyIndex, symbol: s
             names.add(anc_cls.simple_name); names.update(anc_cls.declared_base_names); names.update((ab.source_parts[-1] for ab in anc_cls.base_references if ab.source_parts))
     return frozenset(names)
 
-class _NonNominalAndCodecDetector(SingleProjectionSpecDetector[NonNominalAndCodecModuleProjection]):
-    primary_projection_family = NonNominalAndCodecModuleFamily
 
-class MappingDataclassCodecLandmineDetector(_NonNominalAndCodecDetector):
+class MappingDataclassCodecLandmineDetector(SingleProjectionSpecDetector[NonNominalAndCodecModuleProjection]):
+    primary_projection_family = NonNominalAndCodecModuleFamily
     detector_id = 'mapping_dataclass_codec_landmine'
     finding_spec = finding_spec_template(PatternId.MAPPING_DATACLASS_CODEC_LANDMINE, 'Container-inheriting `@dataclass` is silently intercepted by `FieldCodec` (IDEN-2 / BOUND-1)', "A `@dataclass` inheriting a codec-intercepted container (`Mapping`, `MutableMapping`, `dict`, `list`, `tuple`, `frozenset`) without declaring `WireValue`/`FieldRepresentation` is matched by `FieldCodec`'s container `ValueDecoder` ahead of dataclass decoding, so round-tripping silently decodes it back as a plain `dict`/`list`/`tuple`.", 'separate the read-only container view from the serialized `@dataclass` record, or implement `WireValue` (`to_wire`/`from_wire`) on the container dataclass', 'container-inheriting `@dataclass` participating in `FieldCodec` / `TypedTable` / `LockedStore` serialization', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.MRO_ORDERING), (ObservationTag.CLASS_FAMILY,))
     def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[NonNominalAndCodecModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
@@ -326,7 +325,8 @@ class MappingDataclassCodecLandmineDetector(_NonNominalAndCodecDetector):
                     matches.append((f"`{indexed.qualname}` is a `@dataclass` inheriting `{container_base}` without `WireValue`/`FieldRepresentation` while participating in `FieldCodec` serialization via `{witness.symbol}` (`FieldCodec` matches `{container_base}`'s container decoder ahead of dataclass decoding and silently decodes it back as a plain container); split the container view from the serialized record or inherit `WireValue`.", (primary,) if witness == primary else (primary, witness)))
         return matches
 
-class NonNominalRecordDeclarationDetector(_NonNominalAndCodecDetector):
+class NonNominalRecordDeclarationDetector(SingleProjectionSpecDetector[NonNominalAndCodecModuleProjection]):
+    primary_projection_family = NonNominalAndCodecModuleFamily
     detector_id = 'non_nominal_record_declaration'
     finding_spec = finding_spec_template(PatternId.NON_NOMINAL_RECORD_DECLARATION, 'Non-nominal structural record (`TypedDict` / `NamedTuple`) excluded from nominal MRO', "Internal `TypedDict` declarations (outside PEP 692 `Unpack` / `**kwargs` typing) and non-Numba `NamedTuple` domain records cannot inherit shared concrete bases or compose capabilities through Python's C3 MRO; promote them to `@dataclass(frozen=True, slots=True)` so NRA's inheritance graph can factor shared structure.", 'a nominal `@dataclass(frozen=True, slots=True)` participating in the class hierarchy', 'internal `TypedDict` or non-Numba `NamedTuple` structural record declaration', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.TYPE_LINEAGE), (ObservationTag.INTERFACE_IDENTITY,))
 
@@ -359,7 +359,8 @@ class NonNominalRecordDeclarationDetector(_NonNominalAndCodecDetector):
                 matches.append((msg, (SourceLocation(proj.file_path, line, sym),)))
         return matches
 
-class FreeFunctionReceiverClusterDetector(_NonNominalAndCodecDetector):
+class FreeFunctionReceiverClusterDetector(SingleProjectionSpecDetector[NonNominalAndCodecModuleProjection]):
+    primary_projection_family = NonNominalAndCodecModuleFamily
     detector_id = 'free_function_receiver_cluster'
     finding_spec = finding_spec_template(PatternId.FREE_FUNCTION_RECEIVER_CLUSTER, 'Same-module free-function cluster slices behaviour off a nominal receiver class', "Four or more top-level functions in the same module take the same module-declared nominal class as parameter 1 and read it, keeping cohesive behaviour outside that class's MRO where subclasses cannot override or inherit it (Paper1 Thm 4.6).", 'methods declared directly on the owning class in the same module', 'cluster of >= 4 top-level functions sharing a same-module nominal receiver parameter', (CapabilityTag.TYPE_LINEAGE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.INTERFACE_IDENTITY,))
     def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[NonNominalAndCodecModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:

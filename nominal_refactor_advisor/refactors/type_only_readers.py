@@ -28,9 +28,8 @@ from nominal_refactor_advisor.refactors.class_base import AddClassBaseOperation
 from nominal_refactor_advisor.refactors.class_overlap import _line_difference_edits, annotation_modes, in_order_states
 from nominal_refactor_advisor.refactors.module_move import ImportedNameOwner, PromoteGuardedImportOperation
 from nominal_refactor_advisor.refactors.source_insertion import EnsureImportOperation
-class TypeOnlyReadRefused(NeedsInput): pass
 
-class NoLowerBase(TypeOnlyReadRefused):
+class NoLowerBase(NeedsInput):
     def __init__(self, reader: str, name: str, *, file_path: str='', hub: str='', owner: str='') -> None:
         self.reader = reader
         self.name = name
@@ -39,7 +38,7 @@ class NoLowerBase(TypeOnlyReadRefused):
         self.owner = owner or hub
         super().__init__(f'`{reader}` reads `{name}` only as a type, but no base of `{name}` sits below it: a contract base declared below it, which the class inherits, is the input', NeededInput.OPERATION)
 
-class BaseIsImplementationMixin(TypeOnlyReadRefused):
+class BaseIsImplementationMixin(NeedsInput):
     def __init__(self, reader: str, name: str, bases: tuple[str, ...], *, file_path: str='', hub: str='', owner: str='') -> None:
         self.reader = reader
         self.name = name
@@ -49,10 +48,10 @@ class BaseIsImplementationMixin(TypeOnlyReadRefused):
         self.owner = owner or hub
         super().__init__(f'`{reader}` reads `{name}` only as a type, but its bases below it, ' + ', '.join((f'`{base}`' for base in bases)) + ', supply code and declare no contract (no abstract member, no registry family): a contract base declared below it, which the class inherits, is the input', NeededInput.OPERATION)
 
-class TypeCheckerReExport(TypeOnlyReadRefused):
+class TypeCheckerReExport(NeedsInput):
     def __init__(self, reader: str, names: tuple[str, ...]) -> None: super().__init__(f"`{reader}` guards {', '.join((f'`{name}`' for name in names))} but reads it nowhere: a re-export for type checkers, whose place is the module's owner's to decide", NeededInput.SOURCE_CHANGE)
 
-class AliasNotClass(TypeOnlyReadRefused):
+class AliasNotClass(NeedsInput):
     def __init__(self, reader: str, owner: str, name: str) -> None: super().__init__(f'`{reader}` reads `{name}` only as a type, but `{owner}.{name}` is a type alias, not a class: it has no base to name; the alias sitting below it is the input', NeededInput.OPERATION)
 
 class RetypeReachesConsumer(NeedsInput):

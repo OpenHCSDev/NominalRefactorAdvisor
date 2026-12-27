@@ -7,13 +7,10 @@ from collections.abc import Sequence
 
 from nominal_refactor_advisor.indirection_graph import IndirectionGraphReport, analyze
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
-from nominal_refactor_advisor.query_verbs.base import (
-    PlanEmittingQueryMixin,
-    SubtreeScopedQueryVerb,
-)
+from nominal_refactor_advisor.query_verbs.base import SubtreeScopedQueryVerb
 
 
-class IndirectionQueryVerb(PlanEmittingQueryMixin, SubtreeScopedQueryVerb):
+class IndirectionQueryVerb(SubtreeScopedQueryVerb):
     verb_name = 'indirection'
     help_text = (
         'Analyze global multi-hop callable indirection chains, *args/**kwargs and guard relays, '
@@ -144,3 +141,6 @@ class IndirectionQueryVerb(PlanEmittingQueryMixin, SubtreeScopedQueryVerb):
                 )
 
         return lines
+
+    @classmethod
+    def suppresses_read_footer(cls, args): return bool(args.emit_plan)

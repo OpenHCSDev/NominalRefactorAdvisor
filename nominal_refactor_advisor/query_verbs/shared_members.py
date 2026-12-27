@@ -16,7 +16,7 @@ from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryInd
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import LabelledKind, QueryClassRecord
 from nominal_refactor_advisor.query_report_rows import TextReportRow
-from nominal_refactor_advisor.query_verbs.base import MergedSiblingsQueryVerbMixin, PlanEmittingQueryMixin, SubtreeScopedQueryVerb
+from nominal_refactor_advisor.query_verbs.base import MergedSiblingsQueryVerbMixin, SubtreeScopedQueryVerb
 from nominal_refactor_advisor.refactors.compose_bases import collect_direct_base_introspection_sites
 from enum import Enum
 _ENUM_BASE_NAMES = frozenset({'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum'})
@@ -409,7 +409,7 @@ class SharedDeclarations:
         return pairs
     def chain_steps(self, blocks: Sequence[SharedBlock], *, limit: ResultLimit) -> list[list[str]]: return [step for _block, step in self.chain_step_pairs(blocks, limit=limit)]
 
-class SharedMembersQueryVerb(PlanEmittingQueryMixin, MergedSiblingsQueryVerbMixin, SubtreeScopedQueryVerb):
+class SharedMembersQueryVerb(MergedSiblingsQueryVerbMixin, SubtreeScopedQueryVerb):
     verb_name = 'shared-members'
     help_text = 'Declarations several classes each write (single-repo or --with cross-repo): maximal class x member blocks, ranked by the copies hoisting them into one mixin (or one composite base) deletes'
     @classmethod
@@ -432,3 +432,6 @@ class SharedMembersQueryVerb(PlanEmittingQueryMixin, MergedSiblingsQueryVerbMixi
             plan_payload: dict[str, object] = {'root': str(index.root), 'kind': args.kind.label, 'in_subtrees': list(cls.scoped_subtrees(args)), 'suppressed_classitis_blocks': grid.suppressed_classitis_blocks, 'steps': steps, 'chain_command': f'nra codemod chain --root {index.root} --skip-unproved --plan -'}
             return QueryResult.from_lines([repr({'steps': steps})], plan_payload)
         return QueryResult.from_lines([cls.heading(index, args), f"  summary: kind={args.kind.label} classes={len(classes)} shared declarations={len(grid.columns)} blocks={len(blocks)} copies={sum((block.copies for block in blocks))}{(f' suppressed_2_leaf_classitis={grid.suppressed_classitis_blocks}' if grid.suppressed_classitis_blocks else '')}", *([f'  stopped after {grid.max_extents} class sets: blocks below are incomplete'] if grid.truncated else []), *(line for block in args.limit.take(blocks) for line in block.lines()), *args.limit.more(len(blocks), '  ')], {'root': str(index.root), 'kind': args.kind.label, 'in_subtrees': list(cls.scoped_subtrees(args)), 'suppressed_classitis_blocks': grid.suppressed_classitis_blocks, 'blocks': [block.to_payload() for block in blocks]})
+
+    @classmethod
+    def suppresses_read_footer(cls, args): return bool(args.emit_plan)

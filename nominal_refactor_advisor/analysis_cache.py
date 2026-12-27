@@ -403,17 +403,14 @@ class DetectorRegistrySignature:
         class_dict = vars(detector_type)
         return DetectorTypeSignature(registered_key=registered_key, implementation_import_path=detector_type.__module__, qualname=detector_type.__qualname__, first_lineno=int(class_dict['__firstlineno__']) if '__firstlineno__' in class_dict else 0, implementation_source_hash=detector_implementation_hash(detector_type))
 
+
 @dataclass(frozen=True, kw_only=True)
-class AnalysisCacheEntryContext:
+class AnalysisCacheIdentity:
     config: DetectorConfig
     detector_registry: DetectorRegistrySignature
     python_version: PythonVersion
     presentation_roots: tuple[str, ...] = field(default=(), compare=False, repr=False)
     schema: int = analysis_cache_schema
-    def store_summary_and_latest_pointer(self, storage, owner, findings, latest_pointer_policy): return None
-
-@dataclass(frozen=True, kw_only=True)
-class AnalysisCacheIdentity(AnalysisCacheEntryContext):
     engine: AnalysisEngineSignature = field(default_factory=AnalysisEngineSignature.current)
     roots: tuple[str, ...]
     source_files: tuple[SourceFileSignature, ...]
@@ -450,7 +447,12 @@ class AnalysisCacheIdentity(AnalysisCacheEntryContext):
         if latest_pointer_policy is AnalysisLatestPointerPolicy.UPDATE: owner._store_latest(self, findings, storage)
 
 @dataclass(frozen=True, kw_only=True)
-class AnalysisCacheFamilyIdentity(AnalysisCacheEntryContext):
+class AnalysisCacheFamilyIdentity:
+    config: DetectorConfig
+    detector_registry: DetectorRegistrySignature
+    python_version: PythonVersion
+    presentation_roots: tuple[str, ...] = field(default=(), compare=False, repr=False)
+    schema: int = analysis_cache_schema
     engine: AnalysisEngineSignature = field(default_factory=AnalysisEngineSignature.current)
     roots: tuple[str, ...]
     source_file_paths: tuple[str, ...]
@@ -469,6 +471,8 @@ class AnalysisCacheFamilyIdentity(AnalysisCacheEntryContext):
         if self.report_filter_roots: payload += repr(self.report_filter_roots).encode('utf-8')
         return hashlib.blake2s(payload, digest_size=16).hexdigest()
 
+    def store_summary_and_latest_pointer(self, storage, owner, findings, latest_pointer_policy): return None
+
 @dataclass(frozen=True, kw_only=True)
 class PerModuleAnalysisCacheFamilyIdentity(ReprCacheTokenMixin):
     config: DetectorConfig
@@ -486,16 +490,18 @@ class PerModuleAnalysisCacheFamilyIdentity(ReprCacheTokenMixin):
         return cls(config=config, python_version=PythonVersion.running(), source_file=ModuleSourceSignature(path=checkout_relative_path(path, effective_roots), parsed_import_name=module_name, source_hash=semantic_hash, declared_python=DeclaredInterpreter.of(path).lowest), presentation_roots=presentation_root_texts(effective_roots))
 
 @dataclass(frozen=True, kw_only=True)
-class GlobalDetectorAnalysisCacheIdentity(ReprCacheTokenMixin, AnalysisCacheEntryContext):
+class GlobalDetectorAnalysisCacheIdentity(ReprCacheTokenMixin):
+    config: DetectorConfig
+    detector_registry: DetectorRegistrySignature
+    python_version: PythonVersion
+    presentation_roots: tuple[str, ...] = field(default=(), compare=False, repr=False)
+    schema: int = analysis_cache_schema
     context_signature: str
     @classmethod
     def from_global_context(cls, config, detector_type, context_signature, presentation_roots=()): return cls(config=config, detector_registry=DetectorRegistrySignature.from_detector_types((detector_type,)), python_version=PythonVersion.running(), context_signature=context_signature, presentation_roots=presentation_root_texts(presentation_roots))
-@dataclass(frozen=True, kw_only=True)
-class GlobalDetectorFamilyAnalysisCacheIdentity(ReprCacheTokenMixin, AnalysisCacheEntryContext):
-    context_signature: str
-    @classmethod
-    def from_global_context(cls, config, detector_types, context_signature, presentation_roots=()): return cls(config=config, detector_registry=DetectorRegistrySignature.from_detector_types(detector_types), python_version=PythonVersion.running(), context_signature=context_signature, presentation_roots=presentation_root_texts(presentation_roots))
-AnalysisCacheEntryIdentity: TypeAlias = AnalysisCacheIdentity | GlobalDetectorAnalysisCacheIdentity | GlobalDetectorFamilyAnalysisCacheIdentity
+
+    def store_summary_and_latest_pointer(self, storage, owner, findings, latest_pointer_policy): return None
+AnalysisCacheEntryIdentity: TypeAlias = AnalysisCacheIdentity | GlobalDetectorAnalysisCacheIdentity | GlobalDetectorAnalysisCacheIdentity
 AnalysisCacheLookupLoader: TypeAlias = Callable[[AnalysisCacheIdentity], AnalysisCacheLookup]
 AnalysisLatestFindingLookup: TypeAlias = tuple[AnalysisCacheIdentity, tuple[RefactorFinding, ...]]
 

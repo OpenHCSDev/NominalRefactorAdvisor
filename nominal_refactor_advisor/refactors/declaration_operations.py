@@ -20,9 +20,7 @@ class DeclarationMutationOperationABC(SourceReprovedOperation):
         return (authority := type(self).source_authority(node=node, source=snapshot.sources_by_file_path[target.file_path])).geometry.physical_edits(file_path=target.file_path, replacements=(authority.replacement(self.replacement_source),), rationale=self.rationale or f'{self.operation_key()} on {target.qualname!r}.')
 
 @dataclass(frozen=True, kw_only=True)
-class DeclarationDecoratorsPayload:
+class ReplaceDeclarationDecoratorsOperation(DeclarationMutationOperationABC):
     decorators_source: str = codemod_payload_field(EmptyDefaultStringPayloadValueCodec(), default='')
     replacement_source = AliasProperty[str]('decorators_source')
-@dataclass(frozen=True, kw_only=True)
-class ReplaceDeclarationDecoratorsOperation(DeclarationDecoratorsPayload, DeclarationMutationOperationABC):
     source_authority = DeclarationDecoratorsSourceAuthority

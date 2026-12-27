@@ -252,12 +252,10 @@ class DirectAttributeAccessProof:
 
     def edits(self, snapshot, rationale): return (SourceTextGeometry(snapshot.sources_by_file_path[self.file_path]).nominal_edit(file_path=self.file_path, replacements=self.replacements, rationale=rationale),)
 @dataclass(frozen=True, kw_only=True)
-class _AttributeProbeOperation(RepositorySourceReprovedOperation):
+class DirectAttributeAccessOperation(RepositorySourceReprovedOperation):
     target: SourceRewriteTarget
     receiver_source: str
     site_lines: tuple[int, ...]
-@dataclass(frozen=True, kw_only=True)
-class DirectAttributeAccessOperation(_AttributeProbeOperation):
     operation_key_value: ClassVar[str] = 'direct_attribute_access'
     def source_edits_from_snapshot(self, snapshot): return (proof := DirectAttributeAccessProof.proved(snapshot, self.target, self.receiver_source, self.site_lines)).edits(snapshot, self.rationale_text(proof.rationale()))
 __all__ = ('DirectAttributeAccessOperation', 'DirectAttributeAccessProof', 'NamedAttributeFindingRecipeSynthesizer', 'name_is_shadowed_in_scope', 'verify_guaranteed_receiver_attribute')

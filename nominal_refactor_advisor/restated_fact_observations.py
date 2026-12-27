@@ -49,15 +49,8 @@ class RestatingSiteModule:
     sites: tuple[RestatingSite, ...]
 RestatingSiteModuleT = TypeVar('RestatingSiteModuleT', bound=RestatingSiteModule)
 
-class SiteModuleFamily(ShapeFamily[RestatingSiteModuleT]):
-    _registry_skip = True
-    @classmethod
-    @abstractmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]: raise NotImplementedError
-    @staticmethod
-    def site(parsed_module: ParsedModule, node: ast.expr | ast.stmt | ast.arg | ast.alias, symbol: str, group: str, detail: tuple[str, ...]) -> RestatingSite: return RestatingSite(file_path=parsed_module.file_path, lineno=node.lineno, symbol=symbol, group=group, detail=detail)
 
-class RestatingSiteFamily(SiteModuleFamily[RestatingSiteModuleT]):
+class RestatingSiteFamily(ShapeFamily[RestatingSiteModuleT]):
     focused_report_local_only = True
     _registry_skip = True
     item_type = RestatingSiteModule
@@ -71,6 +64,19 @@ class RestatingSiteFamily(SiteModuleFamily[RestatingSiteModuleT]):
 
     @classmethod
     def has_focused_report_targets(cls, items): return any((bool(item.sites) for item in items))
+
+    @classmethod
+    @abstractmethod
+    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]: raise NotImplementedError
+
+    @staticmethod
+    def site(
+        parsed_module: ParsedModule,
+        node: ast.expr | ast.stmt | ast.arg | ast.alias,
+        symbol: str,
+        group: str,
+        detail: tuple[str, ...],
+    ) -> RestatingSite: return RestatingSite(file_path=parsed_module.file_path, lineno=node.lineno, symbol=symbol, group=group, detail=detail)
 
 def restating_site(parsed_module: ParsedModule, node: ast.expr | ast.stmt | ast.arg | ast.alias, symbol: str, group: str, detail: tuple[str, ...]) -> RestatingSite:
     return RestatingSite(file_path=parsed_module.file_path, lineno=node.lineno, symbol=symbol, group=group, detail=detail)

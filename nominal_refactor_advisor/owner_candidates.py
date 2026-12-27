@@ -14,12 +14,13 @@ from typing import ClassVar, TypeVar
 from nominal_refactor_advisor.audit.family import snake_case
 from nominal_refactor_advisor.class_index import CompactIndexedClass, DataclassFrozenness
 from nominal_refactor_advisor.receipts import KeywordCuredReceipt, Receipt, ReceiptKind, ReorderingReceipt, ScoredByReceipts
-from nominal_refactor_advisor.models import BasePickExtensions, DeclaredBasePickMetrics, DefaultSynthesizedBasePick
+from nominal_refactor_advisor.models import DeclaredBasePickMetrics, DefaultSynthesizedBasePick
 from nominal_refactor_advisor.fresh_names import has_numbered_declaration_suffix, reserve_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from functools import partial
+from nominal_refactor_advisor.models import ConsumerMethodPick, ProductAxisPick
 MINIMUM_SHARED_WEIGHT = 1.5
 "Declared bound on what is worth a verdict: the shared declarations' own receipts\nmust reach this weight (one method, a valued declaration and an annotation, or\nthree annotations). A lone shared field is not reported at all."
 
@@ -126,19 +127,13 @@ class OwnerCandidate(ScoredByReceipts, SemanticRecord):
     def ranked_text(candidates: Iterable[OwnerCandidate]) -> str:
         return '; '.join((f'{candidate.confidence:.2f} {candidate.describe()} (' + ', '.join((f'{receipt.weight:+.2f} {receipt.kind.value}' for receipt in candidate.receipts)) + ')' for candidate in candidates))
 
+
 @dataclass(frozen=True, kw_only=True)
-class BlockOwnerCandidate(OwnerCandidate):
+class SharedBaseOwner(OwnerCandidate):
+
     composers: tuple[str, ...]
     block: tuple[str, ...]
     keeps_both_copies: ClassVar[bool] = True
-
-    def with_kept_copy_refusal(self, refusal):
-        return replace(self, receipts=(*self.receipts, refusal))
-
-
-@dataclass(frozen=True, kw_only=True)
-class SharedBaseOwner(BlockOwnerCandidate):
-
     symbol: str = ''
     def describe(self):
         return f'shared base `{self.symbol}`'
@@ -147,8 +142,14 @@ class SharedBaseOwner(BlockOwnerCandidate):
     def subject(self) -> tuple[str, ...]:
         return (self.symbol,)
 
+    def with_kept_copy_refusal(self, refusal):
+        return replace(self, receipts=(*self.receipts, refusal))
+
 @dataclass(frozen=True, kw_only=True)
-class ExistingClassOwner(BlockOwnerCandidate):
+class ExistingClassOwner(OwnerCandidate):
+    composers: tuple[str, ...]
+    block: tuple[str, ...]
+    keeps_both_copies: ClassVar[bool] = True
     symbol: str = ''
     held: tuple[str, ...] = ()
 
@@ -159,18 +160,29 @@ class ExistingClassOwner(BlockOwnerCandidate):
     def subject(self) -> tuple[str, ...]:
         return (self.symbol,)
 
+    def with_kept_copy_refusal(self, refusal):
+        return replace(self, receipts=(*self.receipts, refusal))
+
 @dataclass(frozen=True, kw_only=True)
-class ComposeExistingOwner(BlockOwnerCandidate):
+class ComposeExistingOwner(OwnerCandidate):
+    composers: tuple[str, ...]
+    block: tuple[str, ...]
+    keeps_both_copies: ClassVar[bool] = True
     symbols: tuple[str, ...] = ()
     subject = AliasProperty[tuple[str, ...]]('symbols')
 
     def describe(self):
         return 'existing classes ' + ' + '.join((f'`{symbol}`' for symbol in self.symbols))
 
+    def with_kept_copy_refusal(self, refusal):
+        return replace(self, receipts=(*self.receipts, refusal))
+
 
 @dataclass(frozen=True, kw_only=True)
-class DeleteAndRedirectOwner(BlockOwnerCandidate):
+class DeleteAndRedirectOwner(OwnerCandidate):
 
+    composers: tuple[str, ...]
+    block: tuple[str, ...]
     symbol: str = ''
     keeps_both_copies: ClassVar[bool] = False
     subject = AliasProperty[tuple[str, ...]]('composers')
@@ -181,8 +193,10 @@ class DeleteAndRedirectOwner(BlockOwnerCandidate):
         return self
 
 @dataclass(frozen=True, kw_only=True)
-class HoldSourceOwner(BlockOwnerCandidate):
+class HoldSourceOwner(OwnerCandidate):
 
+    composers: tuple[str, ...]
+    block: tuple[str, ...]
     symbol: str = ''
     keeps_both_copies: ClassVar[bool] = False
     subject = AliasProperty[tuple[str, ...]]('composers')
@@ -200,7 +214,10 @@ def _concatenated_block_mixin_name(block: tuple[str, ...]) -> str | None:
     return None if len(block) < 2 else f"{_pascal_name('_'.join(block[:2]), 'Shared')}Mixin"
 
 @dataclass(frozen=True, kw_only=True)
-class NewMixinOwner(BlockOwnerCandidate):
+class NewMixinOwner(OwnerCandidate):
+    composers: tuple[str, ...]
+    block: tuple[str, ...]
+    keeps_both_copies: ClassVar[bool] = True
     anchor: str
     uses_existing_module: ClassVar[bool] = True
 
@@ -233,6 +250,9 @@ class NewMixinOwner(BlockOwnerCandidate):
     @classmethod
     def declaration_location_phrase(cls, module_name):
         return f'a new class in `{module_name}`'
+
+    def with_kept_copy_refusal(self, refusal):
+        return replace(self, receipts=(*self.receipts, refusal))
 
 @dataclass(frozen=True, kw_only=True)
 class NewModuleMixinOwner(NewMixinOwner):
@@ -280,7 +300,11 @@ class OwnerPickOutcome(SemanticRecord):
     detail: str
 
 @dataclass(frozen=True)
-class OwnerPick(BasePickExtensions, SemanticRecord):
+class OwnerPick(SemanticRecord):
+    hoisted_name: str | None = field(default=None, kw_only=True)
+    hoisted_judgement: str | None = field(default=None, kw_only=True)
+    consumer_methods: tuple[ConsumerMethodPick, ...] = field(default=(), kw_only=True)
+    product_axes: tuple[ProductAxisPick, ...] = field(default=(), kw_only=True)
     DEFAULT_SYNTHESIZED_BECAUSE: ClassVar[str] = 'default_synthesized'
     finding: str
     owner: str | None
@@ -543,7 +567,7 @@ class BlockOwnerQuestion:
     def candidates(self) -> tuple[OwnerCandidate, ...]:
         covering = self._covering_owners()
         composed = (self._covering_candidate(covering),) if covering else ()
-        found: tuple[BlockOwnerCandidate, ...] = (*self._shared_bases(), *self._existing_classes(), *composed, *self._new_mixins(covering, any((owner.permitted for owner in composed))))
+        found: tuple[SharedBaseOwner | ExistingClassOwner | ComposeExistingOwner | DeleteAndRedirectOwner | HoldSourceOwner | NewMixinOwner, ...] = (*self._shared_bases(), *self._existing_classes(), *composed, *self._new_mixins(covering, any((owner.permitted for owner in composed))))
         if (copy := self._copy()) is None:
             return ranked(found)
         copier, source, locations = copy
@@ -559,7 +583,7 @@ class BlockOwnerQuestion:
                 return (copier, source, locations)
         return None
 
-    def _copy_owner(self, copier: CompactIndexedClass, source: CompactIndexedClass, locations: tuple[SourceLocation, ...]) -> BlockOwnerCandidate:
+    def _copy_owner(self, copier: CompactIndexedClass, source: CompactIndexedClass, locations: tuple[SourceLocation, ...]) -> SharedBaseOwner | ExistingClassOwner | ComposeExistingOwner | DeleteAndRedirectOwner | HoldSourceOwner | NewMixinOwner:
         receipt = Receipt(OwnerReceiptKind.COPIES_ONE_VALUE, f'`{copier.qualname}` copies the block off one value field by field', locations[:4], count=len(locations))
         cost = OwnerCost(statements_rewritten=len(self.block) + len(locations), imports_added=0, cycles_created=0)
         if self.declared_names(copier.symbol) <= self.declared_names(source.symbol):
@@ -903,4 +927,4 @@ def ranked(candidates: Iterable[CandidateT]) -> tuple[CandidateT, ...]:
 
 def _location(indexed_class: CompactIndexedClass) -> SourceLocation:
     return SourceLocation(indexed_class.file_path, indexed_class.line, indexed_class.qualname)
-__all__ = ('BlockOwnerCandidate', 'BlockOwnerQuestion', 'ExistingClassOwner', 'ComposeExistingOwner', 'ModuleImportGraph', 'HoldSourceOwner', 'NewMixinOwner', 'NewModuleMixinOwner', 'DeleteAndRedirectOwner', 'OwnerCandidate', 'OwnerCost', 'Receipt', 'OwnerReceiptKind', 'SharedBaseOwner', 'ranked')
+__all__ = ('BlockOwnerQuestion', 'ExistingClassOwner', 'ComposeExistingOwner', 'ModuleImportGraph', 'HoldSourceOwner', 'NewMixinOwner', 'NewModuleMixinOwner', 'DeleteAndRedirectOwner', 'OwnerCandidate', 'OwnerCost', 'Receipt', 'OwnerReceiptKind', 'SharedBaseOwner', 'ranked')

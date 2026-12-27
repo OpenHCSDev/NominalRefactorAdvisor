@@ -16,21 +16,7 @@ from nominal_refactor_advisor.source_location import SourceLocation, stable_sour
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 SourceTargetIdentityValueT = TypeVar('SourceTargetIdentityValueT', str, str | None)
 
-@dataclass(frozen=True, kw_only=True)
-class SourceTargetIdentity(Generic[SourceTargetIdentityValueT]):
-    target_id: SourceTargetIdentityValueT
-    file_path: SourceTargetIdentityValueT
 
-@dataclass(frozen=True, kw_only=True)
-class AstTargetGeometryKey:
-    qualname: str
-    line: int
-    end_line: int
-
-@dataclass(frozen=True, kw_only=True)
-class SourceTargetSpan(SourceTargetIdentity[str], AstTargetGeometryKey):
-    target_id: str
-    file_path: str
 IndexKeyT = TypeVar('IndexKeyT')
 IndexValueT = TypeVar('IndexValueT')
 AstTargetNode: TypeAlias = ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
@@ -214,10 +200,10 @@ def evidence_digest_builder_append_finding(_source_location_index: UniqueIdentit
         _source_location_index.add(evidence_id, source_location, source_location)
         _finding_ids_by_evidence_id.append(evidence_id, finding.stable_id)
 
-def evidence_digest_builder_build(_source_location_index: UniqueIdentityIndexAuthority[str, SourceLocation, SourceLocation], _finding_ids_by_evidence_id: TupleListIndexBuilder[str, str], *, file_ids_by_path: dict[str, str], target_resolver: EvidenceTargetResolver) -> tuple[EvidenceDigest, ...]:
+def evidence_digest_builder_build(_source_location_index: UniqueIdentityIndexAuthority[str, SourceLocation, SourceLocation], _finding_ids_by_evidence_id: TupleListIndexBuilder[str, str], *, file_ids_by_path: dict[str, str], target_resolver: TargetsByFileIndex) -> tuple[EvidenceDigest, ...]:
     finding_ids_by_evidence = _finding_ids_by_evidence_id.to_tuple_index()
     source_locations_by_id = _source_location_index.values_by_handle()
-    return tuple((EvidenceDigest(evidence_id=evidence_id, file_id=file_ids_by_path.get(source_location.file_path, None), file_path=source_location.file_path, line=source_location.line, symbol=source_location.symbol, finding_ids=sorted_tuple(set(finding_ids_by_evidence[evidence_id])), target_ids=target_resolver.target_ids_for_evidence(source_location)) for evidence_id, source_location in sorted(source_locations_by_id.items())))
+    return tuple((EvidenceDigest(evidence_id=evidence_id, file_id=file_ids_by_path.get(source_location.file_path, None), file_path=source_location.file_path, line=source_location.line, symbol=source_location.symbol, finding_ids=sorted_tuple(set(finding_ids_by_evidence[evidence_id])), target_ids=_evidence_target_resolver_target_ids_for_evidence(target_resolver, source_location)) for evidence_id, source_location in sorted(source_locations_by_id.items())))
 
 @dataclass
 class TupleListIndexBuilder(Generic[IndexKeyT, IndexValueT]):
@@ -347,22 +333,22 @@ class SourceIndex:
                         keys_by_target_id[target_id] = SourceTargetKey(target_id=target_id, label=f'{target.file_path}:{target.qualname}')
         return tuple((keys_by_target_id[target_id] for target_id in sorted(keys_by_target_id)))
 
-@dataclass(frozen=True)
-class IndexedSourceAuthority:
-    source_index: SourceIndex
-    sources_by_file_path: Mapping[str, str]
 
-@dataclass(frozen=True)
-class CodemodSourceIndexReport:
-    source_index: SourceIndex = field()
-    target_count = property(lambda self: len(self.source_index.ast_targets))
-    file_count = property(lambda self: len(self.source_index.files))
-    evidence_count = property(lambda self: len(self.source_index.evidence))
-    files = property(lambda self: self.source_index.files)
-    ast_targets = property(lambda self: self.source_index.ast_targets)
-    evidence = property(lambda self: self.source_index.evidence)
-    target_ids_by_finding_id = property(lambda self: self.source_index.target_ids_by_finding_id)
-    finding_ids_by_target_id = property(lambda self: self.source_index.finding_ids_by_target_id)
+codemod_source_index_report_target_count = property(lambda self: len(self.source_index.ast_targets))
+
+codemod_source_index_report_file_count = property(lambda self: len(self.source_index.files))
+
+codemod_source_index_report_evidence_count = property(lambda self: len(self.source_index.evidence))
+
+codemod_source_index_report_files = property(lambda self: self.source_index.files)
+
+codemod_source_index_report_ast_targets = property(lambda self: self.source_index.ast_targets)
+
+codemod_source_index_report_evidence = property(lambda self: self.source_index.evidence)
+
+codemod_source_index_report_target_ids_by_finding_id = property(lambda self: self.source_index.target_ids_by_finding_id)
+
+codemod_source_index_report_finding_ids_by_target_id = property(lambda self: self.source_index.finding_ids_by_target_id)
 
 @dataclass(frozen=True)
 class AstTargetNodeIndex:
@@ -518,38 +504,33 @@ def _ast_target_digest_family_collect(parsed_module):
     return list(parsed_module.fact(_module_ast_target_artifacts_fact).targets)
 AstTargetDigestFamily = collected_family('AstTargetDigestFamily', _ast_target_digest_family_collect, item_type=AstTargetDigest)
 
-@dataclass(frozen=True)
-class EvidenceTargetResolver:
-    targets_by_file: TargetsByFileIndex
+def _evidence_target_resolver_target_ids_for_evidence(self: TargetsByFileIndex, evidence: SourceLocation) -> tuple[str, ...]:
+    symbol = evidence.subject_symbol
+    symbol_matches: list[AstTargetDigest] = []
+    non_module_matches: list[AstTargetDigest] = []
+    module_matches: list[AstTargetDigest] = []
+    line_matches: list[AstTargetDigest] = []
+    for target in self.get(evidence.file_path, ()):
+        if not target.contains_line(evidence.line):
+            continue
+        line_matches.append(target)
+        if target.matches_symbol(symbol):
+            symbol_matches.append(target)
+        if target.node_kind.is_module:
+            module_matches.append(target)
+        else:
+            non_module_matches.append(target)
+    return _evidence_target_resolver_target_ids(symbol_matches) if symbol_matches else _evidence_target_resolver_target_ids(non_module_matches) if non_module_matches else _evidence_target_resolver_target_ids(module_matches) if module_matches else _evidence_target_resolver_target_ids(line_matches)
 
-    def target_ids_for_evidence(self, evidence: SourceLocation) -> tuple[str, ...]:
-        symbol = evidence.subject_symbol
-        symbol_matches: list[AstTargetDigest] = []
-        non_module_matches: list[AstTargetDigest] = []
-        module_matches: list[AstTargetDigest] = []
-        line_matches: list[AstTargetDigest] = []
-        for target in self.targets_by_file.get(evidence.file_path, ()):
-            if not target.contains_line(evidence.line):
-                continue
-            line_matches.append(target)
-            if target.matches_symbol(symbol):
-                symbol_matches.append(target)
-            if target.node_kind.is_module:
-                module_matches.append(target)
-            else:
-                non_module_matches.append(target)
-        return self._target_ids(symbol_matches) if symbol_matches else self._target_ids(non_module_matches) if non_module_matches else self._target_ids(module_matches) if module_matches else self._target_ids(line_matches)
-
-    @staticmethod
-    def _target_ids(targets: Iterable[AstTargetDigest]) -> tuple[str, ...]:
-        return tuple((target.target_id for target in targets))
+def _evidence_target_resolver_target_ids(targets: Iterable[AstTargetDigest]) -> tuple[str, ...]:
+    return tuple((target.target_id for target in targets))
 
 def evidence_digests_authority_digests(file_ids_by_path: dict[str, str], targets_by_file: TargetsByFileIndex, findings: Iterable[RefactorFinding]) -> tuple[EvidenceDigest, ...]:
     _builder__source_location_index: UniqueIdentityIndexAuthority[str, SourceLocation, SourceLocation] = UniqueIdentityIndexAuthority()
     _builder__finding_ids_by_evidence_id: TupleListIndexBuilder[str, str] = TupleListIndexBuilder()
     for finding in findings:
         evidence_digest_builder_append_finding(_builder__source_location_index, _builder__finding_ids_by_evidence_id, finding)
-    return evidence_digest_builder_build(_builder__source_location_index, _builder__finding_ids_by_evidence_id, file_ids_by_path=file_ids_by_path, target_resolver=EvidenceTargetResolver(targets_by_file))
+    return evidence_digest_builder_build(_builder__source_location_index, _builder__finding_ids_by_evidence_id, file_ids_by_path=file_ids_by_path, target_resolver=(targets_by_file))
 
 @dataclass(frozen=True)
 class SourceIndexBuildAuthority:

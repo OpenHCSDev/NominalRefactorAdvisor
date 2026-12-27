@@ -22,8 +22,6 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.probe_owner import MethodOwnerReceiverProof
 from nominal_refactor_advisor.refactors.constant_subtype_answer import _contains_super_call, _statement_full_line_span
 from nominal_refactor_advisor.refactors.threaded_absence import (
-    NewNominalFamilyMethodSpecMixin,
-    _ResolvedFamilyHierarchyMixin,
     _is_abstract_or_stub_body,
     _locate_class_method,
     _module_exports_name,
@@ -41,6 +39,7 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
 from nominal_refactor_advisor.relocation_observations import function_nodes
 from functools import partial
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
+from nominal_refactor_advisor.codemod_payload import OptionalStringPayloadValueCodec
 _PURE_ITER_BUILTINS = frozenset(('tuple', 'list', 'set', 'frozenset', 'iter'))
 _SINGLE_ELEM_CONTAINER_NAMES = frozenset(('Iterable', 'Sequence', 'Collection'))
 
@@ -102,7 +101,10 @@ class _HierarchyOverrideMember:
         return tuple(reps)
 
 @dataclass(frozen=True, kw_only=True)
-class _ResolvedZeroOneHierarchy(_ResolvedFamilyHierarchyMixin):
+class _ResolvedZeroOneHierarchy:
+    family_anchor_line: int
+    reaching_symbols: frozenset[str]
+    owner_qualnames_by_file: Mapping[str, frozenset[str]]
     family_file_path: str
     element_type: ast.expr
     members: tuple[_HierarchyOverrideMember, ...]
@@ -453,7 +455,11 @@ def _collect_closed_consumers(snapshot: CodemodSourceSnapshot, source_path: str,
     return tuple(consumers)
 
 @dataclass(frozen=True, kw_only=True)
-class ZeroOneTupleProof(EnclosedFunctionMixin, ABC, NewNominalFamilyMethodSpecMixin):
+class ZeroOneTupleProof(EnclosedFunctionMixin, ABC):
+    family_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    family_docstring: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    method_docstring: str | None = codemod_payload_field(OptionalStringPayloadValueCodec(), default=None)
     family_file_path: str
     element_type: ast.expr
     members: tuple[_HierarchyOverrideMember, ...]
@@ -536,8 +542,11 @@ class ZeroOneTupleProof(EnclosedFunctionMixin, ABC, NewNominalFamilyMethodSpecMi
         return (*extra_edits, *tuple((SourceTextGeometry(snapshot.sources_by_file_path[file_path]).nominal_edit(file_path=file_path, replacements=tuple(sorted(reps, key=lambda item: (item.start_offset, item.end_offset))), rationale=rationale) for file_path, reps in replacements_by_file.items())))
 
 @dataclass(frozen=True, kw_only=True)
-class ZeroOneTupleToFamilyOperation(RepositorySourceReprovedOperation, NewNominalFamilyMethodSpecMixin):
+class ZeroOneTupleToFamilyOperation(RepositorySourceReprovedOperation):
+    family_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    family_docstring: str = codemod_payload_field(RequiredStringPayloadValueCodec())
     method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec(), default='apply')
+    method_docstring: str | None = codemod_payload_field(OptionalStringPayloadValueCodec(), default=None)
     def __post_init__(self) -> None:
         for label, ident in (('family_name', self.family_name), ('method_name', self.method_name)):
             if not ident.isidentifier() or keyword_module.iskeyword(ident) or (ident.startswith('__') and ident.endswith('__')): raise ValueError(f'{label} `{ident}` must be a valid non-dunder identifier')

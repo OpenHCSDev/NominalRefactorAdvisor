@@ -24,10 +24,16 @@ from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
-from nominal_refactor_advisor.refactors.exact_key_set import FilePathImportEditsFields, import_dataclasses_edit, import_edit_for_symbol, matching_dataclass_authorities, matching_declared_family_authorities
+from nominal_refactor_advisor.refactors.exact_key_set import (
+    import_dataclasses_edit,
+    import_edit_for_symbol,
+    matching_dataclass_authorities,
+    matching_declared_family_authorities,
+)
 from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 from nominal_refactor_advisor.semantic_match import as_ast
+from nominal_refactor_advisor.class_index import CompactIndexedClass
 _TOKEN_SPLIT_RE = re.compile('[^A-Za-z0-9]+')
 _ROSTER_CONTAINER_AST_TYPES = (ast.Tuple, ast.Set, ast.List)
 
@@ -212,7 +218,11 @@ def _resolve_finding_roster(finding: RefactorFinding, module_node: ast.Module) -
     return matches[0] if len(matches) == 1 else next(((kind, literals, nodes) for kind, literals, nodes in matches if f'repeats {kind} literals {literals!r}' in finding.summary), None)
 
 @dataclass(frozen=True, kw_only=True)
-class DeriveRepeatedLiteralRosterProof(FilePathImportEditsFields):
+class DeriveRepeatedLiteralRosterProof:
+    file_path: str
+    owner: CompactIndexedClass
+    replacement_expr: str
+    import_edits: tuple[NominalSourceEdit, ...]
     occurrences: tuple[ast.Set, ...]
     @classmethod
     def proved(cls, snapshot: CodemodSourceSnapshot, site_file_path: str, literals: tuple[str, ...], owner_target: SourceRewriteTarget) -> DeriveRepeatedLiteralRosterProof:
