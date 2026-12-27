@@ -238,7 +238,7 @@ class HorizontalSubclassExplosionDetector(SingleProjectionSpecDetector[SlopFacto
             if len(direct_concrete) < _CLASSITIS_MIN_HOLLOW_SUBCLASSES: continue
             hollow = [cc for cc in direct_concrete if not cc.is_abstract and cc.dataclass_declaration == NoDataclassDeclaration() and cc.symbol not in substantive_symbols and not class_index.children_by_symbol.get(cc.symbol) and len(cc.callable_member_declarations) <= _CLASSITIS_MAX_HOLLOW_METHODS and len(cc.direct_member_declarations) <= _CLASSITIS_MAX_HOLLOW_ATTRS]
             if len(hollow) < _CLASSITIS_MIN_HOLLOW_SUBCLASSES or len(hollow) / len(direct_concrete) < _CLASSITIS_MIN_HOLLOW_RATIO or _path_outside_scope((cls.file_path, *(c.file_path for c in hollow[:4])), in_scope_paths): continue
-            matches.append((f"Base class `{cls.simple_name}` has horizontal subclass explosion: {len(hollow)}/{len(direct_concrete)} direct concrete subclasses are tiny hollow wrappers (<= {_CLASSITIS_MAX_HOLLOW_METHODS} method, <= {_CLASSITIS_MAX_HOLLOW_ATTRS} attrs), e.g. {', '.join((f'`{c.simple_name}`' for c in hollow[:4]))}. Collapse hollow subclasses via `nra codemod collapse-hollow-subclasses {cls.file_path} {cls.qualname}` (or into a parameterized instance, mixin, or declarative registration on the authority).", (SourceLocation(cls.file_path, cls.line, cls.qualname), *(SourceLocation(c.file_path, c.line, c.qualname) for c in hollow))))
+            matches.append((f"Base class `{cls.simple_name}` has horizontal subclass explosion: {len(hollow)}/{len(direct_concrete)} direct concrete subclasses are tiny hollow wrappers (<= {_CLASSITIS_MAX_HOLLOW_METHODS} method, <= {_CLASSITIS_MAX_HOLLOW_ATTRS} attrs), e.g. {', '.join((f'`{c.simple_name}`' for c in hollow[:4]))}. Factor shared behavior into cooperative mixins or declarative registration on `{cls.qualname}` rather than duplicating empty wrapper subclasses.", (SourceLocation(cls.file_path, cls.line, cls.qualname), *(SourceLocation(c.file_path, c.line, c.qualname) for c in hollow))))
         return matches
 
 class CeremonyBoundWrapperDetector(SingleProjectionSpecDetector[SlopFactoryModuleProjection]):
@@ -269,4 +269,3 @@ class SingleConsumerMixinFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMixin
 from nominal_refactor_advisor.refactors import inheritance_family_recipes as _inheritance_family_recipes  # noqa: F401
 from nominal_refactor_advisor.refactors import dispatch_registry_family_recipes as _dispatch_registry_family_recipes  # noqa: F401
 from nominal_refactor_advisor.refactors import wire_projection_builder_family_recipes as _wire_projection_builder_family_recipes  # noqa: F401
-from nominal_refactor_advisor.refactors import hollow_enum_collapse as _hollow_enum_collapse  # noqa: F401

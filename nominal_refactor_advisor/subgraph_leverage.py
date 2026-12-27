@@ -298,27 +298,99 @@ def _extract_finding_classes(finding: RefactorFinding) -> frozenset[str]:
     classes: set[str] = set()
     for loc in finding.evidence:
         if (sym := loc.symbol.strip()):
-            if '.' in sym:
-                if (head := sym.split('.', 1)[0]) and head[0].isupper():
-                    classes.add(head)
-            elif sym[0].isupper():
-                classes.add(sym)
+            for part in sym.split('.'):
+                if part and part[0].isupper():
+                    classes.add(part)
     return frozenset(classes)
 
+
+def _extract_finding_callable_symbols(finding: RefactorFinding) -> frozenset[str]:
+    funcs: set[str] = set()
+    for loc in finding.evidence:
+        if (sym := loc.symbol.strip()) and sym != '<module>':
+            if not any(part and part[0].isupper() for part in sym.split('.')):
+                funcs.add(sym)
+    return frozenset(funcs)
+
+
+_ROOT_HUB_DESCENDANT_CAP: int = 16
+
+
+def _exceeds_descendant_cap(
+    symbol: str,
+    children_by: dict[str, tuple[str, ...]],
+    cap: int = _ROOT_HUB_DESCENDANT_CAP,
+) -> bool:
+    seen: set[str] = set()
+    stack: list[str] = list(children_by.get(symbol, ()))
+    while stack:
+        cur = stack.pop()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        if len(seen) > cap:
+            return True
+        stack.extend(children_by.get(cur, ()))
+    return False
+
+
+def _is_framework_root_hub(
+    class_index: CompactClassFamilyIndex,
+    symbol: str,
+    direct_parents_by: dict[str, list[str]],
+    children_by: dict[str, tuple[str, ...]],
+) -> bool:
+    cls_info = class_index.class_for(symbol)
+    if cls_info is None:
+        return True
+    if _exceeds_descendant_cap(symbol, children_by):
+        return True
+    in_repo_parents = [anc for anc in direct_parents_by.get(symbol, ()) if class_index.class_for(anc) is not None]
+    if in_repo_parents:
+        return False
+    return (
+        cls_info.is_registration_authority
+        or bool(cls_info.metaclass_names)
+        or cls_info.declares_autoregister_meta
+    )
+
+
 def _hierarchy_component_names(class_index: CompactClassFamilyIndex, seed_class_names: Iterable[str]) -> frozenset[str]:
-    seed_symbols: set[str] = {_item for name in seed_class_names for _item in class_index.symbols_by_simple_name.get(name, ())}
-    ancestors_by = class_index.ancestors_by_symbol
+    seed_symbols: frozenset[str] = frozenset(
+        _item for name in seed_class_names for _item in class_index.symbols_by_simple_name.get(name, ())
+    )
     children_by = class_index.children_by_symbol
+    direct_parents_by: dict[str, list[str]] = defaultdict(list)
+    for parent_sym, child_syms in children_by.items():
+        for child_sym in child_syms:
+            direct_parents_by[child_sym].append(parent_sym)
     visited_syms: set[str] = set()
     queue: deque[str] = deque(seed_symbols)
+    names: set[str] = {
+        name for name in seed_class_names
+        if not any(
+            _is_framework_root_hub(class_index, sym, direct_parents_by, children_by)
+            for sym in class_index.symbols_by_simple_name.get(name, ())
+        )
+    }
     while queue:
         if (cur := queue.popleft()) in visited_syms:
             continue
+        is_hub = _is_framework_root_hub(class_index, cur, direct_parents_by, children_by)
+        if is_hub:
+            if cur in seed_symbols and (cls_info := class_index.class_for(cur)) is not None:
+                names.add(cls_info.qualified_name.rsplit('.', 1)[-1])
+            continue
         visited_syms.add(cur)
-        queue.extend((nxt for nxt in (*ancestors_by.get(cur, ()), *children_by.get(cur, ())) if nxt not in visited_syms))
-    names: set[str] = set(seed_class_names)
+        for parent in direct_parents_by.get(cur, ()):
+            if parent not in visited_syms:
+                queue.append(parent)
+        for child in children_by.get(cur, ()):
+            if child not in visited_syms:
+                queue.append(child)
     names.update((cls_info.qualified_name.rsplit('.', 1)[-1] for sym in visited_syms if (cls_info := class_index.class_for(sym)) is not None))
     return frozenset(names)
+
 
 def partition_partial_class_survivors(*, unchanged_findings: Sequence[RefactorFinding], gone_findings: Sequence[RefactorFinding], changed_file_set: frozenset[str], import_only_changed_files: frozenset[str], head_import_graph: SourceModuleImportGraph, head_class_index: CompactClassFamilyIndex, repo_root: Path) -> tuple[tuple[RefactorFinding, ...], int]:
     if not gone_findings:
@@ -327,14 +399,21 @@ def partition_partial_class_survivors(*, unchanged_findings: Sequence[RefactorFi
 
     def _is_specific_relation_context(ctx: str) -> bool:
         return bool((stripped := ctx.strip())) and len(stripped.split()) <= 2
+
     gone_by_detector: dict[str, list[RefactorFinding]] = defaultdict(list)
     for f in gone_findings:
-        if not f.detector_id.endswith('_lead'):
-            gone_by_detector[f.detector_id].append(f)
+        if f.detector_id.endswith('_lead'):
+            continue
+        primary = f.evidence[:1] if f.pattern_id is PatternId.RESTATED_IDENTITY and f.evidence else f.evidence
+        if primary and any(loc.file_path not in head_p2m and not (repo_root / loc.file_path).exists() for loc in primary):
+            continue
+        gone_by_detector[f.detector_id].append(f)
     if not gone_by_detector:
         return ((), 0)
     rel_ctx_by_det: dict[str, set[str]] = defaultdict(set)
     class_comp_by_det: dict[str, set[str]] = defaultdict(set)
+    func_syms_by_det: dict[str, set[str]] = defaultdict(set)
+    module_scope_files_by_det: dict[str, set[str]] = defaultdict(set)
     gone_files_by_det: dict[str, set[str]] = defaultdict(set)
     neighbor_files_by_det: dict[str, set[str]] = defaultdict(set)
     for det_id, items in gone_by_detector.items():
@@ -342,8 +421,15 @@ def partition_partial_class_survivors(*, unchanged_findings: Sequence[RefactorFi
         for f in items:
             if _is_specific_relation_context(f.relation_context):
                 rel_ctx_by_det[det_id].add(f.relation_context)
-            seed_classes.update(_extract_finding_classes(f))
-            for loc in (f.evidence[:1] if f.pattern_id is PatternId.RESTATED_IDENTITY and f.evidence else f.evidence):
+            f_classes = _extract_finding_classes(f)
+            f_funcs = _extract_finding_callable_symbols(f)
+            seed_classes.update(f_classes)
+            func_syms_by_det[det_id].update(f_funcs)
+            locs = f.evidence[:1] if f.pattern_id is PatternId.RESTATED_IDENTITY and f.evidence else f.evidence
+            if not f_classes and not f_funcs:
+                for loc in locs:
+                    module_scope_files_by_det[det_id].add(loc.file_path)
+            for loc in locs:
                 gone_files_by_det[det_id].add(loc.file_path)
                 neighbor_files_by_det[det_id].add(loc.file_path)
                 if (mod := head_p2m.get(loc.file_path)) is not None:
@@ -358,22 +444,32 @@ def partition_partial_class_survivors(*, unchanged_findings: Sequence[RefactorFi
         primary_evidence = finding.evidence[:1] if finding.pattern_id is PatternId.RESTATED_IDENTITY and finding.evidence else finding.evidence
         if (det_id := finding.detector_id) not in gone_by_detector or not any((loc.file_path in changed_file_set and (not (finding.pattern_id is PatternId.DEAD_MODULE and loc.file_path in import_only_changed_files)) for loc in primary_evidence)):
             continue
+        if _is_specific_relation_context(finding.relation_context) and finding.relation_context in rel_ctx_by_det[det_id]:
+            scoped.append(finding)
+            continue
         surv_classes = _extract_finding_classes(finding)
         gone_classes = class_comp_by_det[det_id]
-        if surv_classes and gone_classes:
+        if surv_classes:
             if surv_classes & gone_classes:
                 scoped.append(finding)
             else:
                 unrelated_count += 1
             continue
-        if _is_specific_relation_context(finding.relation_context) and finding.relation_context in rel_ctx_by_det[det_id]:
+        surv_funcs = _extract_finding_callable_symbols(finding)
+        gone_funcs = func_syms_by_det[det_id]
+        if surv_funcs:
+            if surv_funcs & gone_funcs:
+                scoped.append(finding)
+            else:
+                unrelated_count += 1
+            continue
+        surv_files = {loc.file_path for loc in primary_evidence}
+        if surv_files & module_scope_files_by_det[det_id]:
             scoped.append(finding)
             continue
-        if (surv_files := {loc.file_path for loc in finding.evidence}) & neighbor_files_by_det[det_id]:
-            if (surv_classes or gone_classes) and (not surv_files & gone_files_by_det[det_id]):
-                unrelated_count += 1
-            else:
-                scoped.append(finding)
+        has_symbol_scope = bool(gone_classes or gone_funcs)
+        if not has_symbol_scope and (surv_files & neighbor_files_by_det[det_id]):
+            scoped.append(finding)
         else:
             unrelated_count += 1
     return (tuple(scoped), unrelated_count)

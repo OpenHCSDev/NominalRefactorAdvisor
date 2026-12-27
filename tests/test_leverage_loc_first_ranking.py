@@ -24,10 +24,10 @@ def test_rank_key_weights_net_loc_first_with_cls_tiebreaker() -> None:
         location="pkg/b.py:1",
         estimated_net_loc=-2,
         net_classes=-1,
-        kind="collapse_hollow_to_enum",
-        title="TinyEnum",
-        detail="hollow enum",
-        next_command="nra codemod collapse-hollow-to-enum pkg/b.py TinyEnum",
+        kind="collapse_sole_subclass",
+        title="TinySub",
+        detail="sole subclass",
+        next_command="nra codemod collapse-sole-subclass pkg/b.py TinySub",
         executable=True,
     )
     same_loc_more_cls = NetNegativeCollapseItem(
@@ -58,7 +58,7 @@ def test_rank_key_weights_net_loc_first_with_cls_tiebreaker() -> None:
         "big_motif",
         "ThreeClasses",
         "OneClass",
-        "TinyEnum",
+        "TinySub",
     ]
 
 
@@ -300,9 +300,7 @@ def test_class_dense_module_and_hollow_enum_loc_estimate(tmp_path: Path, capsys)
     assert dense_row["class_count"] >= 25
     assert "parallel-paths --in pkg/dense_models.py" in dense_row["next_command"] if "next_command" in dense_row else True
 
-    hollow_items = [t for t in payload["collapse_targets"] if t["kind"] == "collapse_hollow_to_enum"]
-    if hollow_items:
-        assert any(t["estimated_net_loc"] <= -10 for t in hollow_items)
+    assert not any(t["kind"] in {"collapse_hollow_to_enum", "collapse_stateful_leaves_to_enum", "collapse_hollow_subclasses"} for t in payload["collapse_targets"])
 
 
 def test_higher_level_classitis_nuking_passes(tmp_path: Path, capsys) -> None:

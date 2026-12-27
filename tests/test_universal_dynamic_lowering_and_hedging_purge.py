@@ -11,7 +11,6 @@ from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.indirection_graph import analyze
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.query_verbs.leverage import LeverageQueryVerb
-from nominal_refactor_advisor.refactors.classitis_codemods import _extract_dataclass_body_parts
 from nominal_refactor_advisor.refactors.collapse_field_subset_mixin import (
     CollapseFieldSubsetMixinOperation,
 )
@@ -236,10 +235,6 @@ def test_leverage_and_indirection_discover_dynamic_classes_and_absolute_match_st
 
     assert any(st[2] == "DynamicPluginHook" for st in steps_by_verb.get("collapse-mixin", ()))
     assert any(st[2] == "_TinyFieldMixin" for st in steps_by_verb.get("collapse-field-subset-mixin", ()))
-    for v_step in steps_by_verb.get("collapse-visitor-to-match", ()):
-        assert Path(v_step[1]).is_absolute()
-    for sd_step in steps_by_verb.get("collapse-singledispatch-to-match", ()):
-        assert Path(sd_step[1]).is_absolute()
 
     ind_report = analyze(idx)
     assert any(h.source_fqn.endswith("DynamicPluginHook") for h in ind_report.hierarchy_hops)
@@ -270,8 +265,8 @@ def test_utf8_docstring_synthetic_annotations_and_record_contract_token_cache(
     tree = ast.parse(src, filename=str(mod_file))
     synths = [s for st in tree.body for s in _synthetic_dynamic_class_defs(st)]
     assert len(synths) == 1
-    fields, *_ = _extract_dataclass_body_parts(synths[0], src)
-    assert [f.annotation_src for f in fields] == ["int", "str"]
+    ann_srcs = [ast.unparse(st.annotation) for st in synths[0].body if isinstance(st, ast.AnnAssign)]
+    assert ann_srcs == ["int", "str"]
 
     other = tmp_path / "other.py"
     other.write_text("from dataclasses import asdict\n\ndef dump(b):\n    return asdict(b)\n", encoding="utf-8")

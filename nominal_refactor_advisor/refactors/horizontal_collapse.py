@@ -9,6 +9,8 @@ from pathlib import Path
 from nominal_refactor_advisor.ast_field_decoders import optional_values, statement_start_line
 from nominal_refactor_advisor.ast_projection import iter_ast_preorder, visit_children
 from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.query_index import RepositoryQueryIndex
+from nominal_refactor_advisor.query_records import QueryClassRecord
 from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -22,7 +24,6 @@ from nominal_refactor_advisor.refactors.collapse_mixin import _REGISTERING_FAMIL
 from nominal_refactor_advisor.refactors.collapse_protocol import _AllExportFinder, _import_from_remaining_line
 from nominal_refactor_advisor.semantic_match import as_ast, is_load_context, iter_ast_nodes, name_id
 from typing import ClassVar
-from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import DynamicTargetLoweringOperation
 
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 _DATACLASS_DEFAULT_KEYS: frozenset[str] = frozenset({'default', 'default_factory'})
@@ -62,13 +63,6 @@ class _ParamSpec:
     has_default: bool
     kw_only: bool = False
     annotation: str = ''
-@dataclass(frozen=True, slots=True)
-class _ConstantGetterSpec:
-    name: str
-    is_property: bool
-    return_expr_source: str
-    return_expr_node: ast.expr
-    return_annotation: str
 @dataclass(frozen=True, slots=True)
 class _AbsorbedOptionalField:
     name: str
@@ -329,475 +323,6 @@ def _constructor_signature(snapshot: CodemodSourceSnapshot, cls_obj: OverlapClas
         if anc_sym in index.classes_by_symbol and (anc_init := _class_init_node(OverlapClass.for_symbol(snapshot, anc_sym).node)) is not None:
             return _init_params_from_def(anc_init)
     return ((), False)
-
-
-def _extra_imports_for_expr_sources(*, exprs: Sequence[ast.AST], src_bindings: _TopLevelBindingsCollector, src_module: str, dst_bindings: _TopLevelBindingsCollector) -> tuple[str, ...]:
-    needed: list[str] = []
-    for expr_node in exprs:
-        for name in sorted(_node_free_names(expr_node)):
-            if name not in dst_bindings.all_bound and name in src_bindings.all_bound:
-                line = src_bindings.import_stmt_by_name.get(name) or f'from {src_module} import {name}'
-                if line not in needed: needed.append(line)
-    return tuple(needed)
-
-
-def _all_mro_non_init_method_names(snapshot: CodemodSourceSnapshot, cls_obj: OverlapClass) -> frozenset[str]:
-    index, verdicts = snapshot.overlap_class_index, snapshot.class_overlap_verdicts
-    names = {st.name for st in cls_obj.node.body if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef))}
-    for anc_sym in _mro_or_self(verdicts, cls_obj.symbol):
-        if (facts := (index.classes_by_symbol.get(anc_sym) or verdicts.ancestor(anc_sym))) is not None: names.update(facts.method_names)
-    return frozenset(names - _BOILERPLATE_DUNDER_MEMBERS)
-
-
-# ---------------------------------------------------------------------------
-# Operation 1: CollapseHollowSubclassesOperation (`collapse-hollow-subclasses`)
-# ---------------------------------------------------------------------------
-@dataclass(frozen=True, slots=True)
-class _HollowSubclassSpec:
-    cls_obj: OverlapClass
-    module_name: str
-    simple_name = AliasProperty[str]('cls_obj.facts.simple_name')
-    attr_bindings: tuple[tuple[str, str, ast.expr], ...]
-    getters: tuple[_ConstantGetterSpec, ...]
-    def kwarg_pairs(self) -> tuple[tuple[str, str, ast.expr], ...]:
-        return (*self.attr_bindings, *((g.name, g.return_expr_source, g.return_expr_node) for g in self.getters))
-
-
-def _extract_constant_getter(stmt: ast.FunctionDef, source: str, *, allow_class_static: bool = False) -> _ConstantGetterSpec | None:
-    if any((stmt.args.posonlyargs, stmt.args.kwonlyargs, stmt.args.vararg, stmt.args.kwarg)): return None
-    is_prop = is_cls = is_static = False
-    for dec in stmt.decorator_list:
-        match dec:
-            case ast.Name(id='property'): is_prop = True
-            case ast.Name(id='classmethod') if allow_class_static: is_cls = True
-            case ast.Name(id='staticmethod') if allow_class_static: is_static = True
-            case _: return None
-    expected = 0 if is_static else 1
-    if len(stmt.args.args) != expected: return None
-    self_name = stmt.args.args[0].arg if expected else ''
-    body = stmt.body[1:] if stmt.body and isinstance(stmt.body[0], ast.Expr) and isinstance(stmt.body[0].value, ast.Constant) and isinstance(stmt.body[0].value.value, str) else list(stmt.body)
-    if len(body) != 1 or not isinstance(body[0], ast.Return) or body[0].value is None: return None
-    ret_expr = body[0].value
-    if self_name and any(n.id == self_name for n in iter_ast_nodes(ret_expr, ast.Name)): return None
-    kind = 'classmethod' if is_cls else 'staticmethod' if is_static else 'property' if is_prop else 'method'
-    ret_ann = ast.unparse(stmt.returns) if stmt.returns is not None else ''
-    return _ConstantGetterSpec(name=stmt.name, is_property=is_prop, return_expr_source=_source_segment(source, ret_expr), return_expr_node=ret_expr, return_annotation=f'{kind}|{ret_ann}' if allow_class_static else ret_ann)
-
-
-def _extract_hollow_body_members(cls_node: ast.ClassDef, source: str, qualname: str, *, allow_declarative: bool = False, allow_declared_name_kw: bool = False, allow_dataclass: bool = False) -> tuple[list[tuple[str, str, ast.expr]], list[_ConstantGetterSpec]]:
-    if not allow_declarative:
-        extra_kws = [kw for kw in cls_node.keywords if not (allow_declared_name_kw and kw.arg == 'declared_name')]
-        NeedsInput.fail_if(extra_kws, f'`{qualname}` passes class keywords and cannot be collapsed as a hollow subclass.', NeededInput.PROOF)
-    if cls_node.decorator_list:
-        if not (allow_dataclass and all(ast.unparse(d).split('(', 1)[0].rsplit('.', 1)[-1].strip() in _DATACLASS_DECORATOR_NAMES for d in cls_node.decorator_list)):
-            raise NeedsInput(f'`{qualname}` carries class decorators and cannot be collapsed as a hollow subclass.', NeededInput.PROOF)
-    attrs: list[tuple[str, str, ast.expr]] = []
-    getters: list[_ConstantGetterSpec] = []
-    for idx, stmt in enumerate(cls_node.body):
-        match stmt:
-            case ast.Pass(): continue
-            case ast.Expr(value=ast.Constant(value=str())) if idx == 0: continue
-            case ast.Expr(value=ast.Constant(value=x)) if x is Ellipsis: continue
-            case ast.Assign(targets=[ast.Name(id='__slots__')], value=ast.Tuple(elts=[])): continue
-            case ast.Assign(targets=[ast.Name(id=attr_name)], value=rhs) | ast.AnnAssign(target=ast.Name(id=attr_name), value=rhs) if rhs is not None:
-                if isinstance(rhs, ast.Call) and ((isinstance(rhs.func, ast.Name) and rhs.func.id == 'field') or (isinstance(rhs.func, ast.Attribute) and rhs.func.attr == 'field')):
-                    def_kw = next((kw.value for kw in rhs.keywords if kw.arg == 'default'), None)
-                    if def_kw is None or any(kw.arg not in ('default', 'kw_only') for kw in rhs.keywords):
-                        raise NeedsInput(f'`{qualname}.{attr_name}` uses `field(...)` with factory/metadata and cannot be collapsed as a hollow subclass.', NeededInput.PROOF)
-                    rhs = def_kw
-                attrs.append((attr_name, _source_segment(source, rhs), rhs))
-            case ast.FunctionDef() as fn_stmt:
-                g = NeedsInput.require_some(_extract_constant_getter(fn_stmt, source, allow_class_static=allow_declarative), f'`{qualname}.{fn_stmt.name}` is non-trivial behavior; only config attributes and constant-returning getters can collapse.', NeededInput.PROOF)
-                getters.append(g)
-            case _: raise NeedsInput(f'`{qualname}` contains unsupported statement at line {stmt.lineno}.', NeededInput.PROOF)
-    NeedsInput.fail_if(not attrs and not getters and not (allow_declarative and cls_node.keywords), f'`{qualname}` declares no config attributes or getter; use `merge-parallel-classes` or delete it directly.', NeededInput.PROOF)
-    return (attrs, getters)
-
-
-def is_hollow_subclass_ast_compatible(cls_node: ast.ClassDef, source: str, *, allow_declared_name_kw: bool = False, allow_dataclass: bool = False) -> bool:
-    try: _extract_hollow_body_members(cls_node, source, cls_node.name, allow_declared_name_kw=allow_declared_name_kw, allow_dataclass=allow_dataclass); return True
-    except NeedsInput: return False
-
-
-def _inspect_hollow_subclass(snapshot: CodemodSourceSnapshot, base: OverlapClass, sub: OverlapClass, sub_parsed: ParsedModule, *, allow_declared_family: bool = True) -> _HollowSubclassSpec:
-    NeedsInput.fail_if(sub.facts.is_abstract, f'`{sub.qualname}` is abstract and cannot be collapsed.', NeededInput.PROOF)
-    NeedsInput.fail_if(snapshot.overlap_class_index.descendant_symbols(sub.symbol), f'`{sub.qualname}` has subclasses of its own; collapse leaf subclasses only.', NeededInput.PROOF)
-    NeedsInput.fail_if(len(sub.node.bases) != 1 or base.symbol not in sub.facts.resolved_base_symbols, f'`{sub.qualname}` must inherit solely from `{base.qualname}`.', NeededInput.PROOF)
-    NeedsInput.fail_if((r := _registered_family_refusal_reason(snapshot, sub, allow_declared_family=allow_declared_family)), r, NeededInput.PROOF)
-    NeedsInput.fail_if((r := _open_extension_ancestor_refusal_reason(snapshot, sub)), r, NeededInput.PROOF)
-    NeedsInput.fail_if((r := _string_import_refusal_reason(snapshot, sub_parsed.module_name, sub.facts.simple_name)), r, NeededInput.PROOF)
-    attrs, getters = _extract_hollow_body_members(sub.node, sub_parsed.source, sub.qualname, allow_declared_name_kw=allow_declared_family, allow_dataclass=True)
-    return _HollowSubclassSpec(cls_obj=sub, module_name=sub_parsed.module_name, attr_bindings=tuple(attrs), getters=tuple(getters))
-
-
-def _collect_hollow_refs(tree: ast.AST, specs_by_name: Mapping[str, _HollowSubclassSpec], excluded_ids: frozenset[int], source: str, base_name: str) -> tuple[str, list[_TextSpanEdit], set[str], set[str]]:
-    span_edits: list[_TextSpanEdit] = []
-    rewritten_calls: set[str] = set()
-    rewritten_anns: set[str] = set()
-    unsafe = ''
-    ann_depth = 0
-    def _visit_ann(node: ast.AST | None) -> None:
-        nonlocal ann_depth
-        if node is None: return
-        ann_depth += 1
-        _visit(node)
-        ann_depth -= 1
-    def _visit(node: ast.AST) -> None:
-        nonlocal unsafe
-        if id(node) in excluded_ids or unsafe: return
-        match node:
-            case ast.Import() | ast.ImportFrom(): return
-            case ast.Assign(targets=[ast.Name(id='__all__')]): return
-            case ast.FunctionDef() | ast.AsyncFunctionDef():
-                for dec in node.decorator_list: _visit(dec)
-                for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs, *(x for x in (node.args.vararg, node.args.kwarg) if x is not None)):
-                    _visit_ann(a.annotation)
-                _visit_ann(node.returns)
-                for d in (*node.args.defaults, *(x for x in node.args.kw_defaults if x is not None)): _visit(d)
-                for st in node.body: _visit(st)
-            case ast.AnnAssign():
-                _visit(node.target)
-                _visit_ann(node.annotation)
-                if node.value is not None: _visit(node.value)
-            case ast.TypeAlias(): _visit_ann(node.value)
-            case ast.Call(func=ast.Name(id=ident)) if ident in specs_by_name and ann_depth == 0:
-                spec = specs_by_name[ident]
-                if node.end_col_offset is None:
-                    unsafe = f'call `{ident}(...)` at line {node.lineno} lacks end_col_offset.'; return
-                for a in node.args: _visit(a)
-                for kw in node.keywords: _visit(kw)
-                if unsafe: return
-                if any(kw.arg is None for kw in node.keywords):
-                    unsafe = f'call `{ident}(**...)` at line {node.lineno} unpacks kwargs that may collide with collapsed config attributes.'; return
-                existing_kws = {kw.arg for kw in node.keywords if kw.arg is not None}
-                injected = [f'{k}={v}' for k, v, _e in spec.kwarg_pairs() if k not in existing_kws]
-                if node.lineno != node.end_lineno:
-                    parts = [ast.unparse(a) for a in node.args] + [f'{kw.arg}={ast.unparse(kw.value)}' for kw in node.keywords if kw.arg is not None] + injected
-                else:
-                    call_src = ast.get_source_segment(source, node) or ast.unparse(node)
-                    parts = [p for p in (call_src[call_src.find('(') + 1:-1].strip(), *injected) if p]
-                span_edits.append(_TextSpanEdit.for_node(node, f"{base_name}({', '.join(parts)})"))
-                rewritten_calls.add(ident)
-            case ast.Name(id=ident) if ident in specs_by_name:
-                if ann_depth > 0:
-                    span_edits.append(_TextSpanEdit(node.lineno, node.col_offset, node.col_offset + len(ident), base_name))
-                    rewritten_anns.add(ident)
-                else:
-                    unsafe = f'`{ident}` is referenced outside a direct instantiation call at line {node.lineno}; collapsing it would break nominal type/class-value references (Paper1 Theorem 4.8).'
-            case _: visit_children(node, _visit)
-    _visit(tree)
-    return (unsafe, span_edits, rewritten_calls, rewritten_anns)
-
-
-def _base_attr_annotation_and_default(base_node: ast.ClassDef, attr_name: str) -> tuple[str, str, ast.AnnAssign | None]:
-    for stmt in base_node.body:
-        match stmt:
-            case ast.AnnAssign(target=ast.Name(id=name), annotation=ann, value=val) if name == attr_name:
-                if isinstance(ann, ast.Subscript) and ((isinstance(ann.value, ast.Name) and ann.value.id == 'ClassVar') or (isinstance(ann.value, ast.Attribute) and ann.value.attr == 'ClassVar')):
-                    return (ast.unparse(ann.slice), ast.unparse(val) if val is not None else '', stmt)
-                return (ast.unparse(ann), ast.unparse(val) if val is not None else '', None)
-            case ast.Assign(targets=[ast.Name(id=name)], value=val) if name == attr_name: return ('', ast.unparse(val), None)
-    return ('', '', None)
-
-
-def _synthesize_base_parameterization_edits(*, snapshot: CodemodSourceSnapshot, base: OverlapClass, base_source: str, specs: Sequence[_HollowSubclassSpec], rationale: str) -> list[SourceSpanEdit]:
-    ordered_attrs = list(dict.fromkeys(attr_name for spec in specs for attr_name, _r, _n in spec.attr_bindings))
-    all_getters = [g for spec in specs for g in spec.getters]
-    NeedsInput.fail_if(len((gnames := {g.name for g in all_getters})) > 1, f'collapsed subclasses override multiple distinct methods {sorted(gnames)}; collapse one method family at a time.', NeededInput.PROOF)
-    shared_getter = all_getters[0] if all_getters else None
-    all_params = ordered_attrs + ([shared_getter.name] if shared_getter is not None and shared_getter.name not in ordered_attrs else [])
-    existing_params, has_var_kwargs = _constructor_signature(snapshot, base)
-    missing_params = [n for n in all_params if n not in {p.name for p in existing_params}]
-    raw_spans: list[tuple[int, int, tuple[str, ...]]] = []
-    indent = ' ' * (base.node.col_offset + 4)
-    if shared_getter is not None:
-        g_stmt = next((st for st in base.node.body if isinstance(st, ast.FunctionDef) and st.name == shared_getter.name), None)
-        NeedsInput.fail_if(g_stmt is None, f'`{base.qualname}` does not declare `{shared_getter.name}`; declare it on `{base.qualname}` before collapsing constant-getter subclasses.', NeededInput.SOURCE_CHANGE)
-        glines = ([f'{indent}@property\n'] if shared_getter.is_property else []) + [f"{indent}def {shared_getter.name}(self){(f' -> {shared_getter.return_annotation}' if shared_getter.return_annotation else '')}:\n", f'{indent}    return self._{shared_getter.name}\n']
-        raw_spans.append((statement_start_line(g_stmt), g_stmt.end_lineno or g_stmt.lineno, tuple(glines)))
-    if not missing_params or has_var_kwargs:
-        return [SourceSpanEdit.from_replacement_lines(file_path=base.file_path, start_line=s, end_line=e, replacement_lines=ls, rationale=rationale) for s, e, ls in raw_spans]
-    NeedsInput.fail_if(_class_init_node(base.node) is not None, f"`{base.qualname}.__init__` already exists and does not accept parameter(s) {', '.join(missing_params)}; add them to `{base.qualname}.__init__` first.", NeededInput.SOURCE_CHANGE)
-    if base.facts.dataclass_declaration.generates_construction:
-        added_dc_lines: list[str] = []
-        for pname in missing_params:
-            if shared_getter is not None and pname == shared_getter.name:
-                ann = shared_getter.return_annotation or 'object'
-                added_dc_lines.append(f'{indent}_{pname}: {ann} | None = None\n')
-            else:
-                ann, default_expr, cv_stmt = _base_attr_annotation_and_default(base.node, pname)
-                ann = ann or 'object'
-                line = f'{indent}{pname}: {ann} = {default_expr}\n' if default_expr else f'{indent}{pname}: {ann} | None = None\n'
-                if cv_stmt is not None:
-                    raw_spans.append((cv_stmt.lineno, cv_stmt.end_lineno or cv_stmt.lineno, (line,)))
-                else:
-                    added_dc_lines.append(line)
-        if added_dc_lines:
-            insert_anchor = next((st for st in reversed(base.node.body) if isinstance(st, (ast.AnnAssign, ast.Assign))), None)
-            ins_line = (insert_anchor.end_lineno or insert_anchor.lineno) if insert_anchor is not None else (base.node.end_lineno or base.node.lineno)
-            if (midx := next((i for i, (s, e, _l) in enumerate(raw_spans) if s <= ins_line <= e), None)) is not None:
-                s, e, prior = raw_spans[midx]
-                raw_spans[midx] = (s, e, (*prior, *added_dc_lines))
-            else:
-                tail = base_source.splitlines(keepends=True)[ins_line - 1]
-                raw_spans.append((ins_line, ins_line, (tail if tail.endswith('\n') else f'{tail}\n', *added_dc_lines)))
-        return [SourceSpanEdit.from_replacement_lines(file_path=base.file_path, start_line=s, end_line=e, replacement_lines=ls, rationale=rationale) for s, e, ls in raw_spans]
-    collapsed_syms, index = frozenset(s.cls_obj.symbol for s in specs), snapshot.overlap_class_index
-    surviving_inheritors = tuple(sub_cls.qualname for sym in sorted(index.descendant_symbols(base.symbol)) if sym not in collapsed_syms and _class_init_node((sub_cls := OverlapClass.for_symbol(snapshot, sym)).node) is None and not _has_dataclass_decorator(sub_cls.node) and not any(anc != base.symbol and anc in index.classes_by_symbol and base.symbol in index.ancestor_symbols(anc) and (_class_init_node((ac := OverlapClass.for_symbol(snapshot, anc)).node) is not None or _has_dataclass_decorator(ac.node)) for anc in index.ancestor_symbols(sym)))
-    param_chunks, assign_lines = [], []
-    for pname in all_params:
-        supplied_by_all = all(pname in {k for k, _r, _n in spec.kwarg_pairs()} for spec in specs)
-        if shared_getter is not None and pname == shared_getter.name:
-            NeedsInput.fail_if(surviving_inheritors, f"cannot synthesize required `__init__` parameter `{pname}` on `{base.qualname}`: surviving non-collapsed subclass(es) {', '.join(surviving_inheritors)} inherit `{base.qualname}.__init__` and would fail 0-arg construction.", NeededInput.PROOF)
-            ann, default_expr, field_target = shared_getter.return_annotation or 'object', '', f'_{pname}'
-        else:
-            ann, default_expr, cv_stmt = _base_attr_annotation_and_default(base.node, pname)
-            ann = ann or 'object'
-            if cv_stmt is not None: raw_spans.append((cv_stmt.lineno, cv_stmt.end_lineno or cv_stmt.lineno, (f"{indent}{pname}: {ann}{(f' = {default_expr}' if default_expr else '')}\n",)))
-            field_target = pname
-        param_chunks.append(f'{pname}: {ann} = {default_expr}' if default_expr else f'{pname}: {ann}' if supplied_by_all and not surviving_inheritors else f'{pname}: {ann} | None = None')
-        assign_lines.append(f'{indent}    self.{field_target} = {pname}\n')
-    init_lines = ('\n', f"{indent}def __init__(self, *, {', '.join(param_chunks)}) -> None:\n", *assign_lines)
-    end_line = base.node.end_lineno or base.node.lineno
-    if (midx := next((i for i, (s, e, _l) in enumerate(raw_spans) if s <= end_line <= e), None)) is not None:
-        s, e, prior = raw_spans[midx]
-        plist = list(prior)
-        if plist and not plist[-1].endswith('\n'): plist[-1] = f'{plist[-1]}\n'
-        raw_spans[midx] = (s, e, (*plist, *init_lines))
-    else:
-        tail = base_source.splitlines(keepends=True)[end_line - 1]
-        raw_spans.append((end_line, end_line, (tail if tail.endswith('\n') else f'{tail}\n', *init_lines)))
-    return [SourceSpanEdit.from_replacement_lines(file_path=base.file_path, start_line=s, end_line=e, replacement_lines=ls, rationale=rationale) for s, e, ls in raw_spans]
-
-
-def _node_accesses_subclasses_dunder(node: ast.AST) -> bool:
-    bool_only_attr_ids: set[int] = set()
-    for sub in ast.walk(node):
-        if isinstance(sub, (ast.If, ast.IfExp)):
-            test = sub.test
-            if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
-                test = test.operand
-            if isinstance(test, ast.Call) and isinstance(test.func, ast.Attribute) and test.func.attr == '__subclasses__' and not test.args and not test.keywords:
-                bool_only_attr_ids.add(id(test.func))
-        elif isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == 'bool' and len(sub.args) == 1:
-            arg0 = sub.args[0]
-            if isinstance(arg0, ast.Call) and isinstance(arg0.func, ast.Attribute) and arg0.func.attr == '__subclasses__' and not arg0.args and not arg0.keywords:
-                bool_only_attr_ids.add(id(arg0.func))
-    return any(a.attr == '__subclasses__' and id(a) not in bool_only_attr_ids for a in iter_ast_nodes(node, ast.Attribute))
-
-
-def _module_calls_subclasses_on_names(tree: ast.AST, target_names: frozenset[str]) -> int:
-    for child in iter_ast_nodes(tree, ast.Attribute):
-        if child.attr == '__subclasses__' and ((isinstance(child.value, ast.Name) and child.value.id in target_names) or (isinstance(child.value, ast.Attribute) and child.value.attr in target_names)):
-            return child.lineno
-    return 0
-
-
-_DF_USAGE_SOURCE_RE = re.compile(
-    r'\.(?:' + '|'.join(sorted(_DECLARED_FAMILY_API_ATTRS)) + r')\b'
-    r'|\bissubclass\s*\('
-    r'|\b(?:' + '|'.join(sorted(_DECLARED_FAMILY_CODEC_OWNERS)) + r')\b'
-)
-_DF_USAGE_MODULE_CACHE: dict[tuple[str, str], tuple[dict[str, tuple[str, int, str]], dict[str, tuple[str, int, str]], dict[str, frozenset[str]]]] = {}
-_DF_USAGE_MODULE_CACHE_LIMIT = 4096
-
-
-def _module_df_usage(parsed: ParsedModule) -> tuple[dict[str, tuple[str, int, str]], dict[str, tuple[str, int, str]], dict[str, frozenset[str]]]:
-    fp = parsed.file_path
-    ck = (fp, parsed.source_signature)
-    entry = _DF_USAGE_MODULE_CACHE.get(ck)
-    if entry is not None:
-        return entry
-    if _DF_USAGE_SOURCE_RE.search(parsed.source) is None or (tree_mod := as_ast(parsed.module, ast.Module)) is None:
-        entry = ({}, {}, {})
-    else:
-        m_all: dict[str, tuple[str, int, str]] = {}
-        m_non_enum: dict[str, tuple[str, int, str]] = {}
-        m_enum_attrs: dict[str, set[str]] = {}
-        for node in ast.walk(tree_mod):
-            if isinstance(node, ast.Attribute):
-                attr = node.attr
-                on = name_id(node.value)
-                if on is not None:
-                    if attr in _ENUM_COMPAT_DECLARED_FAMILY_APIS:
-                        m_enum_attrs.setdefault(on, set()).add(attr)
-                    if attr in _DECLARED_FAMILY_API_ATTRS:
-                        hit = (fp, node.lineno, f'calls/reads `DeclaredFamily` API `{on}.{attr}`')
-                        if on not in m_all: m_all[on] = hit
-                        if attr in _NON_ENUM_DECLARED_FAMILY_APIS and on not in m_non_enum: m_non_enum[on] = hit
-            elif isinstance(node, ast.Call):
-                if name_id(node.func) == 'issubclass':
-                    for arg in node.args:
-                        if (an := name_id(arg)) is not None:
-                            hit = (fp, node.lineno, f'calls `issubclass(..., {an})`')
-                            if an not in m_all: m_all[an] = hit
-                            if an not in m_non_enum: m_non_enum[an] = hit
-                elif isinstance(node.func, ast.Attribute) and (name_id(node.func.value) or '') in _DECLARED_FAMILY_CODEC_OWNERS:
-                    for arg in node.args:
-                        if (an := name_id(arg)) is not None:
-                            hit = (fp, node.lineno, f'passes `{an}` to `{ast.unparse(node.func)}(...)`')
-                            if an not in m_all: m_all[an] = hit
-                            if an not in m_non_enum: m_non_enum[an] = hit
-        entry = (m_all, m_non_enum, {k: frozenset(v) for k, v in m_enum_attrs.items()})
-    if len(_DF_USAGE_MODULE_CACHE) >= _DF_USAGE_MODULE_CACHE_LIMIT:
-        _DF_USAGE_MODULE_CACHE.clear()
-    _DF_USAGE_MODULE_CACHE[ck] = entry
-    return entry
-
-
-def _find_declared_family_usage_hit(snapshot: CodemodSourceSnapshot, tracked_names: frozenset[str], *, allow_enum_compat_apis: bool = False) -> tuple[str, int, str] | None:
-    by_tok = _snapshot_modules_by_token(snapshot)
-    seen_fps: set[str] = set()
-    for nm in tracked_names:
-        for parsed in by_tok.get(nm, ()):
-            if parsed.file_path in seen_fps:
-                continue
-            seen_fps.add(parsed.file_path)
-            m_all, m_non_enum, _ = _module_df_usage(parsed)
-            table = m_non_enum if allow_enum_compat_apis else m_all
-            for tnm in tracked_names:
-                if (hit := table.get(tnm)) is not None:
-                    return hit
-    return None
-
-
-def _collect_enum_compat_df_apis(snapshot: CodemodSourceSnapshot, tracked_names: frozenset[str], extra_nodes: Sequence[ast.AST] = ()) -> frozenset[str]:
-    used: set[str] = set()
-    has_dn = snapshot.retained_operation_derivation(
-        ('horizontal_collapse_has_declared_name_attr',),
-        lambda: any('.declared_name' in p.source for p in snapshot.parsed_modules),
-    )
-    if has_dn:
-        used.add('declared_name')
-    for node in extra_nodes:
-        for attr_node in iter_ast_nodes(node, ast.Attribute):
-            if attr_node.attr in _ENUM_COMPAT_DECLARED_FAMILY_APIS:
-                used.add(attr_node.attr)
-    by_tok = _snapshot_modules_by_token(snapshot)
-    seen_fps: set[str] = set()
-    for nm in tracked_names:
-        for parsed in by_tok.get(nm, ()):
-            if parsed.file_path in seen_fps:
-                continue
-            seen_fps.add(parsed.file_path)
-            _, _, m_enum_attrs = _module_df_usage(parsed)
-            for tnm in tracked_names:
-                if (attrs := m_enum_attrs.get(tnm)):
-                    used.update(attrs)
-    return frozenset(used)
-
-
-def _hollow_family_discovery_refusal_reason(snapshot: CodemodSourceSnapshot, base: OverlapClass) -> str:
-    index, verdicts = snapshot.overlap_class_index, snapshot.class_overlap_verdicts
-    lineage: list[str] = list(_mro_or_self(verdicts, base.symbol))
-    if len(lineage) == 1 and base.facts.resolved_base_symbols:
-        seen, queue = {base.symbol}, list(base.facts.resolved_base_symbols)
-        while queue:
-            if (cur := queue.pop(0)) in seen: continue
-            seen.add(cur); lineage.append(cur)
-            if (anc := verdicts.ancestor(cur)) is not None: queue.extend(anc.resolved_base_symbols)
-    lineage_names = {base.facts.simple_name}
-    uses_df = any(sym.rsplit('.', 1)[-1] in _DECLARED_FAMILY_BASE_NAMES or ((af := index.classes_by_symbol.get(sym) or verdicts.ancestor(sym)) is not None and any(rb.rsplit('.', 1)[-1] in _DECLARED_FAMILY_BASE_NAMES for rb in af.declared_base_names)) for sym in lineage)
-    for sym in lineage:
-        if sym in _STANDARD_INIT_SUBCLASS_PROVIDERS or (sym_leaf := sym.rsplit('.', 1)[-1]) in _DECLARED_FAMILY_BASE_NAMES: continue
-        if sym_leaf in _REGISTERING_FAMILY_BASE_NAMES: return f'`{base.qualname}` inherits registering family `{sym_leaf}`; collapsing subclasses would break automatic class registration.'
-        if (facts := index.classes_by_symbol.get(sym) or verdicts.ancestor(sym)) is not None:
-            lineage_names.add(facts.simple_name)
-            if facts.declares_autoregister_meta or (facts.is_registration_authority and not uses_df): return f'`{facts.qualname}` is a registering family authority; collapsing subclasses of `{base.qualname}` would break automatic registration.'
-            for rb in facts.declared_base_names:
-                if (bl := rb.rsplit('.', 1)[-1]) not in _DECLARED_FAMILY_BASE_NAMES and bl in _REGISTERING_FAMILY_BASE_NAMES: return f'`{facts.qualname}` inherits registering family `{bl}`; collapsing subclasses of `{base.qualname}` would break registration.'
-            if '__init_subclass__' in facts.method_names and not uses_df and not _ancestor_init_subclass_is_non_enumerating(snapshot, sym): return f'`{facts.qualname}` defines `__init_subclass__`; collapsing subclasses of `{base.qualname}` would break subclass registration.'
-        if sym in index.classes_by_symbol:
-            anc_obj = OverlapClass.for_symbol(snapshot, sym)
-            anc_members = _declared_member_names(anc_obj.node)
-            if '__init_subclass__' in anc_members and not _ancestor_init_subclass_is_non_enumerating(snapshot, sym): return f'`{anc_obj.qualname}` defines `__init_subclass__`; collapsing subclasses of `{base.qualname}` would break subclass registration.'
-            if (reg_m := sorted(anc_members & _REGISTRATION_MEMBER_NAMES)): return f'`{anc_obj.qualname}` declares `{reg_m[0]}`; collapsing subclasses of `{base.qualname}` would break automatic registration.'
-            for kw in anc_obj.node.keywords:
-                if kw.arg in (_NON_DECLARED_FAMILY_REGISTRY_KEYWORDS if uses_df else _REGISTRY_CLASS_KEYWORDS): return f'`{anc_obj.qualname}` passes class registration keyword `{kw.arg}=...`; collapsing subclasses of `{base.qualname}` would break registration.'
-                if kw.arg == 'metaclass' and (mn := name_id(kw.value) or '') not in _STANDARD_METACLASS_NAMES: return f'`{anc_obj.qualname}` uses custom metaclass `{mn or ast.unparse(kw.value)}`; collapsing subclasses of `{base.qualname}` would bypass metaclass registration.'
-            if _node_accesses_subclasses_dunder(anc_obj.node): return f'`{anc_obj.qualname}` discovers subclasses dynamically via `.__subclasses__()`; deleting hollow subclasses of `{base.qualname}` would drop discovered members.'
-    frozen_names = frozenset(lineage_names)
-    for parsed in snapshot.parsed_modules:
-        if '__subclasses__' in parsed.source and any(n in parsed.source for n in frozen_names) and (hit_ln := _module_calls_subclasses_on_names(parsed.module, frozen_names)):
-            return f'`{parsed.file_path}:{hit_ln}` enumerates `{base.qualname}` via `.__subclasses__()`; deleting subclasses would break runtime discovery.'
-    if uses_df and (df_hit := _find_declared_family_usage_hit(snapshot, frozen_names)) is not None:
-        return f'DECLARATIVE:`{df_hit[0]}:{df_hit[1]}` {df_hit[2]}'
-    fns = [st for st in base.node.body if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef))]
-    is_cls_only = bool(fns) and all(fn.name != '__init__' and bool({d.id if isinstance(d, ast.Name) else d.attr if isinstance(d, ast.Attribute) else '' for d in fn.decorator_list} & {'classmethod', 'staticmethod'}) for fn in fns)
-    return f'DECLARATIVE:`{base.qualname}` is a classmethod/staticmethod-only namespace' if not base.facts.dataclass_declaration.generates_construction and is_cls_only else ''
-
-
-@dataclass(frozen=True, kw_only=True)
-class CollapseHollowSubclassesOperation(DynamicTargetLoweringOperation):
-    lower_full_descendant_subtree: ClassVar[bool] = True
-    subclasses: tuple[SourceRewriteTarget, ...] = ()
-    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
-        base = OverlapClass.require(snapshot, self.target)
-        parsed_by_path = {m.file_path: m for m in snapshot.parsed_modules}
-        if (reason := _hollow_family_discovery_refusal_reason(snapshot, base)):
-            raise NeedsInput(reason.removeprefix('DECLARATIVE:'), NeededInput.PROOF)
-        base_parsed = parsed_by_path[base.file_path]
-        if self.subclasses:
-            specs = tuple(_inspect_hollow_subclass(snapshot, base, (sc := OverlapClass.require(snapshot, st)), parsed_by_path[sc.file_path]) for st in self.subclasses)
-        else:
-            found: list[_HollowSubclassSpec] = []
-            for csym in sorted(snapshot.overlap_class_index.children_by_symbol.get(base.symbol, ())):
-                cc = OverlapClass.for_symbol(snapshot, csym)
-                try: found.append(_inspect_hollow_subclass(snapshot, base, cc, parsed_by_path[cc.file_path]))
-                except NeedsInput: continue
-            specs = tuple(found)
-            NeedsInput.fail_if(not specs, f'`{base.qualname}` has no collapsible hollow leaf subclasses.', NeededInput.SOURCE_CHANGE)
-        specs_by_name: dict[str, _HollowSubclassSpec] = {}
-        for spec in specs:
-            NeedsInput.fail_if(spec.simple_name in specs_by_name, f'duplicate subclass simple name `{spec.simple_name}` in collapse batch.', NeededInput.OPERATION)
-            specs_by_name[spec.simple_name] = spec
-        rationale = self.rationale_text(f'Collapses {len(specs)} hollow subclass(es) into parameterized `{base.qualname}(...)` calls and deletes the hollow wrapper classes (Paper1 Thm 4.6; P158).')
-        edits: list[NominalSourceEdit] = _synthesize_base_parameterization_edits(snapshot=snapshot, base=base, base_source=base_parsed.source, specs=specs, rationale=rationale)
-        dropped_by_mod: dict[str, set[str]] = defaultdict(set)
-        deleted_lines: dict[str, set[int]] = defaultdict(set)
-        sub_bindings: dict[str, _TopLevelBindingsCollector] = {}
-        for spec in specs:
-            dropped_by_mod[spec.module_name].add(spec.simple_name)
-            s_ln, e_ln = _class_line_bounds(spec.cls_obj.node)
-            deleted_lines[spec.cls_obj.file_path].update(range(s_ln, e_ln + 1))
-            edits.append(SourceSpanEdit.from_replacement_lines(file_path=spec.cls_obj.file_path, start_line=s_ln, end_line=e_ln, replacement_lines=(), rationale=rationale))
-            if spec.cls_obj.file_path not in sub_bindings:
-                sb = _TopLevelBindingsCollector(spec.module_name); sb.collect_module(parsed_by_path[spec.cls_obj.file_path].module)
-                sub_bindings[spec.cls_obj.file_path] = sb
-        frozen_dropped = {m: frozenset(ns) for m, ns in dropped_by_mod.items()}
-        NeedsInput.fail_if((r := _non_direct_import_refusal_reason(snapshot, frozen_dropped, {s.simple_name: s.cls_obj.file_path for s in specs})), r, NeededInput.PROOF)
-        all_dropped = frozenset(specs_by_name)
-        all_rewritten: set[str] = set()
-        modules_by_token = _snapshot_modules_by_token(snapshot)
-        candidate_parsed_by_path: dict[str, ParsedModule] = {}
-        for dropped_name in all_dropped:
-            for cand_mod in modules_by_token.get(dropped_name, ()):
-                candidate_parsed_by_path[cand_mod.file_path] = cand_mod
-        for parsed in candidate_parsed_by_path.values():
-            if (tree_mod := as_ast(parsed.module, ast.Module)) is None: continue
-            bindings = _collect_bindings(parsed, tree_mod)
-            if not (active_specs := _active_targets_in_module(parsed=parsed, bindings=bindings, specs_by_name=specs_by_name, dropped_by_module=frozen_dropped)): continue
-            unsafe, span_edits, rewritten, rewritten_anns = _collect_hollow_refs(tree_mod, active_specs, frozenset(id(s.cls_obj.node) for s in active_specs.values() if s.cls_obj.file_path == parsed.file_path), parsed.source, base.facts.simple_name)
-            NeedsInput.fail_if(unsafe, f'`{parsed.file_path}`: {unsafe}', NeededInput.PROOF)
-            edits.extend(_coalesce_line_span_edits(parsed.file_path, parsed.source, span_edits, frozenset(deleted_lines.get(parsed.file_path, ())), rationale))
-            all_rewritten.update(rewritten)
-            needed: list[str] = []
-            for sp in (active_specs[n] for n in sorted(rewritten)):
-                if sp.cls_obj.file_path == parsed.file_path: continue
-                sb = sub_bindings[sp.cls_obj.file_path]
-                for _k, _rs, rhs_node in sp.kwarg_pairs():
-                    for nm in sorted(_node_free_names(rhs_node)):
-                        if nm not in bindings.all_bound:
-                            NeedsInput.fail_if(nm not in sb.all_bound, f'collapsed attribute expression in `{sp.simple_name}` references `{nm}`, which is not bound in caller `{parsed.file_path}`.', NeededInput.PROOF)
-                            if (line := f'from {sp.module_name} import {nm}') not in needed: needed.append(line)
-            edits.extend(_prune_dropped_imports_and_add_canonical(file_path=parsed.file_path, source=parsed.source, tree_mod=tree_mod, bindings=bindings, dropped_by_module=frozen_dropped, canonical_file_path=base.file_path, canonical_module=base_parsed.module_name, canonical_name=base.facts.simple_name, needs_canonical_import=bool(rewritten or rewritten_anns), extra_import_lines=tuple(needed), rationale=rationale))
-            if parsed.file_path in deleted_lines: edits.extend(_prune_all_exports_edits(parsed.file_path, tree_mod, frozenset(active_specs), rationale))
-        if (uncalled := sorted(all_dropped - all_rewritten)):
-            raise NeedsInput(f"hollow subclass(es) {', '.join(uncalled)} have zero direct instantiation calls in the repository; collapsing `{base.qualname}` without call sites could drop dynamically-discovered or class-object members (Paper1 Theorem 4.8).", NeededInput.PROOF)
-        return tuple(edits)
-
-    def dynamic_subclass_targets(self) -> tuple[SourceRewriteTarget, ...]:
-        return self.subclasses
 
 
 # ---------------------------------------------------------------------------
@@ -1090,4 +615,79 @@ class MergeParallelClassesOperation(RepositorySourceReprovedOperation):
         return tuple(edits)
 
 
-__all__ = ('CollapseHollowSubclassesOperation', 'MergeParallelClassesOperation', 'ParallelBoundaryReplacement')
+@dataclass(frozen=True, slots=True)
+class SchemaSupersetDtoPair:
+    keep_rec: QueryClassRecord
+    drop_recs: tuple[QueryClassRecord, ...]
+    jaccard: float
+
+
+def is_schema_superset_dto_merge_compatible(
+    *,
+    keep_fields: Mapping[str, tuple[bool, str]],
+    dup_fields: Mapping[str, tuple[bool, str]],
+    keep_members: frozenset[str],
+    dup_methods: frozenset[str],
+    min_shared: int = 3,
+    max_extra_optional_on_dup: int = _MAX_ABSORBABLE_OPTIONAL_FIELDS,
+) -> bool:
+    if not keep_fields or not dup_fields:
+        return False
+    shared_names = set(keep_fields) & set(dup_fields)
+    if len(shared_names) < min_shared:
+        return False
+    if any(not has_def and (fn not in dup_fields or dup_fields[fn][0]) for fn, (has_def, _) in keep_fields.items()):
+        return False
+    extra_on_dup = set(dup_fields) - set(keep_fields)
+    if len(extra_on_dup) > max_extra_optional_on_dup or any(not dup_fields[fn][0] for fn in extra_on_dup):
+        return False
+    return dup_methods.issubset(keep_members) and all(
+        not (dup_fields[fn][1] and keep_fields[fn][1] and dup_fields[fn][1] != keep_fields[fn][1])
+        for fn in shared_names
+    )
+
+
+def select_schema_superset_dto_pairs(
+    *,
+    index: RepositoryQueryIndex,
+    recs: Sequence[QueryClassRecord],
+    jaccard: float,
+    claimed_drops: set[str],
+    sibling_used_fqns: frozenset[str],
+    sibling_used_names: frozenset[str],
+    field_map_fn: Mapping[str, Mapping[str, tuple[bool, str]]],
+    member_names_fn: Mapping[str, frozenset[str]],
+    method_names_fn: Mapping[str, frozenset[str]],
+    non_collapsible_fqns: frozenset[str],
+) -> tuple[SchemaSupersetDtoPair, ...]:
+    pairs: list[SchemaSupersetDtoPair] = []
+    used_as_keep: set[str] = set()
+    for idx_keep, keep_rec in enumerate(recs):
+        if keep_rec.fqn in claimed_drops or not (keep_fields := field_map_fn.get(keep_rec.fqn, {})):
+            continue
+        keep_members = member_names_fn.get(keep_rec.fqn, frozenset())
+        drops = [
+            d
+            for i, d in enumerate(recs)
+            if i != idx_keep
+            and d.fqn not in claimed_drops
+            and d.fqn not in used_as_keep
+            and d.fqn not in sibling_used_fqns
+            and d.short_name not in sibling_used_names
+            and d.fqn not in non_collapsible_fqns
+            and not index.all_subclasses(d.fqn)
+            and keep_rec.is_dataclass_class == d.is_dataclass_class
+            and is_schema_superset_dto_merge_compatible(
+                keep_fields=keep_fields,
+                dup_fields=field_map_fn.get(d.fqn, {}),
+                keep_members=keep_members,
+                dup_methods=method_names_fn.get(d.fqn, frozenset()),
+            )
+        ]
+        if drops:
+            used_as_keep.add(keep_rec.fqn)
+            claimed_drops.update(d.fqn for d in drops)
+            pairs.append(SchemaSupersetDtoPair(keep_rec=keep_rec, drop_recs=tuple(drops), jaccard=jaccard))
+    return tuple(pairs)
+
+__all__ = ('MergeParallelClassesOperation', 'ParallelBoundaryReplacement', 'SchemaSupersetDtoPair', 'is_schema_superset_dto_merge_compatible', 'select_schema_superset_dto_pairs')

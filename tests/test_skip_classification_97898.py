@@ -11,9 +11,6 @@ from nominal_refactor_advisor.codemod_cli import (
 )
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.classitis_codemods import (
-    CollapseStatefulLeavesToEnumOperation,
-)
 from nominal_refactor_advisor.refactors.collapse_mixin import (
     CollapseSingleConsumerMixinOperation,
 )
@@ -142,39 +139,3 @@ def test_collapse_mixin_runtime_value_ref_classifies_as_source_change_97898(
     )
 
 
-def test_collapse_stateful_leaves_bare_runtime_ref_classifies_as_source_change_97898(
-    tmp_path: Path,
-) -> None:
-    snapshot, pkg = _snapshot_pkg(
-        tmp_path,
-        {
-            "leaves.py": (
-                "from dataclasses import dataclass\n\n"
-                "@dataclass(frozen=True)\n"
-                "class Scene:\n"
-                "    title: str\n\n"
-                "@dataclass(frozen=True)\n"
-                "class FirstScene(Scene):\n"
-                "    weight: int = 1\n\n"
-                "@dataclass(frozen=True)\n"
-                "class SecondScene(Scene):\n"
-                "    weight: int = 1\n\n"
-                "def _use_scene() -> object:\n    return FirstScene.__name__\n"
-            ),
-        },
-    )
-    leaves_py = str(pkg / "leaves.py")
-    op = CollapseStatefulLeavesToEnumOperation(
-        target=_qualified_rewrite_target(leaves_py, "Scene"),
-        subclasses=(
-            _qualified_rewrite_target(leaves_py, "FirstScene"),
-            _qualified_rewrite_target(leaves_py, "SecondScene"),
-        ),
-    )
-    with pytest.raises(NeedsInput) as exc_info:
-        op.source_edits_from_snapshot(snapshot)
-    _assert_source_overhaul(
-        exc_info.value,
-        verb="collapse-stateful-leaves-to-enum",
-        needle="bare runtime class reference",
-    )

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import subprocess
 
-from nominal_refactor_advisor.codemod_payload import PayloadObject, PayloadValue
+from nominal_refactor_advisor.codemod_payload import PayloadObject, PayloadValue, native_payload_object
 from nominal_refactor_advisor.case_root import SemanticRecord
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from functools import cached_property
@@ -726,7 +726,7 @@ class CodemodFindingProjectionAuthority:
     def project(self, workflow_scan: CodemodWorkflowScan, simulation: CodemodSimulationReport, *, source_sequence: CodemodPlanSequence | None=None, expected_removed_finding_ids: tuple[str, ...]=()) -> CodemodProjectedFindingReport:
         report = CodemodSimulationFindingProjection(modules=tuple(workflow_scan.modules), findings=tuple(workflow_scan.findings), simulation=simulation, config=self.config, roots=self.scope.analysis_roots, report_roots=self.scope.report_roots, analysis_workers=self.analysis_workers, semantic_descent_source=self.semantic_descent_source, source_sequence=source_sequence, expected_removed_finding_ids=expected_removed_finding_ids, include_source_index=self.include_source_index, include_continuation=self.continuation_plan_out is not None).report()
         if self.continuation_plan_out is not None:
-            self.continuation_plan_out.write_text(repr(asdict(report.continuation_report.continuation_sequence)) + '\n')
+            self.continuation_plan_out.write_text(repr(native_payload_object(report.continuation_report.continuation_sequence)) + '\n')
         return report
 
 def codemod_refactor_concept_from_args(args: argparse.Namespace) -> type[RefactorConcept]:
@@ -1024,7 +1024,7 @@ class CliCommand(AnalysisInvocation, metaclass=AutoRegisterMeta):
 
     @classmethod
     def from_argv(cls, argv: tuple[str, ...], *, execution_options: ParsedCliExecutionOptions | SubmittedCliExecutionOptions=ParsedCliExecutionOptions()) -> Self:
-        parser = argparse.ArgumentParser(usage='nra query <verb> [TARGET] [ROOT] | nra fix [--frontier] [--apply] [--drop-failing] [FILE:LINE|PATH] | nra codemod <verb> ... | nra [OPTIONS] PATH [PATH ...]', formatter_class=argparse.RawDescriptionHelpFormatter, description='NominalRefactorAdvisor — prove structural collapses and delete code at scale.\n  1. FIND THE BIGGEST -LOC LEVERS (static, cached, sub-second; <15ms via nra-mcp):\n     nra query leverage . --emit-chain | nra codemod chain --plan -   # rank top -LOC collapses & run chain\n     nra query parallel-paths . --emit-chain [--with SIBLING]         # hole diffs, DTO overlaps, converter chains\n     nra query shared-members . [--with SIBLING]             # duplicate member blocks -> extract-mixin\n     nra query symbol <Name> . --source                      # declaration, callers, member coverage\n     nra query mro <Class> . | stale-members .               # full MRO/overrides | instant dead reads\n  2. COLLAPSE & REFACTOR ATOMICALLY (proved across every caller/importer, zero shims):\n     nra fix --frontier --apply --drop-failing .             # apply whole-repo refactor frontier in one shot\n     nra codemod chain --plan plan.json --apply --skip-unproved\n     nra codemod <collapse-converter-chain|collapse-hollow-to-enum|push-enum-switch|delete-member> ... --apply\n     nra codemod <collapse-*|extract-mixin|move|extract|merge-parallel-classes> ... --apply\n  3. VERIFY STRUCTURAL COMPRESSION BEFORE MERGE:\n     nra --diff-base origin/main --fail-on-new --require-compression .\nAttached as MCP? `nra-mcp` exposes `nra_query`, `nra_query_batch`, `nra_codemod`, `nra_check`.\n\n' + render_sections((UNDERSTAND, CHANGE, GATE)) + '\n\nMore: `nra query --help`, `nra codemod --help`, `nra fix --help`, or VERB --help.')
+        parser = argparse.ArgumentParser(usage='nra query <verb> [TARGET] [ROOT] | nra fix [--frontier] [--apply] [--drop-failing] [FILE:LINE|PATH] | nra codemod <verb> ... | nra [OPTIONS] PATH [PATH ...]', formatter_class=argparse.RawDescriptionHelpFormatter, description='NominalRefactorAdvisor — prove structural collapses and delete code at scale.\n  1. FIND THE BIGGEST -LOC LEVERS (static, cached, sub-second; <15ms via nra-mcp):\n     nra query leverage . --emit-chain | nra codemod chain --plan -   # rank top -LOC collapses & run chain\n     nra query parallel-paths . --emit-chain [--with SIBLING]         # hole diffs, DTO overlaps, converter chains\n     nra query shared-members . [--with SIBLING]             # duplicate member blocks -> extract-mixin\n     nra query symbol <Name> . --source                      # declaration, callers, member coverage\n     nra query mro <Class> . | stale-members .               # full MRO/overrides | instant dead reads\n  2. COLLAPSE & REFACTOR ATOMICALLY (proved across every caller/importer, zero shims):\n     nra fix --frontier --apply --drop-failing .             # apply whole-repo refactor frontier in one shot\n     nra codemod chain --plan plan.json --apply --skip-unproved\n     nra codemod <collapse-converter-chain|collapse-sole-subclass|push-enum-switch|delete-member> ... --apply\n     nra codemod <collapse-*|extract-mixin|move|extract|merge-parallel-classes> ... --apply\n  3. VERIFY STRUCTURAL COMPRESSION BEFORE MERGE:\n     nra --diff-base origin/main --fail-on-new --require-compression .\nAttached as MCP? `nra-mcp` exposes `nra_query`, `nra_query_batch`, `nra_codemod`, `nra_check`.\n\n' + render_sections((UNDERSTAND, CHANGE, GATE)) + '\n\nMore: `nra query --help`, `nra codemod --help`, `nra fix --help`, or VERB --help.')
         for spec in _CLI_ARGUMENT_SPECS:
             spec.add_to_parser(parser)
         if (args := parser.parse_args(argv)).scan_budget_seconds is not None and any((args.fail_on_new, args.fail_on_partial_sweep, args.expect_zero, args.class_complete)):
@@ -1499,7 +1499,7 @@ class CodemodCliExecution(CodemodSourceSnapshotRequired):
         return None if not self.execution_request.mode.requested else self.execution_request.execute(self.required_source_snapshot(), self)
 
     def present_preflight(self, report: CodemodPlanPreflightReport) -> None:
-        print(repr(asdict(report)))
+        print(repr(native_payload_object(report)))
 
     def present_simulation(self, sequence_simulation: CodemodPlanSequenceSimulation, *, applied: bool) -> None:
         simulation = sequence_simulation.simulation
@@ -1683,22 +1683,22 @@ class FindingRecipePlanSynthesisExecution(ABC):
     finding_plan = AliasProperty[FindingRecipePlan]('plan')
 
     def unexecuted_payload(self) -> PayloadObject:
-        return asdict(self.plan)
+        return native_payload_object(self.plan)
 
     def preflight_payload(self, report: CodemodPlanPreflightReport) -> PayloadObject:
-        return {'plan': asdict(self.plan), 'preflight_report': asdict(report), 'is_clean': report.is_clean}
+        return PayloadObject({'plan': native_payload_object(self.plan), 'preflight_report': native_payload_object(report), 'is_clean': report.is_clean})
 
     def simulation_result_payload(self, simulation: FindingRecipePlanSimulation) -> PayloadObject:
-        return asdict(simulation)
+        return native_payload_object(simulation)
 
     def simulation_payload(self, simulation: FindingRecipePlanSimulation, *, applied: bool) -> PayloadObject:
-        return {**self.simulation_result_payload(simulation), 'applied': applied, 'unified_diff': self.snapshot.unified_diff(simulation.simulation)}
+        return PayloadObject({**self.simulation_result_payload(simulation), 'applied': applied, 'unified_diff': self.snapshot.unified_diff(simulation.simulation)})
 
     def operation_preflight_failure_payload(self, error: CodemodOperationPreflightError) -> PayloadObject:
-        return {**self.unexecuted_payload(), 'preflight_errors': [asdict(item) for item in error.presented]}
+        return PayloadObject({**self.unexecuted_payload(), 'preflight_errors': [native_payload_object(item) for item in error.presented]})
 
     def with_projected_findings(self, payload: PayloadObject, report: CodemodProjectedFindingReport) -> PayloadObject:
-        return {**payload, 'projected_findings': asdict(report)}
+        return PayloadObject({**payload, 'projected_findings': native_payload_object(report)})
 
     def _emit_application_blocked(self, synthesis_report: FindingRecipeSynthesisReport) -> int:
         print(repr({**self.unexecuted_payload(), 'application_blocked': True, 'application_block_reason': synthesis_report.application_block_reason}))
@@ -1715,7 +1715,7 @@ class FindingRecipePlanSynthesisExecution(ABC):
         if self.plan_out is not None:
             if (exportable := self.finding_plan.exportable_plan_document) is None:
                 return self._emit_application_blocked(synthesis_report)
-            self.plan_out.write_text(repr(asdict(exportable)) + '\n')
+            self.plan_out.write_text(repr(native_payload_object(exportable)) + '\n')
         if not self.execution_request.mode.requested:
             return 0
         if not self.finding_plan.document.has_recipes:
@@ -1769,7 +1769,7 @@ class CodemodRefactorGoalCliCommand(CodemodScanCliCommand):
         report = CodemodRefactorGoalRunner(resolved_dir=self.parse_cache_dir, enabled=self.args.use_parse_cache, roots=self.roots, report_roots=self.report_roots, config=self.config, analysis_workers=self.args.analysis_workers, guard_suite=self.execution_request.sequence.guard_suite, dry_run=not self.execution_request.mode.applies_changes, initial_scan=CodemodWorkflowScan(modules=self.modules, findings=self.findings), migration_type=migration_type, trajectory_budget=CodemodRefactorTrajectoryBudget(max_depth=self.args.codemod_goal_max_stages, max_states=self.args.codemod_goal_max_states, recipe_frontier=FindingRecipeFrontierBudget(max_candidate_batches=self.args.codemod_goal_max_branches)), owner_picks=(None if self.args.codemod_owner_picks is None else OwnerPicks.read(self.args.codemod_owner_picks)) if self.args.require_owner_picks else OwnerPicks.with_defaults(self.findings, explicit=None if self.args.codemod_owner_picks is None else OwnerPicks.read(self.args.codemod_owner_picks), used_names=self._existing_declared_names())).run()
         pass
         if report.stop_reason.completed and self.args.codemod_plan_out is not None:
-            self.args.codemod_plan_out.write_text(repr(asdict(report.replay_sequence)) + '\n', encoding='utf-8')
+            self.args.codemod_plan_out.write_text(repr(native_payload_object(report.replay_sequence)) + '\n', encoding='utf-8')
         print(report.to_markdown())
         return 0 if report.stop_reason.completed else 1
 
