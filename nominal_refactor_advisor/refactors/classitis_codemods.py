@@ -6,7 +6,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from nominal_refactor_advisor.ast_field_decoders import PositionedAstNode, declared_annotations, end_column_offsets, end_line_numbers, optional_values, variadic_parameters
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
-from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import SubclassTargetedDynamicLoweringOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
@@ -19,9 +18,31 @@ from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
 from nominal_refactor_advisor.refactors.collapse_mixin import _REGISTERING_FAMILY_BASE_NAMES, _ancestor_init_subclass_is_non_enumerating, _append_import_lines_edit, _bindings_for_parsed_module, _class_line_bounds, _non_direct_import_refusal_reason, _open_extension_ancestor_refusal_reason, _registered_family_refusal_reason, _string_import_refusal_reason
 from nominal_refactor_advisor.refactors.collapse_protocol import _decorator_leaf_name
 from nominal_refactor_advisor.refactors.hollow_enum_collapse import CollapseHollowHierarchyToEnumOperation, TrivialReturnMethodDecl, _class_deletion_end_line, _class_keyword_refusal_reason, _derive_member_names, _extract_affix_keyword, _extract_class_body_attrs, _extract_declared_name, _format_func_params, _is_zero_field_dataclass_leaf, extract_trivial_return_method_decl, merge_base_method_signature
-from nominal_refactor_advisor.refactors.horizontal_collapse import _active_targets_in_module, _all_mro_non_init_method_names, _annotation_is_classvar_or_initvar, _coalesce_line_span_edits, _collect_enum_compat_df_apis, _CollapsedClassTarget, _dataclass_field_is_kw_only, _dataclass_params_for_class, _dataclass_rhs_flags, _extra_imports_for_expr_sources, _find_declared_family_usage_hit, _has_dataclass_decorator, _node_accesses_subclasses_dunder, _normalize_type_expr, _ParamSpec, _prune_all_exports_edits, _prune_dropped_imports_and_add_canonical, _source_segment_single_line, _TextSpanEdit
+from nominal_refactor_advisor.refactors.horizontal_collapse import (
+    _active_targets_in_module,
+    _all_mro_non_init_method_names,
+    _annotation_is_classvar_or_initvar,
+    _coalesce_line_span_edits,
+    _collect_enum_compat_df_apis,
+    _dataclass_field_is_kw_only,
+    _dataclass_params_for_class,
+    _dataclass_rhs_flags,
+    _extra_imports_for_expr_sources,
+    _find_declared_family_usage_hit,
+    _has_dataclass_decorator,
+    _node_accesses_subclasses_dunder,
+    _normalize_type_expr,
+    _ParamSpec,
+    _prune_all_exports_edits,
+    _prune_dropped_imports_and_add_canonical,
+    _source_segment_single_line,
+    _TextSpanEdit,
+)
 from nominal_refactor_advisor.refactors.record_contracts import RecordContractIndex
 from nominal_refactor_advisor.semantic_match import as_ast, base_simple_name as _base_simple_name, is_load_context, name_id
+from typing import ClassVar
+from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import DynamicTargetLoweringOperation
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 _MAX_STATEFUL_LEAF_EXTRA_FIELDS = 6
 _MAX_BODY_METHOD_STMTS = 45
@@ -139,112 +160,6 @@ def _extract_dispatchable_method_decl(node: ast.FunctionDef, source: str, source
     return _BodyMethodDecl(name=node.name, kind=kind, recv_name=recv_name, param_names=extra_names, kwonly_names=kwonly_names, has_vararg=has_vararg, has_kwarg=has_kwarg, sig_params_src=sig_params_src, return_type_src=ret_ann_src, body_lines=blines, body_nodes=tuple(body), bound_local_names=_bound_names_in_fn(node), call_args_src=call_args_src, super_attrs=tuple(super_attr_list))
 
 
-def rewrite_method_body_spans(
-    mnode: ast.FunctionDef,
-    source_lines: Sequence[str],
-    *,
-    private_idx: Mapping[str, int] | None = None,
-    leaf_name: str = '',
-    base_name: str = '',
-    base_dispatched_methods: frozenset[str] = frozenset(),
-    base_concrete_methods: frozenset[str] = frozenset(),
-    anc_concrete_methods: frozenset[str] = frozenset(),
-    state_field_name: str = '_state',
-) -> tuple[str, ...] | None:
-    """Extract dedented body lines of `mnode` with `self.<priv>` and `super().attr` rewritten in one byte-offset pass."""
-    if not mnode.args.args:
-        return None
-    recv_name = mnode.args.args[0].arg
-    stmts = list(mnode.body)
-    if len(stmts) >= 2 and isinstance(stmts[0], ast.Expr) and isinstance(stmts[0].value, ast.Constant) and isinstance(stmts[0].value.value, str):
-        stmts = stmts[1:]
-    if not stmts:
-        return None
-    s_ln, e_ln = stmts[0].lineno, stmts[-1].end_lineno or stmts[-1].lineno
-    if s_ln < 1 or e_ln > len(source_lines):
-        return None
-
-    replacements_by_line: dict[int, list[tuple[int, int, str]]] = defaultdict(list)
-    bad = False
-
-    def _walk_stmt(node: ast.AST) -> None:
-        nonlocal bad
-        if bad:
-            return
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node is not mnode:
-            bound_params = {a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)}
-            if node.args.vararg: bound_params.add(node.args.vararg.arg)
-            if node.args.kwarg: bound_params.add(node.args.kwarg.arg)
-            if recv_name in bound_params:
-                return
-        elif isinstance(node, ast.Lambda):
-            bound_params = {a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)}
-            if node.args.vararg: bound_params.add(node.args.vararg.arg)
-            if node.args.kwarg: bound_params.add(node.args.kwarg.arg)
-            if recv_name in bound_params:
-                return
-        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Call) and name_id(node.value.func) == 'super':
-            if not _is_leaf_super_call(node.value, leaf_class_name=leaf_name, recv_name=recv_name):
-                bad = True
-                return
-            if node.end_lineno != node.lineno or node.end_col_offset is None or node.value.end_lineno != node.value.lineno or node.value.end_col_offset is None:
-                bad = True
-                return
-            attr = node.attr
-            if attr in base_dispatched_methods:
-                if attr in base_concrete_methods:
-                    replacements_by_line[node.lineno].append((node.col_offset, node.end_col_offset, f'{recv_name}._base_{attr}'))
-                elif attr in anc_concrete_methods:
-                    replacements_by_line[node.lineno].append((node.value.col_offset, node.value.end_col_offset, f'super({base_name}, {recv_name})'))
-                else:
-                    bad = True
-                    return
-            elif attr in base_concrete_methods:
-                replacements_by_line[node.lineno].append((node.value.col_offset, node.value.end_col_offset, recv_name))
-            elif attr in anc_concrete_methods:
-                replacements_by_line[node.lineno].append((node.value.col_offset, node.value.end_col_offset, f'super({base_name}, {recv_name})'))
-            else:
-                bad = True
-                return
-            return
-        elif private_idx and isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == recv_name and node.attr in private_idx:
-            if not isinstance(node.ctx, ast.Load):
-                bad = True
-                return
-            if node.end_lineno != node.lineno or node.end_col_offset is None:
-                bad = True
-                return
-            replacements_by_line[node.lineno].append((node.col_offset, node.end_col_offset, f'{recv_name}.{state_field_name}[{private_idx[node.attr]}]'))
-            return
-        visit_children(node, _walk_stmt)
-
-    for st in stmts:
-        _walk_stmt(st)
-    if bad:
-        return None
-
-    patched_lines = list(source_lines[s_ln - 1:e_ln])
-    for ln_no, spans in replacements_by_line.items():
-        idx_l = ln_no - s_ln
-        if not (0 <= idx_l < len(patched_lines)):
-            return None
-        line_bytes = patched_lines[idx_l].encode('utf-8')
-        for c_s, c_e, rep in sorted(spans, key=lambda t: (t[0], t[1]), reverse=True):
-            line_bytes = line_bytes[:c_s] + rep.encode('utf-8') + line_bytes[c_e:]
-        patched_lines[idx_l] = line_bytes.decode('utf-8')
-
-    if s_ln == e_ln and ':' in patched_lines[0] and stmts[0].col_offset > 0:
-        raw_orig_b = source_lines[s_ln - 1].encode('utf-8')
-        colon_pos = raw_orig_b.find(b':')
-        if colon_pos >= 0 and stmts[0].col_offset > colon_pos:
-            tail_orig = patched_lines[0].encode('utf-8')[stmts[0].col_offset:].decode('utf-8').strip()
-            return (tail_orig,) if tail_orig else None
-    indents = [len(ln) - len(ln.lstrip(' ')) for ln in patched_lines if ln.strip()]
-    if not indents:
-        return None
-    min_ind = min(indents)
-    return tuple(ln[min_ind:] if ln.strip() else '' for ln in patched_lines)
-
 def _single_line_end_col(node: PositionedAstNode) -> int | None:
     end_lines, end_cols = end_line_numbers(node), end_column_offsets(node)
     return None if not end_lines or not end_cols or end_lines[0] != node.lineno else end_cols[0]
@@ -270,7 +185,10 @@ class _DataclassFieldDecl:
             raise NeedsInput(f'Field `{self.name}` needs the identity and descriptor/default protocol of its initializer; equal source spelling is not a proof.', NeededInput.PROOF) from error
 
 @dataclass(frozen=True, slots=True)
-class _StatefulLeafSpec(_CollapsedClassTarget):
+class _StatefulLeafSpec:
+    cls_obj: OverlapClass
+    module_name: str
+    simple_name = AliasProperty[str]('cls_obj.facts.simple_name')
     enum_member: str
     tag_value: str
     declared_name: str
@@ -661,7 +579,9 @@ def _render_owner_forwarding_lines(*, body_indent: str, kind_field_name: str, ki
     return out
 
 @dataclass(frozen=True, kw_only=True)
-class CollapseStatefulLeavesToEnumOperation(SubclassTargetedDynamicLoweringOperation):
+class CollapseStatefulLeavesToEnumOperation(DynamicTargetLoweringOperation):
+    lower_full_descendant_subtree: ClassVar[bool] = True
+    subclasses: tuple[SourceRewriteTarget, ...] = ()
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         base = OverlapClass.require(snapshot, self.target)
         parsed_by_path = {m.file_path: m for m in snapshot.parsed_modules}
@@ -700,9 +620,13 @@ class CollapseStatefulLeavesToEnumOperation(SubclassTargetedDynamicLoweringOpera
         if not is_subset and not base_params and all((not _has_dataclass_decorator(leaf.node) or _is_zero_field_dataclass_leaf(leaf.node, _extract_class_body_attrs(leaf.node, parsed_by_path[leaf.file_path].source))) and not _extract_dataclass_body_parts(leaf.node, parsed_by_path[leaf.file_path].source)[3] for leaf in leaf_objs):
             try: return CollapseHollowHierarchyToEnumOperation(target=self.target, rationale=self.rationale).source_edits_from_snapshot(snapshot)
             except NeedsInput: pass
-        used_df_apis: frozenset[str] = frozenset()
         if uses_df:
-            raise NeedsInput(f'`{base.qualname}` inherits `DeclaredFamily`; collapse via `collapse-family-to-instances` to preserve `members_with`/`member_named` registration.', NeededInput.PROOF)
+            prelim_names = frozenset({base.facts.simple_name, *(l.facts.simple_name for l in leaf_objs)})
+            if (df_hit := _find_declared_family_usage_hit(snapshot, prelim_names, allow_enum_compat_apis=True)) is not None:
+                raise NeedsInput(f'`{df_hit[0]}:{df_hit[1]}` {df_hit[2]}; preserve nominal `DeclaredFamily` registration.', NeededInput.PROOF)
+            used_df_apis = _collect_enum_compat_df_apis(snapshot, prelim_names)
+        else:
+            used_df_apis = frozenset()
         raw_leaf_info: list[tuple[OverlapClass, ParsedModule, tuple[_DataclassFieldDecl, ...], tuple[_ParamSpec, ...], Mapping[str, str], Mapping[str, str], Mapping[str, ast.expr], bool, dict[str, TrivialReturnMethodDecl], dict[str, _BodyMethodDecl]]] = []
         class_attr_order: list[str] = []
         class_attr_types: dict[str, str] = {}
@@ -730,7 +654,9 @@ class CollapseStatefulLeavesToEnumOperation(SubclassTargetedDynamicLoweringOpera
             NeedsInput.fail_if((str_reason := _string_import_refusal_reason(snapshot, leaf_parsed.module_name, leaf.facts.simple_name)), str_reason, NeededInput.PROOF)
             fields, methods, trivial_decls, body_decls, unsupported = _extract_dataclass_body_parts(leaf.node, leaf_parsed.source)
             NeedsInput.fail_if(unsupported, f'Leaf `{leaf.qualname}` has {unsupported}.', NeededInput.PROOF)
-            if methods: raise NeedsInput(f"Leaf `{leaf.qualname}` defines method(s) {', '.join(methods)}; lift shared behavior to base before collapsing.", NeededInput.PROOF)
+            non_const_triv = tuple(d.name for d in trivial_decls if not d.is_constant_value)
+            behav_methods = (*methods, *(d.name for d in body_decls), *non_const_triv)
+            if behav_methods: raise NeedsInput(f"Leaf `{leaf.qualname}` defines behavioral method(s) {', '.join(behav_methods)}; keep nominal behavioral subclasses instead of tag-switching.", NeededInput.PROOF)
             leaf_is_dc = _has_dataclass_decorator(leaf.node)
             if leaf_is_dc:
                 all_non_dc_class_attr = False
@@ -829,7 +755,7 @@ class CollapseStatefulLeavesToEnumOperation(SubclassTargetedDynamicLoweringOpera
             expr_nodes = next(((s.annotation, *optional_values(s)) for s in ast.walk(first_spec.cls_obj.node) if isinstance(s, ast.AnnAssign) and name_id(s.target) == fname), ())
             unified_fields.append(replace(first_decl, source_module_path=first_spec.cls_obj.file_path, source_expr_nodes=expr_nodes))
         if uses_df and (used_df_apis - frozenset({'declared_name', 'display_label', 'compact_name', 'selection_key'})):
-            raise NeedsInput(f'`{base.qualname}` uses family-level `DeclaredFamily` APIs ({sorted(used_df_apis)}); collapse via `collapse-family-to-instances` instead.', NeededInput.PROOF)
+            raise NeedsInput(f'`{base.qualname}` uses family-level `DeclaredFamily` APIs ({sorted(used_df_apis)}); preserve nominal `DeclaredFamily` registration or use `RegisteredEnumMeta`.', NeededInput.PROOF)
         base_fn_by_name = {stmt.name: stmt for stmt in base.node.body if isinstance(stmt, ast.FunctionDef)}
         base_member_names = _all_mro_non_init_method_names(snapshot, base)
         def _promote_trivial_to_body(td: TrivialReturnMethodDecl) -> _BodyMethodDecl | None:
@@ -1067,6 +993,9 @@ class CollapseStatefulLeavesToEnumOperation(SubclassTargetedDynamicLoweringOpera
             edits.append(_append_import_lines_edit(base.file_path, base_parsed.source, base_tree, base_bindings.import_nodes, tuple(base_extra_imports), frozenset(deleted_lines_by_file.get(base.file_path, ())), rationale))
         return tuple(edits)
 
+    def dynamic_subclass_targets(self) -> tuple[SourceRewriteTarget, ...]:
+        return self.subclasses
+
 def partition_all_stateful_thin_leaf_groups_ast(base_node: ast.ClassDef, base_source: str, leaf_nodes_and_sources: Sequence[tuple[ast.ClassDef, str]], *, ancestor_default_attrs: frozenset[str] = frozenset(), uses_df: bool = False) -> tuple[tuple[tuple[int, ...], bool], ...]:
     uses_df = uses_df or any(ast.unparse(b).split('[', 1)[0].rsplit('.', 1)[-1] in ('DeclaredFamily', 'FamilyMember') for b in base_node.bases)
     if len(leaf_nodes_and_sources) < 2 or _class_keyword_refusal_reason(base_node, allow_standard_metaclass=True, allow_declared_name=uses_df): return ()
@@ -1080,7 +1009,7 @@ def partition_all_stateful_thin_leaf_groups_ast(base_node: ast.ClassDef, base_so
         if extras is None or _class_keyword_refusal_reason(leaf_node, allow_standard_metaclass=False, allow_declared_name=uses_df): continue
         extras_sig = tuple(ast.unparse(b) for b in extras)
         fields, methods, trivial_decls, body_decls, unsupported = _extract_dataclass_body_parts(leaf_node, leaf_source)
-        if unsupported or methods: continue
+        if unsupported or methods or body_decls or any(not d.is_constant_value for d in trivial_decls): continue
         if _has_dataclass_decorator(leaf_node):
             if any(f.name in base_field_names for f in fields): continue
             extra = tuple(f for f in fields if f.name not in base_field_names)

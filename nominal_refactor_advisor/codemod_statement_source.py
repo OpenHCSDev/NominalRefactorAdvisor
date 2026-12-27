@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from itertools import groupby
 from typing import cast
-from nominal_refactor_advisor.assignment_projection import NamedAssignmentSelection, AssignmentStatementNameProjection
+from nominal_refactor_advisor.assignment_projection import named_assignment_selection_statements, AssignmentStatementNameProjection
 from nominal_refactor_advisor.ast_tools import is_docstring_statement
 from nominal_refactor_advisor.codemod_source_edits import SourceNodeSpan, Include, SourceTextGeometry, SourceTextSpan, SourceTextSpanReplacement
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
@@ -29,13 +29,11 @@ class PythonBlockSource(SourceTextGeometry):
         if not self.statements: raise ValueError('Replacement source block must contain a statement')
         continuation_lines = self.literal_continuation_lines(self.parsed_module)
         return ''.join((indentation + line.removeprefix(self.leading_indentation) if number not in continuation_lines and line.strip() else line for number, line in enumerate(self.lines, start=1 + self.parse_prefix.count('\n'))))
-@dataclass(frozen=True)
-class StatementScopeSource(SourceTextGeometry):
-    node: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
-    file_path: str
 
 @dataclass(frozen=True)
-class StatementDeletionSource(StatementScopeSource):
+class StatementDeletionSource(SourceTextGeometry):
+    node: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
+    file_path: str
     def replacements_for_statements(self, statements: tuple[ast.stmt, ...]) -> tuple[SourceTextSpanReplacement, ...]:
         if len((selected := frozenset(statements))) != len(statements) or not selected.issubset((body := self.node.body)): raise ValueError('Statement deletion requires unique direct scope members')
         replacements = []
@@ -80,7 +78,7 @@ class AttachedCommentDeletionSource(StatementDeletionSource):
         return line
 @dataclass(frozen=True)
 class AssignmentDeletionSource(StatementDeletionSource):
-    def replacements(self, names): return self.replacements_for_statements(NamedAssignmentSelection(names).statements(self.node.body))
+    def replacements(self, names): return self.replacements_for_statements(named_assignment_selection_statements((names), self.node.body))
 
 @dataclass(frozen=True)
 class AssignmentSource(SourceTextGeometry):
@@ -101,9 +99,11 @@ class AssignmentSource(SourceTextGeometry):
         return PythonBlockSource(self.source[start:end]).indented_source(indentation).removeprefix(indentation)
 
 @dataclass(frozen=True)
-class AssignmentReplacementSource(StatementScopeSource):
+class AssignmentReplacementSource(SourceTextGeometry):
+    node: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
+    file_path: str
     def replacement(self, name: str, replacement: AssignmentSource) -> SourceTextSpanReplacement:
-        statement, = NamedAssignmentSelection((name,)).statements(self.node.body)
+        statement, = named_assignment_selection_statements(((name,)), self.node.body)
         if self.span_contains_comment((span := SourceTextSpan(*self.required_node_offsets(statement)))): raise ValueError('Assignment replacement would discard comments')
         return SourceTextSpanReplacement.from_offsets(start_offset=span.start_offset, end_offset=span.end_offset, replacement_source=replacement.replacement_source((line := self.lines[statement.lineno - 1])[:len(line) - len(line.lstrip())]))
 

@@ -14,9 +14,9 @@ from nominal_refactor_advisor.codemod import PatchTargetOperation
 from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
 from nominal_refactor_advisor.codemod_declaration_source import ClassBodyTailSourceAuthority, ClassHeaderSpanSourceAuthority
 from nominal_refactor_advisor.codemod_native_requirements import DeclaredNativeUseInvariants, NativeDefinitionUseRequirement, NativeUseRequirement
-from nominal_refactor_advisor.codemod_payload import PayloadRecordValueCodec, codemod_payload_field
+from nominal_refactor_advisor.codemod_payload import codemod_payload_field
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
-from nominal_refactor_advisor.codemod_reproof import DerivationBackedReprovedOperationABC, SourceReprovedOperation
+from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodPlanDocumentSimulation, CodemodSourceSnapshot, FindingRecipeEvaluation, FindingRecipeProofObstacle, RefactorRecipe, RejectedRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
@@ -45,6 +45,8 @@ from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNode
 from nominal_refactor_advisor.value_expression import CompactValueExpression, LexicalValueReference, LiteralExpressionEffects, MappingKeyResolverABC
 from pathlib import Path
 from typing import ClassVar, TypeAlias
+from nominal_refactor_advisor.codemod_payload import SinglePayloadRecordValueCodecABC, SinglePayloadRecordValueCodecABCKind
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 
 RegistryAssignment: TypeAlias = ast.Assign | ast.AnnAssign
 def _assignment_target(statement: RegistryAssignment) -> ast.expr:
@@ -391,7 +393,7 @@ class ManualRegistryConversionTargets:
     def file_path(self) -> str: return self.registered_classes.targets[0].file_path
 @dataclass(frozen=True, kw_only=True)
 class ConvertManualRegistryToAutoregisterOperation(RegistryKeyDeclarationRewriteMixin, SourceReprovedOperation):
-    supported_execution: DeclaredNativeUseInvariants = codemod_payload_field(PayloadRecordValueCodec(DeclaredNativeUseInvariants), default_factory=DeclaredNativeUseInvariants)
+    supported_execution: DeclaredNativeUseInvariants = codemod_payload_field(SinglePayloadRecordValueCodecABC(kind=SinglePayloadRecordValueCodecABCKind.PAYLOAD_RECORD_VALUE_CODEC, record_type=DeclaredNativeUseInvariants), default_factory=DeclaredNativeUseInvariants)
     def reproved_simulation_reports(self, simulation: CodemodPlanDocumentSimulation) -> tuple[CodemodOperationPreflightReport, ...]: return tuple((resolution.preflight_report() for resolution in self.supported_execution.resolve(self.candidate_native_use_requirements(simulation))))
     def current_source_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]:
         return (ast_target_authority_claim_from_target(targets.authority, authority_kind=SemanticAuthorityKind.AUTOREGISTER_FAMILY),) if (targets := self.required_targets(context.execution_snapshot())).authority is not None else (AuthorityClaim(claimed_symbol=targets.component.authority_name, authority_kind=SemanticAuthorityKind.AUTOREGISTER_FAMILY, file_path=targets.file_path, qualname=targets.component.authority_name),)
@@ -549,21 +551,21 @@ class AutoRegisterMroOrderingDerivation:
         key_function = keyword.value
         return None if not (keyword.arg == 'key' and isinstance(key_function, ast.Lambda) and isinstance(key_function.body, ast.Attribute) and isinstance(key_function.body.value, ast.Name) and (len(key_function.args.args) == 1) and (key_function.body.value.id == key_function.args.args[0].arg)) else key_function.body.attr
 @dataclass(frozen=True, kw_only=True)
-class DeriveAutoRegisterMroOrderingOperation(DerivationBackedReprovedOperationABC):
+class DeriveAutoRegisterMroOrderingOperation(RepositorySourceReprovedOperation):
     def current_source_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]:
         _target_identifier, root_target, _root_node = self.target_node_from_context(context)
         if not root_target.node_kind.is_class: raise ValueError('MRO ordering authority target must be a class')
         return (AuthorityClaim(claimed_symbol=(authority_name := AutoRegisterMroOrderingDerivation.resolution_class_name_for(root_target.name)), authority_kind=SemanticAuthorityKind.CLASS_FAMILY, file_path=root_target.file_path, qualname=authority_name),)
     def required_derivation(self, context: CodemodSelectorContext) -> AutoRegisterMroOrderingDerivation: return AutoRegisterMroOrderingDerivation.discover(context, self.target)
-@dataclass(frozen=True)
-class ManualRegistryRecipeParts:
-    anchor_target: AstTargetDigest
+
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
+        return self.required_derivation(snapshot).source_edits()
 class ManualClassRegistrationFindingRecipeSynthesizer(SourceContextFindingRecipeSynthesizer, AutoRegisterClassRegistryConcept):
     def synthesize_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
         try: parts = self.recipe_parts_for_finding(finding, context)
         except ValueError as stopped: return self.rejected_evaluation(f'manual-registry conversion: {stopped}', NeedsInput.needs_of(stopped))
         return self.executable_evaluation(self.recipe_from_parts(finding, parts))
-    def recipe_parts_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext) -> ManualRegistryRecipeParts:
+    def recipe_parts_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext) -> AstTargetDigest:
         registry_name = finding.metrics.plan_registry_name
         expected_class_names = frozenset(finding.metrics.plan_class_names)
         NeedsInput.fail_if(registry_name is None, 'the finding exposes no registry name', NeededInput.PROOF)
@@ -581,9 +583,9 @@ class ManualClassRegistrationFindingRecipeSynthesizer(SourceContextFindingRecipe
             raise NeedsInput(f"the registry at `{anchor_target.node.name}` is `{component.registry_name}`, not the finding's `{registry_name}`", NeededInput.PROOF)
         if frozenset(component.class_names) != expected_class_names:
             raise NeedsInput(f"the registry's classes ({', '.join(sorted(component.class_names))}) differ from the finding's ({', '.join(sorted(expected_class_names))})", NeededInput.PROOF)
-        return ManualRegistryRecipeParts(anchor_target=anchor_target)
-    def recipe_from_parts(self, finding: RefactorFinding, parts: ManualRegistryRecipeParts) -> RefactorRecipe:
-        return RefactorRecipe(recipe_id=f'{finding.stable_id}-convert-manual-registry', reason='Replace manual registry writes with AutoRegisterMeta.').with_operation(ConvertManualRegistryToAutoregisterOperation(target=SourceRewriteTarget(target_id=parts.anchor_target.target_id), rationale=''))
+        return (anchor_target)
+    def recipe_from_parts(self, finding: RefactorFinding, parts: AstTargetDigest) -> RefactorRecipe:
+        return RefactorRecipe(recipe_id=f'{finding.stable_id}-convert-manual-registry', reason='Replace manual registry writes with AutoRegisterMeta.').with_operation(ConvertManualRegistryToAutoregisterOperation(target=SourceRewriteTarget(target_id=parts.target_id), rationale=''))
     def action_keys_for_finding(self, finding: RefactorFinding) -> tuple[FindingRecipeActionKey, ...]:
         return () if (evidence := finding.primary_evidence) is None else () if finding.metrics.plan_registry_name is None else FindingRecipeActionKey.from_finding_file_subjects(finding, ((evidence.file_path, class_name) for class_name in finding.metrics.plan_class_names))
 class RegistrationSemanticMirrorRecipeStrategy(ManualClassRegistrationFindingRecipeSynthesizer, SemanticMirrorFindingRecipeStrategy):

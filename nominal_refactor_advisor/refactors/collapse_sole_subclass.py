@@ -484,7 +484,7 @@ class CollapseSoleSubclassOperation(ClassRedirectOperationABC):
                 continue
             if cfn.name in base_fn_by_name:
                 # Inline base's implementation of cfn.name into child's cfn using collapse_mixin's proven planner!
-                coop_spans, inlined_stmts = _plan_cooperative_super_inlines(base, base_source, child, child_source, type_param_subs={}, self_ref_reps=(), mixin_name=base_simple)
+                coop_spans, inlined_stmts, *_ = _plan_cooperative_super_inlines(base, base_source, child, child_source, type_param_subs={}, self_ref_reps=(), mixin_name=base_simple)
                 # Extract updated child method lines with super() replaced
                 fn_s, fn_e = statement_start_line(cfn), cfn.end_lineno or cfn.lineno
                 patched = list(child_lines[fn_s - 1:fn_e])
@@ -746,7 +746,7 @@ class CollapseSoleSubclassOperation(ClassRedirectOperationABC):
             if parsed.file_path == base.file_path:
                 raise NeedsInput(f'`{base.file_path}` imports its own subclass `{child_simple}`; resolve that circular import before collapsing.', NeededInput.PROOF)
             for im in matching:
-                NeedsInput.fail_if(any(a.name == child_simple and a.asname for a in im.names), f'`{child_simple}` is imported with an alias in `{parsed.file_path}`.', NeededInput.PROOF)
+                NeedsInput.fail_if(any(a.name == child_simple and a.asname and a.asname != child_simple for a in im.names), f'`{child_simple}` is imported with an alias in `{parsed.file_path}`.', NeededInput.PROOF)
             # Check if parsed already binds base_simple to something DIFFERENT
             already_has_base = False
             if base_simple in pbindings.all_bound:

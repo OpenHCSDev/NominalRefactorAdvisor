@@ -1,5 +1,6 @@
 """Native raw-code execution evidence without executing analyzed modules."""
 from __future__ import annotations
+from typing import Any
 import ast
 import ctypes
 import marshal
@@ -33,9 +34,7 @@ from nominal_refactor_advisor.source_identity import python_source_cache_signatu
 from nominal_refactor_advisor.value_expression import LiteralExpressionEffects
 from nominal_refactor_advisor.value_graph import DataclassGraphNode, DataclassGraphValue, StoredDataclassState
 from dataclasses import KW_ONLY
-class _DualMethod:
-    def __init__(self, fn): self._fn = fn
-    def __get__(self, obj, owner=None): return self._fn.__get__(owner if obj is None else obj)
+from nominal_refactor_advisor.descriptor_algebra import DualMethod as _DualMethod
 
 if TYPE_CHECKING:
     from nominal_refactor_advisor.native_subscription import InertNativeArgumentWitness
@@ -112,27 +111,26 @@ class NativeClassCaptureResolverABC(ABC, Generic[NativeResolutionT]):
         if self._fn__open_class_capture_resolution is not None: return self._fn__open_class_capture_resolution(self, capture)
         raise NotImplementedError
 
-class NativeFrameOrigin(ABC):
-    __slots__ = ()
-    compilation: NativeCompilationIdentity
-    def is_body_of(self, execution: NativeFunctionExecution) -> bool: return False
-    def class_closure_declaration(self, value: NativeClassClosureValue) -> NativeTypeDeclaration: raise ValueError('Native class closure has no compiler-owned declaration')
-    @abstractmethod
-    def resolve(self, resolver: object[NativeResolutionT]) -> NativeResolutionT: raise NotImplementedError
 
 @dataclass(frozen=True, slots=True)
-class ModuleNativeFrameOrigin(NativeFrameOrigin):
+class ModuleNativeFrameOrigin(ABC):
     compilation: NativeCompilationIdentity
     def resolve(self, resolver): return resolver._module_frame_origin_resolution(self)
+
+    def is_body_of(self, execution: NativeFunctionExecution) -> bool: return False
+
+    def class_closure_declaration(self, value: NativeClassClosureValue) -> NativeTypeDeclaration: raise ValueError('Native class closure has no compiler-owned declaration')
 @dataclass(frozen=True, slots=True)
-class SourceNativeFrameOrigin(NativeFrameOrigin):
+class SourceNativeFrameOrigin(ABC):
     execution: ExactNativeFunctionExecution
     def is_body_of(self, execution): return self.execution is execution
     compilation = AliasProperty[NativeCompilationIdentity]('execution.compilation')
     def resolve(self, resolver): return resolver._source_frame_origin_resolution(self)
 
+    def class_closure_declaration(self, value: NativeClassClosureValue) -> NativeTypeDeclaration: raise ValueError('Native class closure has no compiler-owned declaration')
+
 @dataclass(frozen=True, slots=True)
-class GeneratedClassNativeFrameOrigin(NativeFrameOrigin):
+class GeneratedClassNativeFrameOrigin(ABC):
     execution: CreatedNativeFunctionExecution
     activation: NativeCaptureSite
     bindings: tuple[NativeGeneratedFrameBinding, ...]
@@ -142,11 +140,17 @@ class GeneratedClassNativeFrameOrigin(NativeFrameOrigin):
         if len((declarations := tuple((binding.declaration for binding in self.bindings if binding.value is value)))) != 1: raise ValueError('Native class closure has no unique compiler-owned declaration')
         return declarations[0]
 
+    def is_body_of(self, execution: NativeFunctionExecution) -> bool: return False
+
 @dataclass(frozen=True, slots=True)
-class OpenNativeFrameOrigin(NativeFrameOrigin):
+class OpenNativeFrameOrigin(ABC):
     compilation: NativeCompilationIdentity
     reason: NativeExecutionUnavailable
     def resolve(self, resolver): return resolver._open_frame_origin_resolution(self)
+
+    def is_body_of(self, execution: NativeFunctionExecution) -> bool: return False
+
+    def class_closure_declaration(self, value: NativeClassClosureValue) -> NativeTypeDeclaration: raise ValueError('Native class closure has no compiler-owned declaration')
 class NativeBindingTransferResolverABC(ABC, Generic[NativeResolutionT]):
     def _fast_local_store_resolution(self, binding: NativeBindingTransfer) -> NativeResolutionT: raise ValueError('Native fast-local store requires its admitted function frame')
     def _deletion_resolution(self, binding: NativeBindingTransfer) -> NativeResolutionT: raise ValueError('Native deletion effects require their admitted source cut')
@@ -182,20 +186,11 @@ class NativeValueResolverABC(ABC, Generic[NativeResolutionT]):
     @abstractmethod
     def _local_native_value_resolution(self, value: NativeLocalValue) -> NativeResolutionT: raise NotImplementedError
 
-class NativeCallSlotABC(ABC):
-    __slots__ = ()
-    instruction_offset: int
-    @property
-    @abstractmethod
-    def implicit_arguments(self) -> tuple[NativeProducedValue, ...]: raise NotImplementedError
-    @abstractmethod
-    def split_call_prefix(self, order: NativeCallOperandOrder, operands: tuple[NativeCallSlotABC, ...]) -> tuple[NativeProducedValue, NativeCallSlotABC]: raise NotImplementedError
-    def is_call_marker(self) -> bool: return True
 
 class NativeCallOperandRole(IntEnum):
     CALLEE = 0
     MARKER = 1
-    def select(self, operands: tuple[NativeProducedValue, NativeCallMarker]) -> NativeCallSlotABC: return operands[self.value]
+    def select(self, operands: tuple[NativeProducedValue, NativeCallMarker]) -> NativeProducedValue | NativeCallMarker: return operands[self.value]
 
 class NativeGlobalLoadForm(Enum):
     VALUE = (NativeCallOperandRole.CALLEE,)
@@ -207,7 +202,7 @@ class NativeGlobalLoadForm(Enum):
         except StopIteration: raise ValueError('Native global load has an unsupported output arity') from None
 
 @dataclass(frozen=True, slots=True)
-class NativeProducedValue(DataclassGraphNode, NativeCallSlotABC):
+class NativeProducedValue(DataclassGraphNode):
     instruction_offset: int
     inputs: tuple[NativeProducedValue, ...]
     graph_children = AliasProperty["tuple[NativeProducedValue, ...]"]("inputs")
@@ -216,7 +211,7 @@ class NativeProducedValue(DataclassGraphNode, NativeCallSlotABC):
     @property
     def implicit_arguments(self) -> tuple[NativeProducedValue, ...]: return (self,)
     def split_call_prefix(
-        self, order: NativeCallOperandOrder, operands: tuple[NativeCallSlotABC, ...]
+        self, order: NativeCallOperandOrder, operands: tuple[NativeProducedValue | NativeCallMarker, ...]
     ) -> tuple[NativeProducedValue, NativeProducedValue]:
         # Both supported ABIs place an implicit object after its callable.
         # The enum selects the dispatch operand using its NULL layout; neither
@@ -268,7 +263,7 @@ class NativeFunctionAttributeValue(NativeFunctionValue):
 
 @dataclass(frozen=True, eq=False, slots=True)
 class NativeKeywordCallValue(DataclassGraphValue, NativeProducedValue):
-    argument_slot: NativeCallSlotABC
+    argument_slot: NativeProducedValue | NativeCallMarker
     @property
     def callee(self) -> NativeProducedValue: return self.inputs[0]
     @property
@@ -534,17 +529,29 @@ class ExactNativeClassPrologue(NativeValueInventoryABC, NativeClassPrologue):
     def resolve(self, resolver: object[NativeResolutionT]) -> NativeResolutionT: return resolver._exact_class_prologue_resolution(self)
 
 def _opennativeclassprologue_require_fresh_cell_store(self, binding: NativeBindingTransfer) -> None: raise ValueError(f'Native cell creation remains unresolved: {self._state[0].value}')
-def OpenNativeClassPrologue(reason: NativeExecutionUnavailable) -> NativeClassPrologue: return NativeClassPrologue(_state=(reason,), _fn_resolve=lambda self, resolver: resolver._open_class_prologue_resolution(self), _fn_require_fresh_cell_store=_opennativeclassprologue_require_fresh_cell_store)
 @dataclass(frozen=True, slots=True)
-class NativeCallMarker(NativeCallSlotABC):
+class OpenNativeClassPrologue(NativeClassPrologue):
+    reason: NativeExecutionUnavailable = NativeExecutionUnavailable.NO_OBSERVED_CREATION
+    def __post_init__(self) -> None:
+        object.__setattr__(self, '_state', (self.reason,))
+    def __post_init__(self) -> None:
+        object.__setattr__(self, '_state', (self.reason,))
+    def resolve(self, resolver: Any) -> Any:
+        return resolver._open_class_prologue_resolution(self)
+    def require_fresh_cell_store(self, binding: NativeBindingTransfer) -> None:
+        return _opennativeclassprologue_require_fresh_cell_store(self, binding)
+@dataclass(frozen=True, slots=True)
+class NativeCallMarker(ABC):
     instruction_offset: int
     source_span: SourceByteSpan | None
     implicit_arguments: ClassVar[tuple[NativeProducedValue, ...]] = ()
-    def split_call_prefix(self, order: NativeCallOperandOrder, operands: tuple[NativeCallSlotABC, ...]) -> tuple[NativeProducedValue, NativeCallMarker]:
+    def split_call_prefix(self, order: NativeCallOperandOrder, operands: tuple[NativeProducedValue | NativeCallMarker, ...]) -> tuple[NativeProducedValue, NativeCallMarker]:
         if not isinstance((callee := operands[order.callee_index]), NativeProducedValue): raise ValueError('Native call prefix differs from the backend protocol')
         return (callee, self)
     @classmethod
     def from_instruction(cls, instruction: dis.Instruction) -> NativeCallMarker: return cls(instruction.offset, NativeInstructionSite.span_for(instruction))
+
+    def is_call_marker(self) -> bool: return True
 
 class NativeCallOperandOrder(Enum):
     NULL_CALLEE = (NativeCallOperandRole.MARKER, NativeCallOperandRole.CALLEE)
@@ -554,11 +561,11 @@ class NativeCallOperandOrder(Enum):
     @property
     def marker_index(self) -> int: return self.value.index(NativeCallOperandRole.MARKER)
     def compose(self, callee: NativeProducedValue, marker: NativeCallMarker) -> tuple[NativeProducedValue | NativeCallMarker, ...]: return self.compose_roles(tuple(NativeCallOperandRole), callee, marker)
-    def compose_roles(self, retained_roles: tuple[NativeCallOperandRole, ...], callee: NativeProducedValue, marker: NativeCallMarker) -> tuple[NativeCallSlotABC, ...]:
+    def compose_roles(self, retained_roles: tuple[NativeCallOperandRole, ...], callee: NativeProducedValue, marker: NativeCallMarker) -> tuple[NativeProducedValue | NativeCallMarker, ...]:
         operands = (callee, marker)
         retained = frozenset(retained_roles)
         return tuple((role.select(operands) for role in self.value if role in retained))
-    def split(self, operands: tuple[NativeCallSlotABC, ...]) -> tuple[NativeProducedValue, NativeCallSlotABC]:
+    def split(self, operands: tuple[NativeProducedValue | NativeCallMarker, ...]) -> tuple[NativeProducedValue, NativeProducedValue | NativeCallMarker]:
         if len(operands) != 2: raise ValueError('Native call requires its exact two-slot prefix')
         return operands[self.marker_index].split_call_prefix(self, operands)
 
@@ -572,7 +579,7 @@ class NativeOperandStack:
     expected_operation: NativePrimitiveOperation | None = None
     call_prelude: list[dis.Instruction] = field(default_factory=list)
     code: CodeType | None = field(default=None, kw_only=True)
-    call_factory: Callable[[int, tuple[NativeProducedValue, ...], NativeCallSlotABC], NativeKeywordCallValue] = field(default=NativeKeywordCallValue, init=False)
+    call_factory: Callable[[int, tuple[NativeProducedValue, ...], NativeProducedValue | NativeCallMarker], NativeKeywordCallValue] = field(default=NativeKeywordCallValue, init=False)
     def capture_instruction(self, instruction: dis.Instruction, operation: NativePrimitiveOperation | None, creation_context: NativeDeclarationObservation | None=None) -> None:
         if operation is not None: operation.capture(self, instruction)
         elif creation_context is not None: self.backend.capture_function_operand(self, creation_context, instruction)
@@ -725,7 +732,7 @@ class NativePrimitiveOperation(Enum):
 
 @dataclass(frozen=True, slots=True)
 class NativeCaptureSite:
-    frame: NativeFrameOrigin
+    frame: ModuleNativeFrameOrigin | SourceNativeFrameOrigin | GeneratedClassNativeFrameOrigin | OpenNativeFrameOrigin
     instruction_offset: int
     def require_definition_operand(self, value: NativeProducedValue) -> None:
         if not isinstance(value, NativeFunctionValue) or value.creation.instruction_offset != self.instruction_offset: raise ValueError('Native operand differs from its original function creation')
@@ -784,7 +791,11 @@ class ExactNativeClassCapture(NativeClassCapture):
         return self.prologue.require_prior_production(value.instruction_offset)
     def resolve(self, resolver: NativeClassCaptureResolverABC[NativeResolutionT]) -> NativeResolutionT: return resolver._exact_class_capture_resolution(self)
 
-def OpenNativeClassCapture(compilation, source_span, reason: NativeExecutionUnavailable) -> NativeClassCapture: return NativeClassCapture(compilation=compilation, source_span=source_span, _state=(reason,), _fn_resolve=lambda self, resolver: resolver._open_class_capture_resolution(self))
+@dataclass(frozen=True, slots=True)
+class OpenNativeClassCapture(NativeClassCapture):
+    reason: NativeExecutionUnavailable = NativeExecutionUnavailable.NO_OBSERVED_CREATION
+    def resolve(self, resolver: NativeClassCaptureResolverABC[NativeResolutionT]) -> NativeResolutionT:
+        return resolver._open_class_capture_resolution(self)
 @dataclass(eq=False, slots=True)
 class NativeInstructionSite:
     containing_code: CodeType
@@ -800,7 +811,7 @@ class NativeInstructionSite:
 
 @dataclass(frozen=True, eq=False)
 class NativeReturn(DataclassGraphValue, NativeValueInventoryABC):
-    frame: NativeFrameOrigin
+    frame: ModuleNativeFrameOrigin | SourceNativeFrameOrigin | GeneratedClassNativeFrameOrigin | OpenNativeFrameOrigin
     instruction_offset: int
     value: NativeProducedValue
     bindings: tuple[NativeBindingTransfer, ...]
@@ -835,7 +846,7 @@ class NativeReturn(DataclassGraphValue, NativeValueInventoryABC):
 
 @dataclass(frozen=True, eq=False)
 class NativeValueStore(DataclassGraphValue, NativeValueInventoryABC):
-    frame: NativeFrameOrigin
+    frame: ModuleNativeFrameOrigin | SourceNativeFrameOrigin | GeneratedClassNativeFrameOrigin | OpenNativeFrameOrigin
     production_span: SourceByteSpan
     binding: NativeBindingTransfer
     continuation: NativeReturn | None = field(default=None, kw_only=True)
@@ -877,13 +888,9 @@ class NativeConstantStore(NativeValueStore):
 
 class NativeEntryReturn(NativeReturn):
     def require_from_entry(self): return self
-class NativeOperandObservation(ABC):
-    code: CodeType | None
-    @cached_property
-    def operands(self): return NativeOperandStack(code=self.code)
 
 @dataclass(eq=False)
-class NativeEntryValueWindow(NativeOperandObservation):
+class NativeEntryValueWindow(ABC):
     code: CodeType
     operations: dict[int, NativePrimitiveOperation]
     load: NativeInstructionSite | None = None
@@ -923,13 +930,16 @@ class NativeEntryValueWindow(NativeOperandObservation):
                 self.closed = True
                 return
             self.load = NativeInstructionSite(self.code, instruction)
-    def receipt(self, frame: NativeFrameOrigin, continuation: NativeReturn | None=None) -> NativeConstantStore | None:
+    def receipt(self, frame: ModuleNativeFrameOrigin | SourceNativeFrameOrigin | GeneratedClassNativeFrameOrigin | OpenNativeFrameOrigin, continuation: NativeReturn | None=None) -> NativeConstantStore | None:
         if self.store is None: return None
         assert self.load is not None
         return NativeConstantStore(frame, cast(SourceByteSpan, self.load.source_span), self.operands.bindings[0], continuation=continuation if continuation is not None and continuation.continues(self.operands.bindings[0]) else None)
 
+    @cached_property
+    def operands(self): return NativeOperandStack(code=self.code)
+
 @dataclass
-class NativeContinuationWindow(NativeOperandObservation):
+class NativeContinuationWindow(ABC):
     stores: dict[int, NativeBindingTransfer] = field(default_factory=dict)
     code: CodeType | None = field(default=None, kw_only=True)
     creation_context: NativeDeclarationObservation | None = field(default=None, kw_only=True)
@@ -944,10 +954,13 @@ class NativeContinuationWindow(NativeOperandObservation):
         before = len(self.operands.bindings)
         self.operands.capture_instruction(instruction, operation, self.creation_context)
         for binding in self.operands.bindings[before:]: self.record_store(binding)
-    def receipt(self, frame: NativeFrameOrigin, receipt_type: type[NativeReturn]=NativeReturn) -> NativeReturn | None:
+    def receipt(self, frame: ModuleNativeFrameOrigin | SourceNativeFrameOrigin | GeneratedClassNativeFrameOrigin | OpenNativeFrameOrigin, receipt_type: type[NativeReturn]=NativeReturn) -> NativeReturn | None:
         value = self.operands.returned
         offset = self.operands.return_offset
         return None if value is None or offset is None else receipt_type(frame, offset, value, tuple(self.operands.bindings), tuple(self.stores.values()), values=tuple(self.operands.values))
+
+    @cached_property
+    def operands(self): return NativeOperandStack(code=self.code)
 
 @dataclass
 class NativeValueStoreStream:
@@ -964,7 +977,7 @@ class NativeValueStoreStream:
     def record_store(self, binding: NativeBindingTransfer) -> NativeBindingTransfer:
         if self.continuation is None: self.continuation = self.new_continuation()
         return self.continuation.record_store(binding)
-    def return_receipt(self, frame: NativeFrameOrigin) -> NativeReturn | None:
+    def return_receipt(self, frame: ModuleNativeFrameOrigin | SourceNativeFrameOrigin | GeneratedClassNativeFrameOrigin | OpenNativeFrameOrigin) -> NativeReturn | None:
         if self.continuation is None: return None
         return self.continuation.receipt(frame, (NativeEntryReturn if len(self.segments) == 1 and self.continuation is self.segments[0] else NativeReturn))
     @cached_property
@@ -984,12 +997,12 @@ class NativeValueStoreStream:
             self.continuation = continuation
         try: continuation.observe(instruction, operation)
         except (ValueError, TypeError): self.continuation = None
-    def receipts(self, frame: NativeFrameOrigin, continuation: NativeReturn | None) -> tuple[NativeValueStore, ...]:
+    def receipts(self, frame: ModuleNativeFrameOrigin | SourceNativeFrameOrigin | GeneratedClassNativeFrameOrigin | OpenNativeFrameOrigin, continuation: NativeReturn | None) -> tuple[NativeValueStore, ...]:
         return tuple((NativeValueStore(frame, binding.value.source_span, binding, continuation=continuation if continuation is not None and continuation.continues(binding) else None) for segment in self.segments for binding in segment.stores.values() if binding.value is not None and binding.value.source_span is not None and (binding.source_span is not None)))
 
 @dataclass(frozen=True, slots=True)
 class NativeScopeReceipts:
-    frame: NativeFrameOrigin
+    frame: ModuleNativeFrameOrigin | SourceNativeFrameOrigin | GeneratedClassNativeFrameOrigin | OpenNativeFrameOrigin
     constant_stores: tuple[NativeConstantStore, ...]
     value_stores: tuple[NativeValueStore, ...]
     continuation: NativeReturn | None
@@ -1112,21 +1125,10 @@ class NativeScopeObservation(NativeDeclarationObservation):
     def observe_values(self, instruction: dis.Instruction, previous: NativeCodeEmission | None, *, requires_prefix: bool) -> None:
         super().observe_values(instruction, previous, requires_prefix=requires_prefix)
         if not requires_prefix or self._boundary is not None: self.entry_window.observe(instruction)
-    def publish(self, frame: NativeFrameOrigin) -> NativeScopeReceipts:
+    def publish(self, frame: ModuleNativeFrameOrigin | SourceNativeFrameOrigin | GeneratedClassNativeFrameOrigin | OpenNativeFrameOrigin) -> NativeScopeReceipts:
         continuation = self.value_stream.return_receipt(frame)
         return NativeScopeReceipts(frame, () if (constant := self.entry_window.receipt(frame)) is None else (constant,), self.value_stream.receipts(frame, continuation), continuation)
 
-class NativeScopeInventoryABC(ABC):
-    __slots__ = ()
-    @property
-    @abstractmethod
-    def scopes(self) -> tuple[NativeScopeReceipts, ...]: raise NotImplementedError
-    @property
-    def constant_stores(self) -> tuple[NativeConstantStore, ...]: return tuple((store for scope in self.scopes for store in scope.constant_stores))
-    @property
-    def value_stores(self) -> tuple[NativeValueStore, ...]: return tuple((store for scope in self.scopes for store in scope.value_stores))
-    @property
-    def returns(self) -> tuple[NativeReturn, ...]: return tuple((scope.continuation for scope in self.scopes if scope.continuation is not None))
 
 def _code_has_declaration_child(code: CodeType) -> bool: return any((isinstance(value, CodeType) and (not value.co_name.startswith('<') or _code_has_declaration_child(value)) for value in code.co_consts))
 
@@ -1149,13 +1151,13 @@ def _fullscopeinventory_start_scope(cls, parent: CodeType, primitive_operations:
 FullScopeInventory = NativeInventoryPolicy(_fn_includes_scope=lambda has_children, requires_prefix: True, _fn_start_scope=_fullscopeinventory_start_scope)
 DeclarationInventory = NativeInventoryPolicy(_fn_includes_scope=lambda has_children, requires_prefix: has_children or requires_prefix, _fn_has_tracked_children=lambda code: _code_has_declaration_child(code), _fn_start_scope=lambda cls, parent, primitive_operations, observations: NativeDeclarationObservation(parent, primitive_operations))
 @dataclass(eq=False, slots=True)
-class NativeCreationInventory(NativeScopeInventoryABC):
+class NativeCreationInventory(ABC):
     root_code: CodeType
     emissions: tuple[NativeCodeEmission, ...]
     builder_loads: tuple[NativeInstructionSite, ...]
     prefixes: dict[int, NativeDeclarationObservation]
     observations: tuple[NativeScopeObservation, ...] = ()
-    frame_origins: dict[int, NativeFrameOrigin] = field(default_factory=dict, init=False)
+    frame_origins: dict[int, ModuleNativeFrameOrigin | SourceNativeFrameOrigin | GeneratedClassNativeFrameOrigin | OpenNativeFrameOrigin] = field(default_factory=dict, init=False)
     scopes: tuple[NativeScopeReceipts, ...] = field(default=(), init=False)
     def bind_frame_origins(self, compilation: NativeCompilationIdentity, selected: tuple[NativeCodeEmission, ...], generated_class_frames: tuple[NativeGeneratedClassFrame, ...]=()) -> None:
         by_code = UniqueIdentityIndexAuthority.declaration_multiplicity_by_handle({id(emission): emission for emission in selected}.values(), lambda emission: id(emission.code))
@@ -1170,7 +1172,7 @@ class NativeCreationInventory(NativeScopeInventoryABC):
             emission.binding = NativeEmissionBinding(emission, origin_for(id(emission.containing_code)))
             binding.remove(identity)
             bound.add(identity)
-        def origin_for(identity: int) -> NativeFrameOrigin:
+        def origin_for(identity: int) -> ModuleNativeFrameOrigin | SourceNativeFrameOrigin | GeneratedClassNativeFrameOrigin | OpenNativeFrameOrigin:
             if identity not in self.frame_origins:
                 if identity in by_code.unambiguous_declarations_by_handle:
                     owner = by_code.unambiguous_declarations_by_handle[identity]
@@ -1219,6 +1221,15 @@ class NativeCreationInventory(NativeScopeInventoryABC):
         results.update({span: ExactNativeClassCapture(compilation, span, cast(ExactNativeFunctionExecution, body.receipt), NativeCaptureSite(body.frame_origin, builder.instruction.offset), prologue) for span, (builder, body, prologue) in captures.items()})
         return results
 
+    @property
+    def constant_stores(self) -> tuple[NativeConstantStore, ...]: return tuple((store for scope in self.scopes for store in scope.constant_stores))
+
+    @property
+    def value_stores(self) -> tuple[NativeValueStore, ...]: return tuple((store for scope in self.scopes for store in scope.value_stores))
+
+    @property
+    def returns(self) -> tuple[NativeReturn, ...]: return tuple((scope.continuation for scope in self.scopes if scope.continuation is not None))
+
 @dataclass(frozen=True, slots=True)
 class NativeCompilationOutcome(ABC):
     compilation: NativeCompilationIdentity
@@ -1242,9 +1253,14 @@ class NativeCompilationOutcome(ABC):
     def class_capture_for(self, source_span: SourceByteSpan) -> NativeClassCapture: return self._fn_class_capture_for(self, source_span)
     def execution_for(self, source_span: SourceByteSpan) -> NativeFunctionExecution: return self._fn_execution_for(self, source_span)
 
-_RejectedNativeCompilation = partial(NativeCompilationOutcome, _fn_class_capture_for=lambda self, source_span: OpenNativeClassCapture(self.compilation, source_span, NativeExecutionUnavailable.COMPILATION_REJECTED), _fn_execution_for=lambda self, source_span: OpenNativeFunctionExecution(self.compilation, source_span, NativeExecutionUnavailable.COMPILATION_REJECTED))
 @dataclass(frozen=True)
-class _NativeExecutionIndex(NativeScopeInventoryABC, NativeCompilationOutcome):
+class _RejectedNativeCompilation(NativeCompilationOutcome):
+    def class_capture_for(self, source_span: SourceByteSpan) -> NativeClassCapture:
+        return OpenNativeClassCapture(self.compilation, source_span, NativeExecutionUnavailable.COMPILATION_REJECTED)
+    def execution_for(self, source_span: SourceByteSpan) -> NativeFunctionExecution:
+        return OpenNativeFunctionExecution(self.compilation, source_span, NativeExecutionUnavailable.COMPILATION_REJECTED)
+@dataclass(frozen=True)
+class _NativeExecutionIndex(NativeCompilationOutcome):
     declarations: IdentityHandleMultiplicityProjection[SourceByteSpan, ExactNativeFunctionExecution]
     has_incomplete_ranges: bool
     class_captures: dict[SourceByteSpan, NativeClassCapture]
@@ -1299,6 +1315,15 @@ class _NativeExecutionIndex(NativeScopeInventoryABC, NativeCompilationOutcome):
     def unavailability_for(self, source_span: SourceByteSpan) -> NativeExecutionUnavailable | None:
         return NativeExecutionUnavailable.INCOMPLETE_SOURCE_RANGES if self.has_incomplete_ranges else NativeExecutionUnavailable.AMBIGUOUS_SOURCE_SPAN if source_span in self.declarations.ambiguous_handles else NativeExecutionUnavailable.NO_EMITTED_CODE if source_span not in self.declarations.unambiguous_declarations_by_handle else None
 
+    @property
+    def constant_stores(self) -> tuple[NativeConstantStore, ...]: return tuple((store for scope in self.scopes for store in scope.constant_stores))
+
+    @property
+    def value_stores(self) -> tuple[NativeValueStore, ...]: return tuple((store for scope in self.scopes for store in scope.value_stores))
+
+    @property
+    def returns(self) -> tuple[NativeReturn, ...]: return tuple((scope.continuation for scope in self.scopes if scope.continuation is not None))
+
 @dataclass(eq=False)
 class NativeCodeEmission:
     compilation: NativeCompilationIdentity
@@ -1310,7 +1335,7 @@ class NativeCodeEmission:
     applications: list[NativeDefinitionApplicationObservation] = field(default_factory=list)
     application_prelude: list[dis.Instruction] = field(default_factory=list)
     receipt = AliasProperty[ExactNativeFunctionExecution | None]('binding.receipt')
-    frame_origin = AliasProperty[NativeFrameOrigin]('binding.frame')
+    frame_origin = AliasProperty[ModuleNativeFrameOrigin | SourceNativeFrameOrigin | GeneratedClassNativeFrameOrigin | OpenNativeFrameOrigin]('binding.frame')
     installation: NativeBindingTransfer | None = None
     @property
     def code(self) -> CodeType: return cast(CodeType, self.load.argval)
@@ -1340,7 +1365,7 @@ class NativeDefinitionApplicationObservation:
 @dataclass(frozen=True, eq=False)
 class NativeEmissionBinding:
     emission: NativeCodeEmission
-    frame: NativeFrameOrigin
+    frame: ModuleNativeFrameOrigin | SourceNativeFrameOrigin | GeneratedClassNativeFrameOrigin | OpenNativeFrameOrigin
     @cached_property
     def receipt(self) -> ExactNativeFunctionExecution | None:
         if (span := (source := self.emission).source_span) is None: return None
@@ -1631,7 +1656,13 @@ class ExactNativeAnnotationOrder(NativeAnnotationOrder):
         return tuple((parameter for kind in self.parameter_kinds for parameter in parameters if parameter.kind is kind))
     def visit_roots(self, visitor: FunctionAnnotationVisitor, roots: tuple[ast.expr, ...]) -> None: visitor.visit_ordered_annotations(roots)
 
-def OpenNativeAnnotationOrder(compilation, reason: NativeAnnotationOrderUnavailable) -> NativeAnnotationOrder: return NativeAnnotationOrder(compilation=compilation, _state=(reason,), _fn_visit_roots=lambda visitor, roots: (visitor.visit_unordered_annotations(roots), None)[1])
+@dataclass(frozen=True, slots=True)
+class OpenNativeAnnotationOrder(NativeAnnotationOrder):
+    reason: NativeAnnotationOrderUnavailable = NativeAnnotationOrderUnavailable.UNSUPPORTED_COMPILER
+    def __post_init__(self) -> None:
+        object.__setattr__(self, '_state', (self.reason,))
+    def visit_roots(self, visitor: FunctionAnnotationVisitor, roots: tuple[ast.expr, ...]) -> None:
+        visitor.visit_unordered_annotations(roots)
 class CPythonCreationBackend(NativeCreationBackend):
     class_capture_fallback = NativeExecutionUnavailable.NO_EMITTED_CODE
     attribute_flags: frozenset[int]

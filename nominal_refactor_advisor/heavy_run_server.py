@@ -54,14 +54,24 @@ from nominal_refactor_advisor.heavy_run_lifetime import CoordinatorDraining, Coo
 from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress, ResidentAdmissionUnavailableBlocker, ResidentBudgetMemoryBlocker, ResidentQueueBlocker, ResidentQueuedProgress, ResidentReserveMemoryBlocker, ResidentSecondSlotMemoryBlocker, ResidentSlotHolder, ResidentSlotsBusyBlocker
 from nominal_refactor_advisor.heavy_run_memory_cost import WorkloadMemoryCost
 from nominal_refactor_advisor.heavy_run_reservations import HostMemory, HostMemoryReservations, ResidentDiffLane
-from nominal_refactor_advisor.worker_plan import ProcessTreeMemory
-from nominal_refactor_advisor.heavy_run_zygote import InterruptJob, RunJob, StopZygote, Zygote, ZygoteCommand, ZygoteReply, _FORK_RESIDENT_OP, _REAP_RESIDENT_OP, _STILL_RUNNING_CODE, run_zygote
+from nominal_refactor_advisor.worker_plan import process_tree_memory_read
+from nominal_refactor_advisor.heavy_run_zygote import (
+    InterruptJob,
+    RunJob,
+    StopZygote,
+    Zygote,
+    _FORK_RESIDENT_OP,
+    _REAP_RESIDENT_OP,
+    _STILL_RUNNING_CODE,
+    run_zygote,
+)
 from nominal_refactor_advisor.operation_identity import OperationIdentity
-from nominal_refactor_advisor.operation_receipts import ReceiptJournal
+from nominal_refactor_advisor.operation_journal import OperationJournal
 from nominal_refactor_advisor.resident_analyzer import ResidentAnalyzer, run_resident_analyzer
 from nominal_refactor_advisor.resident_store import ExecutionArgv, ExecutionWorkingDirectory
 from nominal_refactor_advisor.result_reuse import ResultReuse
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
+from nominal_refactor_advisor.heavy_run_zygote import FinishedJob, WorkerReady, ProgressedJob
 
 class OtherNraCode(RuntimeError): """The admitted request failed its code/zygote proof; it is never run a second time."""
 
@@ -75,14 +85,14 @@ def _run_in_this_process(request: HeavyRequest) -> HeavyAnswer:
     sys.argv = ['nra', *request.argv]
     try:
         os.chdir(request.cwd)
-        with HeavyRun.entered(operation=request.operation), ReceiptJournal.default().read_inputs(request.operation).activated(): return HeavyAnswer.capture(request.invoke)
+        with HeavyRun.entered(operation=request.operation), OperationJournal.default().read_inputs(request.operation).activated(): return HeavyAnswer.capture(request.invoke)
     finally:
         sys.argv = saved_argv
         os.chdir(saved_cwd)
 
 def _run_in_resident_process(request: HeavyRequest) -> HeavyAnswer:
     """Run `request` inside a worker thread of the shared resident analyzer with ContextVar isolation."""
-    with ExecutionWorkingDirectory.activated(request.cwd), ExecutionArgv.activated(request.argv), HeavyRun.entered(operation=request.operation), ReceiptJournal.default().read_inputs(request.operation).activated():
+    with ExecutionWorkingDirectory.activated(request.cwd), ExecutionArgv.activated(request.argv), HeavyRun.entered(operation=request.operation), OperationJournal.default().read_inputs(request.operation).activated():
         return HeavyAnswer.capture(request.invoke)
 
 def _serve_forked_resident_fd(fd: int) -> None:
@@ -209,7 +219,7 @@ class _WorkerBackend:
     conn: Connection
     dead: bool = False
     pid = AliasProperty[int]('proc.pid')
-    def send(self, command: ZygoteCommand[HeavyRequest, HeavyAnswer]) -> bool:
+    def send(self, command: RunJob[HeavyRequest, HeavyAnswer] | InterruptJob[HeavyRequest, HeavyAnswer] | StopZygote[HeavyRequest, HeavyAnswer]) -> bool:
         try: self.conn.send(command)
         except (BrokenPipeError, EOFError, OSError): return False
         return True
@@ -306,7 +316,7 @@ class _ResidentSlot:
     interrupted_at: float = 0.0
     active_memory_cost: WorkloadMemoryCost | None = None
     execution_timeout_seconds: float | None = None
-    def current_pss_kib(self) -> int: return 0 if self.backend.dead else ProcessTreeMemory.read(self.backend.pid).proportional_kib
+    def current_pss_kib(self) -> int: return 0 if self.backend.dead else process_tree_memory_read(self.backend.pid)
     def record_completed_peak(self) -> None:
         if self.active_memory_cost is None or (observed_pss_kib := self.current_pss_kib()) <= 0: return
         try: self.active_memory_cost.remember_peak(observed_pss_kib)
@@ -545,7 +555,7 @@ class _ResidentPool(_WorkerTarget):
     def cancel_newest_for_emergency(self, memory: HostMemory) -> bool:
         if any((slot.is_busy and (not slot.backend.dead) and (slot.interrupted_at > 0.0) for slot in self._slots)) or not (busy := [slot for slot in self._slots if slot.is_busy and (not slot.backend.dead) and (slot.interrupted_at == 0.0)]):
             return False
-        pss_by_pid = {slot.backend.pid: ProcessTreeMemory.read(slot.backend.pid).proportional_kib for slot in busy}
+        pss_by_pid = {slot.backend.pid: process_tree_memory_read(slot.backend.pid) for slot in busy}
         victim = max(busy, key=lambda slot: (pss_by_pid.get(slot.backend.pid, 0), slot.started_at))
         victim.mark_interrupted()
         victim_job_id = victim.active_job_id()
@@ -790,7 +800,7 @@ class HeavyRunServer(ExecutionServer):
         if (response := super()._handle_cancel(message)).get('status') == ResponseType.OK.value and isinstance(execution_id, str) and (execution_id in self.active_executions):
             record = self.active_executions[execution_id]
             operation = OperationIdentity.parse(record.subject_id)
-            ReceiptJournal.default().change(operation, lambda receipt: receipt.reaped(record))
+            OperationJournal.default().change(operation, lambda receipt: receipt.reaped(record))
         return response
     def stop(self) -> None:
         self._stopping = True
@@ -807,7 +817,7 @@ class HeavyRunServer(ExecutionServer):
         backend_pid = proc.pid
         try:
             while True:
-                if not isinstance((reply := conn.recv()), ZygoteReply): raise TypeError(f'Expected a zygote reply, got {type(reply).__name__}')
+                if not isinstance((reply := conn.recv()), (FinishedJob, WorkerReady, ProgressedJob)): raise TypeError(f'Expected a zygote reply, got {type(reply).__name__}')
                 reply.deliver(self)
         except (EOFError, OSError):
             with self._sending:
@@ -839,7 +849,7 @@ class HeavyRunServer(ExecutionServer):
     def job_progressed(self, job_id: str, progress: HeavyRunProgress, *, previous: HeavyRunProgress=HeavyRunProgress()) -> None:
         if (record := self.active_executions.get(job_id)) is None: return
         operation = OperationIdentity.parse(record.subject_id)
-        ReceiptJournal.default().progressed(operation, progress)
+        OperationJournal.default().progressed(operation, progress)
         if progress.display_key == previous.display_key: return
         self.send_progress_update(TaskProgress(execution_id=job_id, subject_id=record.subject_id, phase=progress.label, status=progress.description, percent=0.0, timestamp=time.time(), completed=0, total=0).to_dict())
     def _handle_execute(self, message: dict[str, object]) -> dict[str, object]:
@@ -849,7 +859,7 @@ class HeavyRunServer(ExecutionServer):
         request, error = self._validate_and_parse(message, ExecuteRequest)
         if error: return error
         operation = OperationIdentity.parse(request.subject_id)
-        journal = ReceiptJournal.default()
+        journal = OperationJournal.default()
         journal.change(operation, lambda receipt: receipt.submitted())
         response = super()._handle_execute(message)
         execution_id = ExecutionSubmissionResponse.from_wire(response).require_execution_id('Durable NRA admission')
@@ -857,11 +867,11 @@ class HeavyRunServer(ExecutionServer):
         return response
     def _publish_terminal_record(self, record: ExecutionRecord) -> None:
         operation = OperationIdentity.parse(record.subject_id)
-        ReceiptJournal.default().change(operation, lambda receipt: receipt.completed(record))
+        OperationJournal.default().change(operation, lambda receipt: receipt.completed(record))
         super()._publish_terminal_record(record)
     def execute_task(self, execution_id: str, request: ExecuteRequest) -> dict[str, object]:
         heavy = HeavyRequest.from_source(request.pipeline_code)
-        admitted_receipt = ReceiptJournal.default().change(heavy.operation, lambda receipt: receipt.admitted(execution_id))
+        admitted_receipt = OperationJournal.default().change(heavy.operation, lambda receipt: receipt.admitted(execution_id))
         if heavy.code != code_identity(): raise OtherNraCode('it imported NRA code whose files have changed since it started; it answers when it next starts')
         memory_identity = heavy.memory_workload_identity(lambda: admitted_receipt.inputs)
         if heavy.cancels_on_caller_exit and heavy.caller_exited():
@@ -888,7 +898,7 @@ class HeavyRunServer(ExecutionServer):
         """Put the answer in the completed record, which is what the waiting client receives."""
         record.results_summary = asdict(self._answers.pop(record.execution_id))
         operation = OperationIdentity.parse(record.subject_id)
-        ReceiptJournal.default().change(operation, lambda receipt: receipt.reaped(record))
+        OperationJournal.default().change(operation, lambda receipt: receipt.reaped(record))
     def has_unfinished_work(self) -> bool: return self._lifetime.keep_alive(active=super().has_unfinished_work() or not self.progress_queue.empty(), lingering=time.monotonic() - self._last_finished < self.idle_seconds)
     def _stop_if_orphaned(self) -> None:
         self._lifetime = self._lifetime.refreshed()

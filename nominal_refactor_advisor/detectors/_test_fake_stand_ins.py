@@ -28,12 +28,12 @@ from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.observation_shapes import LineSymbolObservationMixin, RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactor_concepts import TestContractInheritanceConcept
 from nominal_refactor_advisor.refactors.fake_stand_in import InheritDeclaredContractOperation
 from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceLineActionKeysMixin, SourceContextFindingRecipeSynthesizer
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 
 def _qnames(*objs: object) -> frozenset[str]: return frozenset((f'{getattr(o, "__module__", "")}.{getattr(o, "__qualname__", "")}' for o in objs))
 
@@ -540,7 +540,7 @@ def _fake_stand_in_projection_family_sites(parsed_module: ParsedModule) -> Itera
     yield FakeStandInModuleSite(file_path=parsed_module.file_path, lineno=1, symbol=parsed_module.module_name, group=parsed_module.module_name, detail=(), module_name=parsed_module.module_name, is_test=SiblingTestModules.repository_test(parsed_module))
 FakeStandInProjectionFamily = site_family('FakeStandInProjectionFamily', _fake_stand_in_projection_family_sites)
 
-class FakeStandInDetector(CompactMultiProjectionCandidateDetector[FakeStandInCandidate], PrimaryEvidenceLineActionKeysMixin, SourceContextFindingRecipeSynthesizer, TestContractInheritanceConcept):
+class FakeStandInDetector(CompactMultiProjectionCandidateDetector[FakeStandInCandidate], PrimaryEvidenceLineActionKeysMixin, SourceContextFindingRecipeSynthesizer, NominalBoundaryConcept):
     supports_focused_report_scope = True
     module_projection_families = (FakeStandInProjectionFamily, CompactModuleClassProjectionFamily)
     compact_shared_group_context_builder = staticmethod(CompactClassFamilyIndex.from_projection_groups)

@@ -16,23 +16,26 @@ from nominal_refactor_advisor.codemod_declaration_source import ClassSourceAutho
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.semantic_match import as_ast, is_ast, name_id
 
+
 class _HelperKind:
     def render_header(self, helper_name: str, formatted_params: list[str], indent: str) -> str: raise NotImplementedError
     def allows_instance_helper(self) -> bool: return False
     def allows_classmethod_helper(self) -> bool: return False
 
 class _StaticHelperKind(_HelperKind):
-    def render_header(self, helper_name, formatted_params, indent): return f"{indent}@staticmethod\n{indent}def {helper_name}({', '.join(formatted_params)}) -> bool:\n"
-@dataclass(frozen=True, kw_only=True)
-class _BoundHelperKind(_HelperKind):
-    def allows_classmethod_helper(self): return True
-    _fn_render_header: object = None
-    _fn_allows_instance_helper: object = None
-    def render_header(self, helper_name, formatted_params, indent): return self._fn_render_header(helper_name, formatted_params, indent)
-    def allows_instance_helper(self): return self._fn_allows_instance_helper if self._fn_allows_instance_helper is not None else super().allows_instance_helper()
-    def __call__(self): return self
-_ClassmethodHelperKind = _BoundHelperKind(_fn_render_header=lambda helper_name, formatted_params, indent: f"{indent}@classmethod\n{indent}def {helper_name}({', '.join(['cls', *formatted_params])}) -> bool:\n")
-_InstanceHelperKind = _BoundHelperKind(_fn_render_header=lambda helper_name, formatted_params, indent: f"{indent}def {helper_name}({', '.join(['self', *formatted_params])}) -> bool:\n", _fn_allows_instance_helper=True)
+    def render_header(self, helper_name: str, formatted_params: list[str], indent: str) -> str:
+        return f"{indent}@staticmethod\n{indent}def {helper_name}({', '.join(formatted_params)}) -> bool:\n"
+
+class _ClassmethodHelperKind(_HelperKind):
+    def allows_classmethod_helper(self) -> bool: return True
+    def render_header(self, helper_name: str, formatted_params: list[str], indent: str) -> str:
+        return f"{indent}@classmethod\n{indent}def {helper_name}({', '.join(['cls', *formatted_params])}) -> bool:\n"
+
+class _InstanceHelperKind(_ClassmethodHelperKind):
+    def allows_instance_helper(self) -> bool: return True
+    def render_header(self, helper_name: str, formatted_params: list[str], indent: str) -> str:
+        return f"{indent}def {helper_name}({', '.join(['self', *formatted_params])}) -> bool:\n"
+
 _STATIC_HELPER: _HelperKind = _StaticHelperKind()
 _CLASSMETHOD_HELPER: _HelperKind = _ClassmethodHelperKind()
 _INSTANCE_HELPER: _HelperKind = _InstanceHelperKind()

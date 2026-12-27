@@ -28,15 +28,12 @@ class DeclarationModuleBindingEnvironment:
             raise ValueError(f'module dependency {name!r} has a rebound declaration; binding authority requires declaration-position evidence')
         return self.snapshots[surface.use.binding_phase(surface.binding_phase, eager_annotations=self.annotation_mode.annotations_execute_at_declaration)].reference_for((name,))
 
-@dataclass(frozen=True)
-class DeclarationModuleBindingTransfer:
-    source: DeclarationModuleBindingEnvironment
-    destination: DeclarationModuleBindingEnvironment
-    def require_preserved(self, declaration: MovableDeclaration) -> None:
-        references = ModuleLexicalDependencyProjection.from_module(ast.Module(body=[declaration], type_ignores=[]))
-        if (annotation_obstacle := ModuleMoveObstacle.for_annotation_evaluation(source_mode=self.source.annotation_mode, destination_mode=self.destination.annotation_mode, annotation_count=references.annotation_count)).is_present:
-            raise ValueError(annotation_obstacle.message)
-        for surface in references.name_surfaces: self.require_reference_preserved(surface, surface)
-    def require_reference_preserved(self, source_surface: ModuleNameReferenceSurface, destination_surface: ModuleNameReferenceSurface) -> None:
-        if not self.source.reference_for(source_surface).shares_binding_with(self.destination.reference_for(destination_surface)):
-            raise ValueError(f'module dependency {source_surface.reference.id!r} has no shared binding authority at the source and destination')
+def declaration_module_binding_transfer_require_preserved(declaration: MovableDeclaration, *, _f_source: DeclarationModuleBindingEnvironment, _f_destination: DeclarationModuleBindingEnvironment) -> None:
+    references = ModuleLexicalDependencyProjection.from_module(ast.Module(body=[declaration], type_ignores=[]))
+    if (annotation_obstacle := ModuleMoveObstacle.for_annotation_evaluation(source_mode=_f_source.annotation_mode, destination_mode=_f_destination.annotation_mode, annotation_count=references.annotation_count)).is_present:
+        raise ValueError(annotation_obstacle.message)
+    for surface in references.name_surfaces: declaration_module_binding_transfer_require_reference_preserved(surface, surface, _f_source=_f_source, _f_destination=_f_destination)
+
+def declaration_module_binding_transfer_require_reference_preserved(source_surface: ModuleNameReferenceSurface, destination_surface: ModuleNameReferenceSurface, *, _f_source: DeclarationModuleBindingEnvironment, _f_destination: DeclarationModuleBindingEnvironment) -> None:
+    if not _f_source.reference_for(source_surface).shares_binding_with(_f_destination.reference_for(destination_surface)):
+        raise ValueError(f'module dependency {source_surface.reference.id!r} has no shared binding authority at the source and destination')

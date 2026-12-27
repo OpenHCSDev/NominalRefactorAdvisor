@@ -11,20 +11,19 @@ from typing import cast
 from nominal_refactor_advisor.ast_tools import rewrite_ast, ParsedModule, statements_without_docstring
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex, IndexedClass, ModuleClassReferenceResolver
-from nominal_refactor_advisor.class_index import ClassLineBindingSnapshots, CompactModuleClassProjectionFamily, ModuleNominalBindingAuthority, build_compact_class_family_index
-from nominal_refactor_advisor.class_method_facets import ClassMethodPromotionSafetyProfile
+from nominal_refactor_advisor.class_index import class_line_binding_snapshots_derive, CompactModuleClassProjectionFamily, ModuleNominalBindingAuthority, build_compact_class_family_index
+from nominal_refactor_advisor.class_method_facets import class_method_promotion_safety_profile_from_method
 from nominal_refactor_advisor.codemod_declaration_source import ClassBodySourceAuthority
-from nominal_refactor_advisor.codemod_imports import ImportFromSource, ImportLayout
+from nominal_refactor_advisor.codemod_imports import import_from_source_source, ImportLayout
 from nominal_refactor_advisor.codemod_native_requirements import DeclaredNativeUseInvariants, NativeDefinitionUseRequirement, NativeInvocationUseRequirement, NativeUseRequirement, NativeUseResolution
-from nominal_refactor_advisor.codemod_payload import PayloadRecordValueCodec, codemod_payload_field
+from nominal_refactor_advisor.codemod_payload import codemod_payload_field
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightError, CodemodOperationPreflightReport
-from nominal_refactor_advisor.codemod_reproof import DerivationBackedReprovedOperationABC
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_source_edits import Include, NominalSourceEdit, SourceNodeSpan, SourceTextGeometry, SourceTextSpan, SourceTextSpanReplacement
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
-from nominal_refactor_advisor.declaration_binding_transfer import DeclarationModuleBindingEnvironment, DeclarationModuleBindingTransfer
-from nominal_refactor_advisor.descent import Descent, FamilyRoot, Mirror
+from nominal_refactor_advisor.declaration_binding_transfer import DeclarationModuleBindingEnvironment, declaration_module_binding_transfer_require_preserved
+from nominal_refactor_advisor.descent import Descent, FamilyRoot
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection, ImportFromModuleName, LEXICAL_SCOPE_BINDING_AUTHORITY
@@ -32,69 +31,64 @@ from nominal_refactor_advisor.native_declarations import NativeDeclaration
 from nominal_refactor_advisor.registry_identity import REGISTRY_ATTRIBUTE_NAME, mro_registry_value
 from nominal_refactor_advisor.type_keyed_behavior import TypeKeyedBehaviorProjectionComponent, TypeKeyedBehaviorProjectionComponentBuilder
 from nominal_refactor_advisor.value_expression import CompactValueExpression
+from nominal_refactor_advisor.codemod_payload import SinglePayloadRecordValueCodecABC, SinglePayloadRecordValueCodecABCKind
+from nominal_refactor_advisor.semantic_descent import AuthorityClaim, SemanticAuthorityKind
 
-@dataclass(frozen=True)
-class _TypeKeyedBehaviorMethodDescent:
-    projection_method: ast.FunctionDef
-    target_class: IndexedClass
-    source_module: ParsedModule
-    target_module: ParsedModule
-    class_family_index: ClassFamilyIndex
-    projection_class: IndexedClass
-    def transformed_source(self) -> str:
-        if (safety := ClassMethodPromotionSafetyProfile.from_method(self.projection_method, self.source_module.fact(ClassLineBindingSnapshots).snapshots[self.projection_class.node.lineno], LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(self.projection_class.node.body), source_lines=tuple(self.source_module.source.splitlines()))).hazards:
-            raise ValueError(f"projected method {self.projection_method.name!r} has ownership dependencies: {', '.join(safety.hazards)}")
-        if (method := copy.deepcopy(self.projection_method)).decorator_list: raise ValueError(f'projected method {method.name!r} has decorators that may change ownership')
-        if len((positional_parameters := (*method.args.posonlyargs, *method.args.args))) < 2: raise ValueError(f'projected method {method.name!r} lacks receiver and subject parameters')
-        receiver_name, subject_name = (positional_parameters[0].arg, positional_parameters[1].arg)
-        if subject_name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(method.body): raise ValueError(f'projected method {method.name!r} rebinds its subject parameter')
-        if any((isinstance(node, ast.Name) and node.id == receiver_name for statement in method.body for node in ast.walk(statement))):
-            raise ValueError(f'projected method {method.name!r} depends on its projection receiver')
-        if any((isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda) for statement in method.body for node in ast.walk(statement))):
-            raise ValueError(f'projected method {method.name!r} contains a nested lexical scope')
-        self._remove_receiver_parameter(method)
-        if (subject_parameter := (*method.args.posonlyargs, *method.args.args)[0]).arg != subject_name: raise ValueError('projected method subject position changed during descent')
-        subject_parameter.arg = 'self'
-        subject_parameter.annotation = None
-        method.body, removed_guard = self._body_without_redundant_type_guard(method.body, subject_name=subject_name)
-        method.body = [cast(ast.stmt, rewrite_ast(statement, lambda n: ast.copy_location(ast.Name(id='self', ctx=n.ctx), n) if isinstance(n, ast.Name) and n.id == subject_name else None)) for statement in method.body]
-        ast.fix_missing_locations(method)
-        DeclarationModuleBindingTransfer(source=DeclarationModuleBindingEnvironment(self.source_module, self.projection_class.node), destination=DeclarationModuleBindingEnvironment(self.target_module, self.target_class.node)).require_preserved(method)
-        source = self.source_module.source
-        geometry = SourceTextGeometry(source)
-        method_start, method_end = geometry.node_span_offsets(SourceNodeSpan(self.projection_method, Include))
-        if (parameter_span := geometry.function_parameter_span(self.projection_method)).contains_comment(source): raise ValueError(f'projected method {self.projection_method.name!r} has parameter comments')
-        replacements = [SourceTextSpanReplacement.from_offsets(start_offset=parameter_span.start_offset, end_offset=parameter_span.end_offset, replacement_source=self._parameter_source(method))]
-        if (removed_guard_span := (None if removed_guard is None else SourceTextSpan.from_offsets(geometry.node_span_offsets(SourceNodeSpan(removed_guard))))) is not None:
-            replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=removed_guard_span.start_offset, end_offset=removed_guard_span.end_offset, replacement_source=''))
-        replacements.extend((SourceTextSpanReplacement.from_offsets(start_offset=start_offset, end_offset=end_offset, replacement_source='self') for _statement in self.projection_method.body for _node in ast.walk(_statement) if isinstance(_node, ast.Name) and _node.id == subject_name for start_offset, end_offset in (geometry.required_node_offsets(_node),) if removed_guard_span is None or not (removed_guard_span.start_offset <= start_offset and end_offset <= removed_guard_span.end_offset)))
-        return textwrap.indent(textwrap.dedent(geometry.source_with_replacements_in_span(method_start, method_end, replacements)).rstrip('\r\n'), ' ' * (self.target_class.node.col_offset + 4))
-    @staticmethod
-    def _remove_receiver_parameter(method: ast.FunctionDef) -> None:
-        if method.args.posonlyargs:
-            method.args.posonlyargs.pop(0)
-            return
-        method.args.args.pop(0)
-    def _body_without_redundant_type_guard(self, body: list[ast.stmt], *, subject_name: str) -> tuple[list[ast.stmt], ast.If | None]:
-        if not body or not isinstance(body[0], ast.If) or (guarded_type := self._negative_isinstance_type((guard := body[0]).test, subject_name=subject_name)) is None: return (body, None)
-        if not BuiltinCallName.ISINSTANCE.is_unshadowed(ModuleNominalBindingAuthority(self.source_module).snapshot_before(self.projection_method.lineno).resolves_unshadowed_builtin):
-            raise ValueError(f'projected method {self.projection_method.name!r} uses a shadowed isinstance guard')
-        if ModuleClassReferenceResolver(self.source_module, self.class_family_index).symbol_for_reference(guarded_type) != self.target_class.symbol:
-            raise ValueError(f'projected method {self.projection_method.name!r} guards a type different from its registry key')
-        if guard.orelse or len(guard.body) != 1 or (not isinstance(guard.body[0], ast.Return)): raise ValueError(f'projected method {self.projection_method.name!r} has a non-removable type guard')
-        return (body[1:], guard)
-    @staticmethod
-    def _negative_isinstance_type(test: ast.expr, *, subject_name: str) -> ast.expr | None:
-        return None if not isinstance(test, ast.UnaryOp) or not isinstance(test.op, ast.Not) else None if not (BuiltinCallName.isinstance_arguments((call := test.operand)) is not None and BuiltinCallName.is_isinstance_callee(call.func) and isinstance(call.args[0], ast.Name) and (call.args[0].id == subject_name)) else call.args[1]
-    @staticmethod
-    def _parameter_source(method: ast.FunctionDef) -> str:
-        declaration = copy.deepcopy(method)
-        declaration.decorator_list = []
-        declaration.returns = None
-        declaration.body = [ast.Pass()]
-        ast.fix_missing_locations(declaration)
-        if not isinstance((node := ast.parse((source := ast.unparse(declaration))).body[0]), ast.FunctionDef): raise ValueError('cannot render descended method parameters')
-        return SourceTextGeometry(source).function_parameter_span(node).source_text(source)
+def _type_keyed_behavior_method_descent_transformed_source(*, _f_projection_method: ast.FunctionDef, _f_target_class: IndexedClass, _f_source_module: ParsedModule, _f_target_module: ParsedModule, _f_class_family_index: ClassFamilyIndex, _f_projection_class: IndexedClass) -> str:
+    if (safety := class_method_promotion_safety_profile_from_method(_f_projection_method, _f_source_module.fact(class_line_binding_snapshots_derive)[_f_projection_class.node.lineno], LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(_f_projection_class.node.body), source_lines=tuple(_f_source_module.source.splitlines()))):
+        raise ValueError(f"projected method {_f_projection_method.name!r} has ownership dependencies: {', '.join(safety)}")
+    if (method := copy.deepcopy(_f_projection_method)).decorator_list: raise ValueError(f'projected method {method.name!r} has decorators that may change ownership')
+    if len((positional_parameters := (*method.args.posonlyargs, *method.args.args))) < 2: raise ValueError(f'projected method {method.name!r} lacks receiver and subject parameters')
+    receiver_name, subject_name = (positional_parameters[0].arg, positional_parameters[1].arg)
+    if subject_name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(method.body): raise ValueError(f'projected method {method.name!r} rebinds its subject parameter')
+    if any((isinstance(node, ast.Name) and node.id == receiver_name for statement in method.body for node in ast.walk(statement))):
+        raise ValueError(f'projected method {method.name!r} depends on its projection receiver')
+    if any((isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda) for statement in method.body for node in ast.walk(statement))):
+        raise ValueError(f'projected method {method.name!r} contains a nested lexical scope')
+    _type_keyed_behavior_method_descent_remove_receiver_parameter(method)
+    if (subject_parameter := (*method.args.posonlyargs, *method.args.args)[0]).arg != subject_name: raise ValueError('projected method subject position changed during descent')
+    subject_parameter.arg = 'self'
+    subject_parameter.annotation = None
+    method.body, removed_guard = _type_keyed_behavior_method_descent_body_without_redundant_type_guard(method.body, subject_name=subject_name, _f_projection_method=_f_projection_method, _f_target_class=_f_target_class, _f_source_module=_f_source_module, _f_target_module=_f_target_module, _f_class_family_index=_f_class_family_index, _f_projection_class=_f_projection_class)
+    method.body = [cast(ast.stmt, rewrite_ast(statement, lambda n: ast.copy_location(ast.Name(id='self', ctx=n.ctx), n) if isinstance(n, ast.Name) and n.id == subject_name else None)) for statement in method.body]
+    ast.fix_missing_locations(method)
+    declaration_module_binding_transfer_require_preserved(method, _f_source=DeclarationModuleBindingEnvironment(_f_source_module, _f_projection_class.node), _f_destination=DeclarationModuleBindingEnvironment(_f_target_module, _f_target_class.node))
+    source = _f_source_module.source
+    geometry = SourceTextGeometry(source)
+    method_start, method_end = geometry.node_span_offsets(SourceNodeSpan(_f_projection_method, Include))
+    if (parameter_span := geometry.function_parameter_span(_f_projection_method)).contains_comment(source): raise ValueError(f'projected method {_f_projection_method.name!r} has parameter comments')
+    replacements = [SourceTextSpanReplacement.from_offsets(start_offset=parameter_span.start_offset, end_offset=parameter_span.end_offset, replacement_source=_type_keyed_behavior_method_descent_parameter_source(method))]
+    if (removed_guard_span := (None if removed_guard is None else SourceTextSpan.from_offsets(geometry.node_span_offsets(SourceNodeSpan(removed_guard))))) is not None:
+        replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=removed_guard_span.start_offset, end_offset=removed_guard_span.end_offset, replacement_source=''))
+    replacements.extend((SourceTextSpanReplacement.from_offsets(start_offset=start_offset, end_offset=end_offset, replacement_source='self') for _statement in _f_projection_method.body for _node in ast.walk(_statement) if isinstance(_node, ast.Name) and _node.id == subject_name for start_offset, end_offset in (geometry.required_node_offsets(_node),) if removed_guard_span is None or not (removed_guard_span.start_offset <= start_offset and end_offset <= removed_guard_span.end_offset)))
+    return textwrap.indent(textwrap.dedent(geometry.source_with_replacements_in_span(method_start, method_end, replacements)).rstrip('\r\n'), ' ' * (_f_target_class.node.col_offset + 4))
+
+def _type_keyed_behavior_method_descent_remove_receiver_parameter(method: ast.FunctionDef) -> None:
+    if method.args.posonlyargs:
+        method.args.posonlyargs.pop(0)
+        return
+    method.args.args.pop(0)
+
+def _type_keyed_behavior_method_descent_body_without_redundant_type_guard(body: list[ast.stmt], *, subject_name: str, _f_projection_method: ast.FunctionDef, _f_target_class: IndexedClass, _f_source_module: ParsedModule, _f_target_module: ParsedModule, _f_class_family_index: ClassFamilyIndex, _f_projection_class: IndexedClass) -> tuple[list[ast.stmt], ast.If | None]:
+    if not body or not isinstance(body[0], ast.If) or (guarded_type := _type_keyed_behavior_method_descent_negative_isinstance_type((guard := body[0]).test, subject_name=subject_name)) is None: return (body, None)
+    if not BuiltinCallName.ISINSTANCE.is_unshadowed(ModuleNominalBindingAuthority(_f_source_module).snapshot_before(_f_projection_method.lineno).resolves_unshadowed_builtin):
+        raise ValueError(f'projected method {_f_projection_method.name!r} uses a shadowed isinstance guard')
+    if ModuleClassReferenceResolver(_f_source_module, _f_class_family_index).symbol_for_reference(guarded_type) != _f_target_class.symbol:
+        raise ValueError(f'projected method {_f_projection_method.name!r} guards a type different from its registry key')
+    if guard.orelse or len(guard.body) != 1 or (not isinstance(guard.body[0], ast.Return)): raise ValueError(f'projected method {_f_projection_method.name!r} has a non-removable type guard')
+    return (body[1:], guard)
+
+def _type_keyed_behavior_method_descent_negative_isinstance_type(test: ast.expr, *, subject_name: str) -> ast.expr | None:
+    return None if not isinstance(test, ast.UnaryOp) or not isinstance(test.op, ast.Not) else None if not (BuiltinCallName.isinstance_arguments((call := test.operand)) is not None and BuiltinCallName.is_isinstance_callee(call.func) and isinstance(call.args[0], ast.Name) and (call.args[0].id == subject_name)) else call.args[1]
+
+def _type_keyed_behavior_method_descent_parameter_source(method: ast.FunctionDef) -> str:
+    declaration = copy.deepcopy(method)
+    declaration.decorator_list = []
+    declaration.returns = None
+    declaration.body = [ast.Pass()]
+    ast.fix_missing_locations(declaration)
+    if not isinstance((node := ast.parse((source := ast.unparse(declaration))).body[0]), ast.FunctionDef): raise ValueError('cannot render descended method parameters')
+    return SourceTextGeometry(source).function_parameter_span(node).source_text(source)
 
 @dataclass(frozen=True)
 class _ProjectionLookupSequence:
@@ -200,7 +194,7 @@ class _TypeKeyedBehaviorSourceDerivation:
             methods_by_name = {statement.name: statement for statement in projection_class.node.body if isinstance(statement, ast.FunctionDef)}
             if (collisions := sorted_tuple(frozenset((statement.name for statement in ast_within(target_class.node.body, FunctionDefinition))).intersection(self.component.behavior_method_names))):
                 raise ValueError(f'target {target_class.simple_name!r} already owns methods {collisions!r}')
-            if len((member_sources := tuple((_TypeKeyedBehaviorMethodDescent(projection_method=methods_by_name[method_name], target_class=target_class, source_module=parsed_modules[projection_class.file_path], target_module=parsed_modules[target_class.file_path], class_family_index=family_index, projection_class=projection_class).transformed_source() for method_name in self.component.behavior_method_names if method_name in methods_by_name)))) != len(self.component.behavior_method_names):
+            if len((member_sources := tuple((_type_keyed_behavior_method_descent_transformed_source(_f_projection_method=methods_by_name[method_name], _f_target_class=target_class, _f_source_module=parsed_modules[projection_class.file_path], _f_target_module=parsed_modules[target_class.file_path], _f_class_family_index=family_index, _f_projection_class=projection_class) for method_name in self.component.behavior_method_names if method_name in methods_by_name)))) != len(self.component.behavior_method_names):
                 raise ValueError(f'projection leaf {projection_class.simple_name!r} lost behavior methods')
             replacements_by_path[target_class.file_path].append(ClassBodySourceAuthority(node=target_class.node, source=self.snapshot.sources_by_file_path[target_class.file_path]).member_insertion_replacement(member_sources))
         _spans_by_path: dict[str, list[SourceTextSpan]] = defaultdict(list)
@@ -253,7 +247,7 @@ class _TypeKeyedBehaviorSourceDerivation:
                 if not isinstance(statement, ast.ImportFrom) or len((remaining_aliases := tuple((alias for alias in statement.names if ImportBoundNameProjection(statement).alias_bound_name(alias) not in removable_names)))) == len(statement.names):
                     continue
                 offsets = geometry.node_span_offsets(SourceNodeSpan(statement))
-                replacement_source = ImportFromSource(ImportFromModuleName.from_node(statement).source, remaining_aliases, ImportLayout.of(statement, module.file_path)).source
+                replacement_source = import_from_source_source(_f_module_name=ImportFromModuleName.from_node(statement).source, _f_aliases=remaining_aliases, _f_layout=ImportLayout.of(statement, module.file_path))
                 replacements_by_path[module.file_path].append(SourceTextSpanReplacement.from_offsets(start_offset=offsets[0], end_offset=offsets[1], replacement_source=replacement_source))
         return tuple((edit for file_path, replacements in sorted(replacements_by_path.items()) for edit in SourceTextGeometry(self.snapshot.sources_by_file_path[file_path]).physical_edits(file_path=file_path, replacements=replacements, rationale=self.rationale or 'Descend type-keyed behavior to its nominal type authority.')))
     def _family_classes(self) -> tuple[IndexedClass, ...]:
@@ -272,8 +266,8 @@ class _TypeKeyedBehaviorSourceDerivation:
         return any((span.start_offset <= start_offset and end_offset <= span.end_offset for span in spans))
 
 @dataclass(frozen=True, kw_only=True)
-class TypedMirror(Mirror, Descent, DerivationBackedReprovedOperationABC):
-    supported_execution: DeclaredNativeUseInvariants = codemod_payload_field(PayloadRecordValueCodec(DeclaredNativeUseInvariants), default_factory=DeclaredNativeUseInvariants)
+class TypedMirror(Descent):
+    supported_execution: DeclaredNativeUseInvariants = codemod_payload_field(SinglePayloadRecordValueCodecABC(kind=SinglePayloadRecordValueCodecABCKind.PAYLOAD_RECORD_VALUE_CODEC, record_type=DeclaredNativeUseInvariants), default_factory=DeclaredNativeUseInvariants)
     def preflight_reports(self, context: CodemodSelectorContext) -> tuple[CodemodOperationPreflightReport, ...]:
         try: resolutions = self.required_reproof(lambda: self.source_derivation(context.execution_snapshot()).native_use_resolutions)
         except CodemodOperationPreflightError as error: return (error.report,)
@@ -289,3 +283,6 @@ class TypedMirror(Mirror, Descent, DerivationBackedReprovedOperationABC):
         return _TypeKeyedBehaviorSourceDerivation.required(snapshot, snapshot.source_index.symbol_for_target(target), operation=self)
     def synthesis_proof(self, snapshot: CodemodSourceSnapshot) -> None: self.source_derivation(snapshot)
     def family_root(self, snapshot: CodemodSourceSnapshot) -> FamilyRoot: return FamilyRoot((root := self.required_derivation(snapshot).component.target_root).file_path, root.qualname)
+
+    def claims(self, snapshot: CodemodSourceSnapshot) -> tuple[AuthorityClaim, ...]: return (AuthorityClaim(claimed_symbol=(root := self.family_root(snapshot)).qualname, authority_kind=SemanticAuthorityKind.CLASS_FAMILY, file_path=root.file_path, qualname=root.qualname),)
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]: return self.required_derivation(snapshot).source_edits()

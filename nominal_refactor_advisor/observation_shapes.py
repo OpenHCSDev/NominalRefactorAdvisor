@@ -9,7 +9,6 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.export_tools import PublicExportPolicy, derive_public_exports
 from nominal_refactor_advisor.module_path_record import ModulePathRecord
 from nominal_refactor_advisor.observation_graph import ObservationKind, StructuralExecutionLevel, StructuralObservation, StructuralObservationCarrier
-from nominal_refactor_advisor.semantic_algebra import DispatchAxisExpression
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 from typing import Any, ClassVar, cast
@@ -117,7 +116,8 @@ class FieldObservation(LinenoSymbolObservationMixin, StructuralObservationTempla
     @property
     def symbol(self): return f'{self.class_name}.{self.field_name}'
 @dataclass(frozen=True)
-class LiteralDispatchObservation(LineSymbolObservationMixin, DispatchAxisExpression, StructuralObservationTemplate):
+class LiteralDispatchObservation(LineSymbolObservationMixin, StructuralObservationTemplate):
+    dispatch_axis_expression: str
     line: int
     symbol: str
     axis_fingerprint: str
@@ -186,10 +186,7 @@ class SubjectReading:
     def restated(self, names, scope): return names
     def or_imported_alias(self, alias_name): return self if alias_name is None else ImportedTypeAliasSubject(alias_name)
 @dataclass(frozen=True)
-class _NonRestatingSubject(SubjectReading):
-    def restated(self, names, scope): return ()
-@dataclass(frozen=True)
-class NoBranchSubject(_NonRestatingSubject):
+class NoBranchSubject(SubjectReading):
     @staticmethod
     def asserts(ancestors: Sequence[ast.AST]) -> bool:
         for position in range(len(ancestors) - 1, -1, -1):
@@ -214,8 +211,10 @@ class NoBranchSubject(_NonRestatingSubject):
             case ast.Call(args=arguments): return any((argument is lambda_node for argument in arguments))
             case ast.keyword(value=value) if value is lambda_node: return len(ancestors) > 2 and isinstance(ancestors[-3], ast.Call)
         return False
+
+    def restated(self, names, scope): return ()
 @dataclass(frozen=True)
-class ForeignSubject(_NonRestatingSubject):
+class ForeignSubject(SubjectReading):
     COMPARISON_METHODS: ClassVar[frozenset[str]] = frozenset(('__eq__', '__ne__', '__lt__', '__le__', '__gt__', '__ge__'))
     UNION_FORMS: ClassVar[frozenset[str]] = frozenset(('typing.Union', 'typing.Optional', 'typing_extensions.Union', 'typing_extensions.Optional'))
     ITERABLE_FORMS: ClassVar[frozenset[str]] = frozenset((f'{module}.{name}' for module, names in (('typing', ('Iterable', 'Iterator', 'Collection', 'Sequence', 'MutableSequence', 'AbstractSet', 'Set', 'FrozenSet', 'List', 'Tuple')), ('collections.abc', ('Iterable', 'Iterator', 'Collection', 'Sequence', 'MutableSequence', 'Set')), ('builtins', ('list', 'tuple', 'set', 'frozenset'))) for name in names))
@@ -234,12 +233,12 @@ class ForeignSubject(_NonRestatingSubject):
                             case ast.Call(func=ast.Name(id='isinstance'), args=[first, ast.Name(id='type')]) if ast.dump(first) == tested: return True
                 case _: return False
         return False
+
+    def restated(self, names, scope): return ()
 @dataclass(frozen=True)
 class ForeignUnionSubject(ForeignSubject):
     members: tuple[str, ...]
     def restated(self, names, scope): return () if scope.union_has_foreign_member(self.members) else names
-@dataclass(frozen=True)
-class ForeignObjectProducerSubject(ForeignUnionSubject): pass
 @dataclass(frozen=True)
 class ImportedTypeAliasSubject(ForeignSubject):
     alias_name: str

@@ -14,7 +14,7 @@ from nominal_refactor_advisor.codemod import (
     delete_unused_declaration_operation,
 )
 from nominal_refactor_advisor.codemod_cli import DeleteUnusedDeclarationCodemodVerb
-from nominal_refactor_advisor.query import run_query_argv
+from nominal_refactor_advisor.query import execute_query_argv, run_query_argv
 from nominal_refactor_advisor.query_verbs import leverage as leverage_mod
 
 
@@ -43,9 +43,10 @@ def test_leverage_emits_ranked_phase_timings_and_auto_bounds_large_repos(
     )
 
     # Full mode on a small repo: includes wrapper_tower_collapses + ranked phase_timings_ms
-    assert run_query_argv(["leverage", "--json", "--timing", str(tmp_path)]) == 0
+    _res = execute_query_argv(["leverage", "--timing", str(tmp_path)])
+    assert _res.exit_code == 0
     captured = capsys.readouterr()
-    payload = json.loads(captured.out)
+    payload = _res.json_payload
     assert payload["mode"] == "full"
     assert payload["auto_bounded"] is False
     assert payload["total_resolve_ms"] >= 0.0
@@ -59,8 +60,9 @@ def test_leverage_emits_ranked_phase_timings_and_auto_bounds_large_repos(
     assert "top phases:" in captured.err
 
     # Fast-only mode skips wrapper_tower_collapses
-    assert run_query_argv(["leverage", "--fast-only", "--json", str(tmp_path)]) == 0
-    fast_payload = json.loads(capsys.readouterr().out)
+    _fast_res = execute_query_argv(["leverage", "--fast-only", str(tmp_path)])
+    assert _fast_res.exit_code == 0
+    fast_payload = _fast_res.json_payload
     assert fast_payload["mode"] == "fast"
     assert fast_payload["auto_bounded"] is False
     fast_phases = {row["phase"] for row in fast_payload["phase_timings_ms"]}
@@ -68,15 +70,17 @@ def test_leverage_emits_ranked_phase_timings_and_auto_bounds_large_repos(
 
     # Auto-bounding kicks in above _DEFAULT_FULL_MAX_MODULES and --full overrides it
     monkeypatch.setattr(leverage_mod, "_DEFAULT_FULL_MAX_MODULES", 1)
-    assert run_query_argv(["leverage", "--json", str(tmp_path)]) == 0
+    _b_res = execute_query_argv(["leverage", str(tmp_path)])
+    assert _b_res.exit_code == 0
     bounded_capture = capsys.readouterr()
-    bounded_payload = json.loads(bounded_capture.out)
+    bounded_payload = _b_res.json_payload
     assert bounded_payload["mode"] == "fast"
     assert bounded_payload["auto_bounded"] is True
     assert "running bounded first-contact map" in bounded_capture.err
 
-    assert run_query_argv(["leverage", "--full", "--json", str(tmp_path)]) == 0
-    forced_full_payload = json.loads(capsys.readouterr().out)
+    _ff_res = execute_query_argv(["leverage", "--full", str(tmp_path)])
+    assert _ff_res.exit_code == 0
+    forced_full_payload = _ff_res.json_payload
     assert forced_full_payload["mode"] == "full"
     assert forced_full_payload["auto_bounded"] is False
 

@@ -82,51 +82,49 @@ class RuntimeBuild(RuntimeBuildSettings):
         print(f'Built {revision} at {root}', file=sys.stderr)
         return ref
 
-@dataclass(frozen=True)
-class RuntimePublication:
-    layout: RuntimeLayout
-    ref: RuntimeRef
-    settings: RuntimeBuildSettings
-    def check(self) -> None:
-        if not self.ref.root.is_relative_to(self.layout.runtimes.resolve(strict=True)): raise ValueError(f'{self.ref.root} is outside {self.layout.runtimes}')
-        with self.ref.environment_path.open('rb') as stream: actual_digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-        if actual_digest != self.ref.manifest.environment_sha256: raise ValueError(f'{self.ref.root}: installed environment receipt changed')
-        self.settings.run([self.ref.python, '-I', '-m', RuntimeDependencySources.__module__], cwd=self.ref.root)
-        self.check_skills()
-        for name in self.ref.command_names:
-            if not self.ref.script(name).is_file(): raise ValueError(f'{self.ref.root}: missing declared script {name}')
-        if (script_checker := find_spec(f'{__package__}.runtime_scripts')) is None: raise ModuleNotFoundError('NRA runtime script checker has no module spec')
-        self.settings.run([self.ref.python, '-I', '-m', script_checker.name], cwd=self.ref.root)
-        for arguments in (('--help',), ('query', '--help'), ('runtime',)): self.settings.run([self.ref.script('nra'), *arguments], cwd=self.ref.root)
-    def check_skills(self) -> None:
-        if self.ref.skills.resolve(strict=True) != self.ref.package_skills.resolve(strict=True): raise ValueError(f'{self.ref.root}: skill route does not point to its installed bundle')
-    @staticmethod
-    def link(destination: Path, target: Path) -> None:
-        temporary = destination.with_name(f'.{destination.name}-{uuid4().hex}')
-        temporary.symlink_to(target)
-        os.replace(temporary, destination)
-    def publish_skills(self, directories: Sequence[Path], writer: RuntimeWrite) -> None:
-        writer.require(self.layout)
-        self.check_skills()
-        if self.ref.root != self.layout.current_ref().root: raise ValueError('Skill publication needs the currently active runtime')
-        if not (manifests := tuple(self.ref.skills.glob('*/SKILL.md'))): raise ValueError(f'{self.ref.skills}: no declared skills')
-        for directory in directories:
-            directory.mkdir(parents=True, exist_ok=True)
-            for manifest in manifests:
-                name = manifest.parent.name
-                target = self.layout.current / self.ref.skills.relative_to(self.ref.root) / name
-                self.link(directory / name, target)
-                print(f'{directory / name} -> {target}')
-    def publish(self, writer: RuntimeWrite) -> None:
-        writer.require(self.layout)
-        self.check()
-        self.layout.launcher_dir.mkdir(parents=True, exist_ok=True)
-        # Routes keep using the previous current while they are prepared. The
-        # final pointer swap is activation: a route failure cannot activate a build.
-        for name in self.ref.command_names: self.link(self.layout.launcher_dir / name, self.layout.command(name))
-        self.link(self.layout.current, self.ref.root)
-        self.layout.prune_unreferenced_runtimes(writer)
-        print(self.ref.manifest.to_json())
+def _runtime_publication_check(*, _f_layout: RuntimeLayout, _f_ref: RuntimeRef, _f_settings: RuntimeBuildSettings) -> None:
+    if not _f_ref.root.is_relative_to(_f_layout.runtimes.resolve(strict=True)): raise ValueError(f'{_f_ref.root} is outside {_f_layout.runtimes}')
+    with _f_ref.environment_path.open('rb') as stream: actual_digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+    if actual_digest != _f_ref.manifest.environment_sha256: raise ValueError(f'{_f_ref.root}: installed environment receipt changed')
+    _f_settings.run([_f_ref.python, '-I', '-m', RuntimeDependencySources.__module__], cwd=_f_ref.root)
+    _runtime_publication_check_skills(_f_layout=_f_layout, _f_ref=_f_ref, _f_settings=_f_settings)
+    for name in _f_ref.command_names:
+        if not _f_ref.script(name).is_file(): raise ValueError(f'{_f_ref.root}: missing declared script {name}')
+    if (script_checker := find_spec(f'{__package__}.runtime_scripts')) is None: raise ModuleNotFoundError('NRA runtime script checker has no module spec')
+    _f_settings.run([_f_ref.python, '-I', '-m', script_checker.name], cwd=_f_ref.root)
+    for arguments in (('--help',), ('query', '--help'), ('runtime',)): _f_settings.run([_f_ref.script('nra'), *arguments], cwd=_f_ref.root)
+
+def _runtime_publication_check_skills(*, _f_layout: RuntimeLayout, _f_ref: RuntimeRef, _f_settings: RuntimeBuildSettings) -> None:
+    if _f_ref.skills.resolve(strict=True) != _f_ref.package_skills.resolve(strict=True): raise ValueError(f'{_f_ref.root}: skill route does not point to its installed bundle')
+
+def _runtime_publication_link(destination: Path, target: Path) -> None:
+    temporary = destination.with_name(f'.{destination.name}-{uuid4().hex}')
+    temporary.symlink_to(target)
+    os.replace(temporary, destination)
+
+def _runtime_publication_publish_skills(directories: Sequence[Path], writer: RuntimeWrite, *, _f_layout: RuntimeLayout, _f_ref: RuntimeRef, _f_settings: RuntimeBuildSettings) -> None:
+    writer.require(_f_layout)
+    _runtime_publication_check_skills(_f_layout=_f_layout, _f_ref=_f_ref, _f_settings=_f_settings)
+    if _f_ref.root != _f_layout.current_ref().root: raise ValueError('Skill publication needs the currently active runtime')
+    if not (manifests := tuple(_f_ref.skills.glob('*/SKILL.md'))): raise ValueError(f'{_f_ref.skills}: no declared skills')
+    for directory in directories:
+        directory.mkdir(parents=True, exist_ok=True)
+        for manifest in manifests:
+            name = manifest.parent.name
+            target = _f_layout.current / _f_ref.skills.relative_to(_f_ref.root) / name
+            _runtime_publication_link(directory / name, target)
+            print(f'{directory / name} -> {target}')
+
+def _runtime_publication_publish(writer: RuntimeWrite, *, _f_layout: RuntimeLayout, _f_ref: RuntimeRef, _f_settings: RuntimeBuildSettings) -> None:
+    writer.require(_f_layout)
+    _runtime_publication_check(_f_layout=_f_layout, _f_ref=_f_ref, _f_settings=_f_settings)
+    _f_layout.launcher_dir.mkdir(parents=True, exist_ok=True)
+    # Routes keep using the previous current while they are prepared. The
+    # final pointer swap is activation: a route failure cannot activate a build.
+    for name in _f_ref.command_names: _runtime_publication_link(_f_layout.launcher_dir / name, _f_layout.command(name))
+    _runtime_publication_link(_f_layout.current, _f_ref.root)
+    _f_layout.prune_unreferenced_runtimes(writer)
+    print(_f_ref.manifest.to_json())
 
 def _layout_parser(description: str) -> argparse.ArgumentParser:
     defaults = RuntimeLayout.default()
@@ -149,7 +147,7 @@ def run_install_argv(argv: Sequence[str]) -> int:
     build = RuntimeBuild(layout=layout, source=args.source, revision=args.revision, python=args.python, command_timeout=args.command_timeout, cache_home=args.cache_home)
     with layout.writing() as writer:
         layout.prune_unreferenced_runtimes(writer)
-        RuntimePublication(layout, build.build(), build).publish(writer)
+        _runtime_publication_publish(writer, _f_layout=layout, _f_ref=build.build(), _f_settings=build)
     return 0
 
 def run_update_argv(argv: Sequence[str]) -> int:
@@ -187,7 +185,7 @@ def run_update_argv(argv: Sequence[str]) -> int:
             print(f'Runtime unchanged: {revision} at {previous.root}')
             return 0
         layout.prune_unreferenced_runtimes(writer)
-        RuntimePublication(layout, RuntimeBuild(**asdict(settings) | {'revision': revision}, layout=layout, source=previous.manifest.repository).build(), settings).publish(writer)
+        _runtime_publication_publish(writer, _f_layout=layout, _f_ref=RuntimeBuild(**asdict(settings) | {'revision': revision}, layout=layout, source=previous.manifest.repository).build(), _f_settings=settings)
         return 0
 
 def run_publish_skills_argv(argv: Sequence[str]) -> int:
@@ -196,7 +194,7 @@ def run_publish_skills_argv(argv: Sequence[str]) -> int:
     args = parser.parse_args(argv)
     layout = RuntimeLayout(args.home.expanduser().resolve(), args.bin_dir.expanduser().resolve())
     settings = RuntimeBuildSettings(command_timeout=args.command_timeout, cache_home=args.cache_home)
-    with layout.writing() as writer: RuntimePublication(layout, layout.current_ref(), settings).publish_skills(tuple((directory.expanduser().absolute() for directory in args.directories)), writer)
+    with layout.writing() as writer: _runtime_publication_publish_skills(tuple((directory.expanduser().absolute() for directory in args.directories)), writer, _f_layout=layout, _f_ref=layout.current_ref(), _f_settings=settings)
     return 0
 
 def run_bootstrap_argv(argv: Sequence[str]) -> int:
@@ -205,5 +203,5 @@ def run_bootstrap_argv(argv: Sequence[str]) -> int:
     args = parser.parse_args(argv)
     layout = RuntimeLayout(args.home.expanduser().resolve(), args.bin_dir.expanduser().resolve())
     settings = RuntimeBuildSettings(command_timeout=args.command_timeout, cache_home=args.cache_home)
-    with layout.writing() as writer: RuntimePublication(layout, RuntimeRef(args.runtime), settings).publish(writer)
+    with layout.writing() as writer: _runtime_publication_publish(writer, _f_layout=layout, _f_ref=RuntimeRef(args.runtime), _f_settings=settings)
     return 0

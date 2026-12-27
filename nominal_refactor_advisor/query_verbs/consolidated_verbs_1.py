@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
 from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.codemod_arguments import BindLeadingArgArguments
+from nominal_refactor_advisor.codemod_cli import BindLeadingArgCodemodVerb
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.dependency_invalidation import SourceDependencyGraph
 from nominal_refactor_advisor.ghost_telemetry import GhostHitRecord, GhostTelemetryStore
@@ -180,22 +180,20 @@ class _EntryReach:
         return tuple(reversed(hops))
     def open_sites(self, index: RepositoryQueryIndex, view: _TargetView, probe: _OpenProbe) -> tuple[_OpenSite, ...]:
         return tuple(sorted((_OpenSite(kind=kind.label, location=f'{index.relpath(src_path)}:{site[2]}', scope=site[3], expr=site[5], via=self.via(site[3])) for kind, src_path, site in self.unresolved if kind.applies(src_path, site, view, probe)), key=lambda row: (len(row.via), row.location, row.kind)))
-@dataclass(frozen=True)
-class _ValueUses:
-    locations: Mapping[str, tuple[str, ...]]
-    @classmethod
-    def of(cls, index: RepositoryQueryIndex, callers: StaticCallers) -> _ValueUses:
-        called = {(src_path, site[2], site[0]) for src_path, sites in index.call_sites_by_path.items() for site in sites}
-        modelled = {(edge.src_path, edge.line, edge.callee) for edge in callers.edges_by_kind.get(DefaultFactoryEdge, ())}
-        grouped: dict[str, list[str]] = defaultdict(list)
-        for src_path, refs in index.references_by_path.items():
-            for target_sym, line, _scope, role, _expr in refs:
-                if role == 'reference' and (src_path, line, target_sym) not in modelled: grouped[target_sym].append(f'{index.relpath(src_path)}:{line}')
-        methods = frozenset((f'{cls_rec.fqn}.{member[0]}' for cls_rec in index.classes_by_fqn.values() for member in cls_rec.members if member[1] in _CALLABLE_MEMBER_KINDS))
-        for edge in callers.edges_by_kind.get(TypedReceiverEdge, ()):
-            if edge.callee in methods and (edge.src_path, edge.line, edge.callee.rsplit('.', 1)[-1]) not in called: grouped[edge.callee].append(edge.location(index))
-        return cls({callee: tuple(locs) for callee, locs in grouped.items()})
-    def of_defs(self, scopes: Sequence[str], defs: frozenset[str]) -> tuple[str, ...]: return tuple((f'{scope} at {location}' for scope in scopes if scope in defs for location in self.locations.get(scope, ())))
+def _value_uses_of(index: RepositoryQueryIndex, callers: StaticCallers) -> Mapping[str, tuple[str, ...]]:
+    called = {(src_path, site[2], site[0]) for src_path, sites in index.call_sites_by_path.items() for site in sites}
+    modelled = {(edge.src_path, edge.line, edge.callee) for edge in callers.edges_by_kind.get(DefaultFactoryEdge, ())}
+    grouped: dict[str, list[str]] = defaultdict(list)
+    for src_path, refs in index.references_by_path.items():
+        for target_sym, line, _scope, role, _expr in refs:
+            if role == 'reference' and (src_path, line, target_sym) not in modelled: grouped[target_sym].append(f'{index.relpath(src_path)}:{line}')
+    methods = frozenset((f'{cls_rec.fqn}.{member[0]}' for cls_rec in index.classes_by_fqn.values() for member in cls_rec.members if member[1] in _CALLABLE_MEMBER_KINDS))
+    for edge in callers.edges_by_kind.get(TypedReceiverEdge, ()):
+        if edge.callee in methods and (edge.src_path, edge.line, edge.callee.rsplit('.', 1)[-1]) not in called: grouped[edge.callee].append(edge.location(index))
+    return ({callee: tuple(locs) for callee, locs in grouped.items()})
+
+def _value_uses_of_defs(self: Mapping[str, tuple[str, ...]], scopes: Sequence[str], defs: frozenset[str]) -> tuple[str, ...]:
+    return tuple((f'{scope} at {location}' for scope in scopes if scope in defs for location in self.get(scope, ())))
 class ReachersQueryVerb(_BatchTargetQueryVerb):
     verb_name = 'reachers'
     help_text = 'Scopes, and with --entry-points the process entry points (`__main__` guards, `__main__.py`, pyproject scripts), whose static call graph reaches a callable, each with its shortest call chain'
@@ -238,7 +236,7 @@ class ReachersQueryVerb(_BatchTargetQueryVerb):
             defs = callable_scopes | frozenset((_scope for _scope in sites_by_scope if _scope.rpartition('.')[0] in callable_scopes))
             probe = _OpenProbe(index, callers, defs | frozenset(sites_by_scope) | frozenset(index.classes_by_fqn))
             entry_reaches = {entry.scope: _EntryReach.of(entry, callers, sites_by_scope, probe) for entry in entries}
-            value_uses = _ValueUses.of(index, callers)
+            value_uses = _value_uses_of(index, callers)
             lines.append('  open call sites (not followed; an entry point with no static chain but')
             lines.append('  one of these in its static reach is OPEN, not DOES NOT REACH):')
             lines.extend((f'    {_kind.label}: {_kind.meaning}' for _kind in _OpenEdgeKind.members()))
@@ -247,7 +245,7 @@ class ReachersQueryVerb(_BatchTargetQueryVerb):
             for _target, _scopes_3 in resolved:
                 _reachers = reachers_by_target[_target]
                 reaching_defs = (*(_row[0] for _row in _scopes_3), *_reachers)
-                view = _TargetView(reacher_leaves=frozenset((_scope.rsplit('.', 1)[-1] for _scope in reaching_defs if _scope in callable_scopes)), escapes=value_uses.of_defs(reaching_defs, defs))
+                view = _TargetView(reacher_leaves=frozenset((_scope.rsplit('.', 1)[-1] for _scope in reaching_defs if _scope in callable_scopes)), escapes=_value_uses_of_defs(value_uses, reaching_defs, defs))
                 verdicts = []
                 for entry in entries:
                     chain = StaticCallers.chain(_reachers, entry.scope)
@@ -612,7 +610,7 @@ def bound_argument_families_families(_wrapper_index: RepositoryQueryIndex, min_m
         record = index.classes_by_fqn[cls]
         sites = [f"{path} {scope.rpartition('.')[2]}: `{arg}` -> {', '.join(sorted(calls))}" for (path, scope, arg), calls in sorted(co_called[cls, leading].items()) if len({call.partition('@')[0] for call in calls}) >= 2]
         annotation = next((text for _cls, text in methods.values() if text), '')
-        rows.append(BoundArgumentFamily(location=f'{index.relpath(index.module_source_path(record.owner_module))}:{record.start_line}', owner=cls, parameter=f'{leading}: {annotation}' if annotation else leading, methods=tuple(sorted(methods)), introducers=tuple(sorted({introducer.rsplit('.', 1)[-1] for introducer, _ in methods.values()})), co_calls=tuple(sites), derived_pairs=tuple(sorted(derived[cls, leading], key=str)), wrapper_pairs=tuple(sorted((WrapperPair(name, sibling, fallback) for name, (introducer, _annotation) in methods.items() for sibling, fallback in [_wrapper_index.answered_from.get(f'{introducer}.{name}', ('', ''))] if sibling in methods and sibling != name), key=str)), codemod_hint=BindLeadingArgArguments.example_command(target_file=str(index.module_source_path(record.owner_module)), target_class=record.local_qualname, parameter=leading, root=str(index.root))))
+        rows.append(BoundArgumentFamily(location=f'{index.relpath(index.module_source_path(record.owner_module))}:{record.start_line}', owner=cls, parameter=f'{leading}: {annotation}' if annotation else leading, methods=tuple(sorted(methods)), introducers=tuple(sorted({introducer.rsplit('.', 1)[-1] for introducer, _ in methods.values()})), co_calls=tuple(sites), derived_pairs=tuple(sorted(derived[cls, leading], key=str)), wrapper_pairs=tuple(sorted((WrapperPair(name, sibling, fallback) for name, (introducer, _annotation) in methods.items() for sibling, fallback in [_wrapper_index.answered_from.get(f'{introducer}.{name}', ('', ''))] if sibling in methods and sibling != name), key=str)), codemod_hint=BindLeadingArgCodemodVerb.example_command(target_file=str(index.module_source_path(record.owner_module)), target_class=record.local_qualname, parameter=leading, root=str(index.root))))
     return sorted(rows, key=lambda row: row.strength, reverse=True)
 class BoundArgumentsQueryVerb(SubtreeScopedQueryVerb):
     verb_name = 'bound-arguments'
@@ -817,22 +815,37 @@ class _NeverHitGhostRow(_GhostPathRow):
     def age_text(self): return '0 hits'
     def _telemetry_json(self): return {'hit_count': 0, 'last_hit_ts': 0.0, 'days_since_hit': None}
 @dataclass(frozen=True, slots=True)
-class _ObservedGhostRow(_GhostPathRow):
+class _StaleGhostRow(_GhostPathRow):
     hit: GhostHitRecord
     days_since_hit: float
-    def sort_key(self): return (self.sort_rank, -self.days_since_hit, self.path_id)
-    def age_text(self): return f"{self.days_since_hit:.1f}d ago ({('never' if self.hit.last_hit_ts <= 0.0 else datetime.fromtimestamp(self.hit.last_hit_ts, tz=timezone.utc).strftime('%Y-%m-%d %H:%M UTC'))}, hits={self.hit.hit_count})"
-    def _telemetry_json(self): return {'hit_count': self.hit.hit_count, 'last_hit_ts': self.hit.last_hit_ts, 'days_since_hit': round(self.days_since_hit, 3)}
-@dataclass(frozen=True, slots=True)
-class _StaleGhostRow(_ObservedGhostRow):
     status_label: ClassVar[str] = 'STALE'
     sort_rank: ClassVar[int] = 0
+
+    def sort_key(self): return (self.sort_rank, -self.days_since_hit, self.path_id)
+
+    def age_text(self): return f"{self.days_since_hit:.1f}d ago ({('never' if self.hit.last_hit_ts <= 0.0 else datetime.fromtimestamp(
+        self.hit.last_hit_ts,
+        tz=timezone.utc,
+    ).strftime('%Y-%m-%d %H:%M UTC'))}, hits={self.hit.hit_count})"
+
+    def _telemetry_json(self): return {'hit_count': self.hit.hit_count, 'last_hit_ts': self.hit.last_hit_ts, 'days_since_hit': round(self.days_since_hit, 3)}
 @dataclass(frozen=True, slots=True)
-class _ActiveGhostRow(_ObservedGhostRow):
+class _ActiveGhostRow(_GhostPathRow):
+    hit: GhostHitRecord
+    days_since_hit: float
     status_label: ClassVar[str] = 'ACTIVE'
     sort_rank: ClassVar[int] = 2
     def included(self, *, include_hit): return include_hit
-def _observed_row(*, path_id: str, kind: str, location: str, hit: GhostHitRecord, now: float, unused_days: float) -> _ObservedGhostRow: return (_StaleGhostRow if (days := max(0.0, (now - hit.last_hit_ts) / _SECONDS_PER_DAY)) >= unused_days else _ActiveGhostRow)(path_id=path_id, kind=kind, location=location, hit=hit, days_since_hit=days)
+
+    def sort_key(self): return (self.sort_rank, -self.days_since_hit, self.path_id)
+
+    def age_text(self): return f"{self.days_since_hit:.1f}d ago ({('never' if self.hit.last_hit_ts <= 0.0 else datetime.fromtimestamp(
+        self.hit.last_hit_ts,
+        tz=timezone.utc,
+    ).strftime('%Y-%m-%d %H:%M UTC'))}, hits={self.hit.hit_count})"
+
+    def _telemetry_json(self): return {'hit_count': self.hit.hit_count, 'last_hit_ts': self.hit.last_hit_ts, 'days_since_hit': round(self.days_since_hit, 3)}
+def _observed_row(*, path_id: str, kind: str, location: str, hit: GhostHitRecord, now: float, unused_days: float) -> _StaleGhostRow | _ActiveGhostRow: return (_StaleGhostRow if (days := max(0.0, (now - hit.last_hit_ts) / _SECONDS_PER_DAY)) >= unused_days else _ActiveGhostRow)(path_id=path_id, kind=kind, location=location, hit=hit, days_since_hit=days)
 class GhostPathsQueryVerb(SubtreeScopedQueryVerb):
     verb_name = 'ghost-paths'
     help_text = 'List entry points, CLI subcommands, and instrumented fallback branches unused for >= --unused-days N days (or never hit) from local ghost-path telemetry'
@@ -1041,17 +1054,16 @@ class OwnersQueryVerb(SubtreeScopedQueryVerb):
         if not ranked: lines.append('  no function or method matches any word; nothing owns this yet')
         return QueryResult.from_lines(lines, {'intent': args.intent, 'words': words, 'candidates': [{'fqn': candidate.fqn, 'location': candidate.location, 'class': candidate.owner_class, 'matched': {word: evidence.where for word, evidence in candidate.evidence.items()}} for candidate in ranked]})
 @dataclass(frozen=True)
-class ProducerReportRow(QueryReportRow):
+class OwnedFactoryRow(QueryReportRow):
     name: str
-@dataclass(frozen=True)
-class OwnedFactoryRow(ProducerReportRow):
     kind: str
     owner: str
     signature: str
     caller_count: int
     consumer_modules: tuple[str, ...]
 @dataclass(frozen=True)
-class ExternalProducerRow(ProducerReportRow):
+class ExternalProducerRow(QueryReportRow):
+    name: str
     signature: str
     called_factories: tuple[str, ...]
 def _return_annotation_names_type(signature: str, type_short_name: str) -> bool: return False if '->' not in signature else False if not (ret_part := signature.rsplit('->', 1)[-1].strip()) else type_short_name in re.findall('[A-Za-z_][A-Za-z0-9_]*', ret_part)

@@ -16,11 +16,10 @@ from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyC
 from nominal_refactor_advisor.cache_checkout import checkout_relative_paths, semantic_root_labels
 from nominal_refactor_advisor.cache_tokens import ReprCacheTokenMixin
 from nominal_refactor_advisor.detectors._base import IssueDetector
-from nominal_refactor_advisor.diff_report_inputs import AnalysisTargetFields
-from nominal_refactor_advisor.fork_point_types import CommitCodeIdentity
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.result_reuse import ReuseKey
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
+from dataclasses import field
 
 def relative_module_sources_digest(modules: ParsedModuleSet, roots: tuple[Path, ...]) -> str:
     digest = hashlib.blake2s(digest_size=16)
@@ -45,7 +44,11 @@ def relative_declaration_files_digest(modules: ParsedModuleSet, repo_root: Path,
     return digest.hexdigest()
 
 @dataclass(frozen=True, kw_only=True)
-class DiffCommitBaselineKey(CommitCodeIdentity, AnalysisTargetFields):
+class DiffCommitBaselineKey:
+    analysis_roots: tuple[str, ...]
+    config: DetectorConfig
+    fork_point: str = field(kw_only=False)
+    code: str = field(kw_only=False)
     base_sources: str
     declarations: str
     source_policy: PythonSourcePathPolicy

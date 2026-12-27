@@ -1,4 +1,5 @@
 from __future__ import annotations
+from dataclasses import field
 from dataclasses import dataclass
 from enum import StrEnum
 from nominal_refactor_advisor.ast_tools import ModuleAnnotationEvaluationMode
@@ -6,32 +7,40 @@ from nominal_refactor_advisor.codemod_import_bindings import ModuleImportBinding
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph as SourceModuleImportGraph
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope as ModuleImportScope
 from nominal_refactor_advisor.codemod_module_declarations import ModuleLoggerDeclaration, ModuleOptionalImportBlock, WholeModuleSymbolMoveSelection
-from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_field, json_report_property
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+
 @dataclass(frozen=True)
-class ModuleMoveImportDependency(DataclassJsonReport):
-    binding: ModuleImportBinding = json_report_field(included=False)
-    identity: ModuleImportBindingIdentity = json_report_field(flattened=True)
+class ModuleMoveImportDependency:
+    binding: ModuleImportBinding = field()
+    identity: ModuleImportBindingIdentity = field()
     destination_import_required: bool
     source_removal_required: bool
-    source_scopes: tuple[ModuleImportScope, ...] = json_report_field(included=False)
-    name = json_report_property()(lambda self: self.binding.name)
-    source = json_report_property()(lambda self: self.binding.request.one_name_source)
-    scope = json_report_property()(lambda self: self.binding.request.scope)
-    def destination_source(self, import_graph, destination_path, moved_modules): return self.identity.moved(moved_modules, self.name).source_for(import_graph, importing_file_path=destination_path, scope=self.scope, bound_name=self.name)
+    source_scopes: tuple[ModuleImportScope, ...] = field()
+    name = property(lambda self: self.binding.name)
+    source = property(lambda self: self.binding.request.one_name_source)
+    scope = property(lambda self: self.binding.request.scope)
+
+    def destination_source(self, import_graph, destination_path, moved_modules):
+        return self.identity.moved(moved_modules, self.name).source_for(import_graph, importing_file_path=destination_path, scope=self.scope, bound_name=self.name)
+
 @dataclass(frozen=True)
-class ModuleMoveSourceLocalDependency(DataclassJsonReport):
+class ModuleMoveSourceLocalDependency:
     name: str
     destination_import_source: str
+
     @classmethod
-    def from_source_declaration(cls, import_graph, *, source_path, destination_path, name): return cls(name=name, destination_import_source=import_graph.required_import_source(importing_file_path=destination_path, imported_file_path=source_path, imported_name=name))
+    def from_source_declaration(cls, import_graph, *, source_path, destination_path, name):
+        return cls(name=name, destination_import_source=import_graph.required_import_source(importing_file_path=destination_path, imported_file_path=source_path, imported_name=name))
+
 @dataclass(frozen=True)
 class ModuleMoveSourceLocalDependencyResolution:
     import_dependencies: tuple[ModuleMoveSourceLocalDependency, ...] = ()
     unresolved_names: tuple[str, ...] = ()
     destination_conflict_names: tuple[str, ...] = ()
+
     @classmethod
-    def blocked(cls, names): return cls(unresolved_names=names)
+    def blocked(cls, names):
+        return cls(unresolved_names=names)
 
 class ModuleMoveObstacleKind(StrEnum):
     SOURCE_LOCAL_DEPENDENCY = ('source_local_dependency_names', 'source-local dependencies not included in symbol_qualnames')
@@ -45,30 +54,39 @@ class ModuleMoveObstacleKind(StrEnum):
     STRANDED_SIDE_EFFECT_IMPORT = ('stranded_side_effect_import_names', 'moving every declaration out of source strands `# noqa: F401` side-effect imports')
     STRANDED_IMPORT_SIDE_EFFECT_DECLARATION = ('stranded_import_side_effect_declarations', 'moving declarations with import-time registration/decorator side effects into a module source does not runtime-import')
     LEFT_BEHIND_REGISTERED_SUBCLASSES = ('left_behind_registered_subclasses', "moving registering base class leaves registered subclasses in source (pass extract_base_below_subclasses=True if source's own callers/package load them, or wire_package_init=True within the same package)")
+
     def __new__(cls, value: str, message_label: str, needed_input: NeededInput=NeededInput.SOURCE_CHANGE) -> ModuleMoveObstacleKind:
         member = str.__new__(cls, value)
         member._value_ = value
         member._message_label = message_label
         member.needed_input = needed_input
         return member
-    def message(self, details: tuple[str, ...]) -> str: return f'{self._message_label}={details!r}'
+
+    def message(self, details: tuple[str, ...]) -> str:
+        return f'{self._message_label}={details!r}'
 
 @dataclass(frozen=True)
 class ModuleMoveObstacle:
     kind: ModuleMoveObstacleKind
     details: tuple[str, ...]
+
     @property
-    def is_present(self): return bool(self.details)
+    def is_present(self):
+        return bool(self.details)
+
     @property
-    def message(self): return self.kind.message(self.details)
+    def message(self):
+        return self.kind.message(self.details)
+
     @classmethod
-    def for_annotation_evaluation(cls, *, source_mode, destination_mode, annotation_count): return cls(kind=ModuleMoveObstacleKind.ANNOTATION_EVALUATION_CHANGE, details=() if annotation_count == 0 or source_mode is destination_mode else (source_mode.value, destination_mode.value))
+    def for_annotation_evaluation(cls, *, source_mode, destination_mode, annotation_count):
+        return cls(kind=ModuleMoveObstacleKind.ANNOTATION_EVALUATION_CHANGE, details=() if annotation_count == 0 or source_mode is destination_mode else (source_mode.value, destination_mode.value))
 
 @dataclass(frozen=True)
-class ModuleMoveDependencyReport(DataclassJsonReport):
-    selection: WholeModuleSymbolMoveSelection = json_report_field(included=False)
+class ModuleMoveDependencyReport:
+    selection: WholeModuleSymbolMoveSelection = field()
     destination_path: str
-    maximum_moved_symbol_count: int | None = json_report_field(omit_none=True)
+    maximum_moved_symbol_count: int | None = field()
     import_dependencies: tuple[ModuleMoveImportDependency, ...]
     source_local_dependencies: tuple[ModuleMoveSourceLocalDependency, ...]
     destination_dependency_names: tuple[str, ...]
@@ -76,43 +94,70 @@ class ModuleMoveDependencyReport(DataclassJsonReport):
     source_annotation_evaluation_mode: type[ModuleAnnotationEvaluationMode]
     destination_annotation_evaluation_mode: type[ModuleAnnotationEvaluationMode]
     moved_annotation_count: int
-    obstacles: tuple[ModuleMoveObstacle, ...] = json_report_field(included=False)
-    synthesized_module_loggers: tuple[ModuleLoggerDeclaration, ...] = json_report_field(default=(), included=False)
-    synthesized_logger_import_sources: tuple[str, ...] = json_report_field(default=(), included=False)
-    carried_optional_import_blocks: tuple[ModuleOptionalImportBlock, ...] = json_report_field(default=(), included=False)
-    removed_source_optional_import_blocks: tuple[ModuleOptionalImportBlock, ...] = json_report_field(default=(), included=False)
-    @json_report_property()
-    def source_path(self) -> str: return self.selection.source_path
-    @json_report_property()
-    def requested_symbol_names(self) -> tuple[str, ...]: return self.selection.requested_symbol_qualnames
-    @json_report_property()
-    def moved_symbol_names(self) -> tuple[str, ...]: return self.selection.symbol_qualnames
-    @json_report_property()
-    def moved_symbol_count(self) -> int: return len(self.moved_symbol_names)
-    @json_report_property()
-    def closure_within_budget(self) -> bool: return self.maximum_moved_symbol_count is None or self.moved_symbol_count <= self.maximum_moved_symbol_count
+    obstacles: tuple[ModuleMoveObstacle, ...] = field()
+    synthesized_module_loggers: tuple[ModuleLoggerDeclaration, ...] = field(default=())
+    synthesized_logger_import_sources: tuple[str, ...] = field(default=())
+    carried_optional_import_blocks: tuple[ModuleOptionalImportBlock, ...] = field(default=())
+    removed_source_optional_import_blocks: tuple[ModuleOptionalImportBlock, ...] = field(default=())
+
     @property
-    def destination_import_dependencies(self) -> tuple[ModuleMoveImportDependency, ...]: return tuple((dependency for dependency in self.import_dependencies if dependency.destination_import_required))
+    def source_path(self) -> str:
+        return self.selection.source_path
+
     @property
-    def source_removal_dependencies(self) -> tuple[ModuleMoveImportDependency, ...]: return tuple((dependency for dependency in self.import_dependencies if dependency.source_removal_required))
-    @json_report_property()
-    def imported_dependency_names(self) -> tuple[str, ...]: return (*(dependency.name for dependency in self.destination_import_dependencies), *(dependency.name for dependency in self.source_local_dependencies))
-    @json_report_property()
-    def import_sources(self) -> tuple[str, ...]: return tuple(dict.fromkeys((*(dependency.source for dependency in self.destination_import_dependencies), *(dependency.destination_import_source for dependency in self.source_local_dependencies))))
-    @json_report_property()
-    def is_clean(self) -> bool: return self.closure_within_budget and (not any((obstacle.is_present for obstacle in self.obstacles)))
+    def requested_symbol_names(self) -> tuple[str, ...]:
+        return self.selection.requested_symbol_qualnames
+
+    @property
+    def moved_symbol_names(self) -> tuple[str, ...]:
+        return self.selection.symbol_qualnames
+
+    @property
+    def moved_symbol_count(self) -> int:
+        return len(self.moved_symbol_names)
+
+    @property
+    def closure_within_budget(self) -> bool:
+        return self.maximum_moved_symbol_count is None or self.moved_symbol_count <= self.maximum_moved_symbol_count
+
+    @property
+    def destination_import_dependencies(self) -> tuple[ModuleMoveImportDependency, ...]:
+        return tuple((dependency for dependency in self.import_dependencies if dependency.destination_import_required))
+
+    @property
+    def source_removal_dependencies(self) -> tuple[ModuleMoveImportDependency, ...]:
+        return tuple((dependency for dependency in self.import_dependencies if dependency.source_removal_required))
+
+    @property
+    def imported_dependency_names(self) -> tuple[str, ...]:
+        return (*(dependency.name for dependency in self.destination_import_dependencies), *(dependency.name for dependency in self.source_local_dependencies))
+
+    @property
+    def import_sources(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys((*(dependency.source for dependency in self.destination_import_dependencies), *(dependency.destination_import_source for dependency in self.source_local_dependencies))))
+
+    @property
+    def is_clean(self) -> bool:
+        return self.closure_within_budget and (not any((obstacle.is_present for obstacle in self.obstacles)))
+
     @property
     def needs(self) -> tuple[NeededInput, ...]:
-        if self.is_clean: return ()
+        if self.is_clean:
+            return ()
         kinds = [obstacle.kind.needed_input for obstacle in self.obstacles if obstacle.is_present]
-        if not self.closure_within_budget: kinds.append(NeededInput.SOURCE_CHANGE)
+        if not self.closure_within_budget:
+            kinds.append(NeededInput.SOURCE_CHANGE)
         return NeededInput.distinct(kinds)
+
     def require_clean(self) -> None:
-        if self.is_clean: return
+        if self.is_clean:
+            return
         raise NeedsInput(self.error_message, *self.needs)
+
     @property
     def error_message(self) -> str:
         parts = ['Module symbol move dependency closure is incomplete', f'source={self.source_path!r}', f'destination={self.destination_path!r}', f'requested={self.requested_symbol_names!r}', f'moved={self.moved_symbol_names!r}']
         parts.extend((obstacle.message for obstacle in self.obstacles if obstacle.is_present))
-        if not self.closure_within_budget: parts.append(f'closure budget exceeded={self.moved_symbol_count}>{self.maximum_moved_symbol_count}')
+        if not self.closure_within_budget:
+            parts.append(f'closure budget exceeded={self.moved_symbol_count}>{self.maximum_moved_symbol_count}')
         return '; '.join(parts)

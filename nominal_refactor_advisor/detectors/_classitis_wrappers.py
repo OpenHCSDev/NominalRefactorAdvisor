@@ -149,10 +149,12 @@ def _has_excluded_base_or_ancestry(cls_symbol: str, class_index: CompactClassFam
         return idx.simple_name in _EXCLUDED_BASE_NAMES or any((b.rsplit('.', 1)[-1] in _EXCLUDED_BASE_NAMES for b in idx.declared_base_names)) or any((r.source_parts and r.source_parts[-1] in _EXCLUDED_BASE_NAMES for r in idx.base_references))
     return any((sym.rsplit('.', 1)[-1] in _EXCLUDED_BASE_NAMES or ((idx := class_index.class_for(sym)) is not None and _is_excl(idx)) for sym in (cls_symbol, *class_index.ancestor_symbols(cls_symbol))))
 
-class _ClassitisWrapperDetector(SingleProjectionSpecDetector[ClassitisWrapperModuleProjection]):
-    primary_projection_family = ClassitisWrapperModuleFamily
 
-class StatelessNamespaceClassDetector(_ClassitisWrapperDetector, ClassTargetFindingRecipeSynthesizer):
+class StatelessNamespaceClassDetector(
+    SingleProjectionSpecDetector[ClassitisWrapperModuleProjection],
+    ClassTargetFindingRecipeSynthesizer,
+):
+    primary_projection_family = ClassitisWrapperModuleFamily
     detector_id = 'stateless_namespace_class'
     recipe_reason = 'Un-nest stateless namespace-bag class into module-level functions and constants.'
     collapse_operation_type = CollapseNamespaceClassOperation
@@ -192,7 +194,11 @@ class StatelessNamespaceClassDetector(_ClassitisWrapperDetector, ClassTargetFind
                     matches.append((f"`{cand.class_name}` is a stateless namespace-bag class ({cand.method_count} method(s){(f' and {cand.constant_count} constant(s)' if cand.constant_count else '')}, zero bases, zero subclasses): un-nest it into module-level functions and constants via `nra codemod collapse-namespace-class {proj.file_path} {cand.class_name}`.", (SourceLocation(proj.file_path, cand.line, cand.class_name),)))
         return matches
 
-class SingleCallerWrapperDetector(_ClassitisWrapperDetector, ClassTargetFindingRecipeSynthesizer):
+class SingleCallerWrapperDetector(
+    SingleProjectionSpecDetector[ClassitisWrapperModuleProjection],
+    ClassTargetFindingRecipeSynthesizer,
+):
+    primary_projection_family = ClassitisWrapperModuleFamily
     detector_id = 'single_caller_wrapper'
     recipe_reason = 'Fold single-caller wrapper class onto its sole owner or module-level functions.'
     collapse_operation_type = CollapseSingleCallerWrapperOperation

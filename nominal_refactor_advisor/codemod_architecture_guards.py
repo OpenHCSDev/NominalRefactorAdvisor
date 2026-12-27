@@ -1,4 +1,6 @@
 from __future__ import annotations
+from nominal_refactor_advisor.codemod_payload import PayloadValue
+from dataclasses import field
 import ast
 from abc import abstractmethod
 from collections.abc import Iterable, Mapping
@@ -12,10 +14,12 @@ from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.ast_projection import ExpressionReference, iter_ast_preorder
 from nominal_refactor_advisor.codemod_paths import SourcePathCandidateSet, SourcePathResolutionAuthority
-from nominal_refactor_advisor.codemod_payload import DiscriminatedPayloadRecord, PayloadValueCodec, ResolvableCodemodPayloadRecord
+from nominal_refactor_advisor.codemod_payload import DiscriminatedPayloadRecord, PayloadValueCodec, native_payload_value
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
-from nominal_refactor_advisor.json_reports import JSON_REPORT_VALUE_PROJECTION, DataclassJsonReport, JsonValue, json_report_field, json_report_property
 from nominal_refactor_advisor.source_index import SourceIndex
+from abc import ABC
+from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
+
 @dataclass(frozen=True)
 class ArchitectureGuardMatch:
     node: ast.expr | ast.stmt
@@ -31,46 +35,83 @@ class ArchitectureGuardConstraint(DiscriminatedPayloadRecord, metaclass=AutoRegi
     discriminator_field_name: ClassVar[str] = 'constraint'
     discriminator_label: ClassVar[str] = 'architecture guard constraint'
     constraint_key_value: ClassVar[str]
+
     @classmethod
-    def discriminator_key(cls) -> str: return cls.constraint_key_value
-    def match(self, node: ast.expr | ast.stmt, symbol: str, message: str) -> ArchitectureGuardMatch: return ArchitectureGuardMatch(node=node, constraint_type=type(self), symbol=symbol, message=message)
-    def may_match_source(self, source: str) -> bool: return True
+    def discriminator_key(cls) -> str:
+        return cls.constraint_key_value
+
+    def match(self, node: ast.expr | ast.stmt, symbol: str, message: str) -> ArchitectureGuardMatch:
+        return ArchitectureGuardMatch(node=node, constraint_type=type(self), symbol=symbol, message=message)
+
+    def may_match_source(self, source: str) -> bool:
+        return True
+
     @abstractmethod
-    def matches(self, module: ast.Module) -> tuple[ArchitectureGuardMatch, ...]: raise NotImplementedError
+    def matches(self, module: ast.Module) -> tuple[ArchitectureGuardMatch, ...]:
+        raise NotImplementedError
+
+
 @dataclass(frozen=True)
-class ForbiddenNameArchitectureGuardConstraint(ArchitectureGuardConstraint):
+class ForbiddenCallArchitectureGuardConstraint(ArchitectureGuardConstraint):
     names: tuple[str, ...]
-    def may_match_source(self, source): return any((name.rsplit('.', 1)[-1] in source for name in self.names))
-@dataclass(frozen=True)
-class ForbiddenCallArchitectureGuardConstraint(ForbiddenNameArchitectureGuardConstraint):
     constraint_key_value: ClassVar[str] = 'forbidden_calls'
-    def matches(self, module): return tuple((self.match(node, call_name, f'Forbidden call {call_name!r}') for node in ast.walk(module) if isinstance(node, ast.Call) for call_name in (ExpressionReference.decoded(node.func).qualified_name,) if call_name in self.names))
+
+    def matches(self, module):
+        return tuple((self.match(node, call_name, f'Forbidden call {call_name!r}') for node in ast.walk(module) if isinstance(node, ast.Call) for call_name in (ExpressionReference.decoded(node.func).qualified_name,) if call_name in self.names))
+
+    def may_match_source(self, source):
+        return any((name.rsplit('.', 1)[-1] in source for name in self.names))
+
 @dataclass(frozen=True)
-class ForbiddenAttributeArchitectureGuardConstraint(ForbiddenNameArchitectureGuardConstraint):
+class ForbiddenAttributeArchitectureGuardConstraint(ArchitectureGuardConstraint):
+    names: tuple[str, ...]
     constraint_key_value: ClassVar[str] = 'forbidden_attributes'
-    def matches(self, module): return tuple((self.match(node, node.attr, f'Forbidden attribute {node.attr!r}') for node in ast.walk(module) if isinstance(node, ast.Attribute) and node.attr in self.names))
+
+    def matches(self, module):
+        return tuple((self.match(node, node.attr, f'Forbidden attribute {node.attr!r}') for node in ast.walk(module) if isinstance(node, ast.Attribute) and node.attr in self.names))
+
+    def may_match_source(self, source):
+        return any((name.rsplit('.', 1)[-1] in source for name in self.names))
 
 @dataclass(frozen=True)
 class ArchitectureGuardDispatchSubject:
     source: str
+
     @cached_property
-    def expression(self) -> ast.expr: return ast.parse(self.source, mode='eval').body
+    def expression(self) -> ast.expr:
+        return ast.parse(self.source, mode='eval').body
+
     @cached_property
-    def fingerprint(self) -> str: return ast.dump(self.expression, include_attributes=False)
-    def matches(self, expression: ast.AST) -> bool: return ast.dump(expression, include_attributes=False) == self.fingerprint
-    def matches_runtime_type_call(self, expression: ast.AST) -> bool: return (subject := BuiltinCall.type_query_subject(expression)) is not None and self.matches(subject)
-    def matches_dispatch_expression(self, expression: ast.AST) -> bool: return self.matches(expression) or self.matches_runtime_type_call(expression)
+    def fingerprint(self) -> str:
+        return ast.dump(self.expression, include_attributes=False)
+
+    def matches(self, expression: ast.AST) -> bool:
+        return ast.dump(expression, include_attributes=False) == self.fingerprint
+
+    def matches_runtime_type_call(self, expression: ast.AST) -> bool:
+        return (subject := BuiltinCall.type_query_subject(expression)) is not None and self.matches(subject)
+
+    def matches_dispatch_expression(self, expression: ast.AST) -> bool:
+        return self.matches(expression) or self.matches_runtime_type_call(expression)
+
     @classmethod
     def accepts_value_case(cls, expression: ast.AST) -> bool:
         return isinstance(expression, ast.Constant) and (not CompactValueExpression.project(expression).value_is_none_literal) or isinstance(expression, ast.Attribute) or (isinstance(expression, (ast.Tuple, ast.List, ast.Set)) and any((cls.accepts_value_case(item) for item in expression.elts)))
+
     @classmethod
-    def accepts_runtime_type_case(cls, expression: ast.AST) -> bool: return isinstance(expression, (ast.Name, ast.Attribute)) or (isinstance(expression, ast.Tuple) and any((cls.accepts_runtime_type_case(item) for item in expression.elts)))
+    def accepts_runtime_type_case(cls, expression: ast.AST) -> bool:
+        return isinstance(expression, (ast.Name, ast.Attribute)) or (isinstance(expression, ast.Tuple) and any((cls.accepts_runtime_type_case(item) for item in expression.elts)))
+
     def comparison_relation_matches(self, left: ast.AST, right: ast.AST) -> bool:
         return self.matches(left) and self.accepts_value_case(right) or (self.matches(right) and self.accepts_value_case(left)) or (self.matches_runtime_type_call(left) and self.accepts_runtime_type_case(right)) or (self.matches_runtime_type_call(right) and self.accepts_runtime_type_case(left))
+
     def comparison_matches(self, comparison: ast.Compare) -> bool:
         operands = (comparison.left, *comparison.comparators)
         return any((isinstance(operator, (ast.Eq, ast.NotEq, ast.Is, ast.IsNot, ast.In, ast.NotIn)) and self.comparison_relation_matches(left, right) for left, operator, right in zip(operands, comparison.ops, operands[1:])))
-    def isinstance_call_matches(self, call: ast.Call) -> bool: return BuiltinCallName.is_isinstance_callee(call.func) and len(call.args) >= 2 and self.matches(call.args[0])
+
+    def isinstance_call_matches(self, call: ast.Call) -> bool:
+        return BuiltinCallName.is_isinstance_callee(call.func) and len(call.args) >= 2 and self.matches(call.args[0])
+
     def conditional_matches(self, test: ast.AST) -> bool:
         candidates = tuple(ast.walk(test))
         return any((self.comparison_matches(candidate) for candidate in candidates if isinstance(candidate, ast.Compare))) or any((self.isinstance_call_matches(candidate) for candidate in candidates if isinstance(candidate, ast.Call)))
@@ -79,127 +120,183 @@ class ArchitectureGuardDispatchSiteKind(StrEnum):
     CONDITIONAL = 'conditional'
     MATCH = 'match/case'
     INLINE_MAPPING = 'inline mapping'
-    def message(self, subject: ArchitectureGuardDispatchSubject) -> str: return f'Forbidden {self.value} dispatch over {subject.source!r}'
+
+    def message(self, subject: ArchitectureGuardDispatchSubject) -> str:
+        return f'Forbidden {self.value} dispatch over {subject.source!r}'
 
 def _forbidden_dispatch_collector(_root: ast.AST, constraint: ForbiddenDispatchArchitectureGuardConstraint):
     subjects = tuple((ArchitectureGuardDispatchSubject(item) for item in constraint.subjects))
     matches: list[ArchitectureGuardMatch] = []
-    def _append(node: ast.expr | ast.stmt, subject: ArchitectureGuardDispatchSubject, site_kind: ArchitectureGuardDispatchSiteKind) -> None: matches.append(constraint.match(node, subject.source, site_kind.message(subject)))
+
+    def _append(node: ast.expr | ast.stmt, subject: ArchitectureGuardDispatchSubject, site_kind: ArchitectureGuardDispatchSiteKind) -> None:
+        matches.append(constraint.match(node, subject.source, site_kind.message(subject)))
     for _node in iter_ast_preorder(_root):
         match _node:
             case ast.If():
                 for subject in subjects:
-                    if subject.conditional_matches(_node.test): _append(_node, subject, ArchitectureGuardDispatchSiteKind.CONDITIONAL)
+                    if subject.conditional_matches(_node.test):
+                        _append(_node, subject, ArchitectureGuardDispatchSiteKind.CONDITIONAL)
             case ast.Match():
                 for subject in subjects:
-                    if subject.matches_dispatch_expression(_node.subject): _append(_node, subject, ArchitectureGuardDispatchSiteKind.MATCH)
+                    if subject.matches_dispatch_expression(_node.subject):
+                        _append(_node, subject, ArchitectureGuardDispatchSiteKind.MATCH)
             case ast.Subscript():
                 if isinstance(_node.value, ast.Dict):
                     for subject in subjects:
-                        if subject.matches(_node.slice): _append(_node, subject, ArchitectureGuardDispatchSiteKind.INLINE_MAPPING)
+                        if subject.matches(_node.slice):
+                            _append(_node, subject, ArchitectureGuardDispatchSiteKind.INLINE_MAPPING)
             case ast.Call():
                 if isinstance(_node.func, ast.Attribute) and _node.func.attr == 'get' and isinstance(_node.func.value, ast.Dict) and _node.args:
                     for subject in subjects:
-                        if subject.matches(_node.args[0]): _append(_node, subject, ArchitectureGuardDispatchSiteKind.INLINE_MAPPING)
+                        if subject.matches(_node.args[0]):
+                            _append(_node, subject, ArchitectureGuardDispatchSiteKind.INLINE_MAPPING)
     return matches
 
 @dataclass(frozen=True)
 class ForbiddenDispatchArchitectureGuardConstraint(ArchitectureGuardConstraint):
     constraint_key_value: ClassVar[str] = 'forbidden_dispatch'
     subjects: tuple[str, ...]
+
     @cached_property
     def _required_tokens_per_subject(self) -> tuple[tuple[str, ...], ...]:
         per_subject: list[tuple[str, ...]] = []
         for subject in self.subjects:
             tokens: list[str] = []
             for node in ast.walk(ast.parse(subject, mode='eval').body):
-                if isinstance(node, ast.Name): tokens.append(node.id)
-                elif isinstance(node, ast.Attribute): tokens.append(node.attr)
+                if isinstance(node, ast.Name):
+                    tokens.append(node.id)
+                elif isinstance(node, ast.Attribute):
+                    tokens.append(node.attr)
             per_subject.append(tuple(dict.fromkeys(tokens)))
         return tuple(per_subject)
-    def may_match_source(self, source: str) -> bool: return any((all((token in source for token in tokens)) for tokens in self._required_tokens_per_subject))
-    def matches(self, module: ast.Module) -> tuple[ArchitectureGuardMatch, ...]: return tuple(_forbidden_dispatch_collector(module, self))
+
+    def may_match_source(self, source: str) -> bool:
+        return any((all((token in source for token in tokens)) for tokens in self._required_tokens_per_subject))
+
+    def matches(self, module: ast.Module) -> tuple[ArchitectureGuardMatch, ...]:
+        return tuple(_forbidden_dispatch_collector(module, self))
 
 @dataclass(frozen=True)
-class ArchitectureGuardTargetScope(ResolvableCodemodPayloadRecord[SourceIndex, 'ResolvedArchitectureGuardTargetScope']):
+class ArchitectureGuardTargetScope(CodemodPayloadRecord, ABC):
     file_path: str
     target_qualname: str | None = None
+
     def resolve(self, source_index: SourceIndex) -> ResolvedArchitectureGuardTargetScope:
         file_path = SourcePathResolutionAuthority(requested_path=self.file_path, candidate_set=SourcePathCandidateSet.from_paths(source_index.target_file_paths)).required_path()
         if self.target_qualname is not None and len(tuple((target for target in source_index.targets_by_file[file_path] if target.qualname == self.target_qualname))) != 1:
             raise ValueError(f'Architecture guard target qualname {self.target_qualname!r} did not resolve exactly once in {file_path!r}')
         return ResolvedArchitectureGuardTargetScope(file_path=file_path, target_qualname=self.target_qualname)
+
 @dataclass(frozen=True)
 class ResolvedArchitectureGuardTargetScope:
     file_path: str
     target_qualname: str | None
-    def includes_target(self, file_path, target_qualname): return self.file_path == file_path and (self.target_qualname is None or self.target_qualname == target_qualname)
+
+    def includes_target(self, file_path, target_qualname):
+        return self.file_path == file_path and (self.target_qualname is None or self.target_qualname == target_qualname)
+
 @dataclass(frozen=True)
-class ArchitectureGuardRule(ResolvableCodemodPayloadRecord[SourceIndex, 'ArchitectureGuardRuleResolution']):
+class ArchitectureGuardRule(CodemodPayloadRecord, ABC):
     rule_id: str
     constraints: tuple[ArchitectureGuardConstraint, ...] = ()
     scopes: tuple[ArchitectureGuardTargetScope, ...] = ()
     reason: str = ''
-    def resolve(self, source_index): return ArchitectureGuardRuleResolution(rule=self, scopes=tuple((scope.resolve(source_index) for scope in self.scopes)))
-    def may_match_source(self, source): return any((constraint.may_match_source(source) for constraint in self.constraints))
-    def matches(self, module): return tuple((match for constraint in self.constraints for match in constraint.matches(module)))
+
+    def resolve(self, source_index):
+        return ArchitectureGuardRuleResolution(rule=self, scopes=tuple((scope.resolve(source_index) for scope in self.scopes)))
+
+    def may_match_source(self, source):
+        return any((constraint.may_match_source(source) for constraint in self.constraints))
+
+    def matches(self, module):
+        return tuple((match for constraint in self.constraints for match in constraint.matches(module)))
+
 @dataclass(frozen=True)
 class ArchitectureGuardRuleResolution:
     rule: ArchitectureGuardRule
     scopes: tuple[ResolvedArchitectureGuardTargetScope, ...]
-    def applies_to_file(self, file_path): return not self.scopes or any((scope.file_path == file_path for scope in self.scopes))
-    def includes_target(self, file_path, target_qualname): return not self.scopes or any((scope.includes_target(file_path, target_qualname) for scope in self.scopes))
-    def matches(self, module): return self.rule.matches(module)
+
+    def applies_to_file(self, file_path):
+        return not self.scopes or any((scope.file_path == file_path for scope in self.scopes))
+
+    def includes_target(self, file_path, target_qualname):
+        return not self.scopes or any((scope.includes_target(file_path, target_qualname) for scope in self.scopes))
+
+    def matches(self, module):
+        return self.rule.matches(module)
+
 @dataclass(frozen=True)
-class ArchitectureGuardViolationTarget(DataclassJsonReport):
+class ArchitectureGuardViolationTarget:
     target_id: str | None = None
     file_path: str | None = None
     qualname: str | None = '<module>'
+
     @classmethod
-    def from_location_target(cls, location, target): return cls(file_path=location.file_path) if target is None else cls(target_id=target.target_id, qualname=target.qualname, file_path=target.file_path)
+    def from_location_target(cls, location, target):
+        return cls(file_path=location.file_path) if target is None else cls(target_id=target.target_id, qualname=target.qualname, file_path=target.file_path)
+
 @dataclass(frozen=True)
-class ArchitectureGuardViolation(DataclassJsonReport):
+class ArchitectureGuardViolation:
     rule_id: str
-    constraint_type: type[ArchitectureGuardConstraint] = json_report_field(included=False)
-    location: SourceLocation = json_report_field(included=False)
-    target_context: ArchitectureGuardViolationTarget = json_report_field(flattened=True)
+    constraint_type: type[ArchitectureGuardConstraint] = field()
+    location: SourceLocation = field()
+    target_context: ArchitectureGuardViolationTarget = field()
     detail: str = ''
-    violation_kind = json_report_property()(lambda self: self.constraint_type.discriminator_key())
-    line = json_report_property()(lambda self: self.location.line)
-    symbol = json_report_property()(lambda self: self.location.symbol)
+    violation_kind = property(lambda self: self.constraint_type.discriminator_key())
+    line = property(lambda self: self.location.line)
+    symbol = property(lambda self: self.location.symbol)
+
 @dataclass(frozen=True)
-class ArchitectureGuardReport(DataclassJsonReport):
+class ArchitectureGuardReport:
     rules: tuple[ArchitectureGuardRule, ...]
     violations: tuple[ArchitectureGuardViolation, ...]
-    is_clean = json_report_property()(lambda self: not self.violations)
-    violation_count = json_report_property()(lambda self: len(self.violations))
+    is_clean = property(lambda self: not self.violations)
+    violation_count = property(lambda self: len(self.violations))
 
 @dataclass(frozen=True)
 class ArchitectureGuardSuite:
     rules: tuple[ArchitectureGuardRule, ...] = ()
-    @classmethod
-    def from_json_value(cls, value: JsonValue | None) -> ArchitectureGuardSuite:
-        if value is None: return cls()
-        if not isinstance(value, (list, tuple)): raise ValueError('architecture_guards must be an array')
-        return cls(tuple((ArchitectureGuardRule.from_json_value(row) for row in value)))
-    @property
-    def is_empty(self) -> bool: return not self.rules
-    def merge(self, *suites: ArchitectureGuardSuite) -> ArchitectureGuardSuite: return replace(self, rules=tuple(dict.fromkeys((*self.rules, *(rule for suite in suites for rule in suite.rules)))))
-    def evaluate(self, source_index: SourceIndex, source_by_path: Mapping[str, str], *, module_nodes_by_file_path: Mapping[str, ast.Module] | None=None) -> ArchitectureGuardReport: return evaluate_architecture_guards(source_index, source_by_path, self.rules, module_nodes_by_file_path=module_nodes_by_file_path)
-    def clean_report(self) -> ArchitectureGuardReport: return ArchitectureGuardReport(self.rules, ())
-    def to_tuple(self) -> tuple[ArchitectureGuardRule, ...]: return self.rules
 
-def _architectureguardsuitepayloadvaluecodec_serialize(self, value: object) -> JsonValue:
-    if not isinstance(value, ArchitectureGuardSuite): raise TypeError('architecture-guard payload codec requires ArchitectureGuardSuite')
-    return JSON_REPORT_VALUE_PROJECTION.project(value.rules)
+    @classmethod
+    def from_json_value(cls, value: PayloadValue | None) -> ArchitectureGuardSuite:
+        if value is None:
+            return cls()
+        if not isinstance(value, (list, tuple)):
+            raise ValueError('architecture_guards must be an array')
+        return cls(tuple((ArchitectureGuardRule.from_json_value(row) for row in value)))
+
+    @property
+    def is_empty(self) -> bool:
+        return not self.rules
+
+    def merge(self, *suites: ArchitectureGuardSuite) -> ArchitectureGuardSuite:
+        return replace(self, rules=tuple(dict.fromkeys((*self.rules, *(rule for suite in suites for rule in suite.rules)))))
+
+    def evaluate(self, source_index: SourceIndex, source_by_path: Mapping[str, str], *, module_nodes_by_file_path: Mapping[str, ast.Module] | None=None) -> ArchitectureGuardReport:
+        return evaluate_architecture_guards(source_index, source_by_path, self.rules, module_nodes_by_file_path=module_nodes_by_file_path)
+
+    def clean_report(self) -> ArchitectureGuardReport:
+        return ArchitectureGuardReport(self.rules, ())
+
+    def to_tuple(self) -> tuple[ArchitectureGuardRule, ...]:
+        return self.rules
+
+def _architectureguardsuitepayloadvaluecodec_serialize(self, value: object) -> PayloadValue:
+    if not isinstance(value, ArchitectureGuardSuite):
+        raise TypeError('architecture-guard payload codec requires ArchitectureGuardSuite')
+    return native_payload_value(value.rules)
 ArchitectureGuardSuitePayloadValueCodec = PayloadValueCodec(_fn_serialize=_architectureguardsuitepayloadvaluecodec_serialize, _fn_read=lambda self, payload, field_name: ArchitectureGuardSuite.from_json_value(payload.get(field_name)))
+
 def evaluate_architecture_guards(source_index: SourceIndex, source_by_path: Mapping[str, str], rules: Iterable[ArchitectureGuardRule], *, module_nodes_by_file_path: Mapping[str, ast.Module] | None=None) -> ArchitectureGuardReport:
-    if not (rule_tuple := tuple(rules)): return ArchitectureGuardReport(rules=rule_tuple, violations=())
+    if not (rule_tuple := tuple(rules)):
+        return ArchitectureGuardReport(rules=rule_tuple, violations=())
     resolved_rules = tuple((rule.resolve(source_index) for rule in rule_tuple))
     violations: list[ArchitectureGuardViolation] = []
     for file_path, source in source_by_path.items():
-        if not (active_rules := tuple((resolution for resolution in resolved_rules if resolution.applies_to_file(file_path) and resolution.rule.may_match_source(source)))): continue
-        if (module := (module_nodes_by_file_path.get(file_path) if module_nodes_by_file_path is not None else None)) is None: module = ast.parse(source, filename=file_path)
+        if not (active_rules := tuple((resolution for resolution in resolved_rules if resolution.applies_to_file(file_path) and resolution.rule.may_match_source(source)))):
+            continue
+        if (module := (module_nodes_by_file_path.get(file_path) if module_nodes_by_file_path is not None else None)) is None:
+            module = ast.parse(source, filename=file_path)
         for resolution in active_rules:
             for match in resolution.matches(module):
                 location = SourceLocation(file_path, match.node.lineno, match.symbol)

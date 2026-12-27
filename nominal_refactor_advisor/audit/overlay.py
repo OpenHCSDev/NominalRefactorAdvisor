@@ -11,7 +11,6 @@ Run with the project's Python.
 
 from __future__ import annotations
 import argparse
-import json
 from pathlib import Path
 from nominal_refactor_advisor.audit.findings import Overlay, Package
 from nominal_refactor_advisor.audit.repository import Repository
@@ -23,7 +22,6 @@ def main() -> int:
     ap.add_argument('--rev', default='HEAD')
     ap.add_argument('--upstream')
     ap.add_argument('--top', type=int, default=10)
-    ap.add_argument('--json', type=Path)
     args = ap.parse_args()
     repo = Repository(args.repo)
     overlay = Overlay.run(Package.load(repo, args.rev, args.root))
@@ -33,7 +31,6 @@ def main() -> int:
         baseline = Overlay.run(Package.load(repo, merge_base, args.root)).baseline()
         print(f'origins against merge-base {merge_base[:10]}\n')
     print(overlay.render(args.top, baseline))
-    if args.json: args.json.write_text(json.dumps(overlay.record(), indent=1))
     return 0
 
 if __name__ == '__main__': raise SystemExit(main())

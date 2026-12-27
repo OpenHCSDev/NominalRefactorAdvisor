@@ -119,6 +119,7 @@ class NameBindings(ParsedModuleFact):
                 stack.extend(ast.iter_child_nodes(node))
         imports = module_import_aliases(parsed_module)
         found: dict[str, tuple[int, str]] = {}
+        from nominal_refactor_advisor.class_symbols import _synthetic_dynamic_class_defs
         for index, statement in enumerate(parsed_module.module.body):
             match statement:
                 case ast.ClassDef(name=name): found[name] = (index, f'{parsed_module.module_name}.{name}')
@@ -126,6 +127,9 @@ class NameBindings(ParsedModuleFact):
                     projection = ImportBoundNameProjection(statement)
                     for alias in aliases:
                         if (bound := projection.alias_bound_name(alias)) in imports: found[bound] = (index, imports[bound])
+                case _:
+                    for syn in _synthetic_dynamic_class_defs(statement):
+                        found.setdefault(syn.name, (index, f'{parsed_module.module_name}.{syn.name}'))
         uniform_map = {name: next(iter(targets)) for name, targets in from_targets.items() if name not in non_from_bound and len(targets) == 1 and (not hasattr(builtins, name))}
         top_from: dict[str, tuple[int, str]] = {}
         bound_in_stmt: list[tuple[int, frozenset[str]]] = []
@@ -198,10 +202,15 @@ class InstalledDeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
         _names = names
         _has_name_attr = has_name_attr
         declared: list[DeclaredClass] = []
+        from nominal_refactor_advisor.class_symbols import _synthetic_dynamic_class_defs
         for _node in parsed_module.module.body:
             if isinstance(_node, ast.ClassDef):
                 methods = list(ast_within(_node.body, FunctionDefinition))
                 declared.append(DeclaredClass(name=_node.name, line=_node.lineno, base_names=(), keywords=InstalledDeclaredIdentityFamily._class_keywords(_node), consumed_keywords=(), slots=(), constants=tuple(InstalledDeclaredIdentityFamily.constants(_node)), instance_attributes=(), lookups=(), defines=InstalledDeclaredIdentityFamily._class_defines(_node, methods), top_level=True, decorators=tuple((_names.qualified(decorator) for decorator in _node.decorator_list)), origins=InstalledDeclaredIdentityFamily._class_origins(_node, _names), writes_name=InstalledDeclaredIdentityFamily.writes_name(_node) if _has_name_attr else False))
+            else:
+                for _syn in _synthetic_dynamic_class_defs(_node):
+                    methods = list(ast_within(_syn.body, FunctionDefinition))
+                    declared.append(DeclaredClass(name=_syn.name, line=getattr(_syn, 'lineno', _node.lineno), base_names=(), keywords=InstalledDeclaredIdentityFamily._class_keywords(_syn), consumed_keywords=(), slots=(), constants=tuple(InstalledDeclaredIdentityFamily.constants(_syn)), instance_attributes=(), lookups=(), defines=InstalledDeclaredIdentityFamily._class_defines(_syn, methods), top_level=True, decorators=tuple((_names.qualified(decorator) for decorator in _syn.decorator_list)), origins=InstalledDeclaredIdentityFamily._class_origins(_syn, _names), writes_name=False))
         classes = declared
         renamed: tuple[str, ...] = ()
         if has_name_attr: renamed = tuple(sorted({qualified for node in ast.walk(parsed_module.module) for receiver in cls.renamed_receivers(node) if (qualified := names.qualified(receiver))}))

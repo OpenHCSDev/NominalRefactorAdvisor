@@ -80,14 +80,16 @@ def deleted_targets_with_their_imports(context: CodemodSelectorContext, target_i
     return (*deletions, *prune_imports_for_removed_statements(context.execution_snapshot(), removed, rationale_for_name=lambda bound_name: f'Remove import {bound_name!r} whose only reader was deleted.'))
 
 @dataclass(frozen=True, kw_only=True)
-class TargetDeletionOperationABC(RefactorRecipeOperation):
-    def source_edits(self, context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]: return deleted_targets_with_their_imports(context, (self.target.required_target_id(context.source_index),), rationale=self.rationale)
-    def declared_architecture_guard_rules(self, context: CodemodSelectorContext) -> tuple[ArchitectureGuardRule, ...]: return self.deletion_guard_rules(context)
-    @abstractmethod
-    def deletion_guard_rules(self, context: CodemodSelectorContext) -> tuple[ArchitectureGuardRule, ...]: raise NotImplementedError
-@dataclass(frozen=True, kw_only=True)
-class DeleteTargetOperation(TargetDeletionOperationABC):
+class DeleteTargetOperation(RefactorRecipeOperation):
     def deletion_guard_rules(self, context): return ()
+
+    def source_edits(self, context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]: return deleted_targets_with_their_imports(
+        context,
+        (self.target.required_target_id(context.source_index),),
+        rationale=self.rationale,
+    )
+
+    def declared_architecture_guard_rules(self, context: CodemodSelectorContext) -> tuple[ArchitectureGuardRule, ...]: return self.deletion_guard_rules(context)
 _SAFE_DECLARATION_DECORATORS = frozenset({'dataclass', 'final', 'runtime_checkable', 'total_ordering', 'unique', 'verify', 'lru_cache', 'cache', 'overload', 'deprecated', 'override'})
 _SAFE_CLASS_METACLASSES = frozenset({'ABCMeta', 'type'})
 _UNSAFE_REGISTRATION_METACLASSES = frozenset({'AutoRegisterMeta', 'AutoRegistry', 'KeyedAutoRegistry', 'DeclaredFamily', 'FamilyMember', 'DeclaredChoice', 'TitledChoice', 'ForeignAdapter', 'ForeignValueAdapter'})
@@ -107,12 +109,15 @@ def _simple_expr_tail_visitor(_root):
 
 def _expr_tail_name(expr: ast.expr) -> str: return _simple_expr_tail_visitor(expr)
 
-def _same_module_symbol_ref_lines(tree: ast.AST, symbol_name: str, excluded_node: ast.AST) -> list[int]:
+def _same_module_symbol_ref_lines(tree: ast.AST, symbol_name: str, excluded_node: ast.AST, *, ignore_dunder_all: bool = False) -> list[int]:
     lines: list[int] = []
     stack: list[ast.AST] = [tree]
     while stack:
         if (node := stack.pop()) is excluded_node: continue
-        if isinstance(node, ast.Name) and node.id == symbol_name or isinstance(node, ast.Assign) and any((_expr_tail_name(target) == '__all__' for target in node.targets)) and _dunder_all_export_collector(node.value, symbol_name): lines.append(node.lineno)
+        if isinstance(node, ast.Assign) and any((_expr_tail_name(target) == '__all__' for target in node.targets)):
+            if not ignore_dunder_all and _dunder_all_export_collector(node.value, symbol_name): lines.append(node.lineno)
+            continue
+        if isinstance(node, ast.Name) and node.id == symbol_name: lines.append(node.lineno)
         stack.extend(ast.iter_child_nodes(node))
     return lines
 
@@ -190,10 +195,10 @@ def _check_declaration_registration_effects(target_node: ast.AST, target_qualnam
                 if f'{anc_name}.__subclasses__' in mod.source:
                     raise NeedsInput(f'`{target_qualname}` inherits `{anc_name}` which is enumerated via `__subclasses__()` in {mod.file_path}', NeededInput.PROOF)
 
-def _find_declaration_references(target_node: ast.AST, target_file: str, target_module: str, target_qualname: str, target_symbol: str, snapshot: CodemodSourceSnapshot) -> tuple[str, ...]:
+def _find_declaration_references(target_node: ast.AST, target_file: str, target_module: str, target_qualname: str, target_symbol: str, snapshot: CodemodSourceSnapshot, *, ignore_dunder_all: bool = False) -> tuple[str, ...]:
     refs: list[str] = []
     if (target_parsed := (parsed_by_path := {mod.file_path: mod for mod in snapshot.parsed_modules}).get(target_file)) is not None:
-        refs.extend((f'{target_file}:{line}' for line in sorted(set(_same_module_symbol_ref_lines(target_parsed.module, target_qualname, target_node)))))
+        refs.extend((f'{target_file}:{line}' for line in sorted(set(_same_module_symbol_ref_lines(target_parsed.module, target_qualname, target_node, ignore_dunder_all=ignore_dunder_all)))))
     refs.extend((f'{candidate_cls.file_path}:{candidate_cls.line} (subclass {candidate_cls.qualname})' for candidate_symbol, candidate_cls in snapshot.overlap_class_index.classes_by_symbol.items() if not candidate_symbol == target_symbol if target_symbol in candidate_cls.resolved_base_symbols))
     for file_path in sorted(parsed_by_path):
         if not (file_path == target_file or target_qualname not in (other_mod := parsed_by_path[file_path]).source):
@@ -264,13 +269,17 @@ class DeleteUnusedDeclarationOperation(DeleteTargetOperation):
         target_parsed = {mod.file_path: mod for mod in snapshot.parsed_modules}.get(digest.file_path)
         target_module = target_parsed.module_name if target_parsed is not None else digest.file_path
         target_symbol = f'{target_module}.{digest.qualname}'
+        from nominal_refactor_advisor.restated_fact_observations import ProjectEntryPoints
+        from nominal_refactor_advisor.refactors.horizontal_collapse import _prune_all_exports_edits
+        is_protected_entry = ProjectEntryPoints.declared_for(Path(m.file_path) for m in snapshot.parsed_modules).protects(target_module)
         _check_declaration_registration_effects(target_node, digest.qualname, target_symbol, snapshot)
-        if (references := _find_declaration_references(target_node, digest.file_path, target_module, digest.qualname, target_symbol, snapshot)):
+        if (references := _find_declaration_references(target_node, digest.file_path, target_module, digest.qualname, target_symbol, snapshot, ignore_dunder_all=not is_protected_entry)):
             raise NeedsInput(f"`{digest.qualname}` still has {len(references)} indexed reference(s): {', '.join(references[:5])}{(f' (+{len(references) - 5} more)' if len(references) > 5 else '')}", NeededInput.PROOF)
-        return super().source_edits(context)
+        extra_all_edits = _prune_all_exports_edits(digest.file_path, target_parsed.module, frozenset({digest.qualname}), self.rationale or f'Prune deleted `{digest.qualname}` from `__all__`.') if (not is_protected_entry and target_parsed is not None) else ()
+        return (*super().source_edits(context), *extra_all_edits)
 
 @dataclass(frozen=True, kw_only=True)
-class EraseDeadCompatibilityOperation(TargetDeletionOperationABC):
+class EraseDeadCompatibilityOperation(RefactorRecipeOperation):
     source_dependency_scope: ClassVar[CodemodSourceDependencyScope] = CodemodSourceDependencyScope.REPOSITORY
     forbidden_attribute_names: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec(), default=())
     forbidden_call_names: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec(), default=())
@@ -278,6 +287,14 @@ class EraseDeadCompatibilityOperation(TargetDeletionOperationABC):
         _target_identifier, target = self.target_digest(context)
         call_names = self.forbidden_call_names or (target.qualname.rsplit('.', maxsplit=1)[-1],)
         return (ArchitectureGuardRule(rule_id=f'{target.qualname}-no-residual-compatibility-uses', constraints=tuple((constraint for constraint in (ForbiddenAttributeArchitectureGuardConstraint(self.forbidden_attribute_names), ForbiddenCallArchitectureGuardConstraint(call_names)) if constraint.names)), reason=self.rationale or 'Erase the dead compatibility path and reject residual uses.'),)
+
+    def source_edits(self, context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]: return deleted_targets_with_their_imports(
+        context,
+        (self.target.required_target_id(context.source_index),),
+        rationale=self.rationale,
+    )
+
+    def declared_architecture_guard_rules(self, context: CodemodSelectorContext) -> tuple[ArchitectureGuardRule, ...]: return self.deletion_guard_rules(context)
 
 @dataclass(frozen=True, kw_only=True)
 class DeleteSelectedTargetsOperation(RefactorRecipeOperation):

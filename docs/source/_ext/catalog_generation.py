@@ -5,16 +5,50 @@ from typing import Iterable
 
 from nominal_refactor_advisor.codemod import RefactorRecipeOperation
 
-from nominal_refactor_advisor.detector_capabilities import (
-    DetectorContributionRole,
-    DetectorRefactorCapability,
-    DetectorRefactorCapabilityReport,
-)
 from nominal_refactor_advisor.detectors._base import IssueDetector
 from nominal_refactor_advisor.models import NominalDeclarationIdentity
 from nominal_refactor_advisor.native_declarations import NativeDeclaration
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.source_geometry import read_source_text
+
+from dataclasses import dataclass, field
+from functools import cached_property
+from nominal_refactor_advisor.cli import DetectorContributionEvidence, DetectorContributionRole
+from nominal_refactor_advisor.refactor_concepts import RefactorConcept
+
+
+@dataclass(frozen=True)
+class DetectorRefactorCapability:
+    detector_type: type[IssueDetector] = field()
+
+    @property
+    def required_relation(self) -> NominalDeclarationIdentity:
+        return self.detector_type.required_relation_declaration_type().required_relation_identity()
+
+    @cached_property
+    def contributions(self) -> tuple[DetectorContributionEvidence, ...]:
+        return tuple((evidence for role in DetectorContributionRole for evidence in (role.evidence_for(self.detector_type),) if evidence is not None))
+
+    def contribution_for(self, role: DetectorContributionRole) -> DetectorContributionEvidence | None:
+        return next((contribution for contribution in self.contributions if contribution.role is role), None)
+
+    @property
+    def recipe_synthesis_concept(self) -> NominalDeclarationIdentity | None:
+        if not DetectorContributionRole.RECIPE_SYNTHESIS_CAPABILITY.applies_to(self.detector_type) or not issubclass(self.detector_type, RefactorConcept):
+            return None
+        try:
+            return NominalDeclarationIdentity.from_declaration(RefactorConcept.leaf_concept_for_declaration(self.detector_type))
+        except TypeError:
+            return None
+
+
+@dataclass(frozen=True)
+class DetectorRefactorCapabilityReport:
+    capabilities: tuple[DetectorRefactorCapability, ...]
+
+    def contribution_count(self, role: DetectorContributionRole) -> int:
+        return sum((capability.contribution_for(role) is not None for capability in self.capabilities))
+
 
 
 def generate_api_reference_pages(source_dir: Path) -> None:

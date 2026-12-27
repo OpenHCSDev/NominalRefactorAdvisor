@@ -65,23 +65,46 @@ class DeclaredTypeCheckModule:
         walk(module.module)
         return cls(bindings, tuple(checks))
 
+from dataclasses import field as _dc_field
+
 @dataclass(frozen=True)
 class DeclaredAttributeContractResolver:
     class_index: CompactClassFamilyIndex
     class_resolver: CompactClassReferenceResolver
     modules: dict[str, DeclaredTypeCheckModule]
+    _field_cache: dict[tuple[str, str], tuple[CompactIndexedClass, CompactClassMemberDeclaration] | None] = _dc_field(default_factory=dict, repr=False, compare=False)
+    _sym_cache: dict[tuple[str, tuple[str, ...]], str | None] = _dc_field(default_factory=dict, repr=False, compare=False)
+    def _resolve_sym(self, module_name: str, parts: tuple[str, ...]) -> str | None:
+        key = (module_name, parts)
+        if key in self._sym_cache: return self._sym_cache[key]
+        res = self.class_resolver.symbol_for(module_name=module_name, reference_parts=parts, allow_unique_unqualified=False)
+        self._sym_cache[key] = res
+        return res
     def field(self, symbol: str, name: str, seen: frozenset[str]=frozenset()) -> tuple[CompactIndexedClass, CompactClassMemberDeclaration] | None:
         if symbol in seen: return None
-        owner = self.class_index.classes_by_symbol[symbol]
+        ckey = (symbol, name)
+        if not seen and ckey in self._field_cache: return self._field_cache[ckey]
+        owner = self.class_index.classes_by_symbol.get(symbol)
+        if owner is None: return None
+        res: tuple[CompactIndexedClass, CompactClassMemberDeclaration] | None = None
+        found_direct = False
         for member in owner.direct_member_declarations:
-            if member.name == name: return (owner, member) if member.annotation_reference_parts is not None else None
-        if name in owner.method_names: return None
-        candidates = [found for base in owner.resolved_base_symbols if (found := self.field(base, name, seen | {symbol})) is not None]
-        return candidates[0] if len(candidates) == 1 else None
+            if member.name == name:
+                res = (owner, member) if member.annotation_reference_parts is not None else None
+                found_direct = True
+                break
+        if not found_direct and name not in owner.method_names:
+            candidates = [found for base in owner.resolved_base_symbols if (found := self.field(base, name, seen | {symbol})) is not None]
+            if len(candidates) == 1: res = candidates[0]
+        if not seen: self._field_cache[ckey] = res
+        return res
     def resolve(self, module_name: str, check: DeclaredAttributeCheck) -> tuple[SourceLocation, str] | None:
-        if (field := (None if (symbol := self.class_resolver.symbol_for(module_name=module_name, reference_parts=check.subject_type, allow_unique_unqualified=False)) is None else self.field(symbol, check.attribute))) is None:
+        symbol = self._resolve_sym(module_name, check.subject_type)
+        if symbol is None or (found_field := self.field(symbol, check.attribute)) is None:
             return None
-        owner, member = field
+        owner, member = found_field
         if (parts := member.annotation_reference_parts) is None: return None
         declared = self.modules[owner.module_name].bindings.reference_for(parts)
-        return None if not (declared_symbol == self.class_resolver.symbol_for(module_name=module_name, reference_parts=check.expected_type.resolved_parts, allow_unique_unqualified=False) if (declared_symbol := self.class_resolver.symbol_for(module_name=owner.module_name, reference_parts=declared.resolved_parts, allow_unique_unqualified=False)) is not None else declared.names_builtin(check.expected_type.resolved_parts)) else (SourceLocation(owner.file_path, member.line, f'{owner.qualname}.{member.name}'), member.annotation_expression)
+        declared_symbol = self._resolve_sym(owner.module_name, declared.resolved_parts)
+        matches = (declared_symbol == self._resolve_sym(module_name, check.expected_type.resolved_parts)) if declared_symbol is not None else declared.names_builtin(check.expected_type.resolved_parts)
+        return (SourceLocation(owner.file_path, member.line, f'{owner.qualname}.{member.name}'), member.annotation_expression) if matches else None

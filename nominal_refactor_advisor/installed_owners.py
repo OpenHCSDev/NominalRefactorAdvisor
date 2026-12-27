@@ -1,7 +1,7 @@
 from __future__ import annotations
 import ast
 import hashlib
-import json
+import pickle
 import sys
 import tomllib
 from collections.abc import Callable, Iterable, Iterator
@@ -148,15 +148,18 @@ class InstalledDistributionOwners:
         name = distribution.metadata['Name']
         version = distribution.version
         record_digest = hashlib.sha256(record.encode()).hexdigest()
-        if (cache_path := (cls.cache_dir() / f'{name}-{version}-{record_digest[:16]}-{cls.judge_digest()[:16]}.json')).is_file(): return cls.decoded(json.loads(cache_path.read_text()))
+        cache_path = cls.cache_dir() / f'{name}-{version}-{record_digest[:16]}-{cls.judge_digest()[:16]}.pkl'
+        if cache_path.is_file():
+            try: return cls.decoded(pickle.loads(cache_path.read_bytes()))
+            except Exception: pass
         found = cls(name, version, record_digest, tuple(cls._owners(distribution, name, version, record_digest)))
         cache_path.parent.mkdir(parents=True, exist_ok=True)
-        cache_path.write_text(json.dumps(asdict(found), sort_keys=True))
+        cache_path.write_bytes(pickle.dumps(asdict(found)))
         return found
     @classmethod
     def decoded(cls, payload: dict[str, object]) -> InstalledDistributionOwners:
         owners = payload['owners']
-        assert isinstance(owners, list)
+        assert isinstance(owners, (list, tuple))
         return cls(str(payload['distribution']), str(payload['version']), str(payload['record_digest']), tuple((InstalledRegistrationOwner(**{**owner, 'role': RegistrationRole.decoded(owner['role'])}) for owner in owners)))
     @staticmethod
     def _modules(distribution: metadata.Distribution) -> Iterator[tuple[str, Path]]:

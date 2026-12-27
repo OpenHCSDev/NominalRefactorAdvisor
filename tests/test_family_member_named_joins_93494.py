@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from nominal_refactor_advisor.query import run_query_argv
+from nominal_refactor_advisor.query import execute_query_argv, run_query_argv
 
 
 def _write_companion_family_repo(root: Path, *, include_tasks_panel: bool) -> None:
@@ -160,11 +160,11 @@ def test_mro_and_family_keys_report_missing_deferred_member(tmp_path: Path, caps
     assert "FlashTone" not in out
 
     # 2. `nra query family-keys ThreadSidebarPanel --json` reports full family join payload
-    exit_code = run_query_argv(
-        ["family-keys", "ThreadSidebarPanel", "--root", str(tmp_path), "--json"]
+    res = execute_query_argv(
+        ["family-keys", "ThreadSidebarPanel", "--root", str(tmp_path)]
     )
-    assert exit_code == 0
-    payload = json.loads(capsys.readouterr().out)
+    assert res.exit_code == 0
+    payload = res.json_payload
     joins = payload["companion_family_joins"]
     assert len(joins) == 1
     join = joins[0]
@@ -193,9 +193,9 @@ def test_mro_and_family_keys_report_missing_deferred_member(tmp_path: Path, caps
 def test_mro_and_family_keys_report_matched_deferred_member(tmp_path: Path, capsys) -> None:
     _write_companion_family_repo(tmp_path, include_tasks_panel=True)
 
-    exit_code = run_query_argv(["mro", "TasksSidebarPanel", "--root", str(tmp_path), "--json"])
-    assert exit_code == 0
-    payload = json.loads(capsys.readouterr().out)
+    res = execute_query_argv(["mro", "TasksSidebarPanel", "--root", str(tmp_path)])
+    assert res.exit_code == 0
+    payload = res.json_payload
     joins = payload["companion_family_joins"]
     assert len(joins) == 1
     assert joins[0]["matched_count"] == 3

@@ -62,7 +62,7 @@ def test_local_fix_anchor_skips_global_scan_and_plans(
     monkeypatch.setattr(cli.ColdScanAnalysis, "full", _forbid_full)
     monkeypatch.setattr(cli, "build_refactor_plans", _forbid_plans)
 
-    rc = _run_fix_in_process(monkeypatch, (f"{target}:{line}", "--json"))
+    rc = _run_fix_in_process(monkeypatch, (f"{target}:{line}",))
     assert rc in (0, 1)
 
 
@@ -149,7 +149,7 @@ def test_fix_snapshot_receives_only_selected_target_findings(
         staticmethod(_recording_from_modules),
     )
 
-    rc = _run_fix_in_process(monkeypatch, (f"{target}:4", "--json"))
+    rc = _run_fix_in_process(monkeypatch, (f"{target}:4",))
     assert rc in (0, 1)
     assert seen_finding_counts == [1]
 

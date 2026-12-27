@@ -3,7 +3,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
-import json
+import ast
 import os
 from pathlib import Path
 import subprocess
@@ -33,7 +33,7 @@ class SdkEnvironment:
         return cls(sys.executable, sys.implementation.cache_tag, tuple(dict.fromkeys((*cwd_entries, *sys.path[1:]))), current_virtual_env(), os.environ.get('PYTHONPATH'))
     @classmethod
     def capture(cls, python: Path, *, timeout: float) -> SdkEnvironment:
-        if (environment := cls(**json.loads(subprocess.run([str(python), str(Path(__file__).resolve())], check=True, capture_output=True, text=True, timeout=timeout).stdout))).cache_tag != sys.implementation.cache_tag:
+        if (environment := cls(**ast.literal_eval(subprocess.run([str(python), str(Path(__file__).resolve())], check=True, capture_output=True, text=True, timeout=timeout).stdout))).cache_tag != sys.implementation.cache_tag:
             raise ValueError(f'SDK project Python uses {environment.cache_tag}; NRA uses {sys.implementation.cache_tag}. Native dependencies need the same Python ABI.')
         return environment
     def child_environment(self) -> dict[str, str]:
@@ -43,6 +43,6 @@ class SdkEnvironment:
             else: environment[key] = value
         return environment
 
-def main() -> None: print(json.dumps(asdict(SdkEnvironment.running())))
+def main() -> None: print(repr(asdict(SdkEnvironment.running())))
 
 if __name__ == '__main__': main()

@@ -30,9 +30,6 @@ class RepresentationFiber(Generic[ObjectT, ValueT]):
     @property
     def is_ambiguous(self): return self.size > 1
 RepresentationFibers: TypeAlias = tuple[RepresentationFiber[ObjectT, ValueT], ...]
-@dataclass(frozen=True)
-class DispatchAxisExpression:
-    dispatch_axis_expression: str
 
 @dataclass(frozen=True)
 class AxisPoint(Generic[ObjectT, AxisT]):

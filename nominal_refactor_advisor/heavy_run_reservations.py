@@ -14,9 +14,7 @@ from zmqruntime.messages import ProcessIdentity
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout
 from dataclasses import KW_ONLY
-class _DualMethod:
-    def __init__(self, fn): self._fn = fn
-    def __get__(self, obj, owner=None): return self._fn.__get__(owner if obj is None else obj)
+from nominal_refactor_advisor.descriptor_algebra import DualMethod as _DualMethod
 @dataclass(frozen=True)
 class HostMemory:
     available_kib: int

@@ -7,7 +7,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact, ParsedModuleSet, ParsedModuleSetFact
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet, ParsedModuleSetFact
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope, TypeCheckingGuardProjection
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation, node_contains_comment
@@ -124,7 +124,7 @@ class HiddenImport(ABC):
     @abstractmethod
     def _require_kind_static_promotable(self) -> None: raise NotImplementedError
     def require_no_module_setup_before_import(self) -> None:
-        if (setup := self.module.fact(_ModuleTopLevelSetupChanges).first_before(self.statement.lineno)) is not None:
+        if (setup := _module_top_level_setup_changes_first_before(self.module.fact(_module_top_level_setup_changes_derive), self.statement.lineno)) is not None:
             changed_line, kind = setup
             raise NeedsInput(f"module setup changes `{kind}` at line {changed_line} before this import; at the module's top it would run before that setup", NeededInput.SOURCE_CHANGE)
     def require_promotable(self, scope: RuntimeBindings) -> None:
@@ -233,22 +233,20 @@ def import_runtime_setup_change(node: ast.AST) -> str | None:
                 if isinstance(target, ast.Subscript) and _is_os_environ(target.value): return 'os.environ'
     return None
 
-@dataclass(frozen=True)
-class _ModuleTopLevelSetupChanges(ParsedModuleFact):
-    changes: tuple[tuple[int, str], ...]
-    @classmethod
-    def derive(cls, parsed_module: ParsedModule) -> _ModuleTopLevelSetupChanges:
-        if 'path' not in (source := parsed_module.source) and 'environ' not in source and ('putenv' not in source) and ('unsetenv' not in source): return cls(())
-        found: list[tuple[int, str]] = []
-        def walk(nodes: Iterable[ast.AST]) -> None:
-            for node in nodes:
-                if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef): continue
-                if isinstance(node, ast.stmt | ast.expr) and (kind := import_runtime_setup_change(node)) is not None: found.append((node.lineno, kind))
-                walk(ast.iter_child_nodes(node))
-        walk(parsed_module.module.body)
-        found.sort()
-        return cls(tuple(found))
-    def first_before(self, line: int) -> tuple[int, str] | None: return next(((changed_line, kind) for changed_line, kind in self.changes if changed_line < line), None)
+def _module_top_level_setup_changes_derive(parsed_module: ParsedModule) -> tuple[tuple[int, str], ...]:
+    if 'path' not in (source := parsed_module.source) and 'environ' not in source and ('putenv' not in source) and ('unsetenv' not in source): return (())
+    found: list[tuple[int, str]] = []
+    def walk(nodes: Iterable[ast.AST]) -> None:
+        for node in nodes:
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef): continue
+            if isinstance(node, ast.stmt | ast.expr) and (kind := import_runtime_setup_change(node)) is not None: found.append((node.lineno, kind))
+            walk(ast.iter_child_nodes(node))
+    walk(parsed_module.module.body)
+    found.sort()
+    return (tuple(found))
+
+def _module_top_level_setup_changes_first_before(self: tuple[tuple[int, str], ...], line: int) -> tuple[int, str] | None:
+    return next(((changed_line, kind) for changed_line, kind in self if changed_line < line), None)
 
 def _forbidden_edges_for_paths(file_paths: Iterable[str]) -> tuple[ForbiddenImportEdge, ...]:
     seen_dirs: set[Path] = set()

@@ -1,6 +1,5 @@
 from __future__ import annotations
 import argparse
-import json
 import keyword
 import os
 import re
@@ -17,19 +16,20 @@ from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryInd
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import LabelledKind, QueryClassRecord
 from nominal_refactor_advisor.query_report_rows import TextReportRow
-from nominal_refactor_advisor.query_verbs.base import MergedSiblingsQueryVerbMixin, PlanEmittingQueryMixin, SubtreeScopedQueryVerb
+from nominal_refactor_advisor.query_verbs.base import MergedSiblingsQueryVerbMixin, SubtreeScopedQueryVerb
 from nominal_refactor_advisor.refactors.compose_bases import collect_direct_base_introspection_sites
+from enum import Enum
 _ENUM_BASE_NAMES = frozenset({'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum'})
 _TYPED_DICT_BASE_NAMES = frozenset({'TypedDict'})
 _NAMED_TUPLE_BASE_NAMES = frozenset({'NamedTuple'})
 
-class _ClassLayout: pass
-class _AnyLayout(_ClassLayout): pass
-class _TypedDictLayout(_ClassLayout): pass
-class _EnumLayout(_ClassLayout): pass
-class _FrozenDataclassLayout(_ClassLayout): pass
-class _MutableDataclassLayout(_ClassLayout): pass
-class _PlainClassLayout(_ClassLayout): pass
+class _ClassLayout(Enum):
+    ANY_LAYOUT = 'any_layout'
+    TYPED_DICT_LAYOUT = 'typed_dict_layout'
+    ENUM_LAYOUT = 'enum_layout'
+    FROZEN_DATACLASS_LAYOUT = 'frozen_dataclass_layout'
+    MUTABLE_DATACLASS_LAYOUT = 'mutable_dataclass_layout'
+    PLAIN_CLASS_LAYOUT = 'plain_class_layout'
 _ANCESTOR_BASE_SHORT_NAMES_CACHE: dict[int, tuple[ReferenceType[RepositoryQueryIndex], dict[str, frozenset[str]]]] = {}
 
 def _ancestor_base_short_names(index: RepositoryQueryIndex, record: QueryClassRecord) -> frozenset[str]:
@@ -116,7 +116,7 @@ class SharedKind(LabelledKind, metaclass=AutoRegisterMeta):
         if partial: step.append('--partial')
         return step
     @classmethod
-    def layout_bucket(cls, index: RepositoryQueryIndex, record: QueryClassRecord) -> type[_ClassLayout] | None: return _AnyLayout
+    def layout_bucket(cls, index: RepositoryQueryIndex, record: QueryClassRecord) -> _ClassLayout | None: return _ClassLayout.ANY_LAYOUT
     @classmethod
     @abstractmethod
     def declarations(cls, index: RepositoryQueryIndex, record: QueryClassRecord) -> Iterator[Declaration]: ...
@@ -151,13 +151,13 @@ class _MemberDeclarations(SharedKind):
                 digest = bodies.get(name, '')
                 yield Declaration(name, cls.text(signature, digest), digest, is_method=is_function, loc=locs.get((name, line), 1))
 
-def _field_layout_bucket(index: RepositoryQueryIndex, record: QueryClassRecord) -> type[_ClassLayout] | None:
-    return None if _is_named_tuple_class(index, record) else _TypedDictLayout if _is_typed_dict_class(index, record) else _EnumLayout if _is_enum_class(index, record) else (_FrozenDataclassLayout if record.is_frozen else _MutableDataclassLayout) if record.is_dataclass_class else _PlainClassLayout
+def _field_layout_bucket(index: RepositoryQueryIndex, record: QueryClassRecord) -> _ClassLayout | None:
+    return None if _is_named_tuple_class(index, record) else _ClassLayout.TYPED_DICT_LAYOUT if _is_typed_dict_class(index, record) else _ClassLayout.ENUM_LAYOUT if _is_enum_class(index, record) else (_ClassLayout.FROZEN_DATACLASS_LAYOUT if record.is_frozen else _ClassLayout.MUTABLE_DATACLASS_LAYOUT) if record.is_dataclass_class else _ClassLayout.PLAIN_CLASS_LAYOUT
 
 class FieldKind(_MemberDeclarations):
     label = 'field'
     @classmethod
-    def layout_bucket(cls, index: RepositoryQueryIndex, record: QueryClassRecord) -> type[_ClassLayout] | None: return None if (bucket := _field_layout_bucket(index, record)) is _EnumLayout else bucket
+    def layout_bucket(cls, index: RepositoryQueryIndex, record: QueryClassRecord) -> _ClassLayout | None: return None if (bucket := _field_layout_bucket(index, record)) is _ClassLayout.ENUM_LAYOUT else bucket
     @classmethod
     def compares(cls, name: str, is_function: bool, abstract: bool) -> bool: return not is_function and (not name.startswith('__'))
     @classmethod
@@ -170,7 +170,7 @@ _UNHOISTABLE_DUNDER_METHODS: frozenset[str] = frozenset({'__init__', '__new__', 
 class MethodKind(_MemberDeclarations):
     label = 'method'
     @classmethod
-    def layout_bucket(cls, index, record): return None if _is_named_tuple_class(index, record) or _is_typed_dict_class(index, record) else _AnyLayout
+    def layout_bucket(cls, index, record): return None if _is_named_tuple_class(index, record) or _is_typed_dict_class(index, record) else _ClassLayout.ANY_LAYOUT
     @classmethod
     def compares(cls, name, is_function, abstract): return is_function and (not abstract) and (name not in _UNHOISTABLE_DUNDER_METHODS)
     @classmethod
@@ -179,7 +179,7 @@ class MethodKind(_MemberDeclarations):
 class MemberKind(SharedKind):
     label = 'member'
     @classmethod
-    def layout_bucket(cls, index: RepositoryQueryIndex, record: QueryClassRecord) -> type[_ClassLayout] | None: return _field_layout_bucket(index, record)
+    def layout_bucket(cls, index: RepositoryQueryIndex, record: QueryClassRecord) -> _ClassLayout | None: return _field_layout_bucket(index, record)
     @classmethod
     def declarations(cls, index: RepositoryQueryIndex, record: QueryClassRecord) -> Iterator[Declaration]:
         yield from FieldKind.declarations(index, record)
@@ -274,16 +274,16 @@ class SharedDeclarations:
         self.index = index
         self.kind = kind
         self.declared: dict[str, frozenset[Declaration]] = {}
-        self._buckets: dict[type[_ClassLayout], list[str]] = defaultdict(list)
+        self._buckets: dict[_ClassLayout, list[str]] = defaultdict(list)
         for record in classes:
             if (bucket := kind.layout_bucket(index, record)) is None: continue
             self._buckets[bucket].append(record.fqn)
             self.declared[record.fqn] = frozenset(kind.declarations(index, record))
-        holders: dict[tuple[type[_ClassLayout], Declaration], set[str]] = defaultdict(set)
+        holders: dict[tuple[_ClassLayout, Declaration], set[str]] = defaultdict(set)
         for bucket, fqns in self._buckets.items():
             for fqn in fqns:
                 for declaration in self.declared[fqn]: holders[bucket, declaration].add(fqn)
-        self._bucket_columns: dict[type[_ClassLayout], list[frozenset[str]]] = defaultdict(list)
+        self._bucket_columns: dict[_ClassLayout, list[frozenset[str]]] = defaultdict(list)
         all_columns: dict[Declaration, set[str]] = defaultdict(set)
         for (bucket, declaration), holder_fqns in holders.items():
             if len(holder_fqns) >= 2:
@@ -409,7 +409,7 @@ class SharedDeclarations:
         return pairs
     def chain_steps(self, blocks: Sequence[SharedBlock], *, limit: ResultLimit) -> list[list[str]]: return [step for _block, step in self.chain_step_pairs(blocks, limit=limit)]
 
-class SharedMembersQueryVerb(PlanEmittingQueryMixin, MergedSiblingsQueryVerbMixin, SubtreeScopedQueryVerb):
+class SharedMembersQueryVerb(MergedSiblingsQueryVerbMixin, SubtreeScopedQueryVerb):
     verb_name = 'shared-members'
     help_text = 'Declarations several classes each write (single-repo or --with cross-repo): maximal class x member blocks, ranked by the copies hoisting them into one mixin (or one composite base) deletes'
     @classmethod
@@ -430,5 +430,8 @@ class SharedMembersQueryVerb(PlanEmittingQueryMixin, MergedSiblingsQueryVerbMixi
         if args.emit_plan:
             steps = grid.chain_steps(blocks, limit=args.limit)
             plan_payload: dict[str, object] = {'root': str(index.root), 'kind': args.kind.label, 'in_subtrees': list(cls.scoped_subtrees(args)), 'suppressed_classitis_blocks': grid.suppressed_classitis_blocks, 'steps': steps, 'chain_command': f'nra codemod chain --root {index.root} --skip-unproved --plan -'}
-            return QueryResult.from_lines([json.dumps({'steps': steps}, indent=2)], plan_payload)
+            return QueryResult.from_lines([repr({'steps': steps})], plan_payload)
         return QueryResult.from_lines([cls.heading(index, args), f"  summary: kind={args.kind.label} classes={len(classes)} shared declarations={len(grid.columns)} blocks={len(blocks)} copies={sum((block.copies for block in blocks))}{(f' suppressed_2_leaf_classitis={grid.suppressed_classitis_blocks}' if grid.suppressed_classitis_blocks else '')}", *([f'  stopped after {grid.max_extents} class sets: blocks below are incomplete'] if grid.truncated else []), *(line for block in args.limit.take(blocks) for line in block.lines()), *args.limit.more(len(blocks), '  ')], {'root': str(index.root), 'kind': args.kind.label, 'in_subtrees': list(cls.scoped_subtrees(args)), 'suppressed_classitis_blocks': grid.suppressed_classitis_blocks, 'blocks': [block.to_payload() for block in blocks]})
+
+    @classmethod
+    def suppresses_read_footer(cls, args): return bool(args.emit_plan)

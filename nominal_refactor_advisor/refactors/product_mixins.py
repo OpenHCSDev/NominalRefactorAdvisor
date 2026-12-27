@@ -18,12 +18,10 @@ from nominal_refactor_advisor.owner_candidates import _PLACEHOLDER_MIXIN_DOCSTRI
 from nominal_refactor_advisor.product_factorization import CrossingGapCertificate, certify_crossing_gap
 from nominal_refactor_advisor.refactors.class_overlap import ComposeExistingClassOperation, MixinCreation, changed_source_edits, in_order_states, relocation_to, source_rewrite_target
 @dataclass(frozen=True, kw_only=True)
-class ProductAxisGeometry(CodemodPayloadRecord):
+class ProductMixinAxisSpec(CodemodPayloadRecord):
     anchor: SourceRewriteTarget
     member_names: tuple[str, ...]
     composers: tuple[SourceRewriteTarget, ...]
-@dataclass(frozen=True, kw_only=True)
-class ProductMixinAxisSpec(ProductAxisGeometry):
     mixin_name: str
     docstring: str
     home_module: str | None = None
@@ -100,7 +98,10 @@ class FactorProductMixinsOperation(RepositorySourceReprovedOperation):
         first = self.axes[0]
         return (ast_target_authority_claim_from_target(MixinCreation.require_for_composers(snapshot, first.anchor, first.member_names, first.mixin_name, first.docstring, tuple((ResolvedClassTarget.from_rewrite_target(snapshot, composer).required_symbol(snapshot) for composer in first.composers))).anchor, authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)
 @dataclass(frozen=True, kw_only=True)
-class DiscoveredProductAxis(ProductAxisGeometry):
+class DiscoveredProductAxis(CodemodPayloadRecord):
+    anchor: SourceRewriteTarget
+    member_names: tuple[str, ...]
+    composers: tuple[SourceRewriteTarget, ...]
     composer_symbols: tuple[str, ...]
     has_method: bool
     recommended_home_module: str | None = None
@@ -155,4 +156,4 @@ def plan_from_bundles(snapshot: CodemodSourceSnapshot, family_base_symbol: str, 
         selected_axes.append(DiscoveredProductAxis(anchor=source_rewrite_target(anchor_indexed), member_names=clean_members, composers=tuple((source_rewrite_target(item) for item in indexed_composers)), composer_symbols=symbols_tuple, has_method=has_method, recommended_home_module=home_module))
     return None if len(selected_axes) < 2 or (gap := certify_crossing_gap(axis_extents)).crossing_pair_count == 0 or gap.single_parent_gap == 0 else ProductFactorizationPlan(family_base_symbol=family_base_symbol, axes=tuple(selected_axes), gap=gap, crossing_class_count=sum((1 for count in membership_counts.values() if count >= 2)), restated_declarations_deleted=restated_deleted)
 
-__all__ = ('DiscoveredProductAxis', 'FactorProductMixinsOperation', 'ManualProductEnumerationFindingRecipeSynthesizer', 'ProductAxisGeometry', 'ProductFactorizationPlan', 'ProductMixinAxisSpec', 'ProductMixinFactorizationProof', 'certify_crossing_gap', 'plan_from_bundles')
+__all__ = ('DiscoveredProductAxis', 'FactorProductMixinsOperation', 'ManualProductEnumerationFindingRecipeSynthesizer', 'ProductFactorizationPlan', 'ProductMixinAxisSpec', 'ProductMixinFactorizationProof', 'certify_crossing_gap', 'plan_from_bundles')

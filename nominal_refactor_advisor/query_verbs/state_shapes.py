@@ -22,9 +22,7 @@ from nominal_refactor_advisor.refactors.converter_chain import _build_module_def
 from nominal_refactor_advisor.query_records import DeclareAccess, ReadAccess, WriteAccess, matches_subtrees
 from nominal_refactor_advisor.query_report_rows import QueryReportRow, TextReportRow
 from nominal_refactor_advisor.query_verbs.shared_members import SharedDeclarations, _pascal_token
-class _DualMethod:
-    def __init__(self, fn): self._fn = fn
-    def __get__(self, obj, owner=None): return self._fn.__get__(owner if obj is None else obj)
+from nominal_refactor_advisor.descriptor_algebra import DualMethod as _DualMethod
 _CAMEL_WORD = re.compile('[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+')
 _MIN_SHARED_WORDS = 2
 _MIN_ROLE_WORD = 3
@@ -130,6 +128,9 @@ class _SlotLedger:
     writers: dict[tuple[str, str], set[str]] = field(default_factory=lambda: defaultdict(set))
     readers: dict[tuple[str, str], set[str]] = field(default_factory=lambda: defaultdict(set))
     locations: dict[str, str] = field(default_factory=dict)
+    def add_slot(self, owner: str, slot: str, location: str) -> None:
+        self.slots[owner].add(slot)
+        self.locations.setdefault(owner, location)
     def methods(self, table: Mapping[tuple[str, str], set[str]], owner: str, slots: Iterable[str]) -> set[str]: return {method for slot in slots for method in table.get((owner, slot), ())}
 
 class _SlotAccess(ABC, metaclass=AutoRegisterMeta):

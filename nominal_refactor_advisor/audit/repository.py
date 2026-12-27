@@ -10,7 +10,7 @@ from functools import cache, cached_property
 from pathlib import Path, PurePosixPath
 from typing import ClassVar, Self
 from nominal_refactor_advisor.audit.family import Family
-from nominal_refactor_advisor.audit.measures import Measured, ParseOutcome, Tally, Unparsed, scoped
+from nominal_refactor_advisor.audit.measures import Measured, Tally, Unparsed, scoped
 @dataclass(frozen=True)
 class Commit:
     sha: str
@@ -110,19 +110,19 @@ class Change(Family, ABC, root=True):
     @classmethod
     @abstractmethod
     def from_paths(cls, paths: list[str]) -> Change: ...
-    def before(self, census: object, base: str) -> ParseOutcome: return census.measure(base, self.path)
-    def after(self, census: object, rev: str) -> ParseOutcome: return census.measure(rev, self.path)
+    def before(self, census: object, base: str) -> Measured | Unparsed: return census.measure(base, self.path)
+    def after(self, census: object, rev: str) -> Measured | Unparsed: return census.measure(rev, self.path)
     def touched(self) -> tuple[str, ...]: return (self.path,)
     def moved(self) -> tuple[tuple[str, str], ...]: return ()
     def added(self) -> tuple[str, ...]: return ()
-    def delta(self, census: object, base: str, rev: str) -> ParseOutcome:
+    def delta(self, census: object, base: str, rev: str) -> Measured | Unparsed:
         before, after = self.before(census, base), self.after(census, rev)
         match before, after:
             case Measured(tally=old), Measured(tally=new): return Measured(self.path, after.code_lines, new - old)
             case Unparsed() as failed, _: return failed
             case _, failed: return failed
 
-def _absent(path: str) -> ParseOutcome: return Measured(path, 0, Tally())
+def _absent(path: str) -> Measured | Unparsed: return Measured(path, 0, Tally())
 
 @dataclass(frozen=True)
 class SinglePathChange(Change, abstract=True):
@@ -132,7 +132,7 @@ class SinglePathChange(Change, abstract=True):
 
 @dataclass(frozen=True)
 class Added(SinglePathChange, name='A'):
-    def before(self, census: object, base: str) -> ParseOutcome: return _absent(self.path)
+    def before(self, census: object, base: str) -> Measured | Unparsed: return _absent(self.path)
     def added(self) -> tuple[str, ...]: return (self.path,)
 
 @dataclass(frozen=True)
@@ -155,13 +155,13 @@ class Renamed(Change, name='R'):
     arity = 2
     @classmethod
     def from_paths(cls, paths: list[str]) -> Renamed: return cls(paths[0], paths[-1])
-    def before(self, census: object, base: str) -> ParseOutcome: return census.measure(base, self.old)
+    def before(self, census: object, base: str) -> Measured | Unparsed: return census.measure(base, self.old)
     def touched(self) -> tuple[str, ...]: return (self.old, self.path)
     def moved(self) -> tuple[tuple[str, str], ...]: return ((self.old, self.path),)
 
 @dataclass(frozen=True)
 class Deleted(SinglePathChange, name='D'):
-    def after(self, census: object, rev: str) -> ParseOutcome: return _absent(self.path)
+    def after(self, census: object, rev: str) -> Measured | Unparsed: return _absent(self.path)
 
 file = 'pyproject.toml'
 table = ('tool', 'pytest', 'ini_options')

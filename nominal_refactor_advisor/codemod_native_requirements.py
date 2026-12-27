@@ -5,12 +5,11 @@ from functools import cached_property
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.captured_reference import OpenCapturedReference
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
-from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord, ResolvableCodemodPayloadRecord
+from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
 from nominal_refactor_advisor.codemod_source_edits import CodemodSourceRevision
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
-from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.native_declarations import NativeDeclaration
 from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
@@ -18,6 +17,7 @@ from nominal_refactor_advisor.product_flow import CompactDefinitionTarget, Compa
 from nominal_refactor_advisor.product_flow_authority import SourceProductFlowRepository
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
+from abc import ABC
 
 @dataclass(frozen=True)
 class NativeUseReceipt(CodemodPayloadRecord):
@@ -25,25 +25,36 @@ class NativeUseReceipt(CodemodPayloadRecord):
     revision: CodemodSourceRevision
     span: SourceByteSpan
     native_declarations: tuple[str, ...]
+
     def __post_init__(self) -> None:
-        if self.revision.source_hash is None: raise ValueError('A native-use receipt requires an existing source revision')
-        if not self.native_declarations or len(set(self.native_declarations)) != len(self.native_declarations): raise ValueError('Native-use requirements need distinct declared expectations')
+        if self.revision.source_hash is None:
+            raise ValueError('A native-use receipt requires an existing source revision')
+        if not self.native_declarations or len(set(self.native_declarations)) != len(self.native_declarations):
+            raise ValueError('Native-use requirements need distinct declared expectations')
 
 @dataclass(frozen=True)
-class DeclaredNativeUseInvariants(ResolvableCodemodPayloadRecord['tuple[NativeUseRequirement, ...]', 'tuple[NativeUseResolution, ...]']):
+class DeclaredNativeUseInvariants(CodemodPayloadRecord, ABC):
     requirements: tuple[NativeUseReceipt, ...] = ()
     rationale: str = ''
+
     def __post_init__(self) -> None:
-        if len(set(self.requirements)) != len(self.requirements): raise ValueError('Native-use acceptance must not duplicate a requirement')
-        if bool(self.requirements) != bool(self.rationale.strip()): raise ValueError('Accepted native-use invariants require an explicit rationale')
+        if len(set(self.requirements)) != len(self.requirements):
+            raise ValueError('Native-use acceptance must not duplicate a requirement')
+        if bool(self.requirements) != bool(self.rationale.strip()):
+            raise ValueError('Accepted native-use invariants require an explicit rationale')
+
     def require_current(self, requirements: tuple[NativeUseRequirement, ...]) -> None:
-        if len(set((actual := tuple((requirement.receipt for requirement in requirements))))) != len(actual): raise ValueError('Current native-use requirements are ambiguous')
-        if not set(self.requirements).issubset(actual): raise ValueError('Native-use acceptance is stale, foreign or no longer required')
+        if len(set((actual := tuple((requirement.receipt for requirement in requirements))))) != len(actual):
+            raise ValueError('Current native-use requirements are ambiguous')
+        if not set(self.requirements).issubset(actual):
+            raise ValueError('Native-use acceptance is stale, foreign or no longer required')
+
     def resolve(self, requirements: tuple[NativeUseRequirement, ...]) -> tuple[NativeUseResolution, ...]:
         self.require_current(requirements)
         resolutions = []
         for requirement in requirements:
-            if (evidence := requirement.inspect()).receipt in self.requirements: evidence = replace(evidence, provenance=NativeUseProvenance.DECLARED, rationale=self.rationale)
+            if (evidence := requirement.inspect()).receipt in self.requirements:
+                evidence = replace(evidence, provenance=NativeUseProvenance.DECLARED, rationale=self.rationale)
             resolutions.append(evidence)
         return tuple(resolutions)
 
@@ -55,15 +66,22 @@ class NativeUseProvenance(AttributedStrEnum):
     preflight_status: CodemodPreflightStatus
     preflight_needs: tuple[NeededInput, ...]
     is_admitted = AliasProperty('preflight_status.is_passed')
+
     def require_admitted(self, receipt: NativeUseReceipt) -> None:
-        if not self.is_admitted: raise NeedsInput(f'Native use at {receipt.revision.file_path}:{receipt.span.start_line} requires proof or an explicit supported-execution invariant', *self.preflight_needs)
+        if not self.is_admitted:
+            raise NeedsInput(f'Native use at {receipt.revision.file_path}:{receipt.span.start_line} requires proof or an explicit supported-execution invariant', *self.preflight_needs)
+
 @dataclass(frozen=True)
-class NativeUseResolution(DataclassJsonReport):
+class NativeUseResolution:
     receipt: NativeUseReceipt
     provenance: NativeUseProvenance
     rationale: str
-    def preflight_report(self): return CodemodOperationPreflightReport(operation=self.receipt.operation, status=self.provenance.preflight_status, message=self.rationale, detail=self, needs=self.provenance.preflight_needs)
-    def require_admitted(self): return (self.provenance.require_admitted(self.receipt), None)[1]
+
+    def preflight_report(self):
+        return CodemodOperationPreflightReport(operation=self.receipt.operation, status=self.provenance.preflight_status, message=self.rationale, detail=self, needs=self.provenance.preflight_needs)
+
+    def require_admitted(self):
+        return (self.provenance.require_admitted(self.receipt), None)[1]
 
 @dataclass(frozen=True, eq=False)
 class NativeUseRequirement:
@@ -73,34 +91,52 @@ class NativeUseRequirement:
     environment: NativeReferenceEnvironment
     source_state: SourceProductFlowRepository | None = field(default=None, kw_only=True)
     module = AliasProperty[ParsedModule]('environment.source.module')
+
     def __post_init__(self) -> None:
-        if self.node not in self.environment.source.reference_reads_by_node: raise ValueError('A native-use requirement needs a canonical original read')
-        if self.source_state is not None and (not any((module is self.environment.source.module for module in self.source_state.modules))): raise ValueError('Native-use source state belongs to different parsed owners')
+        if self.node not in self.environment.source.reference_reads_by_node:
+            raise ValueError('A native-use requirement needs a canonical original read')
+        if self.source_state is not None and (not any((module is self.environment.source.module for module in self.source_state.modules))):
+            raise ValueError('Native-use source state belongs to different parsed owners')
+
     @cached_property
-    def receipt(self) -> NativeUseReceipt: return NativeUseReceipt(self.operation.operation_key(), CodemodSourceRevision(self.module.file_path, CodemodSourceRevision.hash_source(self.module.source)), SourceByteSpan.require_node(self.node), tuple((declaration.qualified_name for declaration in self.declarations)))
+    def receipt(self) -> NativeUseReceipt:
+        return NativeUseReceipt(self.operation.operation_key(), CodemodSourceRevision(self.module.file_path, CodemodSourceRevision.hash_source(self.module.source)), SourceByteSpan.require_node(self.node), tuple((declaration.qualified_name for declaration in self.declarations)))
+
     def inspect(self) -> NativeUseResolution:
-        if isinstance((capture := self.environment.capture(self.node)), OpenCapturedReference): return NativeUseResolution(self.receipt, NativeUseProvenance.UNRESOLVED, capture.violation.value)
+        if isinstance((capture := self.environment.capture(self.node)), OpenCapturedReference):
+            return NativeUseResolution(self.receipt, NativeUseProvenance.UNRESOLVED, capture.violation.value)
         capture.require_native(self.declarations)
-        try: self.require_behavior()
-        except ValueError as error: return NativeUseResolution(self.receipt, NativeUseProvenance.CAPTURED_IDENTITY, str(error))
+        try:
+            self.require_behavior()
+        except ValueError as error:
+            return NativeUseResolution(self.receipt, NativeUseProvenance.CAPTURED_IDENTITY, str(error))
         return NativeUseResolution(self.receipt, NativeUseProvenance.PROVED, 'Original operation behavior and result proved under the supplied source entry premises.')
+
     def require_behavior(self) -> None:
-        if self.source_state is None: raise ValueError('Native operation proof requires its complete source-state authority')
-        for declaration in self.declarations: self.source_state.require_native_source_dependency(declaration)
+        if self.source_state is None:
+            raise ValueError('Native operation proof requires its complete source-state authority')
+        for declaration in self.declarations:
+            self.source_state.require_native_source_dependency(declaration)
         self.require_operation_behavior()
-    def require_operation_behavior(self) -> None: raise ValueError('Identity captured under the supplied native entry premise; the relied-on implementation behavior remains a separate obligation.')
+
+    def require_operation_behavior(self) -> None:
+        raise ValueError('Identity captured under the supplied native entry premise; the relied-on implementation behavior remains a separate obligation.')
 
 class NativeInvocationUseRequirement(NativeUseRequirement):
+
     def require_operation_behavior(self) -> None:
         read = self.environment.source.reference_reads_by_node[self.node]
-        if len((calls := tuple((call for call in read.context.flow.calls if call.target_use is read.use)))) != 1: raise ValueError('Native use has no unique original invocation')
+        if len((calls := tuple((call for call in read.context.flow.calls if call.target_use is read.use)))) != 1:
+            raise ValueError('Native use has no unique original invocation')
         authority = self.environment.call_authority(read.context, calls[0])
         authority.require_closed()
         authority.result().require_closed()
 
 class NativeDefinitionUseRequirement(NativeUseRequirement):
+
     def require_operation_behavior(self) -> None:
-        if (read := self.environment.source.value_reads_by_node.get(self.node)) is None: raise ValueError('Definition input has no original evaluated value')
+        if (read := self.environment.source.value_reads_by_node.get(self.node)) is None:
+            raise ValueError('Definition input has no original evaluated value')
         if len((operations := tuple((operation for operation in self.environment.source.operations if isinstance(operation.event, CompactMutation) and isinstance(operation.event.target, CompactDefinitionTarget) and any((use is read.use for use in operation.event.target.header_uses)))))) != 1:
             raise ValueError('Native use has no unique original definition application')
         self.environment.capture_definition(operations[0].node).require_closed()

@@ -26,10 +26,6 @@ class ScanJoinedEscapeDetector(CompactModuleProjectionDetectorMixin[ScanModule[S
     @abstractmethod
     def joined(self, modules): return None
     def _findings_from_compact_projections(self, projections, config): return self.findings_from_sites((s for m in projections for s in m.sites), self.joined(projections))
-class FileScopedEscapeDetector(ScanJoinedEscapeDetector[ScanSiteT, ScanFactsT, ContextT]):
-    def restater_of(self, site, context): return (site.file_path, '', '')
-class GroupMembershipEscapeDetector(FileScopedEscapeDetector[RestatingSite, ScanFactsT, frozenset[str]]):
-    def restates(self, site, context): return site.group in context
 
 @sheddable_lru_cache(maxsize=16384)
 def is_test_module_path(file_path: str | PurePath) -> bool:

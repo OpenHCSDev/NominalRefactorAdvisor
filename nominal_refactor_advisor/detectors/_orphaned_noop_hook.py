@@ -13,8 +13,9 @@ from nominal_refactor_advisor.observation_shapes import DetailNamedSite, Restati
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.sibling_override_block import MethodBindingKind
 from nominal_refactor_advisor.refactors.type_test_dispatch import DispatchKind
-from nominal_refactor_advisor.restated_fact_observations import ModuleBuiltSiteFamily, RestatingSiteModule
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteModule
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModuleT
 _OWN_RECEIVERS = frozenset((kind.receiver for kind in DispatchKind.__subclasses__()))
 _BINDING_DECORATORS = frozenset((kind.decorator_name for kind in MethodBindingKind.__subclasses__()))
 _EMPTY_RESULTS: tuple[object, ...] = (None, False, 0, '', ())
@@ -55,7 +56,8 @@ def _own_call(node: ast.Call) -> str:
 
 def _method_definition_items_have_sites_or_calls(items: tuple[object, ...], config: object) -> bool: return any((isinstance(item, MethodDefinitionModule) and (bool(item.sites) or bool(item.calls)) for item in items))
 
-class MethodDefinitionProjectionFamily(ModuleBuiltSiteFamily[MethodDefinitionModule]):
+class MethodDefinitionProjectionFamily(RestatingSiteFamily[RestatingSiteModuleT]):
+    _registry_skip = True
     report_presence_predicate = staticmethod(_method_definition_items_have_sites_or_calls)
     item_type = MethodDefinitionModule
     focused_report_local_only = False
@@ -78,6 +80,9 @@ class MethodDefinitionProjectionFamily(ModuleBuiltSiteFamily[MethodDefinitionMod
                 qualname = (*outer, statement.name)
                 yield (f"{parsed_module.module_name}.{'.'.join(qualname)}", statement)
                 yield from cls._classes(parsed_module, statement.body, qualname)
+
+    @classmethod
+    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]: return iter(())
 @dataclass(frozen=True)
 class OrphanedHookCall:
     call: HookCallSite

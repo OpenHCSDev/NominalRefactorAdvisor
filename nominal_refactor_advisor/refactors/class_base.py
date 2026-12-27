@@ -9,7 +9,6 @@ from functools import cached_property
 from typing import ClassVar, TypeVar
 from nominal_refactor_advisor.ast_tools import ROOT_NAME_PROJECTION, ParsedModule
 from nominal_refactor_advisor.class_authority_collapse import IntermediateClassAuthorityCollapseProof, RedundantClassAuthorityCollapseProof
-from nominal_refactor_advisor.class_body import ClassBodyDeclaration
 from nominal_refactor_advisor.class_families.parsed_index import ModuleClassReferenceResolver
 from nominal_refactor_advisor.class_index import declared_nominal_base_count
 from nominal_refactor_advisor.class_mro import NativeMroBase, native_root_type
@@ -38,6 +37,7 @@ from nominal_refactor_advisor.native_declarations import NativeDeclaration
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer, PrimaryEvidenceActionKeysMixin
 from nominal_refactor_advisor.semantic_descent import AuthorityClaim, SemanticAuthorityKind
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
+from nominal_refactor_advisor.class_body import ProvedClassBodyDeclaration, UnprovedClassBodyDeclaration
 
 @dataclass(frozen=True, kw_only=True)
 class ClassBaseMutationOperationABC(SourceReprovedOperation):
@@ -221,16 +221,16 @@ def _relocate_carrying_bases(entries: tuple[_BaseEntryT, ...], *, hoisted_flags:
     if (first_hoisted_idx := next((idx for idx, is_hoisted in enumerate(hoisted_flags) if is_hoisted), None)) is None: return entries
     return tuple((entry for idx, entry in enumerate(entries) if not hoisted_flags[idx])) if not (carrying := tuple((entry for idx, entry in enumerate(entries) if carrying_flags[idx] and (not hoisted_flags[idx])))) else (*tuple((entry for idx, entry in enumerate(entries) if idx < first_hoisted_idx and (not carrying_flags[idx]) and (not hoisted_flags[idx]))), *carrying, *tuple((entry for idx, entry in enumerate(entries) if idx > first_hoisted_idx and (not carrying_flags[idx]) and (not hoisted_flags[idx]))))
 
-def _mro_member_winners(verdicts: ClassOverlapVerdicts, mro: tuple[str, ...]) -> dict[str, tuple[str, ClassBodyDeclaration]]:
+def _mro_member_winners(verdicts: ClassOverlapVerdicts, mro: tuple[str, ...]) -> dict[str, tuple[str, ProvedClassBodyDeclaration | UnprovedClassBodyDeclaration]]:
     classes = verdicts.bodies.classes_by_symbol
-    winners: dict[str, tuple[str, ClassBodyDeclaration]] = {}
+    winners: dict[str, tuple[str, ProvedClassBodyDeclaration | UnprovedClassBodyDeclaration]] = {}
     for symbol in mro:
         if symbol in classes:
             for name, declaration in verdicts.bodies.declarations_of(symbol).items():
                 if name != '__slots__': winners.setdefault(name, (symbol, declaration))
     return winners
 
-def _compare_winner_maps(subject: str, before_winners: Mapping[str, tuple[str, ClassBodyDeclaration]], after_winners: Mapping[str, tuple[str, ClassBodyDeclaration]], *, require_no_new_members: bool, names: tuple[str, ...]=(), via_super_of: str='') -> tuple[_MroWinnerShift, ...]:
+def _compare_winner_maps(subject: str, before_winners: Mapping[str, tuple[str, ProvedClassBodyDeclaration | UnprovedClassBodyDeclaration]], after_winners: Mapping[str, tuple[str, ProvedClassBodyDeclaration | UnprovedClassBodyDeclaration]], *, require_no_new_members: bool, names: tuple[str, ...]=(), via_super_of: str='') -> tuple[_MroWinnerShift, ...]:
     candidate_names = names if names else tuple(sorted(before_winners.keys() | after_winners.keys())) if require_no_new_members else tuple(sorted(before_winners.keys()))
     shifts: list[_MroWinnerShift] = []
     for name in candidate_names:

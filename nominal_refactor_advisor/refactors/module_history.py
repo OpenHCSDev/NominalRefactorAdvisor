@@ -91,19 +91,22 @@ class _HistoryImportBoundary(ModuleNameRedirect):
 @dataclass(frozen=True)
 class _HistoryModuleRedirect(_HistoryImportBoundary, WholeModuleNameRedirect):
     def requires_original_binding(self, name): return True
-class _CallerManifestScope:
-    caller_root: str
-    def caller_modules(self, context): return tuple((module for module in context.execution_snapshot().parsed_modules if Path(module.file_path).is_relative_to(Path(self.caller_root))))
-    def project_manifests(self, context): return tuple((path for path in project_manifests_governing((module.file_path for module in self.caller_modules(context))) if path.is_relative_to(Path(self.caller_root))))
 
 @dataclass(frozen=True, kw_only=True)
-class _EntryPointGroupStrings(_CallerManifestScope, _ModuleIdentityStrings):
+class _EntryPointGroupStrings(_ModuleIdentityStrings):
     caller_root: str
     def manifest_string_spans(self, source: str) -> tuple[tuple[int, int], ...]:
         spans = tuple(entry_point_group_spans(source))
         if self.source_module_name in tomllib.loads(source).get('project', {}).get('entry-points', {}) and (not any((source[start:end] == self.source_module_name for start, end in spans))):
             raise ValueError('Entry-point group spelling needs an explicit TOML key proof')
         return tuple(((start, end) for start, end in spans if source[start:end] == self.source_module_name))
+
+    def caller_modules(self, context): return tuple((module for module in context.execution_snapshot().parsed_modules if Path(module.file_path).is_relative_to(Path(self.caller_root))))
+
+    def project_manifests(
+        self,
+        context,
+    ): return tuple((path for path in project_manifests_governing((module.file_path for module in self.caller_modules(context))) if path.is_relative_to(Path(self.caller_root))))
 
 @dataclass(frozen=True)
 class _DeclaredEntryPointGroup:
@@ -122,23 +125,10 @@ class _DeclaredEntryPointGroup:
                         case _: continue
                     declarations.append(cls(node.name, value, (annotation, *(ast.dump(part) for part in (*node.bases, *node.keywords, *node.decorator_list, *(part for part in node.body if part is not statement))))))
         return tuple(declarations)
-@dataclass(frozen=True)
-class _RecordedImportCutover(ABC):
-    before: ParsedModule
-    @property
-    @abstractmethod
-    def provider_modules(self): return None
-    @property
-    @abstractmethod
-    def destination_module_names(self): return None
-    @property
-    @abstractmethod
-    def redirect(self): return None
-    def consumer_edits(self, context, providers): return self.redirect.consumer_edits(context, excluded_paths=providers)
-    def entry_point_groups(self, caller_root): return ()
 
 @dataclass(frozen=True)
-class _RecordedModuleMove(_RecordedImportCutover):
+class _RecordedModuleMove(ABC):
+    before: ParsedModule
     after: ParsedModule
     @property
     def provider_modules(self) -> tuple[ParsedModule, ...]: return (self.before, self.after)
@@ -161,19 +151,21 @@ class _RecordedModuleMove(_RecordedImportCutover):
             groups[original.value] = _EntryPointGroupStrings(source_path=self.before.file_path, source_module_name=original.value, owners={}, successor_path=self.after.file_path, caller_root=caller_root)
         return tuple(groups.values())
 
+    def consumer_edits(self, context, providers): return self.redirect.consumer_edits(context, excluded_paths=providers)
+
 @dataclass(frozen=True, kw_only=True)
-class RecordedModuleImportsOperation(_CallerManifestScope, RepositorySourceReprovedOperation):
+class RecordedModuleImportsOperation(RepositorySourceReprovedOperation):
     caller_root: str
     def __post_init__(self) -> None:
         if not (caller := Path(self.caller_root).resolve()).is_dir(): raise ValueError(f'Caller root is not a directory: {caller}')
         object.__setattr__(self, 'caller_root', str(caller))
     @abstractmethod
-    def recorded_moves(self, callers: tuple[ParsedModule, ...], metadata: tuple[str, ...]=()) -> tuple[_RecordedImportCutover, ...]: raise NotImplementedError
-    def validate_moves(self, moves: tuple[_RecordedImportCutover, ...]) -> None:
+    def recorded_moves(self, callers: tuple[ParsedModule, ...], metadata: tuple[str, ...]=()) -> tuple[_RecordedModuleMove | _RecordedBindingCutover, ...]: raise NotImplementedError
+    def validate_moves(self, moves: tuple[_RecordedModuleMove | _RecordedBindingCutover, ...]) -> None:
         if (old_names := frozenset((move.before.module_name for move in moves))) & (new_names := frozenset((name for move in moves for name in move.destination_module_names))):
             raise ValueError('Recorded module moves overlap old and new namespaces')
         if len(old_names) != len(moves) or len(new_names) != len(moves): raise ValueError('Recorded module moves have ambiguous package identities')
-    def replay_proof(self, context: CodemodSelectorContext) -> tuple[tuple[_RecordedImportCutover, ...], CodemodSourceSnapshot, frozenset[str]]:
+    def replay_proof(self, context: CodemodSelectorContext) -> tuple[tuple[_RecordedModuleMove | _RecordedBindingCutover, ...], CodemodSourceSnapshot, frozenset[str]]:
         def derive():
             snapshot = context.execution_snapshot()
             callers = self.caller_modules(context)
@@ -188,6 +180,13 @@ class RecordedModuleImportsOperation(_CallerManifestScope, RepositorySourceRepro
     def text_file_changes(self, context: CodemodSelectorContext) -> tuple[TextFileChange, ...]:
         moves, proof, _providers = self.replay_proof(context)
         return self.required_reproof(lambda: tuple((edit for move in moves for group in move.entry_point_groups(self.caller_root) for edit in group.manifest_edits(proof, self))))
+
+    def caller_modules(self, context): return tuple((module for module in context.execution_snapshot().parsed_modules if Path(module.file_path).is_relative_to(Path(self.caller_root))))
+
+    def project_manifests(
+        self,
+        context,
+    ): return tuple((path for path in project_manifests_governing((module.file_path for module in self.caller_modules(context))) if path.is_relative_to(Path(self.caller_root))))
 
 @dataclass(frozen=True, kw_only=True)
 class ReplayGitModuleImportsOperation(RecordedModuleImportsOperation):
@@ -280,7 +279,8 @@ class RecordedGitBindingCutover:
     after: GitModuleSource
     name: str
 @dataclass(frozen=True)
-class _RecordedBindingCutover(_RecordedImportCutover):
+class _RecordedBindingCutover(ABC):
+    before: ParsedModule
     declarations: tuple[RecordedGitBindingCutover, ...]
     @cached_property
     def provider_modules(self): return (self.before, *(move.after.parsed_module() for move in self.declarations))
@@ -288,6 +288,10 @@ class _RecordedBindingCutover(_RecordedImportCutover):
     def destination_module_names(self): return frozenset((module.module_name for module in self.provider_modules[1:]))
     @cached_property
     def redirect(self): return _HistoryImportBoundary(source_path=self.before.file_path, destinations={move.name: module.file_path for move, module in zip(self.declarations, self.provider_modules[1:], strict=True)})
+
+    def consumer_edits(self, context, providers): return self.redirect.consumer_edits(context, excluded_paths=providers)
+
+    def entry_point_groups(self, caller_root): return ()
 
 @dataclass(frozen=True, kw_only=True)
 class RecordedBindingImportsOperation(RecordedModuleImportsOperation):
@@ -302,7 +306,7 @@ class RecordedBindingImportsOperation(RecordedModuleImportsOperation):
             selected.add(key)
             grouped.setdefault(move.before, []).append(move)
         return tuple((_RecordedBindingCutover(before.parsed_module(), tuple(declarations)) for before, declarations in grouped.items()))
-    def validate_moves(self, moves: tuple[_RecordedImportCutover, ...]) -> None:
+    def validate_moves(self, moves: tuple[_RecordedModuleMove | _RecordedBindingCutover, ...]) -> None:
         if len((old_names := frozenset((move.before.module_name for move in moves)))) != len(moves): raise ValueError('Recorded declaration sources have ambiguous package identities')
         destinations: dict[str, tuple[str, str]] = {}
         for move in moves:

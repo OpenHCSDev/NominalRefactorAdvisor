@@ -2,7 +2,7 @@
 from __future__ import annotations
 import ast
 import re
-from abc import ABC, abstractmethod
+from abc import ABC
 from collections import Counter
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
@@ -15,7 +15,7 @@ from nominal_refactor_advisor.class_creation_store import FunctionNode
 from nominal_refactor_advisor.class_index import module_import_aliases, nominal_reference_root
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
-from nominal_refactor_advisor.codemod_imports import ImportFromSource, ImportLayout, ModuleImportInsertionPoint, ModuleImportMutation
+from nominal_refactor_advisor.codemod_imports import import_from_source_source, ImportLayout, ModuleImportInsertionPoint, ModuleImportMutation
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpan, SourceTextSpanReplacement, TextFileEdit
@@ -105,8 +105,8 @@ class ModuleNameRedirect:
                     import_index = next((index for index, token in enumerate(tokens) if token.string == 'import'))
                     replacements.append((_statement, _geometry.source_with_replacements_in_span(_start, _end, (SourceTextSpanReplacement.from_offsets(start_offset=_geometry.token_position_offset(tokens[1].start), end_offset=_geometry.token_position_offset(tokens[import_index - 1].end), replacement_source=_module_name),))))
                     continue
-                lines = [ImportFromSource(module_name=_scope_2.required_module_reference(import_graph, importing_file_path=consumer_path, imported_file_path=destination_path, imported_name=owned[0].name), aliases=owned, layout=ImportLayout.of(_statement, consumer_path)).source.strip() for destination_path in sorted({self.destinations[_alias.name] for _alias in moved}) for owned in (tuple((self._remapped_alias(_alias) for _alias in moved if self.destinations[_alias.name] == destination_path)),)]
-                if kept: lines.append(ImportFromSource(module_name=ImportFromModuleName.from_node(_statement).source, aliases=kept, layout=ImportLayout.of(_statement, consumer_path)).source.strip())
+                lines = [import_from_source_source(_f_module_name=_scope_2.required_module_reference(import_graph, importing_file_path=consumer_path, imported_file_path=destination_path, imported_name=owned[0].name), _f_aliases=owned, _f_layout=ImportLayout.of(_statement, consumer_path)).strip() for destination_path in sorted({self.destinations[_alias.name] for _alias in moved}) for owned in (tuple((self._remapped_alias(_alias) for _alias in moved if self.destinations[_alias.name] == destination_path)),)]
+                if kept: lines.append(import_from_source_source(_f_module_name=ImportFromModuleName.from_node(_statement).source, _f_aliases=kept, _f_layout=ImportLayout.of(_statement, consumer_path)).strip())
                 replacements.append((_statement, '\n'.join(lines).replace('\n', '\n' + ' ' * _statement.col_offset)))
             local_imports = tuple(replacements)
             edits.extend(self.import_string_edits(context, consumer_path))
@@ -152,8 +152,8 @@ class ModuleNameRedirect:
                 continue
             if not (moved := tuple((alias for alias in statement.names if alias.name in self.destinations))): continue
             kept = tuple((alias for alias in statement.names if alias.name not in self.destinations))
-            lines = [ImportFromSource(module_name=import_graph.required_module_name_for_file_path(destination_path), aliases=tuple((alias for alias in moved if self.destinations[alias.name] == destination_path)), layout=ImportLayout.in_string()).source.strip() for destination_path in sorted({self.destinations[alias.name] for alias in moved})]
-            if kept: lines.append(ImportFromSource(module_name=source_module_name, aliases=kept, layout=ImportLayout.in_string()).source.strip())
+            lines = [import_from_source_source(_f_module_name=import_graph.required_module_name_for_file_path(destination_path), _f_aliases=tuple((alias for alias in moved if self.destinations[alias.name] == destination_path)), _f_layout=ImportLayout.in_string()).strip() for destination_path in sorted({self.destinations[alias.name] for alias in moved})]
+            if kept: lines.append(import_from_source_source(_f_module_name=source_module_name, _f_aliases=kept, _f_layout=ImportLayout.in_string()).strip())
             start, end = geometry.required_node_offsets(node)
             quote = source[start]
             text = '\n'.join(lines)
@@ -184,7 +184,7 @@ class ModuleNameRedirect:
     def _owner_imports(self, import_graph: SourceModuleImportGraph, consumer_path: str, scope: ModuleImportScope, aliases: tuple[ast.alias, ...], layout: ImportLayout | None=None) -> Iterator[ModuleImportMutation]:
         for destination_path in sorted({self.destinations[alias.name] for alias in aliases}):
             owned = tuple((self._remapped_alias(alias) for alias in aliases if self.destinations[alias.name] == destination_path))
-            yield ModuleImportMutation.from_source(file_path=consumer_path, import_source=ImportFromSource(module_name=scope.required_module_reference(import_graph, importing_file_path=consumer_path, imported_file_path=destination_path, imported_name=owned[0].name), aliases=owned, layout=layout or ImportLayout.fitted(consumer_path)).source, scope=scope)
+            yield ModuleImportMutation.from_source(file_path=consumer_path, import_source=import_from_source_source(_f_module_name=scope.required_module_reference(import_graph, importing_file_path=consumer_path, imported_file_path=destination_path, imported_name=owned[0].name), _f_aliases=owned, _f_layout=layout or ImportLayout.fitted(consumer_path)), scope=scope)
 _WHOLE_MODULE_OBJECT_DUNDERS: frozenset[str] = frozenset(('__name__', '__doc__', '__package__', '__spec__', '__loader__', '__cached__', '__file__', '__all__', '__annotations__', '__dict__'))
 
 @dataclass(frozen=True)
@@ -320,17 +320,8 @@ class _NamedModuleMemberAccess:
     def target_path(self, redirect: ModuleNameRedirect, file_path: str) -> str: raise NotImplementedError
     def reached_paths(self, redirect: ModuleNameRedirect) -> frozenset[str]: raise NotImplementedError
 
-class _AliasOwners(ABC):
-    @abstractmethod
-    def attribute_owners(self, name: str) -> frozenset[str]: raise NotImplementedError
-    @abstractmethod
-    def access_owners(self, access: _NamedModuleMemberAccess) -> frozenset[str]: raise NotImplementedError
-    def access_readers(self, access: _NamedModuleMemberAccess) -> frozenset[str]: return self.access_owners(access)
-    whole_module_home = ConstantProperty(None)
-    def whole_module_readers(self) -> frozenset[str]: return frozenset() if (home := self.whole_module_home) is None else frozenset((home,))
-    def attribute_readers(self, name: str) -> frozenset[str]: return self.attribute_owners(name)
 @dataclass(frozen=True)
-class _RedirectOwners(_AliasOwners):
+class _RedirectOwners(ABC):
     redirect: ModuleNameRedirect
     import_graph: SourceModuleImportGraph
     def attribute_owners(self, name): return frozenset() if name not in self.redirect.destinations else self._modules((self.redirect.destinations[name],))
@@ -339,12 +330,21 @@ class _RedirectOwners(_AliasOwners):
     def access_owners(self, access): return frozenset() if access.member_name not in self.redirect.destinations else self._modules(access.reached_paths(self.redirect))
     def access_readers(self, access): return owners if (owners := self.access_owners(access)) else self._modules(self.redirect.binding_reader_paths(access.member_name)) if self.redirect.whole_module_home is not None and access.member_name in _WHOLE_MODULE_OBJECT_DUNDERS else frozenset()
     def _modules(self, paths): return frozenset() if None in (modules := frozenset((self.import_graph.module_name_for_file_path(path) for path in paths))) else cast(frozenset[str], modules)
+
+    def whole_module_readers(self) -> frozenset[str]: return frozenset() if (home := self.whole_module_home) is None else frozenset((home,))
 @dataclass(frozen=True)
-class _DestinationOwners(_AliasOwners):
+class _DestinationOwners(ABC):
+    whole_module_home = ConstantProperty(None)
     module_name: str
     names: frozenset[str]
     def attribute_owners(self, name): return frozenset((self.module_name,)) if name in self.names else frozenset()
     def access_owners(self, access): return frozenset()
+
+    def access_readers(self, access: _NamedModuleMemberAccess) -> frozenset[str]: return self.access_owners(access)
+
+    def whole_module_readers(self) -> frozenset[str]: return frozenset() if (home := self.whole_module_home) is None else frozenset((home,))
+
+    def attribute_readers(self, name: str) -> frozenset[str]: return self.attribute_owners(name)
 @dataclass(frozen=True)
 class _ModuleObjectBinding(ABC):
     alias: ast.alias
@@ -389,7 +389,7 @@ class _SourceModuleAliasRetargets:
     @property
     def alias_positions(self) -> frozenset[tuple[int, int]]: return frozenset(((binding.alias.lineno, binding.alias.col_offset) for binding, _owner in self.aliases))
     @classmethod
-    def of(cls, parsed: ParsedModule, *, source_module_name: str, owners: _AliasOwners) -> _SourceModuleAliasRetargets:
+    def of(cls, parsed: ParsedModule, *, source_module_name: str, owners: _RedirectOwners | _DestinationOwners) -> _SourceModuleAliasRetargets:
         package, _, leaf = source_module_name.rpartition('.')
         if not any((isinstance(node, ast.Import) and any((_ImportedModuleAlias.for_source(alias, source_module_name) is not None for alias in node.names)) or (isinstance(node, ast.ImportFrom) and package and (not node.level) and (node.module == package) and any((alias.name == leaf for alias in node.names))) for node in parsed.fact(ModuleImportStatements).imports)):
             return cls(())
@@ -397,7 +397,7 @@ class _SourceModuleAliasRetargets:
         candidates: tuple[_ModuleObjectBinding, ...] = (*(binding for node in index.imports if isinstance(node, ast.Import) for alias in node.names if (binding := _ImportedModuleAlias.for_source(alias, source_module_name)) is not None), *(_FromImportedModule(node.names[0], node) for node in index.imports if isinstance(node, ast.ImportFrom) and package and (not node.level) and (node.module == package) and (len(node.names) == 1) and (node.names[0].name == leaf)), *(_FromImportedModuleAmong(alias, node, scope) for node in index.imports if isinstance(node, ast.ImportFrom) and package and (not node.level) and (node.module == package) and (len(node.names) > 1) and ((scope := _module_import_scope(index, node)) is not None) for alias in node.names if alias.name == leaf))
         return cls(()) if not candidates else cls(tuple(((candidate, owner) for candidate in candidates if index.bindings_in(candidate.binding, (binding_scope := index.scope_of(candidate.alias))) == 1 for owner in cls._sole_owner(index, candidate.binding, binding_scope, owners) if candidate.follows(owner, owners))))
     @staticmethod
-    def _sole_owner(index: ModuleNodeIndex, binding: str, scope: ast.AST | None, owners: _AliasOwners) -> tuple[str, ...]:
+    def _sole_owner(index: ModuleNodeIndex, binding: str, scope: ast.AST | None, owners: _RedirectOwners | _DestinationOwners) -> tuple[str, ...]:
         owned: list[frozenset[str]] = []
         readable: list[frozenset[str]] = []
         if not (uses := tuple(index.uses_of(binding, scope))): return () if (home := owners.whole_module_home) is None else (home,)

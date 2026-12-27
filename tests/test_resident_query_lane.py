@@ -38,7 +38,7 @@ def test_query_request_round_trip_and_contextvar_cwd_execution(
 
     with ExecutionWorkingDirectory.activated(tmp_path):
         invocation = QueryInvocation(
-            query_argv=("symbol", "ResidentTarget", "--root", ".", "--json", "--no-cache"),
+            query_argv=("symbol", "ResidentTarget", "--root", ".", "--no-cache"),
             primary_root=tmp_path.resolve(),
             reader_roots=(tmp_path.resolve(),),
         )
@@ -55,8 +55,8 @@ def test_query_request_round_trip_and_contextvar_cwd_execution(
 
         code = rebuilt.invoke()
         assert code == 0
-        payload = json.loads(capsys.readouterr().out)
-        assert "ResidentTarget" in json.dumps(payload)
+        out_text = capsys.readouterr().out
+        assert "ResidentTarget" in out_text
 
 
 def test_run_query_argv_routes_through_heavy_run_when_enabled(
@@ -77,7 +77,7 @@ def test_run_query_argv_routes_through_heavy_run_when_enabled(
 
     monkeypatch.setattr(HeavyRunClient, "outcome", classmethod(_fake_outcome))
     code = run_query_argv(
-        ["symbol", "Alpha", "--root", str(tmp_path), "--json", "--no-cache"],
+        ["symbol", "Alpha", "--root", str(tmp_path), "--no-cache"],
         use_heavy_run=True,
     )
     assert code == 0

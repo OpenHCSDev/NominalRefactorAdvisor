@@ -3,7 +3,7 @@ from __future__ import annotations
 import ast
 import copy
 import re
-from abc import ABC, abstractmethod
+from abc import ABC
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -15,7 +15,7 @@ from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, Sou
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
 from nominal_refactor_advisor.refactors.collapse_mixin import _class_line_bounds
-from nominal_refactor_advisor.refactors.spec_table_collapse import _check_zero_laundering_and_compression
+from nominal_refactor_advisor.refactors.singledispatch_to_match import _check_zero_laundering_and_compression
 from nominal_refactor_advisor.semantic_match import attribute_name, collect_ast_nodes, name_id, self_attr_name, statements_after_docstring
 
 _CAMEL_1 = re.compile(r'(.)([A-Z][a-z]+)')
@@ -166,13 +166,8 @@ class VisitorHelperMethod:
     fn_node: ast.FunctionDef
 
 
-class _VisitorRenderMode(ABC):
-    @abstractmethod
-    def render_function(self, plan: VisitorToMatchPlan) -> str: ...
-
-
 @dataclass(frozen=True, slots=True)
-class _ReturnMatchVisitorMode(_VisitorRenderMode):
+class _ReturnMatchVisitorMode(ABC):
     default_return_src: str
     return_annotation: str
 
@@ -201,7 +196,7 @@ class _ReturnMatchVisitorMode(_VisitorRenderMode):
 
 
 @dataclass(frozen=True, slots=True)
-class _FlatWalkCollectorMode(_VisitorRenderMode):
+class _FlatWalkCollectorMode(ABC):
     accepts_iterable: bool
 
     def render_function(self, plan: VisitorToMatchPlan) -> str:
@@ -243,7 +238,7 @@ class _FlatWalkCollectorMode(_VisitorRenderMode):
 
 
 @dataclass(frozen=True, slots=True)
-class _RecursiveDfsVisitorMode(_VisitorRenderMode):
+class _RecursiveDfsVisitorMode(ABC):
     accepts_iterable: bool
 
     def render_function(self, plan: VisitorToMatchPlan) -> str:
@@ -314,7 +309,7 @@ class VisitorToMatchPlan:
     cls_obj: OverlapClass
     parsed: ParsedModule
     helper_name: str
-    mode: _VisitorRenderMode
+    mode: _ReturnMatchVisitorMode | _FlatWalkCollectorMode | _RecursiveDfsVisitorMode
     params: tuple[VisitorParamSpec, ...]
     state_attrs: tuple[VisitorStateSpec, ...]
     const_exprs: Mapping[str, ast.expr]
@@ -847,7 +842,7 @@ def plan_visitor_to_match(
         default_ret_src, gv_ann = const_ret
         arm_anns = [ast.unparse(st.returns) for st in cls_obj.node.body if isinstance(st, ast.FunctionDef) and st.name.startswith('visit_') and st.returns is not None]
         ret_ann = _merge_return_annotations([*arm_anns, gv_ann])
-        mode: _VisitorRenderMode = _ReturnMatchVisitorMode(default_return_src=default_ret_src, return_annotation=ret_ann)
+        mode: _ReturnMatchVisitorMode | _FlatWalkCollectorMode | _RecursiveDfsVisitorMode = _ReturnMatchVisitorMode(default_return_src=default_ret_src, return_annotation=ret_ann)
     else:
         can_flat_walk = (
             bool(state_attrs)

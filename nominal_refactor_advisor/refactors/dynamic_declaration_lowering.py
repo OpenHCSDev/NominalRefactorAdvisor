@@ -686,6 +686,80 @@ def _restore_untouched_lowered_spans(
     if not replacements:
         return prune_unused_factory_imports(post_virt_source, file_path)
 
+    # Never restore a dynamic base/type back to a factory call if a surviving explicit `class` in `post_virt_source`
+    # still inherits from it or references it in class bases / type annotations (prevents mypy [valid-type]/[misc]).
+    protected_type_names: set[str] = set()
+    try:
+        post_tree = ast.parse(post_virt_source, filename=file_path)
+    except SyntaxError:
+        post_tree = None
+    if post_tree is not None:
+        import re as _re_ident
+        _ident_tok = _re_ident.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+
+        def _collect_ann_type_names(ann_node: ast.AST | None, out: set[str]) -> None:
+            if ann_node is None:
+                return
+            for sub in ast.walk(ann_node):
+                if isinstance(sub, ast.Name):
+                    out.add(sub.id)
+                elif isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                    out.update(_ident_tok.findall(sub.value))
+
+        def _collect_stmt_protected_types(stmt: ast.AST, out: set[str]) -> None:
+            for node in ast.walk(stmt):
+                if isinstance(node, ast.ClassDef):
+                    for b in node.bases:
+                        _collect_ann_type_names(b, out)
+                    for kw in node.keywords:
+                        _collect_ann_type_names(kw.value, out)
+                elif isinstance(node, ast.AnnAssign):
+                    _collect_ann_type_names(node.annotation, out)
+                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
+                        _collect_ann_type_names(arg.annotation, out)
+                    if node.args.vararg is not None:
+                        _collect_ann_type_names(node.args.vararg.annotation, out)
+                    if node.args.kwarg is not None:
+                        _collect_ann_type_names(node.args.kwarg.annotation, out)
+                    _collect_ann_type_names(node.returns, out)
+                elif hasattr(ast, 'TypeAlias') and isinstance(node, ast.TypeAlias):
+                    _collect_ann_type_names(node.value, out)
+                elif (
+                    isinstance(node, ast.Call)
+                    and len(node.args) >= 1
+                    and (
+                        (isinstance(node.func, ast.Name) and node.func.id == 'cast')
+                        or (isinstance(node.func, ast.Attribute) and node.func.attr == 'cast')
+                    )
+                ):
+                    _collect_ann_type_names(node.args[0], out)
+
+        repl_syn_names: list[tuple[tuple[int, int, tuple[str, ...]], set[str]]] = []
+        for repl_item in replacements:
+            orig_chunk = ''.join(repl_item[2])
+            try:
+                orig_tree = ast.parse(orig_chunk)
+                syn_names = {syn.name for ost in orig_tree.body for syn in _synthetic_dynamic_class_defs(ost)}
+            except SyntaxError:
+                syn_names = set()
+            repl_syn_names.append((repl_item, syn_names))
+
+        while repl_syn_names:
+            restored_line_ranges = [(item[0] + 1, item[1]) for item, _ in repl_syn_names]
+            protected_type_names.clear()
+            for st in post_tree.body:
+                if not any(rs <= st.lineno <= re_ln for rs, re_ln in restored_line_ranges):
+                    _collect_stmt_protected_types(st, protected_type_names)
+            next_repls = [(item, s_names) for item, s_names in repl_syn_names if not (s_names & protected_type_names)]
+            if len(next_repls) == len(repl_syn_names):
+                break
+            repl_syn_names = next_repls
+
+        replacements = [item for item, _ in repl_syn_names]
+        if not replacements:
+            return prune_unused_factory_imports(post_virt_source, file_path)
+
     cand_lines = list(post_lines)
     for j_s, j_e, orig_stmt_lines in sorted(replacements, reverse=True):
         cand_lines[j_s:j_e] = list(orig_stmt_lines)
@@ -909,36 +983,115 @@ class DynamicTargetLoweringOperation(RepositorySourceReprovedOperation):
         )
 
 
-@dataclass(frozen=True, kw_only=True)
-class SubclassTargetedDynamicLoweringOperation(DynamicTargetLoweringOperation):
-    """Base operation for family collapses declaring `subclasses: tuple[SourceRewriteTarget, ...] = ()`."""
+def _collect_transitive_dynamic_dependencies(
+    snapshot: CodemodSourceSnapshot,
+    seed_file_path: str,
+    seed_names: frozenset[str],
+    *,
+    lower_all_in_seed: bool,
+) -> dict[str, set[str]]:
+    parsed_by_path, _cand_set, by_loc = _snapshot_lowering_lookup(snapshot)
+    cidx = snapshot.overlap_class_index
+    synths_by_file: dict[str, dict[str, ast.ClassDef]] = {}
+    for fp, pm in parsed_by_path.items():
+        smap = {syn.name: syn for st in pm.syntax_index.module.body for syn in _synthetic_dynamic_class_defs(st)}
+        if smap:
+            synths_by_file[fp] = smap
+    if seed_file_path not in synths_by_file:
+        return {}
+    initial_names = set(synths_by_file[seed_file_path]) if lower_all_in_seed else (set(seed_names) & set(synths_by_file[seed_file_path]))
+    if not initial_names:
+        return {}
+    needed: dict[str, set[str]] = defaultdict(set)
+    queue: list[tuple[str, str]] = [(seed_file_path, nm) for nm in sorted(initial_names)]
+    seen: set[tuple[str, str]] = set()
+    # Map short dynamic class name -> [(fp, name)] for cross-file imported dynamic bases/annotations
+    dyn_by_name: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for fp, smap in synths_by_file.items():
+        for nm in smap:
+            dyn_by_name[nm].append((fp, nm))
 
-    lower_full_descendant_subtree: ClassVar[bool] = True
-    subclasses: tuple[SourceRewriteTarget, ...] = ()
-
-    def dynamic_subclass_targets(self) -> tuple[SourceRewriteTarget, ...]:
-        return self.subclasses
+    while queue:
+        fp, nm = queue.pop()
+        if (fp, nm) in seen or nm not in synths_by_file.get(fp, {}):
+            continue
+        seen.add((fp, nm))
+        if not snapshot.read_only_violation_paths((fp,)):
+            needed[fp].add(nm)
+        # 1. Include all dynamic MRO ancestors via overlap_class_index
+        if (sym := by_loc.get((fp, nm))) is not None:
+            for anc_sym in cidx.ancestor_symbols(sym):
+                if (anc_decl := cidx.classes_by_symbol.get(anc_sym)) is not None:
+                    afp, aqn = anc_decl.file_path, anc_decl.qualname.split('.', 1)[0]
+                    if aqn in synths_by_file.get(afp, {}) and (afp, aqn) not in seen:
+                        queue.append((afp, aqn))
+        # 2. Include dynamic classes referenced in synthetic bases or field/method annotations
+        syn_cls = synths_by_file[fp][nm]
+        ref_idents: set[str] = set()
+        for b in syn_cls.bases:
+            for sub in ast.walk(b):
+                if isinstance(sub, ast.Name):
+                    ref_idents.add(sub.id)
+        for bst in syn_cls.body:
+            if isinstance(bst, ast.AnnAssign):
+                for sub in ast.walk(bst.annotation):
+                    if isinstance(sub, ast.Name):
+                        ref_idents.add(sub.id)
+            elif isinstance(bst, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for arg in (*bst.args.posonlyargs, *bst.args.args, *bst.args.kwonlyargs):
+                    if arg.annotation:
+                        for sub in ast.walk(arg.annotation):
+                            if isinstance(sub, ast.Name):
+                                ref_idents.add(sub.id)
+                if bst.returns:
+                    for sub in ast.walk(bst.returns):
+                        if isinstance(sub, ast.Name):
+                            ref_idents.add(sub.id)
+        for ident in ref_idents:
+            if ident in synths_by_file.get(fp, {}):
+                if (fp, ident) not in seen:
+                    queue.append((fp, ident))
+            elif len(dyn_by_name.get(ident, ())) == 1:
+                dfp, dnm = dyn_by_name[ident][0]
+                if (dfp, dnm) not in seen and ident in snapshot.sources_by_file_path.get(fp, ''):
+                    queue.append((dfp, dnm))
+    return dict(needed)
 
 
 @dataclass(frozen=True, kw_only=True)
 class MaterializeDynamicFactoryOperation(RepositorySourceReprovedOperation):
-    """Materialize dynamic class factory call(s) (`declare_*`, `@register_*`, `make_dataclass`, `new_class`, 3-arg `type()`) into real Python `class` declarations (Pattern 183)."""
+    """Materialize dynamic class factory call(s) (`declare_*`, `@register_*`, `make_dataclass`, `new_class`, 3-arg `type()`) and any upstream dynamic MRO/annotation dependencies root-base-first into real Python `class` declarations (Pattern 183)."""
 
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         file_path = self.target.file_path or ''
         NeedsInput.fail_if(file_path not in snapshot.sources_by_file_path, f'Unknown source path `{file_path}`.', NeededInput.OPERATION)
-        orig_src = snapshot.sources_by_file_path[file_path]
         sym = (self.target.qualname or '').strip()
         lower_all = not sym or sym == '*'
-        new_src, lowered = lower_dynamic_classes_in_source(
-            orig_src,
+        seed_names = frozenset() if lower_all else frozenset({sym.split('.', 1)[0]})
+        needed_by_file = _collect_transitive_dynamic_dependencies(
+            snapshot,
             file_path,
-            frozenset() if lower_all else frozenset({sym.split('.', 1)[0]}),
-            lower_all=lower_all,
+            seed_names,
+            lower_all_in_seed=lower_all,
         )
-        NeedsInput.fail_if(not lowered, f'No dynamic class factory declaration matching `{sym or "*"}` found in `{file_path}`.', NeededInput.PROOF)
-        use_rat = self.rationale_text(f"Materialize dynamic class factory declaration(s) {', '.join(lowered)} into explicit Python `class` statement(s).")
-        return diff_to_nominal_edits(file_path, orig_src, new_src, use_rat)
+        NeedsInput.fail_if(not needed_by_file, f'No dynamic class factory declaration matching `{sym or "*"}` found in `{file_path}`.', NeededInput.PROOF)
+        all_edits: list[NominalSourceEdit] = []
+        all_lowered: list[str] = []
+        for fp, names in sorted(needed_by_file.items()):
+            orig_src = snapshot.sources_by_file_path[fp]
+            is_full_seed = lower_all and fp == file_path
+            new_src, lowered = lower_dynamic_classes_in_source(
+                orig_src,
+                fp,
+                frozenset() if is_full_seed else frozenset(names),
+                lower_all=is_full_seed,
+            )
+            if lowered:
+                all_lowered.extend(lowered)
+                use_rat = self.rationale_text(f"Materialize dynamic class factory declaration(s) {', '.join(lowered)} into explicit Python `class` statement(s).")
+                all_edits.extend(diff_to_nominal_edits(fp, orig_src, new_src, use_rat))
+        NeedsInput.fail_if(not all_lowered, f'No dynamic class factory declaration matching `{sym or "*"}` found in `{file_path}`.', NeededInput.PROOF)
+        return tuple(all_edits)
 
 
 def materialize_dynamic_factory_operation(target_file: str, target_symbol: str = '') -> MaterializeDynamicFactoryOperation:
@@ -947,13 +1100,4 @@ def materialize_dynamic_factory_operation(target_file: str, target_symbol: str =
     )
 
 
-__all__ = (
-    'DynamicTargetLoweringOperation',
-    'MaterializeDynamicFactoryOperation',
-    'SubclassTargetedDynamicLoweringOperation',
-    'diff_to_nominal_edits',
-    'lower_dynamic_classes_in_source',
-    'materialize_dynamic_factory_operation',
-    'prune_unused_factory_imports',
-    'run_with_lowered_dynamic_targets',
-)
+__all__ = ('DynamicTargetLoweringOperation', 'MaterializeDynamicFactoryOperation', 'diff_to_nominal_edits', 'lower_dynamic_classes_in_source', 'materialize_dynamic_factory_operation', 'prune_unused_factory_imports', 'run_with_lowered_dynamic_targets')

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from typing import Any
 import ast
 from collections import defaultdict
 from nominal_refactor_advisor.ast_tools import ParsedModule
@@ -7,7 +8,7 @@ from nominal_refactor_advisor.detectors._relocation_escapes import is_test_modul
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.extract_predicate import narrowing_loss_sites
-from nominal_refactor_advisor.refactors.sibling_predicate import _ClassBodyCollector, _has_skipped_decorator, _is_bool_literal, _is_dunder, _is_none_literal, _iter_method_predicates, _name_only, _terminal_name
+from nominal_refactor_advisor.refactors.sibling_predicate import class_body_collector_visit, _has_skipped_decorator, _is_bool_literal, _is_dunder, _is_none_literal, _iter_method_predicates, _name_only, _terminal_name
 from nominal_refactor_advisor.relocation_observations import ScopedDefinition, function_nodes, optional_annotation, scoped_definitions
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 _MIN_OPTIONAL_PARAMS = 2
@@ -76,18 +77,19 @@ class RepeatedSiblingPredicateDetector(PerModuleIssueDetector):
     finding_spec = finding_spec_template(PatternId.REPEATED_SIBLING_PREDICATE, 'Sibling methods on one class repeat the same non-trivial boolean predicate', 'Three or more sibling methods or staticmethods on the same class duplicate the same non-trivial boolean predicate (such as an `all(...)`/`any(...)` comprehension or compound comparison), restating a shared invariant at every sibling instead of declaring one predicate helper or shared policy method (Paper1 Thm 4.7; IMPL-12).', 'extract the repeated predicate into one shared helper method on the class or policy base', 'three or more distinct non-dunder methods/staticmethods/classmethods on one class evaluating the exact same normalized non-trivial boolean predicate', (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.METHOD_ROLE, ObservationTag.BRANCH_DISPATCH))
     def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
         if is_test_module_path(module.file_path) or 'class ' not in module.source: return []
-        collector = _ClassBodyCollector()
-        collector.visit(module.module)
+        _collector_coll_classes: list[Any] = []
+        _collector_coll_class_bases: dict[Any, Any] = {}
+        class_body_collector_visit(module.module, _f_coll_classes=_collector_coll_classes, _f_coll_class_bases=_collector_coll_class_bases)
         findings: list[RefactorFinding] = []
-        class_names = {qn for qn, _ in collector.classes}
+        class_names = {qn for qn, _ in (_collector_coll_classes)}
         emitted: set[tuple[str, str]] = set()
         family_hits: dict[tuple[str, str], dict[str, tuple[int, str, str]]] = defaultdict(dict)
-        for qn, methods in collector.classes:
+        for qn, methods in (_collector_coll_classes):
             by_key: dict[str, dict[str, tuple[int, str]]] = defaultdict(dict)
             for m in methods:
                 for ln, key, disp in _iter_method_predicates(m): by_key[key].setdefault(m.name, (ln, disp))
             cur, seen = (qn, set())
-            while cur not in seen and (ps := [b for b in collector.class_bases.get(cur, ()) if b in class_names]):
+            while cur not in seen and (ps := [b for b in (_collector_coll_class_bases).get(cur, ()) if b in class_names]):
                 seen.add(cur)
                 cur = ps[0]
             root, cls_sym = (cur, f'{module.module_name}.{qn}')

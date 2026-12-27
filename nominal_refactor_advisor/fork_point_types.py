@@ -31,7 +31,7 @@ from nominal_refactor_advisor.runtime_layout import RuntimeRef
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.heavy_run_progress import BuildingSeedProgress, FailedSeedProgress, HeavyRunProgress, ReadySeedProgress, WaitingOnSeedProgress
 from nominal_refactor_advisor.type_checker_session import AnchorBaselineMeta, PendingTypeErrorsChild, SourceState, TextState, TypeErrors, _repo_relative_path
-from nominal_refactor_advisor.worker_plan import ProcessTreeMemory
+from nominal_refactor_advisor.worker_plan import process_tree_memory_read
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 logger = logging.getLogger(__name__)
 _WARM_IDLE_SECONDS = 600.0
@@ -53,16 +53,12 @@ def _errors_to_rel_map(errors: TypeErrors, repo_root: Path) -> dict[str, tuple[s
     resolved_root = repo_root.resolve()
     return {_repo_relative_path(path, resolved_root): tuple(messages) for path, messages in errors.by_file.items()}
 
-@dataclass(frozen=True)
-class CommitCodeIdentity:
-    fork_point: str
-    code: str
-@dataclass(frozen=True)
-class ForkPointIdentity(CommitCodeIdentity):
-    repo_root: str
 
 @dataclass(frozen=True)
-class ForkPointKey(ForkPointIdentity):
+class ForkPointKey:
+    fork_point: str
+    code: str
+    repo_root: str
     working_directory: Path
     base_sources: str
     mypy_options: str
@@ -86,7 +82,7 @@ class ForkPointKey(ForkPointIdentity):
             packages = sorted(((re.sub('[-_.]+', '-', str(entry['metadata']['name'])).lower(), str(entry['metadata']['version'])) for entry in raw['installed'] if re.sub('[-_.]+', '-', str(entry['metadata']['name'])).lower() != own_package))
             env_values = [env.get(key) for key in ForkPointKey._SEMANTIC_ENV_KEYS]
         except (OSError, ValueError, TypeError, KeyError, AttributeError): return fallback_sha256
-        return hashlib.sha256(json.dumps({'environment': env_values, 'packages': packages}, sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest()
+        return hashlib.sha256(repr({'environment': env_values, 'packages': packages}).encode('utf-8')).hexdigest()
     @staticmethod
     def _normalized_mypy_options_snapshot() -> dict[str, object]:
         options = dict(TypeErrors.options().snapshot())
@@ -423,9 +419,6 @@ class ForkPointBuild(ABC):
             if on_finish is not None: on_finish()
     def seeded_for(self, seed: ForkPointSeed, close_in_child: Sequence[Connection]=()) -> ForkPointBuild: return self
     def start_seeding(self, close_in_child: Sequence[Connection]=()) -> ForkPointBuild: return self
-    def resolve_brokered(self, key: ForkPointKey, head: SourceState, base: SourceState, request_seed: Callable[[], ForkPointBuild], *, baseline_inputs: PythonModuleInputs | None=None) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]:
-        if self._fn_resolve_brokered is not None: return self._fn_resolve_brokered(key, head, base, request_seed, baseline_inputs=baseline_inputs)
-        return self.compared(key, head, base, baseline_inputs=baseline_inputs)
     def resolve_brokered_start(self, key: ForkPointKey, head: SourceState, base: SourceState, start_seed: Callable[[], Callable[[], ForkPointBuild]], *, baseline_inputs: PythonModuleInputs | None=None, on_finish: Callable[[], None] | None=None) -> PendingTypeComparison: return self._fn_resolve_brokered_start(self, key, head, base, start_seed, baseline_inputs=baseline_inputs, on_finish=on_finish) if self._fn_resolve_brokered_start is not None else self.start_compared(key, head, base, baseline_inputs=baseline_inputs, on_finish=on_finish)
     def append_waitable(self, waitables: list[Connection]) -> None: """Append the seed's readiness pipe while serving."""
     def advance_ready(self) -> ForkPointBuild: return self
@@ -504,7 +497,7 @@ class SeedingWarmBuild(ForkPointBuild):
         ready_writer.close()
         logger.info('type errors: started baseline %s (pid %d)', seed.key.fork_point[:8], pid)
         return cls(seed.key, pid, ready_reader, started)
-    def memory_kib(self) -> int: return ProcessTreeMemory.read(self.pid).proportional_kib
+    def memory_kib(self) -> int: return process_tree_memory_read(self.pid)
     def compared(self, key: ForkPointKey, head: SourceState, base: SourceState, *, baseline_inputs: PythonModuleInputs | None=None) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]: raise RuntimeError('A seeding fork point cannot answer before its readiness event')
     def append_waitable(self, waitables: list[Connection]) -> None: waitables.append(self.ready_pipe)
     def advance_ready(self) -> ForkPointBuild:

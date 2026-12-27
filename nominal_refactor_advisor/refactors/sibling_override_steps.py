@@ -296,13 +296,13 @@ class MethodKind(ABC):
     def __call__(self): return self
 
 @dataclass(frozen=True)
-class CallableMethodKind(MethodKind):
+class PlainMethodKind(MethodKind):
     def sibling_receipt_kind(self, expected_kind=None): return None if expected_kind is not None and self != expected_kind else self
 @dataclass(frozen=True)
-class PlainMethodKind(CallableMethodKind): pass
-@dataclass(frozen=True)
-class ClassMethodKind(CallableMethodKind):
+class ClassMethodKind(MethodKind):
     def hook_decorators(self, abstract_decorators): return ('classmethod', *abstract_decorators)
+
+    def sibling_receipt_kind(self, expected_kind=None): return None if expected_kind is not None and self != expected_kind else self
 
 def _propertymethodkind_effective_for_siblings(self, sibling_kinds: Sequence[MethodKind], *, unanswered: bool) -> MethodKind:
     cached = CachedPropertyMethodKind

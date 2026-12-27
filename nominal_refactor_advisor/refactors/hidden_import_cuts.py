@@ -16,12 +16,13 @@ from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.composition_layering import CompositionRootLayering
 from nominal_refactor_advisor.hidden_imports import ClosesCycle, HiddenImportPlan
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.type_only_readers import RetypeTypeOnlyReadsOperation, TypeOnlyRead, TypeOnlyReadRefused
+from nominal_refactor_advisor.refactors.type_only_readers import RetypeTypeOnlyReadsOperation, TypeOnlyRead
 from nominal_refactor_advisor.owner_candidates import ModuleImportGraph, common_package
 from nominal_refactor_advisor.refactors.class_overlap import MovedClosure, RelocationStep, annotation_modes, in_order_edits, in_order_states, relocation_to
 from nominal_refactor_advisor.refactors.hidden_imports import PromoteHiddenImportsOperation
 from nominal_refactor_advisor.refactors.module_move import ImportedNameOwner, RelocateSymbolsToModuleOperation, RelocateSymbolsToNewModuleOperation
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
+from nominal_refactor_advisor.refactors.type_only_readers import NoLowerBase, BaseIsImplementationMixin, TypeCheckerReExport, AliasNotClass
 @dataclass(frozen=True)
 class HubEdge:
     refusal: ClosesCycle
@@ -160,7 +161,7 @@ class HiddenImportCuts:
             left: list[tuple[ClosesCycle, NeedsInput]] = []
             for refusal, need in plan.needs:
                 try: found = TypeOnlyRead.of(self.snapshot, self.imports, refusal)
-                except TypeOnlyReadRefused as missing:
+                except (NoLowerBase, BaseIsImplementationMixin, TypeCheckerReExport, AliasNotClass) as missing:
                     left.append((refusal, missing))
                     continue
                 if found is None:

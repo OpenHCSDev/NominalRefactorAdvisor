@@ -28,19 +28,13 @@ IMPLICIT_PARAMETERS = frozenset((kind.receiver for kind in DispatchReceiver.__su
 SHARED_NAME_LIMIT = 5
 'A call on an arbitrary object resolves to every repository function of its name only when\nthis few share it: a polymorphic family member (`lineage.seed`, 2 definitions) resolves, a\ngeneric verb (`run`, 104 in personal-model) does not.'
 
+
 @dataclass(frozen=True)
-class Event:
+class CallEvent:
     state_write: ClassVar[bool] = False
     line: int
     text: str
     path: tuple[tuple[int, str], ...]
-    def handed_over(self) -> tuple[str, ...]: raise NotImplementedError
-    def invalidates(self, graph: MeasurementGraph, caller: FunctionFacts) -> bool: return self.state_write
-    def targets(self, by_name: Mapping[str, list[FunctionFacts]]) -> list[FunctionFacts]: return []
-    def passed_from(self, caller: FunctionFacts) -> bool: return False
-
-@dataclass(frozen=True)
-class CallEvent(Event):
     name: str
     owner: str
     arguments: tuple[str, ...]
@@ -59,15 +53,33 @@ class CallEvent(Event):
             return [f for f in functions if f.file == self.file] or functions
         return candidates if self.arguments[0] in IMPLICIT_PARAMETERS else [] if self.name in UNRESOLVED_NAMES or len(candidates) > SHARED_NAME_LIMIT else candidates
 @dataclass(frozen=True)
-class WriteEvent(Event):
+class WriteEvent:
+    line: int
+    text: str
+    path: tuple[tuple[int, str], ...]
     _: KW_ONLY
     state_write: object = True
     def handed_over(self): return (self.text,)
+
+    def invalidates(self, graph: MeasurementGraph, caller: FunctionFacts) -> bool: return self.state_write
+
+    def targets(self, by_name: Mapping[str, list[FunctionFacts]]) -> list[FunctionFacts]: return []
+
+    def passed_from(self, caller: FunctionFacts) -> bool: return False
 BindingEvent = partial(WriteEvent, state_write=False)
 @dataclass(frozen=True)
-class ContextBoundaryEvent(Event):
+class ContextBoundaryEvent:
+    line: int
+    text: str
+    path: tuple[tuple[int, str], ...]
     state_write = True
     def handed_over(self): return ()
+
+    def invalidates(self, graph: MeasurementGraph, caller: FunctionFacts) -> bool: return self.state_write
+
+    def targets(self, by_name: Mapping[str, list[FunctionFacts]]) -> list[FunctionFacts]: return []
+
+    def passed_from(self, caller: FunctionFacts) -> bool: return False
 @dataclass(frozen=True)
 class CalledContextExitEvent(ContextBoundaryEvent):
     call: CallEvent
@@ -82,7 +94,7 @@ class FunctionFacts:
     file: str
     line: int
     params: frozenset[str]
-    events: list[Event] = field(default_factory=list)
+    events: list[CallEvent | WriteEvent | ContextBoundaryEvent] = field(default_factory=list)
     forward_loop: bool = False
     mutates: bool = False
     returns_value: bool = False
@@ -143,14 +155,14 @@ def _function_collector(_root: ast.AST, file: str, module_name: str):
         _block(node, 'loop', node.body, (bool(_current) and over in _current[-1].params))
         _block(node, 'else', node.orelse, False)
     def _with(node: ast.With | ast.AsyncWith) -> None:
-        exits: list[Event] = []
+        exits: list[CallEvent | WriteEvent | ContextBoundaryEvent] = []
         for item in node.items:
             _visit(item.context_expr)
             if not _current: continue
             expr_text = _short(ast.unparse(item.context_expr))
             match _calls_by_node.get(item.context_expr):
                 case CallEvent() as call:
-                    exit_event: Event = CalledContextExitEvent(node.end_lineno or node.lineno, expr_text, tuple(_path), call)
+                    exit_event: CallEvent | WriteEvent | ContextBoundaryEvent = CalledContextExitEvent(node.end_lineno or node.lineno, expr_text, tuple(_path), call)
                 case None:
                     _current[-1].events.append(ContextBoundaryEvent(node.lineno, expr_text, tuple(_path)))
                     exit_event = ContextBoundaryEvent(node.end_lineno or node.lineno, expr_text, tuple(_path))
@@ -266,14 +278,14 @@ class MeasurementGraph:
                     self.reaches[caller] = after
                     pending.append(caller)
     def call_mutates(self, event: CallEvent) -> bool: return any((callee.qualname in self.mutating for callee in self._targets[id(event)]))
-    def reached_by(self, event: Event) -> frozenset[str]: return frozenset((measurement for callee in self._targets[id(event)] for measurement in self.reaches.get(callee.qualname, ())))
+    def reached_by(self, event: CallEvent | WriteEvent | ContextBoundaryEvent) -> frozenset[str]: return frozenset((measurement for callee in self._targets[id(event)] for measurement in self.reaches.get(callee.qualname, ())))
 @dataclass(frozen=True)
 class RepeatedMeasurement(DiffGateFinding):
     file: str
     function: str
     argument: str
-    first: Event
-    second: Event
+    first: CallEvent | WriteEvent | ContextBoundaryEvent
+    second: CallEvent | WriteEvent | ContextBoundaryEvent
     measurements: tuple[str, ...]
     pattern_id: ClassVar[PatternId] = PatternId.REPEATED_PURE_MEASUREMENT
     detector_id = 'repeated_pure_measurement'
@@ -289,16 +301,16 @@ class RepeatedMeasurement(DiffGateFinding):
 
 def _short(text: str) -> str: return text if len(text) <= 70 else f'{text[:67]}...'
 
-def measurement_history_clear(entries: dict[str, tuple[Event, frozenset[str]]], roots: dict[str, set[str]]) -> None:
+def measurement_history_clear(entries: dict[str, tuple[CallEvent | WriteEvent | ContextBoundaryEvent, frozenset[str]]], roots: dict[str, set[str]]) -> None:
     entries.clear()
     roots.clear()
 
-def measurement_history_forget(entries: dict[str, tuple[Event, frozenset[str]]], roots: dict[str, set[str]], arguments: tuple[str, ...]) -> None:
+def measurement_history_forget(entries: dict[str, tuple[CallEvent | WriteEvent | ContextBoundaryEvent, frozenset[str]]], roots: dict[str, set[str]], arguments: tuple[str, ...]) -> None:
     for root in {_root(argument) for argument in arguments}:
         for held in roots.pop(root, ()):
             del entries[held]
 
-def measurement_history_remember(entries: dict[str, tuple[Event, frozenset[str]]], roots: dict[str, set[str]], argument: str, event: Event, reached: frozenset[str]) -> None:
+def measurement_history_remember(entries: dict[str, tuple[CallEvent | WriteEvent | ContextBoundaryEvent, frozenset[str]]], roots: dict[str, set[str]], argument: str, event: CallEvent | WriteEvent | ContextBoundaryEvent, reached: frozenset[str]) -> None:
     entries[argument] = (event, reached)
     roots.setdefault(_root(argument), set()).add(argument)
 
@@ -306,7 +318,7 @@ def repeated_measurements(graph: MeasurementGraph, *, only_files: frozenset[str]
     repeats: list[RepeatedMeasurement] = []
     for facts in graph.functions:
         if only_files is not None and facts.file not in only_files: continue
-        _history_entries: dict[str, tuple[Event, frozenset[str]]] = {}
+        _history_entries: dict[str, tuple[CallEvent | WriteEvent | ContextBoundaryEvent, frozenset[str]]] = {}
         _history_roots: dict[str, set[str]] = {}
         for event in facts.events:
             if event.invalidates(graph, facts):

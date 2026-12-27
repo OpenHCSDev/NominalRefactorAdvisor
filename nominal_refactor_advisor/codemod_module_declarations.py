@@ -268,13 +268,9 @@ class NamedSourceTopLevelDeclaration(SourceTopLevelDeclaration):
     def name_span(self, source): return NamedDeclarationSourceAuthority(self.node, source).name_span
     @property
     def destination_boundary(self): return SourceInsertionBoundary.TWO_BLANK_LINES
-@dataclass(frozen=True)
-class AssignedBindingSourceTopLevelDeclarationABC(SourceTopLevelDeclaration):
-    @property
-    def assigned_binding_names(self): return frozenset(self.bound_names)
 
 @dataclass(frozen=True)
-class AssignedSourceTopLevelDeclaration(AssignedBindingSourceTopLevelDeclarationABC):
+class AssignedSourceTopLevelDeclaration(SourceTopLevelDeclaration):
     node: ast.Assign | ast.AnnAssign
     @classmethod
     def from_supported_statement(cls, source_path: str, statement: ast.stmt) -> SourceTopLevelDeclaration | None: return None if SingleAssignmentAndValueNameProjection(statement).pair is None else cls(source_path=source_path, node=cast(ast.Assign | ast.AnnAssign, statement))
@@ -284,6 +280,9 @@ class AssignedSourceTopLevelDeclaration(AssignedBindingSourceTopLevelDeclaration
         if not isinstance((target := (self.node.targets[0] if isinstance(self.node, ast.Assign) else self.node.target)), ast.Name): raise ValueError('Assigned declaration does not have one direct name')
         return SourceTextSpan.from_offsets(SourceTextGeometry(source).required_node_offsets(target))
     def documented_by(self, following): return self if not is_docstring_statement(following) else DocumentedAssignedSourceTopLevelDeclaration(source_path=self.source_path, node=self.node, declaration=self, docstring=cast(ast.Expr, following))
+
+    @property
+    def assigned_binding_names(self): return frozenset(self.bound_names)
 
 def _conditional_branch_statement_probe(node: ast.AST):
     match node:
@@ -299,31 +298,39 @@ def _conditional_declaration_probe(node: ast.AST) -> tuple[ast.If, tuple[str, ..
     return _result if (ExpressionReference.decoded(node.test).terminal_name == 'TYPE_CHECKING' or is_script_guard(node)) or not _all_conditional_branch_declarations((*node.body, *node.orelse)) else _result if not (bound := tuple(dict.fromkeys(LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((node,))))) or '__all__' in bound else (node, bound)
 
 @dataclass(frozen=True)
-class TypeAliasSourceTopLevelDeclaration(AssignedBindingSourceTopLevelDeclarationABC):
+class TypeAliasSourceTopLevelDeclaration(SourceTopLevelDeclaration):
     node: ast.TypeAlias
     @classmethod
     def from_supported_statement(cls, source_path, statement): return None if not isinstance(statement, ast.TypeAlias) else cls(source_path=source_path, node=statement)
     name = AliasProperty[str]('node.name.id')
     def name_span(self, source): return SourceTextSpan.from_offsets(SourceTextGeometry(source).required_node_offsets(self.node.name))
+
+    @property
+    def assigned_binding_names(self): return frozenset(self.bound_names)
 @dataclass(frozen=True)
-class WrappedSourceTopLevelDeclaration(SourceTopLevelDeclaration):
+class DocumentedAssignedSourceTopLevelDeclaration(SourceTopLevelDeclaration):
     declaration: SourceTopLevelDeclaration
-    @classmethod
-    def from_supported_statement(cls, source_path, statement): return None
     name = AliasProperty[str]('declaration.name')
     bound_names = AliasProperty[tuple[str, ...]]('declaration.bound_names')
-    def name_span(self, source): return self.declaration.name_span(source)
     assigned_binding_names = AliasProperty[frozenset[str]]('declaration.assigned_binding_names')
     destination_boundary = AliasProperty[SourceInsertionBoundary]('declaration.destination_boundary')
-@dataclass(frozen=True)
-class DocumentedAssignedSourceTopLevelDeclaration(WrappedSourceTopLevelDeclaration):
     docstring: ast.Expr
     @cached_property
     def source_span(self): return ExtendedNodeSpan(self.node, decorator_policy=Include, through=self.docstring)
     @property
     def statements(self): return (*self.declaration.statements, self.docstring)
+
+    @classmethod
+    def from_supported_statement(cls, source_path, statement): return None
+
+    def name_span(self, source): return self.declaration.name_span(source)
 @dataclass(frozen=True)
-class SingledispatchSourceTopLevelDeclaration(WrappedSourceTopLevelDeclaration):
+class SingledispatchSourceTopLevelDeclaration(SourceTopLevelDeclaration):
+    declaration: SourceTopLevelDeclaration
+    name = AliasProperty[str]('declaration.name')
+    bound_names = AliasProperty[tuple[str, ...]]('declaration.bound_names')
+    assigned_binding_names = AliasProperty[frozenset[str]]('declaration.assigned_binding_names')
+    destination_boundary = AliasProperty[SourceInsertionBoundary]('declaration.destination_boundary')
     companions: tuple[ast.stmt, ...]
     statement_runs: tuple[tuple[ast.stmt, ...], ...]
     handlers = AliasProperty[tuple[ast.stmt, ...]]('companions')
@@ -333,8 +340,18 @@ class SingledispatchSourceTopLevelDeclaration(WrappedSourceTopLevelDeclaration):
     def source_spans(self): return tuple((SourceNodeSpan(run[0], decorator_policy=Include) if len(run) == 1 else ExtendedNodeSpan(run[0], decorator_policy=Include, through=run[-1]) for run in self.statement_runs))
     @property
     def statements(self): return (*self.declaration.statements, *self.companions)
+
+    @classmethod
+    def from_supported_statement(cls, source_path, statement): return None
+
+    def name_span(self, source): return self.declaration.name_span(source)
 @dataclass(frozen=True)
-class CarryingSourceTopLevelDeclaration(WrappedSourceTopLevelDeclaration):
+class CarryingSourceTopLevelDeclaration(SourceTopLevelDeclaration):
+    declaration: SourceTopLevelDeclaration
+    name = AliasProperty[str]('declaration.name')
+    bound_names = AliasProperty[tuple[str, ...]]('declaration.bound_names')
+    assigned_binding_names = AliasProperty[frozenset[str]]('declaration.assigned_binding_names')
+    destination_boundary = AliasProperty[SourceInsertionBoundary]('declaration.destination_boundary')
     carried: tuple[ast.stmt, ...]
     @cached_property
     def source_span(self): return ExtendedNodeSpan(self.node, decorator_policy=Include, through=self.carried[-1])
@@ -342,6 +359,11 @@ class CarryingSourceTopLevelDeclaration(WrappedSourceTopLevelDeclaration):
     def source_spans(self): return (*(base_spans := self.declaration.source_spans)[:-1], ExtendedNodeSpan(base_spans[-1].node, decorator_policy=Include, through=self.carried[-1]))
     @property
     def statements(self): return (*self.declaration.statements, *self.carried)
+
+    @classmethod
+    def from_supported_statement(cls, source_path, statement): return None
+
+    def name_span(self, source): return self.declaration.name_span(source)
 
 def _top_level_function_names(module: ast.Module) -> frozenset[str]: return frozenset((statement.name for statement in module.body if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) and statement.name != '_'))
 

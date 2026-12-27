@@ -56,7 +56,3 @@ class RefactorRecipeOperation(SourceRewritePlanItem, DiscriminatedPayloadRecord,
     def factoring_follow_ups(self, *, net_loc_delta: int, classes_delta: int) -> tuple[str, ...]:
         _ = (net_loc_delta, classes_delta)
         return ()
-
-@dataclass(frozen=True, kw_only=True)
-class SourcePayloadOperation(RefactorRecipeOperation):
-    source: str

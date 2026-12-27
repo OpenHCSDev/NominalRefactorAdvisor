@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import ast
+def _to_native_payload(obj):
+    return obj.to_payload() if hasattr(obj, 'to_payload') else asdict(obj)
+
+
 import pickle
 from pathlib import Path
 from unittest.mock import patch
@@ -10,7 +15,7 @@ from nominal_refactor_advisor.analysis import StructuralProgress, _prewarm_compa
 from nominal_refactor_advisor.ast_tools import PreSerializedCacheDigest, parse_python_module_roots
 from nominal_refactor_advisor.cache_checkout import CheckoutRelocation
 from nominal_refactor_advisor.class_index import CompactModuleClassProjectionFamily
-from nominal_refactor_advisor.json_reports import json_report_object
+from dataclasses import asdict
 from nominal_refactor_advisor.product_flow import (
     CompactBindingTarget,
     CompactProductFlowModuleProjectionFamily,
@@ -23,7 +28,7 @@ def test_source_byte_span_and_compact_binding_target_are_slotted() -> None:
     span = SourceByteSpan(start_line_index=1, end_line_index=2, start_byte=10, end_byte=25)
     assert not hasattr(span, "__dict__")
     assert pickle.loads(pickle.dumps(span, protocol=pickle.HIGHEST_PROTOCOL)) == span
-    encoded = json_report_object(span)
+    encoded = _to_native_payload(span)
     assert SourceByteSpan.from_json_value(encoded) == span
 
     target = CompactBindingTarget("value")

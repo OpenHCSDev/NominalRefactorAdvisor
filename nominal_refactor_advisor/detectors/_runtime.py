@@ -32,7 +32,7 @@ from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.declaration_dependencies import ModuleLexicalDependencyProjection
 from nominal_refactor_advisor.declared_family import ForeignAdapter
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
-from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactClassProjectionContextCandidateDetector, CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, CompactModuleProjectionDetectorMixin, CompactMultiProjectionCandidateDetector, CompactProjectionGroups, ConcreteConfigFieldProbeCandidate, ConfiguredModuleCollectorCandidateDetector, DetectorConfig, FocusedCompactScopeContext, IssueDetector, LatentImplementationRosterCandidate, LineWitnessCandidate, ManualConcreteSubclassRosterCandidate, ModuleBuilderCallShapes, ModuleCollectorCandidateDetector, PerModuleIssueDetector, PredicateSelectedConcreteFamilyCandidate, RequireAnyTargetProjectionMixin, SemanticMirrorIssueDetector, SsotAuthorityBoundaryDetector, _module_builder_call_shapes, _typed_family_items, _zipped_evidence, certified_spec, finding_spec_template, high_confidence_certified_spec, high_confidence_spec
+from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactClassProjectionContextCandidateDetector, CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, CompactModuleProjectionDetectorMixin, CompactMultiProjectionCandidateDetector, CompactProjectionGroups, ConcreteConfigFieldProbeCandidate, ConfiguredModuleCollectorCandidateDetector, DetectorConfig, FocusedCompactScopeContext, IssueDetector, LatentImplementationRosterCandidate, LineWitnessCandidate, ManualConcreteSubclassRosterCandidate, module_builder_call_shapes_calling, module_builder_call_shapes_derive, ModuleCollectorCandidateDetector, PerModuleIssueDetector, PredicateSelectedConcreteFamilyCandidate, RequireAnyTargetProjectionMixin, SemanticMirrorIssueDetector, SsotAuthorityBoundaryDetector, _module_builder_call_shapes, _typed_family_items, _zipped_evidence, certified_spec, finding_spec_template, high_confidence_certified_spec, high_confidence_spec
 from nominal_refactor_advisor.detectors._helpers import _concrete_config_field_probe_candidates, _guarded_wrapper_spec_pairs
 from nominal_refactor_advisor.detectors._substrate_support import _constant_string
 from nominal_refactor_advisor.enum_keyed_query import EnumKeyedDerivedMapFacadeComponent, EnumKeyedDerivedMapFacadeModuleProjectionFamily
@@ -51,7 +51,7 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 from nominal_refactor_advisor.refactors.autoregister import ManualClassRegistrationFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
-from nominal_refactor_advisor.refactors.dispatch_polymorphism import LiteralDispatchFindingRecipeSynthesizer, LiteralDispatchLeadRecipeSynthesizer
+from nominal_refactor_advisor.refactors.dispatch_polymorphism import LiteralDispatchFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.enum_switch_push import evaluate_enum_switch_finding
 from nominal_refactor_advisor.refactors.finding_recipes import DescentFindingRecipeSynthesizer, FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, KeyedMirrorFindingRecipeSynthesizer, ParallelMirroredLeafFamilyFindingRecipeSynthesizer, SemanticMirrorFindingRecipeEvaluator, SourceContextFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.function_operations import FoldAdapterBindChainOperation, ProjectStaticCallsToAdapterOperation, RouteForeignFamilyFilterOperation
@@ -423,7 +423,7 @@ class RepeatedBuilderCallShapeProjectionFamily(CollectedFamily[BuilderCallShape]
     report_presence_predicate = staticmethod(lambda items, config: bool(items))
     source_collector = staticmethod(_native_repeated_builder_call_shapes)
     source_demand_collector = staticmethod(lambda sm, si, d: None if (bs := _native_repeated_builder_call_shapes(sm, si)) is None else list(_require_builder_demand(d).project(tuple(bs))))
-    ast_demand_collector = staticmethod(lambda m, d: list((rd := _require_builder_demand(d)).project(m.fact(ModuleBuilderCallShapes).calling(rd.callee_names))))
+    ast_demand_collector = staticmethod(lambda m, d: list((rd := _require_builder_demand(d)).project(module_builder_call_shapes_calling(m.fact(module_builder_call_shapes_derive), rd.callee_names))))
 
     @classmethod
     def project_cached_demand(cls, items: tuple[object, ...], demand: object) -> tuple[BuilderCallShape, ...]:
@@ -927,7 +927,8 @@ class ExactTypeGuardInheritanceRetreatDetector(CompactClassRepositoryCandidateDe
 def _source_spelled_elif(lines: list[str], line: int) -> bool:
     return bool(re.match('\\s*elif\\b', lines[line - 1]))
 
-class StringLiteralDispatchOwnershipLeadDetector(PerModuleIssueDetector, LiteralDispatchLeadRecipeSynthesizer):
+class StringLiteralDispatchOwnershipLeadDetector(PerModuleIssueDetector, LiteralDispatchFindingRecipeSynthesizer):
+    non_convertible_needs = NeededInput.SOURCE_CHANGE
     finding_spec = finding_spec_template(PatternId.SOURCE_BACKED_DISPATCH_LEAD, 'String case ladder is a candidate for case ownership', 'Original ordered string cases suggest a possible behavior-bearing family. If the domain contract admits those variants and behavior, the destination is concrete case-owned subclasses of a public ABC with shared implementation inherited, not another enum-plus-switch. Source syntax alone does not establish the family, input domain, binding, effects or equivalence.', 'candidate case ownership and a source-bound whole-migration decision; no automatic async or method recipe', 'original string case comparisons in one source-spelled if/elif ladder; required and forbidden case-consumer pairs remain OPEN', (CapabilityTag.PROVENANCE,), (ObservationTag.LITERAL_ID_DISPATCH, ObservationTag.PARTIAL_VIEW))
 
     def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
@@ -959,7 +960,8 @@ class StringLiteralDispatchOwnershipLeadDetector(PerModuleIssueDetector, Literal
             findings.append(self.build_finding(f'source-ordered string cases {tuple(cases)} on `{axis_expr}` in {symbol}; unmatched original guards (including root) {tuple(unresolved)}; chain-local else rows {len(chain_else)}, else_nested_if {any((isinstance(i, ast.If) for i in chain_else))} OPEN, trailing sibling rows {len(trailing)} OPEN; binding, effects and domain relation OPEN.', ev, metrics=DispatchCountMetrics.from_literal_family(axis_expr, tuple(cases))))
         return findings
 
-class GuardedStringCaseOwnershipLeadDetector(PerModuleIssueDetector, LiteralDispatchLeadRecipeSynthesizer):
+class GuardedStringCaseOwnershipLeadDetector(PerModuleIssueDetector, LiteralDispatchFindingRecipeSynthesizer):
+    non_convertible_needs = NeededInput.SOURCE_CHANGE
     finding_spec = finding_spec_template(PatternId.SOURCE_BACKED_DISPATCH_LEAD, 'Selected guarded string cases suggest a variant ownership question', 'Repeated kind checks inside guarded event handling can indicate behavior separated from its nominal variant. For an admitted behavior-bearing family, concrete variants own facts and behavior under a public ABC and inherit shared implementation; independent guards, order and effects cannot be erased from this observation.', 'selected source-backed guarded case sites; full source coverage, domain relation, effects and any whole-migration recipe remain OPEN', 'original equality conjuncts grouped by lexical source owner and axis, without equating distinct decision roots', (CapabilityTag.PROVENANCE,), (ObservationTag.LITERAL_ID_DISPATCH, ObservationTag.PARTIAL_VIEW))
 
     def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:

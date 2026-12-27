@@ -12,15 +12,30 @@ from nominal_refactor_advisor.ast_field_decoders import end_column_offsets
 from nominal_refactor_advisor.ast_projection import ast_line_span, iter_ast_preorder
 from nominal_refactor_advisor.codemod_import_scopes import ImportStatement, ModuleImportScope, TypeCheckingGuardProjection
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.codemod_source_edits import KeyedSourceEditCoalescence, PhysicalSourceEdit, PhysicalSourceEditConflictError, SingleFileNominalSourceEditABC, SourceInsertion, SourceLineSpan, SourceSpanDeletion, SourceSpanReplacement, SourceTextGeometry, SourceTextSpan
+from nominal_refactor_advisor.codemod_source_edits import (
+    KeyedSourceEditCoalescence,
+    PhysicalSourceEdit,
+    PhysicalSourceEditConflictError,
+    SourceInsertion,
+    SourceLineSpan,
+    SourceSpanDeletion,
+    SourceSpanReplacement,
+    SourceTextGeometry,
+    SourceTextSpan,
+)
 from nominal_refactor_advisor.codemod_spacing import DestinationInsertionSpacing, SourceInsertionLayer
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
-from nominal_refactor_advisor.lexical_bindings import ImportAlias as ImportAlias, ImportBoundNameProjection, ImportDeclarationABC, ImportFromModuleName as ImportFromModuleName
+from nominal_refactor_advisor.lexical_bindings import (
+    ImportAlias as ImportAlias,
+    ImportBoundNameProjection,
+    ImportFromModuleName as ImportFromModuleName,
+)
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 from functools import partial
+from nominal_refactor_advisor.lexical_bindings import ModuleImportDeclaration, FromImportDeclaration
 
 class ImportBlockInsertionPointABC(ABC):
     file_path: str
@@ -44,7 +59,7 @@ class ImportBlockInsertionPointABC(ABC):
     def previous_import_statement(self) -> ImportStatement | None: return imports[-1] if (imports := self.leading_import_statements) else None
     def source_for_insertion(self, *, source: str, slot: ImportInsertionSlot, additions: tuple[RequestedImportStatement, ...]) -> str:
         existing_imports = self.leading_import_statements
-        inserted_source = RequestedImportBlock(additions, self.file_path).source_after(slot.previous_statement(self))
+        inserted_source = requested_import_block_source_after(slot.previous_statement(self), _f_statements=additions, _f_file_path=self.file_path)
         if slot.index < len(existing_imports) and additions[-1].source_group_in(self.file_path) is not RequestedImportStatement(existing_imports[slot.index]).source_groups_in(self.file_path)[0]:
             inserted_source += '\n' * max(0, 1 - DestinationInsertionSpacing.from_source(source, slot.line_number(self), inserted_source_is_import_block=True).following_blank_line_count)
         return inserted_source
@@ -206,12 +221,15 @@ def _obsolete_names_in_tree(root: ast.AST, replaced_spans: tuple[_AstNodeSpan, .
     return frozenset(_partitioner_removed_names - _partitioner_outside_names - introduced_names)
 
 @dataclass(frozen=True, kw_only=True)
-class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEditABC):
+class ModuleImportMutation(KeyedSourceEditCoalescence):
+    file_path: str
     additions: tuple[RequestedImportStatement, ...] = ()
     removals: tuple[ImportNameRemoval, ...] = ()
     bound_name_removals: tuple[ImportBoundNameRemoval, ...] = ()
     deferred_expression_prunes: tuple[DeferredExpressionImportPrune, ...] = ()
     coalescence_key = AliasProperty[str]('file_path')
+    @property
+    def affected_file_paths(self) -> tuple[str, ...]: return (self.file_path,)
     @classmethod
     def from_source(cls, *, file_path: str, import_source: str, scope: ModuleImportScope=ModuleImportScope.RUNTIME, rationale: str='') -> ModuleImportMutation:
         if not (requested := RequestedImportStatement.from_source(import_source, scope=scope)): raise ValueError('Module import mutations require import statements')
@@ -418,8 +436,8 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
             import_boundary_index = len(insertion_point.leading_import_statements)
             boundary_runtime_additions = tuple((_addition for _addition in runtime_additions if insertion_point.insertion_index_for(_addition) == import_boundary_index))
             preceding_runtime_additions = tuple((_addition for _addition in runtime_additions if insertion_point.insertion_index_for(_addition) != import_boundary_index))
-            runtime_source = RequestedImportBlock(boundary_runtime_additions, self.file_path).source_after(insertion_point.previous_import_statement)
-            guarded_source = RequestedImportBlock(guarded_additions, self.file_path).source_after(None)
+            runtime_source = requested_import_block_source_after(insertion_point.previous_import_statement, _f_statements=boundary_runtime_additions, _f_file_path=self.file_path)
+            guarded_source = requested_import_block_source_after(None, _f_statements=guarded_additions, _f_file_path=self.file_path)
             inserted_source = f"{runtime_source}{('\n' if runtime_source or insertion_point.previous_import_statement is not None else '')}if {reference_source}:\n{_indent_source(guarded_source, '    ')}"
             insertion_line = insertion_point.line_number
             return (*self._runtime_import_insertions(source, module, preceding_runtime_additions), SourceInsertion(file_path=self.file_path, insertion_line=insertion_line, layer=SourceInsertionLayer.IMPORTS, inserted_lines=SourceTextGeometry(source).generated_lines(inserted_source.rstrip('\n') + DestinationInsertionSpacing.from_source(source, insertion_line, inserted_source_is_import_block=False).trailing_separator), rationale=self.rationale or f'Ensure type-checking imports exist in {self.file_path!r}.', contributors=self.contributors, origins=self.origins))
@@ -460,7 +478,7 @@ class ImportSourceGroup(AttributedStrEnum):
     _reference_matcher: Callable[[ImportFromModuleName, frozenset[str]], bool]
     canonical_rank = AliasProperty('_canonical_rank')
     @classmethod
-    def from_declaration(cls, declaration: ImportDeclarationABC, first_party: frozenset[str]) -> tuple[ImportSourceGroup, ...]: return (cls.FUTURE,) if declaration.is_future_import else tuple(dict.fromkeys((cls.from_module_reference(reference, first_party) for reference in declaration.module_references)))
+    def from_declaration(cls, declaration: ModuleImportDeclaration | FromImportDeclaration, first_party: frozenset[str]) -> tuple[ImportSourceGroup, ...]: return (cls.FUTURE,) if declaration.is_future_import else tuple(dict.fromkeys((cls.from_module_reference(reference, first_party) for reference in declaration.module_references)))
     @classmethod
     def from_module_reference(cls, reference: ImportFromModuleName, first_party: frozenset[str]) -> ImportSourceGroup:
         if len((matches := tuple((group for group in cls if group._reference_matcher(reference, first_party))))) != 1: raise ValueError(f'Import reference has no unique canonical source group: {reference.source!r}')
@@ -471,7 +489,7 @@ class RequestedImportStatement:
     statement: ast.Import | ast.ImportFrom
     scope: ModuleImportScope = ModuleImportScope.RUNTIME
     @cached_property
-    def declaration(self) -> ImportDeclarationABC: return ImportBoundNameProjection(self.statement).declaration
+    def declaration(self) -> ModuleImportDeclaration | FromImportDeclaration: return ImportBoundNameProjection(self.statement).declaration
     @classmethod
     def from_source(cls, source: str, *, scope: ModuleImportScope=ModuleImportScope.RUNTIME) -> tuple[RequestedImportStatement, ...]:
         module = ast.parse(source, filename='<requested-import>')
@@ -500,24 +518,20 @@ class RequestedImportStatement:
         if len(self.statement.names) != 1: raise ValueError(f"An import of {len(self.statement.names)} names needs its file's layout: {ast.unparse(self.statement)!r}")
         return self._rendered(OneLineImportLayout())
     def _rendered(self, layout: ImportLayout) -> str:
-        return ''.join((f'import {ImportFromSource.alias_source(alias)}\n' for alias in self.statement.names)) if isinstance(self.statement, ast.Import) else ImportFromSource(module_name=ImportFromModuleName.from_node(self.statement).source, aliases=tuple(self.statement.names), layout=layout).source
+        return ''.join((f'import {import_from_source_alias_source(alias)}\n' for alias in self.statement.names)) if isinstance(self.statement, ast.Import) else import_from_source_source(_f_module_name=ImportFromModuleName.from_node(self.statement).source, _f_aliases=tuple(self.statement.names), _f_layout=layout)
     def with_aliases(self, aliases: Iterable[ImportAlias]) -> RequestedImportStatement:
         alias_nodes = [alias.ast_alias for alias in aliases]
         return RequestedImportStatement(ast.copy_location(ast.Import(names=alias_nodes), self.statement), scope=self.scope) if isinstance(self.statement, ast.Import) else RequestedImportStatement(ast.copy_location(ast.ImportFrom(module=self.statement.module, names=alias_nodes, level=self.statement.level), self.statement), scope=self.scope)
 
-@dataclass(frozen=True)
-class RequestedImportBlock:
-    statements: tuple[RequestedImportStatement, ...]
-    file_path: str
-    def source_after(self, previous_statement: ast.Import | ast.ImportFrom | None) -> str:
-        previous = RequestedImportStatement(previous_statement) if previous_statement is not None else None
-        source_parts: list[str] = []
-        for statement in self.statements:
-            prev_groups = previous.source_groups_in(self.file_path) if previous is not None else ()
-            if prev_groups and prev_groups[-1] is not statement.source_group_in(self.file_path): source_parts.append('\n')
-            source_parts.append(statement.source_in(self.file_path))
-            previous = statement
-        return ''.join(source_parts)
+def requested_import_block_source_after(previous_statement: ast.Import | ast.ImportFrom | None, *, _f_statements: tuple[RequestedImportStatement, ...], _f_file_path: str) -> str:
+    previous = RequestedImportStatement(previous_statement) if previous_statement is not None else None
+    source_parts: list[str] = []
+    for statement in _f_statements:
+        prev_groups = previous.source_groups_in(_f_file_path) if previous is not None else ()
+        if prev_groups and prev_groups[-1] is not statement.source_group_in(_f_file_path): source_parts.append('\n')
+        source_parts.append(statement.source_in(_f_file_path))
+        previous = statement
+    return ''.join(source_parts)
 
 @dataclass(frozen=True, kw_only=True)
 class ImportLayout(ABC):
@@ -549,14 +563,11 @@ class FittedImportLayout(ImportLayout):
     line_length: int
     def fits_one_line(self, line, alias_sources): return len(alias_sources) == 1 or len(line) - 1 <= self.line_length
 ColumnImportLayout = ImportLayout(_fn_fits_one_line=lambda line, alias_sources: len(alias_sources) == 1)
-@dataclass(frozen=True)
-class ImportFromSource:
-    module_name: str
-    aliases: tuple[ast.alias, ...]
-    layout: ImportLayout
-    @property
-    def source(self): return '' if not self.aliases else self.layout.render(f'from {self.module_name} import ', self.alias_sources)
-    @property
-    def alias_sources(self): return tuple((self.alias_source(alias) for alias in self.aliases))
-    @staticmethod
-    def alias_source(alias): return ImportAlias.from_alias(alias).source
+def import_from_source_source(*, _f_module_name: str, _f_aliases: tuple[ast.alias, ...], _f_layout: ImportLayout):
+    return '' if not _f_aliases else _f_layout.render(f'from {_f_module_name} import ', import_from_source_alias_sources(_f_module_name=_f_module_name, _f_aliases=_f_aliases, _f_layout=_f_layout))
+
+def import_from_source_alias_sources(*, _f_module_name: str, _f_aliases: tuple[ast.alias, ...], _f_layout: ImportLayout):
+    return tuple((import_from_source_alias_source(alias) for alias in _f_aliases))
+
+def import_from_source_alias_source(alias):
+    return ImportAlias.from_alias(alias).source

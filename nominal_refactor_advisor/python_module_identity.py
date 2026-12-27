@@ -8,8 +8,9 @@ from functools import cached_property, lru_cache
 from os.path import abspath
 from pathlib import Path, PurePath
 from nominal_refactor_advisor.scan_cache import ScanCache
-from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME, SourceFileIdentity, source_path_is_package_init
+from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME, source_path_is_package_init
 from nominal_refactor_advisor.value_graph import StoredDataclassState
+from nominal_refactor_advisor.source_identity import resolved_source_path_text, source_path_text
 
 class PythonImportNamespace(ABC):
     import_name: str
@@ -22,7 +23,7 @@ class PythonImportNamespace(ABC):
         except ImportError: return None
 
 @dataclass(frozen=True)
-class PythonModulePathIdentity(StoredDataclassState, PythonImportNamespace, SourceFileIdentity):
+class PythonModulePathIdentity(StoredDataclassState, PythonImportNamespace):
     path: Path
     import_name: str
     @classmethod
@@ -67,6 +68,18 @@ class PythonModulePathIdentity(StoredDataclassState, PythonImportNamespace, Sour
     def declared_resolved_path(self) -> Path:
         _ = self.declared_import_root
         return self.resolved_path
+
+    @property
+    def is_package_init(self):
+        return source_path_is_package_init(self.path)
+
+    @cached_property
+    def file_path(self):
+        return source_path_text(self.path)
+
+    @cached_property
+    def resolved_file_path(self):
+        return resolved_source_path_text(self.path)
 
 class PythonStubPackageModulePathIdentity(PythonModulePathIdentity):
     @property

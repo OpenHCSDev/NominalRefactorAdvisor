@@ -9,7 +9,7 @@ from collections import defaultdict
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import ClassVar, cast
+from typing import Any, ClassVar, cast
 from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.annotation_semantics import NominalAnnotationSourceAuthority, TypeWrapper
 from nominal_refactor_advisor.ast_field_decoders import TYPE_PARAMETERS, declared_annotations, optional_values, variadic_parameters
@@ -24,9 +24,7 @@ from nominal_refactor_advisor.observation_shapes import LinenoSymbolObservationM
 from nominal_refactor_advisor.probe_owner import ProbeOwner, ProbeOwnerResolver, UnresolvedProbeOwner
 from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes, name_id
-class _DualMethod:
-    def __init__(self, fn): self._fn = fn
-    def __get__(self, obj, owner=None): return self._fn.__get__(owner if obj is None else obj)
+from nominal_refactor_advisor.descriptor_algebra import DualMethod as _DualMethod
 
 _name_id_or_none = name_id
 
@@ -157,7 +155,7 @@ class TypedReturnChurchRole(ReturnParamChurchRole):
 @dataclass(frozen=True)
 class ChurchDispatchDeclaration:
     member: str
-    role: type[ChurchDispatchRole]
+    role: Any
     parameter: str
     lineno: int
 _PARAMETRIC_QUALIFIED_ANNOTATIONS = frozenset({'typing.Any', 'typing_extensions.Any', 'builtins.object', 'typing.Callable', 'collections.abc.Callable'})
@@ -280,18 +278,21 @@ def _class_shape_family_collect(parsed_module: ParsedModule) -> list[ClassShapes
 ClassShapeFamily = collected_family('ClassShapeFamily', _class_shape_family_collect, item_type=ClassShapesModule)
 
 @dataclass(frozen=True)
-class MemberUse(LinenoSymbolObservationMixin):
+class BranchRead(LinenoSymbolObservationMixin):
     file_path: str
     lineno: int
     symbol: str
     member: str
     receiver: ProbeOwner
-@dataclass(frozen=True)
-class BranchRead(MemberUse):
     called: bool
     body_sources: tuple[str, ...]
 @dataclass(frozen=True)
-class LambdaCall(MemberUse):
+class LambdaCall(LinenoSymbolObservationMixin):
+    file_path: str
+    lineno: int
+    symbol: str
+    member: str
+    receiver: ProbeOwner
     lambdas: int
 @dataclass(frozen=True)
 class ConsumerShapesModule:

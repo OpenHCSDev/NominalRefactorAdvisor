@@ -21,7 +21,16 @@ from nominal_refactor_advisor.audit.identity import TypePositions
 from nominal_refactor_advisor.audit.lexical import DecoratorBinding, ModuleScope, Scope
 from nominal_refactor_advisor.audit.measures import ForeignAttributeProbe, Headline, MechanismOwners, NodeCount, PatternMeasure
 from nominal_refactor_advisor.audit.project import Project
-from nominal_refactor_advisor.audit.gate import CleanChangedLines, LocatedSource, NamePosition, OccurrenceMeasure, OncePerSite, PerFileMeasure, PerFileModuleMeasure, PerFileOccurrenceMeasure, RosterPosition
+from nominal_refactor_advisor.audit.gate import (
+    CleanChangedLines,
+    LocatedSource,
+    NamePosition,
+    OccurrenceMeasure,
+    PerFileMeasure,
+    PerFileModuleMeasure,
+    PerFileOccurrenceMeasure,
+    RosterPosition,
+)
 from nominal_refactor_advisor.audit.repository import ChangedSource
 from nominal_refactor_advisor.ast_projection import visit_children
 def _metadata_key_count(node: ast.AST) -> int:
@@ -38,7 +47,7 @@ class StringFieldMetadata(PerFileOccurrenceMeasure):
         metadata = inspect.getattr_static(dataclasses.Field, 'metadata').__name__
         return sum((_metadata_key_count(keyword.value) for keyword in typing.cast(ast.Call, node).keywords if keyword.arg == metadata))
 
-class PlainStrIdAnnotation(OncePerSite, PerFileOccurrenceMeasure):
+class PlainStrIdAnnotation(PerFileOccurrenceMeasure):
     @staticmethod
     def sites(repo: Project, module: ModuleScope) -> Iterator[ast.AST]:
         for node in ast.walk(module.tree):
@@ -54,6 +63,10 @@ class PlainStrIdAnnotation(OncePerSite, PerFileOccurrenceMeasure):
                     case ast.BinOp(left=inner, op=ast.BitOr(), right=ast.Constant(value=None)) | ast.BinOp(left=ast.Constant(value=None), op=ast.BitOr(), right=inner): annotation = inner
                     case ast.Subscript(value=ast.Name(id=TypePositions.annotated) | ast.Attribute(attr=TypePositions.annotated), slice=ast.Tuple(elts=[inner, *_])): annotation = inner
                     case _: break
+
+    @staticmethod
+    def occurrences(node):
+        return 1
 
 def _own_instance_writes(_roots, instance: str):
     _s_found = []
@@ -419,7 +432,7 @@ class CodecSubclass(PerFileOccurrenceMeasure, NodeCount):
             case ast.ClassDef(bases=bases): return int(any((CodecSubclass.codec_base(base) for base in bases)))
         return 0
 
-class StoreLockCalls(OncePerSite, PerFileOccurrenceMeasure):
+class StoreLockCalls(PerFileOccurrenceMeasure):
     qualified: typing.ClassVar[frozenset[tuple[str, str]]] = frozenset({(fcntl.__name__, fcntl.flock.__name__)})
     @classmethod
     def sites(cls, repo: Project, module: ModuleScope) -> Iterator[ast.AST]:
@@ -429,6 +442,10 @@ class StoreLockCalls(OncePerSite, PerFileOccurrenceMeasure):
             match node:
                 case ast.Call(func=ast.Attribute(value=ast.Name(id=owner), attr=name)) if (owner, name) in cls.qualified: yield node
                 case ast.Call(func=ast.Attribute(attr=name)) | ast.Call(func=ast.Name(id=name)) if name in functions: yield node
+
+    @staticmethod
+    def occurrences(node):
+        return 1
 
 class UnannotatedParameter(PerFileOccurrenceMeasure):
     @staticmethod

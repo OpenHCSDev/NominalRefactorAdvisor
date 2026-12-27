@@ -1,7 +1,6 @@
 from __future__ import annotations
 import argparse
 import hashlib
-import json
 import math
 import pickle
 import re
@@ -23,7 +22,11 @@ from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryInd
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import CallSiteTuple, ClassMemberTuple, QueryClassRecord, UseAccess, _is_receiver_param_name, matches_subtrees, normalize_subtree_prefixes
 from nominal_refactor_advisor.query_report_rows import QueryReportRow
-from nominal_refactor_advisor.query_verbs.base import IndexRepoMap, MergedSiblingsQueryVerbMixin, PlanEmittingQueryMixin, _OptionalTargetQueryVerb
+from nominal_refactor_advisor.query_verbs.base import (
+    IndexRepoMap,
+    MergedSiblingsQueryVerbMixin,
+    _OptionalTargetQueryVerb,
+)
 from nominal_refactor_advisor.query_verbs.family_shared_work import NO_STATEMENT_REGION_MATCH, StatementRegionMatch, _CallableMap, _callables_from_parsed_module, _store_locator_cache_entry, is_pure_literal_data_callable, match_cluster_statement_regions_cached
 from nominal_refactor_advisor.query_verbs.shared_members import _UNHOISTABLE_DUNDER_METHODS, SharedDeclarations, _pascal_token
 from nominal_refactor_advisor.query_verbs.sinks import SinkReach, _AllSinkCategory, _InterproceduralCallResolver
@@ -101,13 +104,9 @@ class _DisjointRelation(_ConvergenceRelation):
     @classmethod
     def included_under(cls, *, convergent_only): return not convergent_only
 
-@dataclass(frozen=True)
-class _ClusterRow(QueryReportRow, ABC):
-    @abstractmethod
-    def member_keys(self): return None
 
 @dataclass(frozen=True)
-class _ParallelMethodCluster(_ClusterRow):
+class _ParallelMethodCluster(QueryReportRow, ABC):
     method: str
     params: tuple[str, ...]
     member_count: int
@@ -136,7 +135,7 @@ class _ScopeMotifProfile:
         return self.rel_file != other.rel_file and kernel in shared_loop_ops and (len(shared_loop_ops) >= _MIN_SHARED_LOOP_OPS)
 
 @dataclass(frozen=True)
-class _MotifClusterRow(_ClusterRow):
+class _MotifClusterRow(QueryReportRow, ABC):
     relation: str
     relation_detail: str
     is_convergent: bool
@@ -494,7 +493,7 @@ def _find_parallel_motif_clusters(index: RepositoryQueryIndex, subtrees: Sequenc
     rows.sort(key=lambda row: (1 if row.is_local_only and row.estimated_removable_loc < 25 else 0, -row.blast_radius_score, rel_rank.get(row.relation, 9), -row.member_count, -row.score, -len(row.shared_ops), row.location))
     return rows
 
-class ParallelPathsQueryVerb(PlanEmittingQueryMixin, MergedSiblingsQueryVerbMixin, _OptionalTargetQueryVerb):
+class ParallelPathsQueryVerb(MergedSiblingsQueryVerbMixin, _OptionalTargetQueryVerb):
     verb_name = 'parallel-paths'
     help_text = 'Cross-file (and --with cross-repo) unification clusterer with anti-unification hole diffs and removable prod -LOC estimates: (A) unrooted parallel method contracts, (B) parallel call-op motif implementations, and (C) state-shape / dataclass-TypedDict field-overlap and converter-chain clusters'
     @classmethod
@@ -589,12 +588,12 @@ class ParallelPathsQueryVerb(PlanEmittingQueryMixin, MergedSiblingsQueryVerbMixi
         if bool(args.emit_plan):
             steps_list = [list(step) for _verb, step in cls.emit_chain_steps(index, method_clusters, dto_overlaps, converter_chains, limit=limit)]
             payload = {'root': str(index.root), 'in_subtrees': list(subtrees), 'step_count': len(steps_list), 'steps': steps_list, 'chain_command': f'nra codemod chain --root {index.root} --skip-unproved --fixpoint --plan -'}
-            return QueryResult.from_lines([json.dumps(payload, indent=2)], payload)
+            return QueryResult.from_lines([repr(payload)], payload)
         new_keys: frozenset[str] = frozenset()
         if args.diff_base:
             with index.at_revision(args.diff_base) as base_index: base_a, base_b, base_c = cls._findings(base_index, args, target_filter, subtrees)
-            base_keys = frozenset((key for row in (*base_a, *base_b) for key in row.member_keys())) | frozenset((group.key for _row, groups in base_c for group in groups))
-            new_keys = (frozenset((key for row in (*method_clusters, *motif_clusters) for key in row.member_keys())) | frozenset((group.key for _row, groups in state_clusters for group in groups))) - base_keys
+            base_keys = frozenset((key for row in base_a for key in row.member_keys())) | frozenset((key for row in base_b for key in row.member_keys())) | frozenset((group.key for _row, groups in base_c for group in groups))
+            new_keys = (frozenset((key for row in method_clusters for key in row.member_keys())) | frozenset((key for row in motif_clusters for key in row.member_keys())) | frozenset((group.key for _row, groups in state_clusters for group in groups))) - base_keys
             method_clusters = [row for row in method_clusters if row.member_keys() & new_keys]
             motif_clusters = [row for row in motif_clusters if row.member_keys() & new_keys]
             state_clusters = [(row, groups) for row, groups in state_clusters if any((group.key in new_keys for group in groups))]
@@ -691,6 +690,9 @@ class ParallelPathsQueryVerb(PlanEmittingQueryMixin, MergedSiblingsQueryVerbMixi
         lines.append(f'[TRACK C] FIELD-COPYING CONVERTER CHAINS ({len(converter_chains)}):')
         for conv_row in limit.take(converter_chains): lines.extend(conv_row.lines())
         return QueryResult.from_lines(lines, {'root': str(index.root), 'in_subtrees': list(subtrees), 'target_filter': target_filter, 'cross_repo_only': cross_repo_only, 'diff_base': args.diff_base, 'new_members': sorted(new_keys), 'min_ops': min_ops, 'min_similarity': min_similarity, 'edge_scope': edge_scope.scope_name, 'unrooted_method_contracts': [{**r.to_payload(), 'estimated_removable_loc': r.estimated_removable_loc} for r in method_clusters], 'motif_clusters': [{**row.to_payload(), 'estimated_removable_loc': row.estimated_removable_loc, 'downstream': downstream.get(position, ''), 'region_match': row.region_match.to_payload() if row.region_match else None} for position, row in enumerate(motif_clusters)], 'state_shape_clusters': [row.to_payload() for row, _groups in state_clusters], 'value_type_restatements': [row.to_payload() for row in value_restatements], 'dto_overlap_clusters': [row.to_payload() for row in dto_overlaps], 'converter_chains': [{**row.to_payload(), 'target_in_scope': True if not subtrees else (t_rec := index.classes_by_fqn.get(row.target_type)) is not None and matches_subtrees(index.relpath(index.module_source_path(t_rec.owner_module)), subtrees)} for row in converter_chains]}, exit_code=int(bool(new_keys) and bool(args.diff_base)))
+
+    @classmethod
+    def suppresses_read_footer(cls, args): return bool(args.emit_plan)
 
 # ---------------------------------------------------------------------------
 # 15th verb: First-contact `nra query leverage` meta-command

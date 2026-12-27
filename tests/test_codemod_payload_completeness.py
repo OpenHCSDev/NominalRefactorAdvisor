@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import ast
+def _to_native_payload(obj):
+    return obj.to_payload() if hasattr(obj, 'to_payload') else asdict(obj)
+
+
 from pathlib import Path
 
 import nominal_refactor_advisor.codemod_cli  # noqa: F401
@@ -10,7 +15,7 @@ from nominal_refactor_advisor.codemod_selector_models import (
     SourceRewritePlanItem,
     SourceRewriteTarget,
 )
-from nominal_refactor_advisor.json_reports import json_report_object
+from dataclasses import asdict
 from nominal_refactor_advisor.refactors.extract_method import ExtractMethodOperation
 from nominal_refactor_advisor.refactors.extract_predicate import (
     ExtractPredicateOperation,
@@ -85,7 +90,7 @@ class ArtifactGraph:
     )
     report = run_codemod((op,), paths=[tmp_path], apply=False)
     assert report.is_clean
-    serialized = json_report_object(op)
+    serialized = _to_native_payload(op)
     assert serialized["operation"] == "extract_method"
     assert serialized["helper_name"] == op.helper_name
     assert serialized["start_line"] == op.start_line
@@ -102,7 +107,7 @@ def test_extract_predicate_operations_serialize_to_json_payload() -> None:
         helper_name="_has_items",
         method_names=expected_methods,
     )
-    pred_json = json_report_object(pred_op)
+    pred_json = _to_native_payload(pred_op)
     assert pred_json["helper_name"] == pred_op.helper_name
     assert pred_json["method_names"] == expected_methods
 
@@ -115,6 +120,6 @@ def test_extract_predicate_operations_serialize_to_json_payload() -> None:
         consumer_symbols=("demo.use_item",),
         owner_file_path="demo.py",
     )
-    owner_json = json_report_object(owner_op)
+    owner_json = _to_native_payload(owner_op)
     assert owner_json["helper_name"] == "has_items"
     assert owner_json["consumer_symbols"] == ("demo.use_item",)

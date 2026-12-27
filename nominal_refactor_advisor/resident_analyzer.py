@@ -11,10 +11,17 @@ from types import FrameType
 from nominal_refactor_advisor.ast_tools import flush_family_sqlite_stores, release_process_heap_pages
 from nominal_refactor_advisor.fork_point_types import ForkPointTypes, NeverWarm
 from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress, RunningProgress
-from nominal_refactor_advisor.heavy_run_zygote import FinishedJob, JobCommandTarget, ProgressedJob, RunJob, WorkerReady, ZygoteCommand
+from nominal_refactor_advisor.heavy_run_zygote import (
+    FinishedJob,
+    JobCommandTarget,
+    ProgressedJob,
+    RunJob,
+    WorkerReady,
+)
 from nominal_refactor_advisor.resident_store import ContextStreamCapture, ExecutionCancelled, ExecutionCancelToken, ResidentRepoStore
 from nominal_refactor_advisor.result_reuse import ResultReuse
 from nominal_refactor_advisor.worker_plan import NraHostProcesses
+from nominal_refactor_advisor.heavy_run_zygote import InterruptJob, StopZygote
 
 class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
     _POST_JOB_TRIM_RSS_KIB = 512 * 1024
@@ -104,9 +111,9 @@ class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
                             self._shed_caches(recycle_if_fragmented=True)
                             idle_since = time.monotonic()
                         continue
-                    command: ZygoteCommand[Request, Answer] = self._conn.recv()
+                    command: RunJob[Request, Answer] | InterruptJob[Request, Answer] | StopZygote[Request, Answer] = self._conn.recv()
                 except InterruptedError: continue
-                if not isinstance(command, ZygoteCommand): raise TypeError(f'Expected a ZygoteCommand, got {type(command).__name__}')
+                if not isinstance(command, (RunJob, InterruptJob, StopZygote)): raise TypeError(f'Expected a ZygoteCommand, got {type(command).__name__}')
                 if not command.apply(self): return
                 idle_since = time.monotonic()
         except (EOFError, OSError): self.stop_all()

@@ -1,7 +1,6 @@
 from __future__ import annotations
 from nominal_refactor_advisor.ast_tools import collected_family
 import ast
-from abc import abstractmethod
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
@@ -479,24 +478,16 @@ _EXPLICIT_CLASS_ORDER_AXIS_NAMES = ('priority', 'precedence', 'rank', 'order')
 def _class_order_axis_label(axis_names: tuple[str, ...]) -> str:
     return f'`{axis_names[0]}`' if len(axis_names) == 1 else ' / '.join((f'`{n}`' for n in axis_names))
 
-class _CompactClassIndexDetectorBase(CompactModuleProjectionDetectorMixin[CompactModuleClassProjection]):
+
+class AutoRegisterExplicitPriorityOrderingDetector(
+    CompactModuleProjectionDetectorMixin[CompactModuleClassProjection],
+    FindingEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    AutoRegisterConcept,
+    SingleSourcePathFindingMixin,
+):
     module_projection_family = CompactModuleClassProjectionFamily
     compact_shared_context_builder = staticmethod(CompactClassRepositoryContext.from_projections)
-
-    def _findings_from_compact_projections(self, projections: Sequence[CompactModuleClassProjection], config: DetectorConfig) -> list[RefactorFinding]:
-        return self._findings_from_class_index(projections, build_compact_class_family_index(projections))
-
-    def _findings_from_compact_context(self, projections: Sequence[CompactModuleClassProjection], context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
-        return self._findings_from_class_index(projections, CompactClassRepositoryContext.require(context).class_index)
-
-    def _findings_from_class_index(self, projections: Sequence[CompactModuleClassProjection], class_index: CompactClassFamilyIndex) -> list[RefactorFinding]:
-        return [self.build_finding(s, ev, metrics=m) for s, ev, m in self._finding_entries_from_class_index(projections, class_index)]
-
-    @abstractmethod
-    def _finding_entries_from_class_index(self, projections: Sequence[CompactModuleClassProjection], class_index: CompactClassFamilyIndex) -> list[tuple[str, tuple[SourceLocation, ...], MappingMetrics]]:
-        raise NotImplementedError
-
-class AutoRegisterExplicitPriorityOrderingDetector(_CompactClassIndexDetectorBase, FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, AutoRegisterConcept, SingleSourcePathFindingMixin):
     detector_id = 'autoregister_explicit_priority_ordering'
     supports_focused_report_scope = True
     finding_spec = high_confidence_spec(PatternId.AUTO_REGISTER_META, 'AutoRegister family uses explicit priority ordering instead of MRO', 'An AutoRegisterMeta family whose registered leaves carry a `priority`, `precedence`, `rank`, or `order` class attribute is maintaining a second ordering authority beside the inheritance graph. If ordering is semantic, the nominal hierarchy and MRO should carry it; if ordering is only presentation, it should be a derived view outside the registered family.', 'MRO-owned ordering for registered semantic families', 'AutoRegisterMeta family declares or consumes a class-level priority-like axis to sort registered implementations', (CapabilityTag.CLASS_LEVEL_REGISTRATION, CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.ENUMERATION), (ObservationTag.CLASS_FAMILY, ObservationTag.DATAFLOW_ROOT))
@@ -549,7 +540,18 @@ class AutoRegisterExplicitPriorityOrderingDetector(_CompactClassIndexDetectorBas
         op = DeriveAutoRegisterMroOrderingOperation(target=SourceRewriteTarget(target_id=root.target_id), rationale='Derive registered-family precedence from its nominal MRO.')
         return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-derive-mro-ordering', reason='Derive registered-family precedence from one nominal MRO composition.').with_operation(op))
 
-class NominalInstanceExplicitOrderingDetector(_CompactClassIndexDetectorBase):
+    def _findings_from_compact_projections(self, projections: Sequence[CompactModuleClassProjection], config: DetectorConfig) -> list[RefactorFinding]:
+        return self._findings_from_class_index(projections, build_compact_class_family_index(projections))
+
+    def _findings_from_compact_context(self, projections: Sequence[CompactModuleClassProjection], context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
+        return self._findings_from_class_index(projections, CompactClassRepositoryContext.require(context).class_index)
+
+    def _findings_from_class_index(self, projections: Sequence[CompactModuleClassProjection], class_index: CompactClassFamilyIndex) -> list[RefactorFinding]:
+        return [self.build_finding(s, ev, metrics=m) for s, ev, m in self._finding_entries_from_class_index(projections, class_index)]
+
+class NominalInstanceExplicitOrderingDetector(CompactModuleProjectionDetectorMixin[CompactModuleClassProjection]):
+    module_projection_family = CompactModuleClassProjectionFamily
+    compact_shared_context_builder = staticmethod(CompactClassRepositoryContext.from_projections)
     supports_focused_report_scope = True
     finding_spec = high_confidence_spec(PatternId.SHARED_ALGORITHM_AUTHORITY, 'Nominal declaration catalog uses explicit ordering instead of MRO', 'An abstract nominal value family carries a `priority`, `precedence`, `rank`, or `order` instance field, while class-owned declarations supply that field and a consumer sorts by it. The field is a second ordering authority beside the inheritance graph. Give each declaration one nominal catalog node and derive the sequence from its MRO.', 'MRO-owned sequence for nominal declaration catalogs', 'class-owned instances of an abstract family supply an explicit ordering axis consumed by sorted(..., key=...)', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.MRO_ORDERING, CapabilityTag.PROVENANCE), (ObservationTag.CLASS_FAMILY, ObservationTag.DATAFLOW_ROOT))
 
@@ -591,6 +593,15 @@ class NominalInstanceExplicitOrderingDetector(_CompactClassIndexDetectorBase):
         dfiles = frozenset((o.file_path for o, _ in constructions))
         mcalls = tuple((c for c in scalls if axis_name in c.key_attribute_names and c.file_path in dfiles))
         return None if not mcalls else (*(SourceLocation(o.file_path, c.line, f'{o.simple_name}.{c.assigned_name}') for o, c in constructions[:4]), SourceLocation(mcalls[0].file_path, mcalls[0].line, f'sorted(..., key=...{axis_name})'))
+
+    def _findings_from_compact_projections(self, projections: Sequence[CompactModuleClassProjection], config: DetectorConfig) -> list[RefactorFinding]:
+        return self._findings_from_class_index(projections, build_compact_class_family_index(projections))
+
+    def _findings_from_compact_context(self, projections: Sequence[CompactModuleClassProjection], context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
+        return self._findings_from_class_index(projections, CompactClassRepositoryContext.require(context).class_index)
+
+    def _findings_from_class_index(self, projections: Sequence[CompactModuleClassProjection], class_index: CompactClassFamilyIndex) -> list[RefactorFinding]:
+        return [self.build_finding(s, ev, metrics=m) for s, ev, m in self._finding_entries_from_class_index(projections, class_index)]
 
 class RepeatedKeyedFamilyDetector(CompactProjectionCandidateDetector[CompactModuleClassProjection, RepeatedKeyedFamilyCandidate]):
     module_projection_family = CompactModuleClassProjectionFamily

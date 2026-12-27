@@ -1,6 +1,5 @@
 from __future__ import annotations
 import argparse
-import json
 import re
 from collections import defaultdict
 from dataclasses import dataclass
@@ -8,7 +7,7 @@ from pathlib import Path
 from nominal_refactor_advisor.codemod_arguments import ExtractArguments
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex, _tarjan_sccs
 from nominal_refactor_advisor.query_records import ClassDecl, QueryModuleRecord, QuerySymbolRecord
-from nominal_refactor_advisor.query_verbs.base import PlanEmittingQueryMixin, _FileTargetQueryVerb
+from nominal_refactor_advisor.query_verbs.base import _FileTargetQueryVerb
 
 def _semantic_extract_filename(symbols: tuple[str, ...], stem: str, scc_id: int, used: set[str]) -> str:
     snake = re.sub('([a-z0-9])([A-Z])', '\\1_\\2', symbols[0].lstrip('_') if symbols else '')
@@ -55,7 +54,7 @@ class ModuleDeclarationGraph:
     @property
     def class_names(self) -> tuple[str, ...]: return tuple((symbol.fqn for symbol in self.symbols.values() if symbol.declares(ClassDecl)))
 
-class SliceQueryVerb(PlanEmittingQueryMixin, _FileTargetQueryVerb):
+class SliceQueryVerb(_FileTargetQueryVerb):
     verb_name = 'slice'
     help_text = 'Intra-module declaration SCCs & extractable closures for monolith carving'
     target_help = 'Dotted module name or file path'
@@ -116,5 +115,8 @@ class SliceQueryVerb(PlanEmittingQueryMixin, _FileTargetQueryVerb):
             extractable_sccs = sorted([rec for rec in scc_records if rec.is_leaf and rec.symbols] or [rec for rec in scc_records if rec.symbols and in_dep_counts.get(rec.scc_id, 0) == 0 and (len(rec.deps) <= 2) and (len(rec.symbols) <= 10)], key=lambda rec: (-rec.lines, rec.scc_id))
             used_names: set[str] = {src_path.name}
             plan_payload: dict[str, object] = {'steps': [['extract', str(src_path), str((dest_dir / _semantic_extract_filename(rec.symbols, src_path.stem, rec.scc_id, used_names)).resolve()), '--roots', ','.join(rec.symbols)] for rec in extractable_sccs]}
-            return QueryResult.from_lines([json.dumps(plan_payload, indent=2)], plan_payload)
+            return QueryResult.from_lines([repr(plan_payload)], plan_payload)
         return QueryResult.from_lines(lines, {'module': mod.import_name, 'file': rel_file, 'declaration_count': len(sym_by_name), 'scc_count': len(sccs), 'sccs': scc_payloads, 'extract_example_command': extract_example})
+
+    @classmethod
+    def suppresses_read_footer(cls, args): return bool(args.emit_plan)

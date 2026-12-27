@@ -14,7 +14,7 @@ from nominal_refactor_advisor.cache_checkout import lexical_absolute_path
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.heavy_run_messages import CapturedSourceRequest, code_identity
 from nominal_refactor_advisor.heavy_run_client import HeavyRun, HeavyRunClient
-from nominal_refactor_advisor.operation_receipts import ReceiptJournal
+from nominal_refactor_advisor.operation_journal import OperationJournal
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 from nominal_refactor_advisor.sdk_environment import SdkEnvironment, current_virtual_env
 
@@ -32,7 +32,7 @@ class SdkScriptRequest(CapturedSourceRequest):
         return cls(argv=('sdk', str(script), *arguments), cwd=os.getcwd(), code=code_identity(), script=str(script), program=program, arguments=tuple(arguments), environment=environment, timeout=timeout, reader_roots=tuple(dict.fromkeys((lexical_absolute_path(root) for root in reader_roots))))
     def invoke(self) -> int:
         if not HeavyRun.holding(): raise RuntimeError('SDK execution requires heavy-run admission')
-        package = ReceiptJournal.default().source(self.operation)
+        package = OperationJournal.default().source(self.operation)
         worker = package / Path(sdk_worker.__file__).resolve().relative_to(ChildSearchPath.package_directory())
         paths = (str(package.parent), str(Path(self.script).parent), *self.environment.search_path)
         result = subprocess.run([str(RuntimeRef.running().python), '-I', str(worker), *paths], input=self.source(), cwd=self.cwd, env=self.environment.child_environment(), capture_output=True, text=True, timeout=self.timeout)
@@ -45,7 +45,7 @@ class SdkScriptRequest(CapturedSourceRequest):
         main = ModuleType('__main__')
         main.__file__ = self.script
         sys.modules[main.__name__] = main
-        with ReceiptJournal.default().read_inputs(self.operation).activated(): exec(compile(self.program, self.script, 'exec'), main.__dict__)
+        with OperationJournal.default().read_inputs(self.operation).activated(): exec(compile(self.program, self.script, 'exec'), main.__dict__)
         return 0
 
 def run_sdk_argv(argv: Sequence[str]) -> int:

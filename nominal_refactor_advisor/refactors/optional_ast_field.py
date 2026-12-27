@@ -12,7 +12,7 @@ from metaclass_registry import AutoRegisterMeta, extract_key_from_class_name
 from nominal_refactor_advisor import ast_field_decoders, ast_projection
 from nominal_refactor_advisor.ast_projection import LOOP_STATEMENT_NODES
 from nominal_refactor_advisor.ast_tools import AstParentIndex, ParsedModule
-from nominal_refactor_advisor.codemod_declaration_source import PythonExpressionSourceFormatter
+from nominal_refactor_advisor.codemod_declaration_source import python_expression_source_formatter_replacement_source
 from nominal_refactor_advisor.codemod_foreign_family_source import FunctionRewriteAuthority, ImportedClassReference
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
@@ -130,10 +130,10 @@ class SingleNodeProbeSite(ProbeSite):
 def _format_if_header(indentation: str, condition: str, line_length: int) -> str:
     if len((single := f'{indentation}if {condition}:')) <= line_length and '\n' not in condition: return single
     parsed = ast.parse(condition, mode='eval').body
-    if (formatted := PythonExpressionSourceFormatter(max(20, line_length - len(indentation) - 4)).replacement_source(parsed, line_prefix=indentation)).startswith('(') and formatted.endswith(')'):
+    if (formatted := python_expression_source_formatter_replacement_source((max(20, line_length - len(indentation) - 4)), parsed, line_prefix=indentation)).startswith('(') and formatted.endswith(')'):
         return f'{indentation}if {formatted}:'
     inner_indent = f'{indentation}    '
-    return f'{indentation}if (\n{inner_indent}{PythonExpressionSourceFormatter(max(20, line_length - len(inner_indent))).replacement_source(parsed, line_prefix=inner_indent)}\n{indentation}):'
+    return f'{indentation}if (\n{inner_indent}{python_expression_source_formatter_replacement_source((max(20, line_length - len(inner_indent))), parsed, line_prefix=inner_indent)}\n{indentation}):'
 
 def _negated_guard_source(guard: ast.expr, authority: OptionalAstFieldAuthority) -> str:
     match guard:
@@ -673,16 +673,17 @@ class KeywordNameDecoder(CollectionDecoder):
     def single(cls, subject_source): return f'CallKeyword.decoded({subject_source}).names'
 _TRY_NODE_NAMES = frozenset(('Try', 'TryStar'))
 _IMPORT_NODE_NAMES = frozenset(('Import', 'ImportFrom'))
-class ExceptHandlerDecoder(OptionalAstFieldDecoder):
-    @classmethod
-    def collected_classes(cls): return frozenset(('ExceptHandler',))
-    @classmethod
-    def collects(cls, c, a): return c.attr == 'handlers' and bool((oc := a.classes_of(c.value, c))) and (oc <= _TRY_NODE_NAMES)
-class CaptureNameDecoder(ExceptHandlerDecoder):
+class CaptureNameDecoder(OptionalAstFieldDecoder):
     fields = {ast.ExceptHandler: 'name', ast.MatchAs: 'name', ast.MatchStar: 'name', ast.MatchMapping: 'rest'}
     owners = (ast_field_decoders.capture_names,)
     @classmethod
     def single(cls, s): return f'capture_names({s})'
+
+    @classmethod
+    def collected_classes(cls): return frozenset(('ExceptHandler',))
+
+    @classmethod
+    def collects(cls, c, a): return c.attr == 'handlers' and bool((oc := a.classes_of(c.value, c))) and (oc <= _TRY_NODE_NAMES)
 
 class DeclaredAnnotationDecoder(CollectionDecoder):
     fields = {ast.arg: 'annotation', ast.FunctionDef: 'returns', ast.AsyncFunctionDef: 'returns'}
@@ -751,11 +752,17 @@ class ImportModuleDecoder(OptionalAstFieldDecoder):
     owners = (ast_field_decoders.import_modules,)
     @classmethod
     def single(cls, s): return f'import_modules({s})'
-class ExceptionTypeDecoder(ExceptHandlerDecoder):
+class ExceptionTypeDecoder(OptionalAstFieldDecoder):
     fields = {ast.ExceptHandler: 'type'}
     owners = (ast_field_decoders.exception_types,)
     @classmethod
     def single(cls, s): return f'exception_types({s})'
+
+    @classmethod
+    def collected_classes(cls): return frozenset(('ExceptHandler',))
+
+    @classmethod
+    def collects(cls, c, a): return c.attr == 'handlers' and bool((oc := a.classes_of(c.value, c))) and (oc <= _TRY_NODE_NAMES)
 class MatchGuardDecoder(OptionalAstFieldDecoder):
     fields = {ast.match_case: 'guard'}
     owners = (ast_field_decoders.match_guards,)
@@ -1113,7 +1120,7 @@ class OptionalAstFieldAuthority(FunctionRewriteAuthority):
         if '\n' not in expression: return expression
         prefix = self.geometry.source[self.geometry.line_offsets[self.geometry.line_number_for_offset(start) - 1]:start]
         ind = prefix[:len(prefix) - len(prefix.lstrip())]
-        return PythonExpressionSourceFormatter(self.line_length - (len(prefix) - len(ind))).replacement_source(ast.parse(expression.strip(), mode='eval').body, line_prefix=ind)
+        return python_expression_source_formatter_replacement_source((self.line_length - (len(prefix) - len(ind))), ast.parse(expression.strip(), mode='eval').body, line_prefix=ind)
     def source_of(self, node: ast.AST) -> str:
         s, e = self.geometry.required_node_offsets(node)
         return self.geometry.source[s:e]

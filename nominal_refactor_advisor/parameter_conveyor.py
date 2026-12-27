@@ -1,21 +1,22 @@
 from __future__ import annotations
-from abc import ABC, abstractmethod
+from abc import ABC
 from collections import defaultdict, deque
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Callable, TypeAlias
 from nominal_refactor_advisor.carrier_collapse import CarrierCollapseAuthorityProof, CarrierCollapseBuilder, CarrierCollapseCallEdge, CarrierCollapseFieldBinding, CarrierCollapseParticipant, ClosedCarrierCollapseComponent
-from nominal_refactor_advisor.carrier_expansion import ResolvedFieldBindingCall
 from nominal_refactor_advisor.product_flow import CompactFlowPosition, CompactFunctionCall, CompactMutationKind, CompactFlowContext, CompactValueUse
-from nominal_refactor_advisor.product_flow_authority import CompactFunctionCallIdentity, CompactFunctionCallResolution, CompactProductAuthority, CompactResolvedFunctionCall, CompactResolvedProductConstruction
+from nominal_refactor_advisor.product_flow_authority import (
+    CompactFunctionCallIdentity,
+    CompactProductAuthority,
+    CompactResolvedFunctionCall,
+    CompactResolvedProductConstruction,
+)
 from nominal_refactor_advisor.value_expression import LexicalValueReference
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, CollectionAttributeProjection
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
+from nominal_refactor_advisor.product_flow_authority import CompactOpenFunctionCall
 
-class ParameterConveyorCallEdge(CarrierCollapseCallEdge, ABC):
-    @property
-    @abstractmethod
-    def authority(self) -> CompactProductAuthority: raise NotImplementedError
 @dataclass(frozen=True)
 class ParameterConveyorProductProjection:
     references_by_field: tuple[tuple[str, frozenset[LexicalValueReference]], ...]
@@ -23,7 +24,9 @@ class ParameterConveyorProductProjection:
     def from_field_mapping(cls, field_mapping): return cls(tuple(((field_name, frozenset((LexicalValueReference(parameter_name),))) for field_name, parameter_name in field_mapping)))
     def is_covered_by(self, origins): return all((references & origins for _field_name, references in self.references_by_field))
 @dataclass(frozen=True, kw_only=True)
-class ConstructedProductCallEdge(ResolvedFieldBindingCall, ParameterConveyorCallEdge):
+class ConstructedProductCallEdge(CarrierCollapseCallEdge, ABC):
+    resolved_call: CompactResolvedFunctionCall
+    field_bindings: tuple[CarrierCollapseFieldBinding, ...]
     construction: CompactResolvedProductConstruction
     carrier_binding_is_local: bool
     carrier_binding_dominates_call: bool
@@ -34,8 +37,11 @@ class ConstructedProductCallEdge(ResolvedFieldBindingCall, ParameterConveyorCall
     def carrier_binding_is_unobserved(self): return self.construction.construction.result_binding.root_name not in self.construction.context.flow.loaded_value_root_names
     @property
     def source_values_are_stable_local_loads(self): return all((reference is not None and (not reference.attribute_path) for argument in self.construction.construction.field_arguments for reference in (argument.value.lexical_reference,)))
+
+    @property
+    def carrier_source_participant_symbols(self): return ()
 @dataclass(frozen=True)
-class ForwardedProductCallEdge(ParameterConveyorCallEdge):
+class ForwardedProductCallEdge(CarrierCollapseCallEdge, ABC):
     product_authority: CompactProductAuthority
     resolved_call: CompactResolvedFunctionCall
     field_bindings: tuple[CarrierCollapseFieldBinding, ...]
@@ -100,7 +106,7 @@ class ClosedParameterConveyorComponent(ClosedCarrierCollapseComponent):
     proof: ClosedParameterConveyorAuthorityProof
     participant_symbols = CollectionAttributeProjection('participants', 'symbol')
     @property
-    def edges(self) -> tuple[ParameterConveyorCallEdge, ...]: return (*self.root_edges, *self.forwarding_edges)
+    def edges(self) -> tuple[ConstructedProductCallEdge | ForwardedProductCallEdge, ...]: return (*self.root_edges, *self.forwarding_edges)
     @cached_property
     def field_mapping_by_participant(self) -> dict[str, tuple[tuple[str, str], ...]]:
         if not self.proof.is_proven: raise ValueError('parameter-conveyor field mapping requires a proven component')
@@ -123,8 +129,8 @@ _ValueProjectionKey: TypeAlias = tuple[str, LexicalValueReference]
 @dataclass(frozen=True)
 class ClosedParameterConveyorComponentBuilder(CarrierCollapseBuilder[ClosedParameterConveyorComponent]):
     @cached_property
-    def resolutions_by_owner(self) -> dict[str, tuple[CompactFunctionCallResolution, ...]]:
-        grouped: dict[str, list[CompactFunctionCallResolution]] = defaultdict(list)
+    def resolutions_by_owner(self) -> dict[str, tuple[CompactResolvedFunctionCall | CompactOpenFunctionCall, ...]]:
+        grouped: dict[str, list[CompactResolvedFunctionCall | CompactOpenFunctionCall]] = defaultdict(list)
         for resolution in self.repository.function_call_resolutions: grouped[resolution.context.owner_symbol].append(resolution)
         return {owner: tuple(items) for owner, items in grouped.items()}
     @cached_property
@@ -161,7 +167,7 @@ class ClosedParameterConveyorComponentBuilder(CarrierCollapseBuilder[ClosedParam
             authority = authority_by_symbol[authority_symbol]
             _root_edges = tuple(root_edges)
             participants = {_edge.callee_symbol for _edge in _root_edges}
-            pending: deque[ParameterConveyorCallEdge] = deque(_root_edges)
+            pending: deque[ConstructedProductCallEdge | ForwardedProductCallEdge] = deque(_root_edges)
             visited_mappings: set[tuple[str, tuple[tuple[str, str], ...]]] = set()
             edges: dict[tuple[CompactFunctionCallIdentity, tuple[tuple[str, str], ...]], ForwardedProductCallEdge] = {}
             while pending:
@@ -204,7 +210,7 @@ class ClosedParameterConveyorComponentBuilder(CarrierCollapseBuilder[ClosedParam
     def call_identity(edge: CompactResolvedFunctionCall) -> CompactFunctionCallIdentity: return CompactFunctionCallIdentity.from_resolution(edge)
     def _assessed_component(self, seed: _ParameterConveyorComponentSeed, authority_symbols_by_participant: dict[str, set[str]]) -> ClosedParameterConveyorComponent:
         participants = tuple((CarrierCollapseParticipant(declaration=self.repository.function_declarations_by_symbol[symbol], context=self.repository.flow_contexts_by_owner_symbol[symbol]) for symbol in sorted(seed.participant_symbols)))
-        edges: tuple[ParameterConveyorCallEdge, ...] = (*seed.root_edges, *seed.forwarding_edges)
+        edges: tuple[ConstructedProductCallEdge | ForwardedProductCallEdge, ...] = (*seed.root_edges, *seed.forwarding_edges)
         component_call_ids = frozenset((self.call_identity(edge.resolved_call) for edge in edges))
         participant_symbols = frozenset(seed.participant_symbols)
         field_mappings_by_participant: dict[str, set[tuple[tuple[str, str], ...]]] = defaultdict(set)
@@ -244,15 +250,15 @@ class ClosedParameterConveyorComponentBuilder(CarrierCollapseBuilder[ClosedParam
         for root_edge in seed.root_edges: root_edges_by_call[self.call_identity(root_edge.resolved_call)].append(root_edge)
         return ClosedParameterConveyorComponent(authority=seed.authority, participants=participants, root_edges=seed.root_edges, forwarding_edges=seed.forwarding_edges, proof=ClosedParameterConveyorAuthorityProof(authority_symbols=authority_symbols, authority_field_names=seed.authority.field_names, projected_field_names_by_edge=tuple((edge.field_names for edge in edges)), non_injective_edge_ids=tuple((self._edge_display_id(edge) for edge in edges if len({binding.parameter_name for binding in edge.field_bindings}) != len(edge.field_bindings))), ambiguous_root_call_ids=tuple((self._edge_display_id(root_edges[0]) for root_edges in root_edges_by_call.values() if len(root_edges) != 1)), incompletely_consuming_participant_symbols=tuple(sorted(incomplete_consumption_symbols)), open_value_alias_call_ids=tuple(sorted(open_alias_call_ids)), unresolved_complete_product_call_ids=tuple(sorted(unresolved_product_call_ids)), conflicting_mapping_symbols=tuple(sorted((participant_symbol for participant_symbol in participant_symbols if len(authority_symbols_by_participant[participant_symbol]) > 1 or len(field_mappings_by_participant[participant_symbol]) > 1))), non_dominating_root_symbols=tuple(sorted({edge.construction.context.owner_symbol for edge in seed.root_edges if not edge.carrier_binding_is_local or not edge.carrier_binding_dominates_call})), mutated_binding_symbols=tuple(sorted(mutated_binding_symbols)), observed_root_carrier_symbols=tuple(sorted({edge.construction.context.owner_symbol for edge in seed.root_edges if not edge.carrier_binding_is_unobserved})), reevaluated_source_expression_symbols=tuple(sorted({edge.construction.context.owner_symbol for edge in seed.root_edges if not edge.source_values_are_stable_local_loads})), callable_component=callable_component, batch_compression_delta=compression_delta))
     @staticmethod
-    def _record_call_hazard(product_projection: ParameterConveyorProductProjection, resolution: CompactFunctionCallResolution, open_alias_call_ids: set[str], unresolved_call_ids: set[str], *, source_alias_is_open: bool) -> None:
+    def _record_call_hazard(product_projection: ParameterConveyorProductProjection, resolution: CompactResolvedFunctionCall | CompactOpenFunctionCall, open_alias_call_ids: set[str], unresolved_call_ids: set[str], *, source_alias_is_open: bool) -> None:
         if not product_projection.is_covered_by(resolution.possible_argument_origins): return
         display_id = ClosedParameterConveyorComponentBuilder._call_resolution_display_id(resolution)
         if source_alias_is_open or not product_projection.is_covered_by(resolution.exact_argument_origins): open_alias_call_ids.add(display_id)
         unresolved_call_ids.add(display_id)
     @staticmethod
-    def _call_resolution_display_id(resolution: CompactFunctionCallResolution) -> str: return f'{resolution.context.file_path}:{resolution.call.line}'
+    def _call_resolution_display_id(resolution: CompactResolvedFunctionCall | CompactOpenFunctionCall) -> str: return f'{resolution.context.file_path}:{resolution.call.line}'
     @staticmethod
-    def _edge_display_id(edge: ParameterConveyorCallEdge) -> str:
+    def _edge_display_id(edge: ConstructedProductCallEdge | ForwardedProductCallEdge) -> str:
         call = edge.resolved_call
         return f'{call.context.file_path}:{call.call.line}:{edge.callee_symbol}'
     @staticmethod

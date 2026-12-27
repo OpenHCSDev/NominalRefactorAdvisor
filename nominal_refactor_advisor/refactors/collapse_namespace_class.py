@@ -153,8 +153,8 @@ def _scan_method_parts(fn_node: ast.FunctionDef | ast.AsyncFunctionDef, strip_li
 
 def inspect_namespace_class_node(cls_node: ast.ClassDef) -> NamespaceClassInspection:
     if cls_node.keywords: return NamespaceClassInspection(False, 'has class keywords/metaclass', False, (), 0, 0)
-    if cls_node.bases and (len(cls_node.bases) != 1 or (name_id(cls_node.bases[0]) or '') != 'object'):
-        return NamespaceClassInspection(False, 'inherits non-object base class' if len(cls_node.bases) == 1 else 'inherits base classes', False, (), 0, 0)
+    if any((name_id(b) or '') not in {'object', 'ABC'} for b in cls_node.bases):
+        return NamespaceClassInspection(False, 'inherits non-marker base class', False, (), 0, 0)
     is_dataclass = False
     for dec in cls_node.decorator_list:
         term, dotted = _decorator_terminal(dec)
@@ -481,7 +481,7 @@ class CollapseNamespaceClassOperation(DynamicTargetLoweringOperation):
             edits.append(SourceSpanEdit.from_replacement_lines(file_path=source_path, start_line=all_node.lineno, end_line=all_node.end_lineno or all_node.lineno, replacement_lines=repl_all, rationale=rationale))
         source_bindings = _bindings_for_parsed_module(parsed_source, source_module, source_path)
         source_bindings.collect_module(parsed_source.module)
-        prune_set = frozenset([*(['dataclass'] if inspection.is_dataclass and not _module_uses_name_outside_lines(parsed_source.module, 'dataclass', class_skip_lines) else []), *(['ClassVar'] if any(m.classvar_slice for m in inspection.members) and not _module_uses_name_outside_lines(parsed_source.module, 'ClassVar', class_skip_lines) else [])])
+        prune_set = frozenset([*(['dataclass'] if inspection.is_dataclass and not _module_uses_name_outside_lines(parsed_source.module, 'dataclass', class_skip_lines) else []), *(['ABC'] if any((name_id(b) or '') == 'ABC' for b in cls_node.bases) and not _module_uses_name_outside_lines(parsed_source.module, 'ABC', class_skip_lines) else []), *(['ClassVar'] if any(m.classvar_slice for m in inspection.members) and not _module_uses_name_outside_lines(parsed_source.module, 'ClassVar', class_skip_lines) else [])])
         if prune_set:
             for imp in source_bindings.import_nodes:
                 if isinstance(imp, ast.ImportFrom) and (drop_here := frozenset(a.name for a in imp.names if a.name in prune_set and not a.asname)):

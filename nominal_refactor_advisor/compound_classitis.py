@@ -15,13 +15,6 @@ def split_camel_tokens(name: str) -> tuple[str, ...]: return () if not (stripped
 
 def _norm_tokens(tokens: Sequence[str]) -> tuple[str, ...]: return tuple((tok.lower() for tok in tokens))
 @dataclass(frozen=True)
-class CompoundNameDecomposition:
-    symbol: str
-    simple_name: str
-    tokens: tuple[str, ...]
-    matched_provider_symbols: tuple[str, ...]
-    latent_tokens: tuple[str, ...]
-@dataclass(frozen=True)
 class WrapperTowerCandidate:
     base: CompactIndexedClass
     layers: tuple[CompactIndexedClass, ...]
@@ -195,9 +188,6 @@ def find_cartesian_seed_clusters(class_index: CompactClassFamilyIndex, *, max_cl
     return tuple(clusters)
 
 
-
-
-
 def _discover_grids_from_graph(
     all_symbols: Sequence[str],
     children_map: Mapping[str, Sequence[str]],
@@ -363,15 +353,4 @@ def find_lexical_seed_clusters_from_names(
     return tuple(out)
 
 
-__all__ = (
-    'CartesianFamilyGridSeed',
-    'CompoundNameDecomposition',
-    'CompoundNameIndex',
-    'WrapperTowerCandidate',
-    'find_cartesian_family_grids',
-    'find_cartesian_query_grids',
-    'find_cartesian_seed_clusters',
-    'find_lexical_seed_clusters_from_names',
-    'find_wrapper_tower_candidates',
-    'split_camel_tokens',
-)
+__all__ = ('CartesianFamilyGridSeed', 'CompoundNameIndex', 'WrapperTowerCandidate', 'find_cartesian_family_grids', 'find_cartesian_query_grids', 'find_cartesian_seed_clusters', 'find_lexical_seed_clusters_from_names', 'find_wrapper_tower_candidates', 'split_camel_tokens')

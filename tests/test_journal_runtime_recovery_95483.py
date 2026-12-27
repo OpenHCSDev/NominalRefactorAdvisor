@@ -1,6 +1,7 @@
 """Regression tests for journal-owned runtime retention and missing-runtime recovery (#95483)."""
 
 from __future__ import annotations
+import ast
 
 import json
 import os
@@ -162,7 +163,7 @@ def test_operation_recovery_reports_retained_state_when_old_runtime_pruned(
         [op_id.hex, "--receipt-home", str(layout.operations)]
     )
     assert exit_code == 0
-    payload = json.loads(capsys.readouterr().out)
+    payload = ast.literal_eval(capsys.readouterr().out)
     assert payload["operation"] == op_id.hex
     assert payload["state"] == "ReapedRun"
     assert payload["outcome"] == "cancelled"

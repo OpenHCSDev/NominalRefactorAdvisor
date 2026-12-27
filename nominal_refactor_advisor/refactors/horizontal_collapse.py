@@ -11,7 +11,6 @@ from nominal_refactor_advisor.ast_projection import iter_ast_preorder, visit_chi
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import SubclassTargetedDynamicLoweringOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
@@ -22,6 +21,8 @@ from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
 from nominal_refactor_advisor.refactors.collapse_mixin import _REGISTERING_FAMILY_BASE_NAMES, _TopLevelBindingsCollector, _ancestor_init_subclass_is_non_enumerating, _append_import_lines_edit, _bindings_for_parsed_module, _class_line_bounds, _declared_member_names, _module_has_future_annotations, _non_direct_import_refusal_reason, _open_extension_ancestor_refusal_reason, _registered_family_refusal_reason, _snapshot_modules_by_token, _string_import_refusal_reason
 from nominal_refactor_advisor.refactors.collapse_protocol import _AllExportFinder, _import_from_remaining_line
 from nominal_refactor_advisor.semantic_match import as_ast, is_load_context, iter_ast_nodes, name_id
+from typing import ClassVar
+from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import DynamicTargetLoweringOperation
 
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 _DATACLASS_DEFAULT_KEYS: frozenset[str] = frozenset({'default', 'default_factory'})
@@ -62,11 +63,6 @@ class _ParamSpec:
     kw_only: bool = False
     annotation: str = ''
 @dataclass(frozen=True, slots=True)
-class _CollapsedClassTarget:
-    cls_obj: OverlapClass
-    module_name: str
-    simple_name = AliasProperty[str]('cls_obj.facts.simple_name')
-@dataclass(frozen=True, slots=True)
 class _ConstantGetterSpec:
     name: str
     is_property: bool
@@ -81,7 +77,10 @@ class _AbsorbedOptionalField:
     source_file_path: str
     expr_nodes: tuple[ast.AST, ...]
 @dataclass(frozen=True, slots=True)
-class _DuplicateClassSpec(_CollapsedClassTarget):
+class _DuplicateClassSpec:
+    cls_obj: OverlapClass
+    module_name: str
+    simple_name = AliasProperty[str]('cls_obj.facts.simple_name')
     params: tuple[_ParamSpec, ...]
     needs_positional_to_kw: bool
     absorbed_fields: tuple[_AbsorbedOptionalField, ...] = ()
@@ -354,7 +353,10 @@ def _all_mro_non_init_method_names(snapshot: CodemodSourceSnapshot, cls_obj: Ove
 # Operation 1: CollapseHollowSubclassesOperation (`collapse-hollow-subclasses`)
 # ---------------------------------------------------------------------------
 @dataclass(frozen=True, slots=True)
-class _HollowSubclassSpec(_CollapsedClassTarget):
+class _HollowSubclassSpec:
+    cls_obj: OverlapClass
+    module_name: str
+    simple_name = AliasProperty[str]('cls_obj.facts.simple_name')
     attr_bindings: tuple[tuple[str, str, ast.expr], ...]
     getters: tuple[_ConstantGetterSpec, ...]
     def kwarg_pairs(self) -> tuple[tuple[str, str, ast.expr], ...]:
@@ -726,7 +728,9 @@ def _hollow_family_discovery_refusal_reason(snapshot: CodemodSourceSnapshot, bas
 
 
 @dataclass(frozen=True, kw_only=True)
-class CollapseHollowSubclassesOperation(SubclassTargetedDynamicLoweringOperation):
+class CollapseHollowSubclassesOperation(DynamicTargetLoweringOperation):
+    lower_full_descendant_subtree: ClassVar[bool] = True
+    subclasses: tuple[SourceRewriteTarget, ...] = ()
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         base = OverlapClass.require(snapshot, self.target)
         parsed_by_path = {m.file_path: m for m in snapshot.parsed_modules}
@@ -791,6 +795,9 @@ class CollapseHollowSubclassesOperation(SubclassTargetedDynamicLoweringOperation
         if (uncalled := sorted(all_dropped - all_rewritten)):
             raise NeedsInput(f"hollow subclass(es) {', '.join(uncalled)} have zero direct instantiation calls in the repository; collapsing `{base.qualname}` without call sites could drop dynamically-discovered or class-object members (Paper1 Theorem 4.8).", NeededInput.PROOF)
         return tuple(edits)
+
+    def dynamic_subclass_targets(self) -> tuple[SourceRewriteTarget, ...]:
+        return self.subclasses
 
 
 # ---------------------------------------------------------------------------

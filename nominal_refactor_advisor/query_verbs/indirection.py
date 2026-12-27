@@ -3,21 +3,14 @@
 from __future__ import annotations
 
 import argparse
-import json
 from collections.abc import Sequence
 
-from nominal_refactor_advisor.indirection_graph import (
-    IndirectionGraph,
-    IndirectionGraphReport,
-)
+from nominal_refactor_advisor.indirection_graph import IndirectionGraphReport, analyze
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
-from nominal_refactor_advisor.query_verbs.base import (
-    PlanEmittingQueryMixin,
-    SubtreeScopedQueryVerb,
-)
+from nominal_refactor_advisor.query_verbs.base import SubtreeScopedQueryVerb
 
 
-class IndirectionQueryVerb(PlanEmittingQueryMixin, SubtreeScopedQueryVerb):
+class IndirectionQueryVerb(SubtreeScopedQueryVerb):
     verb_name = 'indirection'
     help_text = (
         'Analyze global multi-hop callable indirection chains, *args/**kwargs and guard relays, '
@@ -68,7 +61,7 @@ class IndirectionQueryVerb(PlanEmittingQueryMixin, SubtreeScopedQueryVerb):
         siblings: Sequence[RepositoryQueryIndex],
     ) -> QueryResult:
         subtrees = cls.scoped_subtrees(args)
-        report = IndirectionGraph.analyze(index, subtrees=subtrees, siblings=siblings)
+        report = analyze(index, subtrees=subtrees, siblings=siblings)
         limit = int(args.limit)
 
         if bool(args.emit_plan):
@@ -82,7 +75,7 @@ class IndirectionQueryVerb(PlanEmittingQueryMixin, SubtreeScopedQueryVerb):
                 'estimated_net_loc': sum(c.cost.net_loc for c in chains),
                 'estimated_net_chars': sum(c.cost.net_chars for c in chains),
             }
-            return QueryResult.from_lines([json.dumps(payload, indent=2)], payload)
+            return QueryResult.from_lines([repr(payload)], payload)
 
         lines = cls._render_lines(report, limit=limit, show_protected=bool(args.show_protected))
         return QueryResult.from_lines(lines, report.to_payload())
@@ -148,3 +141,6 @@ class IndirectionQueryVerb(PlanEmittingQueryMixin, SubtreeScopedQueryVerb):
                 )
 
         return lines
+
+    @classmethod
+    def suppresses_read_footer(cls, args): return bool(args.emit_plan)

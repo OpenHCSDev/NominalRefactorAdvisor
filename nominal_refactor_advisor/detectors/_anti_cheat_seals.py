@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.detectors._non_nominal_and_codec_guards import is_non_nominal_exception_allowed
 from nominal_refactor_advisor.ast_tools import collected_family
 import ast
 from abc import abstractmethod
@@ -417,19 +418,12 @@ class BaseClassVarDiscriminantOrNoopOptOutDetector(_AntiCheatSealDetector):
                     matches.append((f'Concrete subclass `{class_index.classes_by_symbol[desc_sym].simple_name}.{mname}` overrides non-empty base method `{base_cls.simple_name}.{mname}` with a silent no-op: remove the unused hook from the base or collapse the family — do NOT add a new intermediate base/mixin class solely to delete a 1-2 line no-op (negative MDL).', (desc_m.location, base_m.location)))
         return matches
 
-class DynamicClassFactoryDetector(_AntiCheatSealDetector):
+class DynamicClassFactoryDetector(_AntiCheatSealDetector, PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer):
     detector_id = 'dynamic_class_factory'
-    finding_spec = finding_spec_template(PatternId.DYNAMIC_CLASS_FACTORY, 'Dynamic class factory launders nominal class inflation', 'Synthesizing nominal classes via 3-arg `type(...)`, `types.new_class(...)`, `dataclasses.make_dataclass(...)`, or `declare_*` / `@register_member` factories hides classitis from static analysis and readers; collapse data-only variants into parameterized instances/tables and declare real authorities as Python `class` statements.', 'parameterized instances/tables for data variants or real Python `class` declarations for genuine authorities', 'dynamic class creation via type(name, bases, ns), types.new_class, make_dataclass, or declare_*/register_member', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.TYPE_LINEAGE), (ObservationTag.CLASS_FAMILY,))
+    finding_spec = finding_spec_template(PatternId.DYNAMIC_CLASS_FACTORY, 'Dynamic class factory launders nominal class inflation', 'Synthesizing nominal classes via 3-arg `type(...)`, `types.new_class(...)`, `dataclasses.make_dataclass(...)`, or `declare_*` / `@register_member` factories hides classitis from static analysis and readers; declare variants as explicit Python `class` statements in the multiple-inheritance lattice or nominal `Enum` / `AttributedStrEnum` / `RegisteredEnumMeta` members — never non-nominal instance tables, `_variant` tags, or `partial` aliases.', 'parameterized instances/tables for data variants or real Python `class` declarations for genuine authorities', 'dynamic class creation via type(name, bases, ns), types.new_class, make_dataclass, or declare_*/register_member', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.TYPE_LINEAGE), (ObservationTag.CLASS_FAMILY,))
     def _match_specs(self, class_index: CompactClassFamilyIndex, seal_mods: Sequence[AntiCheatSealsModuleProjection], slop_mods: Sequence[SlopFactoryModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
         return [(f'Dynamic class factory `{site.factory_name}` synthesizes nominal class `{site.synthesized_name}`: collapse data-only variants into parameterized instances/tables or declare a real Python `class` statement.', (site.location,)) for mod in seal_mods if not (in_scope_paths and mod.file_path not in in_scope_paths) for site in mod.dynamic_class_factories]
 
-__all__ = ('AntiCheatSealsModuleFamily', 'AntiCheatSealsModuleProjection', 'AttrBranchSiteRecord', 'BaseClassVarDiscriminantOrNoopOptOutDetector', 'ClassMethodBodyRecord', 'ClassVarTagRecord', 'DynamicClassFactoryDetector', 'DynamicClassFactorySiteRecord', 'FacadeCandidateRecord', 'NominalReflectionEscapeDetector', 'PrivateAttrFreeFunctionDumpDetector', 'PrivateAttrFreeFuncRecord', 'ReflectionEscapeSiteRecord', 'SilentExceptFallbackSwallowDetector', 'SilentExceptSiteRecord', 'SingleOwnerPassthroughFacadeDetector')
-class InlineDelegatingWrapperFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer):
-    @classmethod
-    def target_detector_types(cls): return (CeremonyBoundWrapperDetector, SingleOwnerPassthroughFacadeDetector)
-    def evaluate_recipe_for_finding(self, finding, context=None): return self.rejected_evaluation('inlining a delegating wrapper requires source context', (NeededInput.PROOF,)) if context is None else evaluate_inline_delegating_wrapper_finding(self, finding, context)
-class DynamicClassFactoryFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer):
-    target_detector_classes = (DynamicClassFactoryDetector,)
     def evaluate_recipe_for_finding(self, finding, context=None):
         if context is None or not finding.evidence:
             return self.rejected_evaluation('materializing a dynamic class factory requires source context', (NeededInput.PROOF,))
@@ -437,6 +431,12 @@ class DynamicClassFactoryFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMixin
         if not loc.file_path or not loc.symbol:
             return self.rejected_evaluation('dynamic class factory finding lacks file_path or symbol', (NeededInput.PROOF,))
         return self.prove_operation_for_finding(finding, context, materialize_dynamic_factory_operation(loc.file_path, loc.symbol), f'Materialize dynamic class factory `{loc.symbol}` into an explicit Python `class` declaration.')
+
+__all__ = ('AntiCheatSealsModuleFamily', 'AntiCheatSealsModuleProjection', 'AttrBranchSiteRecord', 'BaseClassVarDiscriminantOrNoopOptOutDetector', 'ClassMethodBodyRecord', 'ClassVarTagRecord', 'DynamicClassFactoryDetector', 'DynamicClassFactorySiteRecord', 'FacadeCandidateRecord', 'NominalReflectionEscapeDetector', 'PrivateAttrFreeFunctionDumpDetector', 'PrivateAttrFreeFuncRecord', 'ReflectionEscapeSiteRecord', 'SilentExceptFallbackSwallowDetector', 'SilentExceptSiteRecord', 'SingleOwnerPassthroughFacadeDetector')
+class InlineDelegatingWrapperFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer):
+    @classmethod
+    def target_detector_types(cls): return (CeremonyBoundWrapperDetector, SingleOwnerPassthroughFacadeDetector)
+    def evaluate_recipe_for_finding(self, finding, context=None): return self.rejected_evaluation('inlining a delegating wrapper requires source context', (NeededInput.PROOF,)) if context is None else evaluate_inline_delegating_wrapper_finding(self, finding, context)
 
 class PrivateAttrFreeFunctionDumpFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer):
     @classmethod

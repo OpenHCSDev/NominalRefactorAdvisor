@@ -4,10 +4,11 @@ from functools import cached_property
 from pathlib import Path
 from typing import Self, cast
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
-from nominal_refactor_advisor.source_identity import SourceFileIdentity
+from abc import ABC
+from nominal_refactor_advisor.source_identity import resolved_source_path_text, source_path_is_package_init, source_path_text
 
 @dataclass(frozen=True)
-class ModulePathRecord(SourceFileIdentity):
+class ModulePathRecord(ABC):
     path: Path
     module_name: str
     @cached_property
@@ -17,3 +18,15 @@ class ModulePathRecord(SourceFileIdentity):
         descriptor = cast(cached_property[PythonModulePathIdentity], ModulePathRecord.module_path_identity)
         self.__dict__[descriptor.func.__name__] = identity
         return self
+
+    @property
+    def is_package_init(self):
+        return source_path_is_package_init(self.path)
+
+    @cached_property
+    def file_path(self):
+        return source_path_text(self.path)
+
+    @cached_property
+    def resolved_file_path(self):
+        return resolved_source_path_text(self.path)

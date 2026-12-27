@@ -28,7 +28,22 @@ from nominal_refactor_advisor.local_dataflow import FunctionNode
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.probe_owner import ProbeOwnerResolver
-from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod as AnsweredMethod, ClassBinding as ClassBinding, DeclaredClass as DeclaredClass, FamilySuperReads, ForeignClass as ForeignClass, ImportedModule as ImportedModule, ImportedName as ImportedName, MethodCall as MethodCall, MethodReference as MethodReference, NameBinding as NameBinding, NamedClass as NamedClass, OtherClass as OtherClass, OtherModule as OtherModule, ForeignClass as ForeignClass, ReceiverBinding as ReceiverBinding, dynamic_access
+from nominal_refactor_advisor.refactors.answered_method import (
+    AnsweredMethod as AnsweredMethod,
+    ClassBinding as ClassBinding,
+    DeclaredClass as DeclaredClass,
+    FamilySuperReads,
+    ImportedModule as ImportedModule,
+    ImportedName as ImportedName,
+    MethodCall as MethodCall,
+    MethodReference as MethodReference,
+    NameBinding as NameBinding,
+    NamedClass as NamedClass,
+    OtherClass as OtherClass,
+    OtherModule as OtherModule,
+    ReceiverBinding as ReceiverBinding,
+    dynamic_access,
+)
 from nominal_refactor_advisor.refactors.function_operations import imports_only_read_by, method_deletion_offsets
 from nominal_refactor_advisor.refactors.member_rename import AnnotatedRenamePayloadMixin
 from nominal_refactor_advisor.refactors.omitted_optional_arg import insert_keyword_argument

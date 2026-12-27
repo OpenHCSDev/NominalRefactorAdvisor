@@ -24,11 +24,18 @@ from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.answered_method import AnsweredUse, FieldWalk, MethodReference, NamedFamilyMember, ReceiverBinding, TypedReceiver
+from nominal_refactor_advisor.refactors.answered_method import (
+    AnsweredUse,
+    FieldWalk,
+    MethodReference,
+    ReceiverBinding,
+    TypedReceiver,
+)
 from nominal_refactor_advisor.read_sources import ModuleSource, ReadSource
 from nominal_refactor_advisor.refactors.class_overlap import ClassReferenceSites
 from nominal_refactor_advisor.stored_records import StoredRecords
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+from nominal_refactor_advisor.refactors.answered_method import FamilySuperReads, _snapshot_dynamic_lookup_index
 _Declaration = ast.FunctionDef | ast.AsyncFunctionDef | ast.AnnAssign | ast.Assign
 _CLASS_SCOPES = NestedScope.__args__
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
@@ -45,7 +52,9 @@ class FieldReplacingCall(FieldPassingCall):
     def positional_fields(self): return self.call.args[1:]
 
 @dataclass(frozen=True)
-class FamilyMember(NamedFamilyMember, ABC):
+class FamilyMember(FamilySuperReads, ABC):
+    member_name: str
+    name = AliasProperty[str]('member_name')
     FIELD_NAME_READERS: ClassVar[frozenset[str]] = frozenset({'asdict', 'astuple', 'fields'})
     NAME_KEYED_BASES: ClassVar[frozenset[str]] = frozenset({'NamedTuple', 'TypedDict'})
     @property
@@ -287,8 +296,12 @@ class RenamedDataclassField(RenamedMember):
     def collect_enumerated_lookup(self, receiver: TypedReceiver, unbounded: list[TypedReceiver]) -> None: del receiver, unbounded
     def followed_field_enumerations(self) -> tuple[str, ...]:
         followed: list[str] = []
-        for sites in self._reachable_lookup_sites():
-            for site in sites.receivers: site.names.collect_followed_enumeration(self, site.receiver.where, followed)
+        lookup_index = _snapshot_dynamic_lookup_index(self.snapshot)
+        reachable_paths = self._family_reachable_file_paths
+        entries = lookup_index if reachable_paths is None else tuple(e for e in lookup_index if e.file_path in reachable_paths)
+        for entry in entries:
+            for recv, names in entry.fact.receivers:
+                names.collect_followed_enumeration(self, recv.where, followed)
         return tuple(followed)
     def require_no_name_strings(self) -> None:
         super().require_no_name_strings()
@@ -359,7 +372,7 @@ def namespace_object(node: ast.Constant, parents: Mapping[ast.AST, ast.AST]) -> 
         case ast.Attribute(value=namespace, attr='__dict__') | ast.Call(func=ast.Name(id='vars'), args=[namespace]): return namespace
     return None
 
-def _constructs_own_class(call: ast.Call, parsed: ParsedModule, parents: dict[ast.AST, ast.AST], renamed: FamilyMember) -> bool:
+def _constructs_own_class(call: ast.Call, parsed: ParsedModule, parents: Mapping[ast.AST, ast.AST], renamed: FamilyMember) -> bool:
     match call.func:
         case ast.Name(id='cls'): pass
         case ast.Call(func=ast.Name(id='type'), args=[ast.Name(id='self')]): pass

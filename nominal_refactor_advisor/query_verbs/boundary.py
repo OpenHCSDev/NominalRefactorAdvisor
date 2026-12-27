@@ -1,13 +1,12 @@
 from __future__ import annotations
 import argparse
-import json
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from nominal_refactor_advisor.codemod_cli import CodemodCliVerb, CodemodExecutionResult, CodemodOperationPreflightError, CodemodPlanPreflightError, RefactorRecipeOperation, _parse_chain_step_args, run_codemod, snapshot_from_paths
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
-from nominal_refactor_advisor.query_verbs.base import PlanEmittingQueryMixin, UnscopedQueryVerb
+from nominal_refactor_advisor.query_verbs.base import UnscopedQueryVerb
 from nominal_refactor_advisor.stratum_contract import StratumGraph
 from nominal_refactor_advisor.subgraph_leverage import LayerHubRank, compute_layer_hub_ranking, parse_layer_rule
 from nominal_refactor_advisor.symbol_graph import BoundaryPlan, SymbolDependencyGraph, SymbolStratumBounds
@@ -99,7 +98,7 @@ class BoundaryPlanExecutionResult:
         created = tuple(result.created_file_paths)
         created_set = set(created)
         return cls(applied=applied, executed_steps=tuple(executed_steps), dropped_steps=tuple(dropped_steps), created_files=created, modified_files=tuple((path for path in result.changed_file_paths if path not in created_set)), deleted_files=tuple(result.deleted_file_paths))
-    def to_json_dict(self) -> dict[str, object]: return asdict(self)
+    def to_dict(self) -> dict[str, object]: return asdict(self)
     def format_lines(self) -> list[str]:
         lines = [f"BOUNDARY SPLIT {('APPLIED' if self.applied else 'DRY-RUN')}: {len(self.executed_steps)} step(s) executed | {len(self.dropped_steps)} dropped | {len(self.created_files)} created, {len(self.modified_files)} modified, {len(self.deleted_files)} deleted"]
         lines.extend((f'  + {path}' for path in self.created_files))
@@ -149,7 +148,7 @@ def execute_boundary_plan_steps(steps: Sequence[Sequence[str]], *, root: Path, a
     executed = tuple((step for step, _ in selected_steps))
     return BoundaryPlanExecutionResult(applied=apply, executed_steps=executed, dropped_steps=tuple(dropped)) if result is None else BoundaryPlanExecutionResult.from_codemod(result, applied=apply, executed_steps=executed, dropped_steps=dropped)
 
-class BoundaryQueryVerb(PlanEmittingQueryMixin, UnscopedQueryVerb):
+class BoundaryQueryVerb(UnscopedQueryVerb):
     verb_name = 'boundary'
     help_text = 'Global symbol-level boundary planner (pure hoists, mixed-file splits, min-cut inversion seams)'
     unscoped_because = 'Computes the global symbol-level min-cut boundary plan across the whole repository.'
@@ -242,6 +241,9 @@ class BoundaryQueryVerb(PlanEmittingQueryMixin, UnscopedQueryVerb):
                     if _mod.bridge_symbols: step.extend(['--stop', ','.join((sym.rsplit('.', 1)[-1] for sym in _mod.bridge_symbols))])
                     steps.append(step)
             steps = steps
-            return QueryResult.from_lines((outcome := execute_boundary_plan_steps(steps, root=index.root, apply=bool(args.apply), drop_failing=bool(args.drop_failing))).format_lines(), outcome.to_json_dict()) if should_execute else QueryResult.from_lines([json.dumps((plan_payload := {'steps': steps}), indent=2)], plan_payload)
-        return QueryResult.from_lines(lines, {'plans': [p.to_json_dict() for p in plans], 'stratum_audit': bounds_payload})
+            return QueryResult.from_lines((outcome := execute_boundary_plan_steps(steps, root=index.root, apply=bool(args.apply), drop_failing=bool(args.drop_failing))).format_lines(), outcome.to_dict()) if should_execute else QueryResult.from_lines([repr((plan_payload := {'steps': steps}))], plan_payload)
+        return QueryResult.from_lines(lines, {'plans': [p.to_dict() for p in plans], 'stratum_audit': bounds_payload})
+
+    @classmethod
+    def suppresses_read_footer(cls, args): return bool(args.emit_plan)
 __all__ = ('BoundaryPlanExecutionResult', 'BoundaryQueryVerb', 'BoundaryStepFailure', 'execute_boundary_plan_steps')

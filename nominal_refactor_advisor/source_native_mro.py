@@ -6,7 +6,7 @@ from graphlib import CycleError, TopologicalSorter
 from nominal_refactor_advisor.binding_proofs import RepositoryModuleBindingProof
 from nominal_refactor_advisor.class_families.parsed_index import IndexedClass
 from nominal_refactor_advisor.class_index import CLASS_METHOD_OWNERSHIP_HOOK_NAMES
-from nominal_refactor_advisor.class_member_lookup import ClassMemberLookupProof, ClassNamespaceDelta
+from nominal_refactor_advisor.class_member_lookup import class_member_lookup_proof_require_owner, ClassNamespaceDelta
 from nominal_refactor_advisor.class_mro import DeclarationMroType, NativeMroBase
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
@@ -80,4 +80,4 @@ class SourceNativeClassMro:
         projected = replace(self, substitution=substitution).for_source_class(substitution.owner)
         if (owner := NativeClassMroDeclaration(substitution.replacement.declaration).member_owner(method_name)) is None: raise ValueError('Native replacement has no declared method owner')
         expected_owner = NativeClassMroDeclaration(owner)
-        ClassMemberLookupProof(projected, (ClassNamespaceDelta(substitution.owner, removed_names=frozenset((method_name,))),)).require_owner(method_name, expected_owner)
+        class_member_lookup_proof_require_owner(method_name, expected_owner, _f_mro_type=projected, _f_namespace_changes=(ClassNamespaceDelta(substitution.owner, removed_names=frozenset((method_name,))),))

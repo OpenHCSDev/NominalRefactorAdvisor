@@ -1,7 +1,7 @@
 from __future__ import annotations
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 import ast
-from abc import ABC, abstractmethod
+from abc import ABC
 from collections.abc import Hashable, Iterable, Mapping
 from dataclasses import dataclass
 from enum import Enum, Flag, IntEnum, IntFlag, StrEnum
@@ -52,22 +52,16 @@ class PythonEnumMemberDeclaration:
     name: str
     value: PythonEnumMemberValueABC
 
-class PythonEnumDeclarationFacet(ABC):
-    __slots__ = ()
-    @property
-    @abstractmethod
-    def identity_reasons(self) -> tuple[str, ...]: raise NotImplementedError
-    @abstractmethod
-    def require_mapping_key(self, member_name: str) -> Hashable: raise NotImplementedError
-    def plain_enum_declaration(self, indexed): return False
 
 @dataclass(frozen=True, slots=True)
-class NoEnumDeclaration(PythonEnumDeclarationFacet, SingletonValue):
+class NoEnumDeclaration(ABC, SingletonValue):
     identity_reasons = ConstantProperty(())
     def require_mapping_key(self, member_name: str) -> Hashable: raise ValueError('Mapping key declaration semantics remain unproved')
 
+    def plain_enum_declaration(self, indexed): return False
+
 @dataclass(frozen=True)
-class PythonEnumDeclarationAuthority(PythonEnumDeclarationFacet):
+class PythonEnumDeclarationAuthority(ABC):
     identity: str
     base: PythonEnumBaseKind
     members: tuple[PythonEnumMemberDeclaration, ...]

@@ -5,16 +5,17 @@ from functools import cached_property
 from nominal_refactor_advisor.ast_projection import CallKeywords
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority, nominal_reference_root_name
 from nominal_refactor_advisor.codemod_declaration_source import ClassBodySourceAuthority, ClassMemberInsertion, ClassMemberSource
-from nominal_refactor_advisor.codemod_operations import SourcePayloadOperation
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation, SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_selection_context import DirectClassDeclarationAuthority, ResolvedClassTarget
-from nominal_refactor_advisor.codemod_selector_models import DeclaredCallSelection, SelectionCountExpectation
+from nominal_refactor_advisor.codemod_selection_context import direct_class_declaration_authority_annotated_field, ResolvedClassTarget
+from nominal_refactor_advisor.codemod_selector_models import SelectionCountExpectation
 from nominal_refactor_advisor.codemod_source_edits import PhysicalSourceEdit, SourceTextGeometry, SourceTextSpan, SourceTextSpanReplacement
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeKind
 from nominal_refactor_advisor.value_expression import LiteralExpressionEffects
 from typing import Annotated, ClassVar, cast
+from nominal_refactor_advisor.codemod_selector_models import SelectionCountPayloadValueCodec, SourceRewriteTarget
+from nominal_refactor_advisor.codemod_payload import SinglePayloadRecordValueCodecABC, SinglePayloadRecordValueCodecABCKind, codemod_payload_field
 
 @dataclass(frozen=True)
 class FieldMetadataKeywordRemoval(SourceTextGeometry):
@@ -25,7 +26,7 @@ class FieldMetadataKeywordRemoval(SourceTextGeometry):
     keyword_names: tuple[str, ...]
     selection_count: SelectionCountExpectation
     @cached_property
-    def field(self) -> ast.AnnAssign: return DirectClassDeclarationAuthority(self, self.owner.node).annotated_field(self.field_name)
+    def field(self) -> ast.AnnAssign: return direct_class_declaration_authority_annotated_field(self.field_name, _f_source_segments=self, _f_node=self.owner.node)
     @cached_property
     def bindings(self) -> ModuleNominalBindingAuthority: return ModuleNominalBindingAuthority(self.snapshot.parsed_module_for_source_path(self.owner.file_path))
     def stable_name(self, reference: ast.expr) -> str | None:
@@ -69,12 +70,18 @@ class PrunedFieldMetadataKeywordRemoval(FieldMetadataKeywordRemoval):
         if any((self.span_contains_comment(span) for span in (SourceTextSpan(start, value_start), SourceTextSpan(value_end, end)))): raise ValueError('Annotation elision would remove a comment')
         return (SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=self.source[value_start:value_end]),)
 @dataclass(frozen=True, kw_only=True)
-class InsertClassMemberOperation(SourceReprovedOperation, SourcePayloadOperation):
+class InsertClassMemberOperation(SourceReprovedOperation):
+    source: str
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[ClassMemberInsertion, ...]:
         _, target, node = self.target_node_from_context(snapshot)
         return (ClassMemberInsertion(target_id=target.target_id, members=((member := ClassMemberSource.from_source(self.source, indentation=ClassBodySourceAuthority(node=node, source=snapshot.sources_by_file_path[target.file_path]).indentation)),), rationale=self.rationale or f'Insert member {member.name!r} in {target.qualname!r}.'),)
 @dataclass(frozen=True, kw_only=True)
-class RemoveFieldMetadataKeywordsOperation(DeclaredCallSelection, RepositorySourceReprovedOperation):
+class RemoveFieldMetadataKeywordsOperation(RepositorySourceReprovedOperation):
+    callee: SourceRewriteTarget = codemod_payload_field(SinglePayloadRecordValueCodecABC(
+        kind=SinglePayloadRecordValueCodecABCKind.PAYLOAD_RECORD_VALUE_CODEC,
+        record_type=SourceRewriteTarget,
+    ))
+    selection_count: SelectionCountExpectation = codemod_payload_field(SelectionCountPayloadValueCodec(), default_factory=SelectionCountExpectation)
     field_name: str
     keyword_names: tuple[str, ...]
     source_authority: ClassVar[type[FieldMetadataKeywordRemoval]] = FieldMetadataKeywordRemoval

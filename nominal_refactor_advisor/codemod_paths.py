@@ -10,26 +10,25 @@ class ExactSourcePathResolution:
     def matching_paths(requested_path: str, projection: SourcePathCandidateSet) -> tuple[str, ...]:
         return (requested_path,) if requested_path in projection.path_set else ()
 
-class NormalizedSourcePathResolution(ExactSourcePathResolution):
-    @classmethod
-    def matching_paths(cls, requested_path: str, projection: SourcePathCandidateSet) -> tuple[str, ...]:
-        if (exact_matches := super().matching_paths(requested_path, projection)): return exact_matches
-        return projection.paths_by_posix.get(source_path_text(requested_path), ())
 
-class ResolvedSourcePathResolution(NormalizedSourcePathResolution):
+class RelativeSuffixSourcePathResolution(ExactSourcePathResolution):
     @classmethod
     def matching_paths(cls, requested_path: str, projection: SourcePathCandidateSet) -> tuple[str, ...]:
-        if (textual_matches := super().matching_paths(requested_path, projection)): return textual_matches
-        return projection.paths_by_resolved.get(resolved_source_path_text(requested_path), ())
-
-class RelativeSuffixSourcePathResolution(ResolvedSourcePathResolution):
-    @classmethod
-    def matching_paths(cls, requested_path: str, projection: SourcePathCandidateSet) -> tuple[str, ...]:
-        if (resolved_matches := super().matching_paths(requested_path, projection)): return resolved_matches
+        if (resolved_matches := cls._resolvedsourcepathresolution_matching_paths(requested_path, projection)): return resolved_matches
         requested = Path(requested_path)
         if requested.is_absolute(): return ()
         suffix = f'/{requested.as_posix()}'
         return tuple((candidate for candidate, candidate_posix in projection.rows_by_name.get(requested.name, ()) if candidate_posix.endswith(suffix)))
+
+    @classmethod
+    def _normalizedsourcepathresolution_matching_paths(cls, requested_path: str, projection: SourcePathCandidateSet) -> tuple[str, ...]:
+        if (exact_matches := super().matching_paths(requested_path, projection)): return exact_matches
+        return projection.paths_by_posix.get(source_path_text(requested_path), ())
+
+    @classmethod
+    def _resolvedsourcepathresolution_matching_paths(cls, requested_path: str, projection: SourcePathCandidateSet) -> tuple[str, ...]:
+        if (textual_matches := cls._normalizedsourcepathresolution_matching_paths(requested_path, projection)): return textual_matches
+        return projection.paths_by_resolved.get(resolved_source_path_text(requested_path), ())
 @dataclass(frozen=True)
 class SourcePathCandidateSet:
     paths: tuple[str, ...]

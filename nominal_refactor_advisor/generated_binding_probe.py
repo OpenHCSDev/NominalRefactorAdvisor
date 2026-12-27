@@ -10,7 +10,7 @@ import csv
 import hashlib
 import importlib
 import inspect
-import json
+import ast
 import os
 import sys
 from abc import ABC, abstractmethod
@@ -32,9 +32,9 @@ class ImportedModuleSource:
     source: str
     sha256: str
     calls: tuple[str, ...] = ()
-    def argument(self) -> str: return json.dumps(asdict(self))
+    def argument(self) -> str: return repr(asdict(self))
     @classmethod
-    def from_argument(cls, argument: str) -> ImportedModuleSource: return cls(**json.loads(argument))
+    def from_argument(cls, argument: str) -> ImportedModuleSource: return cls(**ast.literal_eval(argument))
     def load(self) -> None:
         module = importlib.import_module(self.module_name)
         require_source(module, self.source, self.sha256)
@@ -81,9 +81,7 @@ class BindingProbeRequest(BindingProbeInputs, ABC):
     @abstractmethod
     def execute(self) -> tuple[GeneratedBindingObservation, ...]: ...
 @dataclass(frozen=True, kw_only=True)
-class FrameProjection: pass
-@dataclass(frozen=True, kw_only=True)
-class ClassFrameProjection(FrameProjection):
+class ClassFrameProjection:
     producer_local: str
     export_local: str
     registration_local: str
@@ -101,7 +99,7 @@ class GeneratedBindingProbeRequest(BindingProbeRequest, ClassFrameProjection):
 class FactoryReturnProbeRequest(BindingProbeRequest):
     def execute(self): return FactoryReturnProbe(request=self).run()
 @dataclass(frozen=True, kw_only=True)
-class LoadedSourceFrameProjection(FrameProjection):
+class LoadedSourceFrameProjection:
     source_local: str
     namespace_local: str
     return_attribute: str
@@ -211,13 +209,10 @@ class GeneratedBindingProbe(BindingProbe[GeneratedBindingProbeRequest]):
             if capture.belongs_to(self.request) and captures.setdefault(id(capture.exported), capture).producer is not capture.producer: raise ValueError('One generated object has ambiguous source producers')
         return tuple((GeneratedBindingObservation.from_request(self.request, name, captures[id(value)].producer.__qualname__) for name, value in sorted(vars(module).items()) if id(value) in captures))
 
-@dataclass(kw_only=True)
-class CapturedFunctionProbe[RequestT: BindingProbeRequest](BindingProbe[RequestT]):
-    captured: dict[int, FunctionType] = field(default_factory=dict)
-    def observations(self, module: ModuleType) -> tuple[GeneratedBindingObservation, ...]: return tuple((GeneratedBindingObservation.from_request(self.request, name, self.request.generator_qualname) for name, value in sorted(vars(module).items()) if id(value) in self.captured))
 
 @dataclass(kw_only=True)
-class FactoryReturnProbe(CapturedFunctionProbe[FactoryReturnProbeRequest]):
+class FactoryReturnProbe(BindingProbe[FactoryReturnProbeRequest]):
+    captured: dict[int, FunctionType] = field(default_factory=dict)
     @cached_property
     def nested_codes(self) -> frozenset[CodeType]: return frozenset(self.code_scopes(self.generator_code)[1:])
     def capture(self, frame: FrameType, value: object) -> None:
@@ -225,8 +220,11 @@ class FactoryReturnProbe(CapturedFunctionProbe[FactoryReturnProbeRequest]):
         if (function := cast(FunctionType, value)).__code__ not in self.nested_codes or function.__globals__ is not frame.f_globals: raise ValueError('Factory return is not backed by its immutable nested source')
         self.captured[id(function)] = function
 
+    def observations(self, module: ModuleType) -> tuple[GeneratedBindingObservation, ...]: return tuple((GeneratedBindingObservation.from_request(self.request, name, self.request.generator_qualname) for name, value in sorted(vars(module).items()) if id(value) in self.captured))
+
 @dataclass(kw_only=True)
-class LoadedSourceProbe(CapturedFunctionProbe[LoadedSourceProbeRequest]):
+class LoadedSourceProbe(BindingProbe[LoadedSourceProbeRequest]):
+    captured: dict[int, FunctionType] = field(default_factory=dict)
     executions: dict[int, tuple[dict[str, object], FunctionType]] = field(default_factory=dict)
     compiled_sources: dict[str, CodeType] = field(default_factory=dict)
     def _completed(self, code: CodeType, offset: int, value: object) -> None:
@@ -299,6 +297,8 @@ class LoadedSourceProbe(CapturedFunctionProbe[LoadedSourceProbeRequest]):
         home.mkdir()
         os.environ.update({'HOME': str(home), 'XDG_DATA_HOME': str(home / '.local/share'), 'XDG_CONFIG_HOME': str(home / '.config'), 'XDG_CACHE_HOME': str(home / '.cache')})
         return super().run()
+
+    def observations(self, module: ModuleType) -> tuple[GeneratedBindingObservation, ...]: return tuple((GeneratedBindingObservation.from_request(self.request, name, self.request.generator_qualname) for name, value in sorted(vars(module).items()) if id(value) in self.captured))
 
 def main() -> None:
     source = Path(__file__).resolve()

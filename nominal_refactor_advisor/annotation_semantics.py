@@ -34,6 +34,10 @@ class ClassVarAnnotationAuthority:
     def annotation_root_name(self, annotation): return annotation.id if isinstance(annotation, ast.Name) else annotation.attr if isinstance(annotation, ast.Attribute) else self.annotation_root_name(annotation.value) if isinstance(annotation, ast.Subscript) else None
     @staticmethod
     def annotation_source_root_name(annotation_source): return annotation_source.partition('[')[0].strip().rsplit('.', maxsplit=1)[-1]
+
+def _class_var_annotation_authority_annotation_root_name(self: object, annotation):
+    return CLASSVAR_ANNOTATION_AUTHORITY.annotation_root_name(annotation)
+
 CLASSVAR_ANNOTATION_AUTHORITY = ClassVarAnnotationAuthority()
 
 @dataclass(frozen=True)
@@ -73,22 +77,20 @@ def _ast_annotation_allows_callable(node: ast.AST) -> bool:
         case ast.BinOp(): return _ast_annotation_allows_callable(node.left) or _ast_annotation_allows_callable(node.right)
         case ast.Subscript():
             if _ast_annotation_allows_callable(node.value): return True
-            root_name = CLASSVAR_ANNOTATION_AUTHORITY.annotation_root_name(node.value)
-            parameters = _StringizedAnnotationLiteralCollector._subscript_parameters(node.slice)
-            return bool(parameters) and _ast_annotation_allows_callable(parameters[0]) if root_name in _StringizedAnnotationLiteralCollector._TYPE_THEN_VALUE_PARAMETER_ROOTS else any((_ast_annotation_allows_callable(part) for part in parameters)) if root_name in _TRANSPARENT_CALLABLE_WRAPPER_ROOTS else False
+            root_name = _class_var_annotation_authority_annotation_root_name(CLASSVAR_ANNOTATION_AUTHORITY, node.value)
+            parameters = _stringized_annotation_literal_collector_subscript_parameters(node.slice)
+            return bool(parameters) and _ast_annotation_allows_callable(parameters[0]) if root_name in _STRINGIZED_ANNOTATION_LITERAL_COLLECTOR__TYPE_THEN_VALUE_PARAMETER_ROOTS else any((_ast_annotation_allows_callable(part) for part in parameters)) if root_name in _TRANSPARENT_CALLABLE_WRAPPER_ROOTS else False
         case _: return False
-@dataclass(frozen=True)
-class ModuleNameReferenceScope:
-    owner_classes: tuple[ast.ClassDef, ...]
-    def resolves_module_name(self, name, self_binding_owner): return all((owner is self_binding_owner or name not in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(owner.body) for owner in self.owner_classes))
 
 @dataclass(frozen=True)
-class StringizedAnnotationSurface(ModuleNameReferenceScope):
+class StringizedAnnotationSurface:
+    owner_classes: tuple[ast.ClassDef, ...]
     literal: ast.Constant
     @classmethod
-    def from_annotation(cls, expression: ast.expr, *, owner_classes: tuple[ast.ClassDef, ...]=()) -> tuple[StringizedAnnotationSurface, ...]: return tuple((cls(literal=literal, owner_classes=owner_classes) for literal in _StringizedAnnotationLiteralCollector.collect(expression)))
+    def from_annotation(cls, expression: ast.expr, *, owner_classes: tuple[ast.ClassDef, ...]=()) -> tuple[StringizedAnnotationSurface, ...]: return tuple((cls(literal=literal, owner_classes=owner_classes) for literal in _stringized_annotation_literal_collector_collect(expression)))
     @cached_property
     def expression(self) -> ast.expr | None:
+        if not isinstance(self.literal.value, str): return None
         try: expression = ast.parse(self.literal.value, mode='eval').body
         except SyntaxError: return None
         return expression
@@ -99,31 +101,38 @@ class StringizedAnnotationSurface(ModuleNameReferenceScope):
             raise ValueError('Stringized annotation source does not reconstruct its parsed names')
         return name_pattern.sub(new_name, literal_source)
 
-class _StringizedAnnotationLiteralCollector:
-    _VALUE_PARAMETER_ROOTS = frozenset(('Literal',))
-    _TYPE_THEN_VALUE_PARAMETER_ROOTS = frozenset(('Annotated',))
-    def __init__(self) -> None: self.literals: list[ast.Constant] = []
-    @classmethod
-    def collect(cls, expression: ast.expr) -> tuple[ast.Constant, ...]:
-        collector = cls()
-        collector.visit_type_expression(expression)
-        return tuple(collector.literals)
-    def visit_type_expression(self, expression: ast.expr) -> None:
-        if isinstance(expression, ast.Constant):
-            if isinstance(expression.value, str): self.literals.append(expression)
+    def resolves_module_name(
+        self,
+        name,
+        self_binding_owner,
+    ): return all((owner is self_binding_owner or name not in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(owner.body) for owner in self.owner_classes))
+
+_STRINGIZED_ANNOTATION_LITERAL_COLLECTOR__VALUE_PARAMETER_ROOTS = frozenset(('Literal',))
+
+_STRINGIZED_ANNOTATION_LITERAL_COLLECTOR__TYPE_THEN_VALUE_PARAMETER_ROOTS = frozenset(('Annotated',))
+
+def _stringized_annotation_literal_collector_collect(expression: ast.expr) -> tuple[ast.Constant, ...]:
+    _collector_coll_literals: list[ast.Constant] = []
+    _stringized_annotation_literal_collector_visit_type_expression(expression, _f_coll_literals=_collector_coll_literals)
+    return tuple((_collector_coll_literals))
+
+def _stringized_annotation_literal_collector_visit_type_expression(expression: ast.expr, *, _f_coll_literals: list[ast.Constant]) -> None:
+    if isinstance(expression, ast.Constant):
+        if isinstance(expression.value, str): _f_coll_literals.append(expression)
+        return
+    if isinstance(expression, ast.Subscript):
+        root_reference = NOMINAL_ANNOTATION_SOURCE_AUTHORITY.reference_or_none(expression.value)
+        root_name = NOMINAL_ANNOTATION_SOURCE_AUTHORITY.terminal_name(root_reference) if root_reference is not None else None
+        parameters = _stringized_annotation_literal_collector_subscript_parameters(expression.slice)
+        if root_name in _STRINGIZED_ANNOTATION_LITERAL_COLLECTOR__VALUE_PARAMETER_ROOTS: return
+        if root_name in _STRINGIZED_ANNOTATION_LITERAL_COLLECTOR__TYPE_THEN_VALUE_PARAMETER_ROOTS:
+            if parameters: _stringized_annotation_literal_collector_visit_type_expression(parameters[0], _f_coll_literals=_f_coll_literals)
             return
-        if isinstance(expression, ast.Subscript):
-            root_reference = NOMINAL_ANNOTATION_SOURCE_AUTHORITY.reference_or_none(expression.value)
-            root_name = NOMINAL_ANNOTATION_SOURCE_AUTHORITY.terminal_name(root_reference) if root_reference is not None else None
-            parameters = self._subscript_parameters(expression.slice)
-            if root_name in self._VALUE_PARAMETER_ROOTS: return
-            if root_name in self._TYPE_THEN_VALUE_PARAMETER_ROOTS:
-                if parameters: self.visit_type_expression(parameters[0])
-                return
-        if isinstance(expression, ast.Call): return
-        for child in ast.iter_child_nodes(expression):
-            if isinstance(child, ast.expr): self.visit_type_expression(child)
-    @staticmethod
-    def _subscript_parameters(expression: ast.expr) -> tuple[ast.expr, ...]: return tuple(expression.elts) if isinstance(expression, ast.Tuple) else (expression,)
+    if isinstance(expression, ast.Call): return
+    for child in ast.iter_child_nodes(expression):
+        if isinstance(child, ast.expr): _stringized_annotation_literal_collector_visit_type_expression(child, _f_coll_literals=_f_coll_literals)
+
+def _stringized_annotation_literal_collector_subscript_parameters(expression: ast.expr) -> tuple[ast.expr, ...]:
+    return tuple(expression.elts) if isinstance(expression, ast.Tuple) else (expression,)
 
 def count(expression: ast.expr, name: str) -> int: return sum((isinstance(node, ast.Name) and node.id == name for node in ast.walk(expression))) + sum((count(nested_expression, name) for surface in StringizedAnnotationSurface.from_annotation(expression) for nested_expression in (surface.expression,) if nested_expression is not None))

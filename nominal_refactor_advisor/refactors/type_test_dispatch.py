@@ -22,7 +22,7 @@ from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOpe
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, PhysicalSourceEdit, SourceInsertion, SourceLineSpan, SourceSpanDeletion, SourceTextGeometry, SourceTextSpan, SourceTextSpanReplacement, SourceTokenDelimiter, TokenDelimiterScanState
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, PhysicalSourceEdit, SourceInsertion, SourceLineSpan, SourceSpanDeletion, SourceTextGeometry, SourceTextSpan, SourceTextSpanReplacement, source_token_delimiter_advance_enclosing_scan, source_token_delimiter_for_op, TokenDelimiterScanState
 from nominal_refactor_advisor.codemod_spacing import SourceInsertionBoundary, SourceInsertionLayer
 from nominal_refactor_advisor.declared_receivers import DeclaredClassObject, DeclaredInstance
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
@@ -252,18 +252,17 @@ class ElifSiteMixin:
 
 class InlineCallReplacementMixin:
     def render_call_replacement(self, call_expr, line_indent=''): return call_expr
-class NonPropagatingReturnTypeMixin:
+class VoidSiteMixin:
     propagates_function_return_type = ConstantProperty[bool](False)
-class VoidSiteMixin(NonPropagatingReturnTypeMixin):
     is_void_method = ConstantProperty[bool](True)
-class PropagatingReturnTypeMixin:
-    propagates_function_return_type = ConstantProperty[bool](True)
 class VoidStatementSiteMixin(VoidSiteMixin, InlineCallReplacementMixin):
     @property
     def checks_local_store_escapes(self): return not self.is_whole_function
-class LocalEscapeCheckedNonPropagatingSiteMixin(NonPropagatingReturnTypeMixin):
+class LocalEscapeCheckedNonPropagatingSiteMixin:
+    propagates_function_return_type = ConstantProperty[bool](False)
     checks_local_store_escapes = ConstantProperty[bool](True)
-class ReturningCallSiteMixin(PropagatingReturnTypeMixin):
+class ReturningCallSiteMixin:
+    propagates_function_return_type = ConstantProperty[bool](True)
     def render_call_replacement(self, call_expr, line_indent=''): return f'return {call_expr}'
 
 @dataclass(frozen=True)
@@ -297,7 +296,8 @@ class PrefixGuardedAndStatementSiteMixin:
     guard_expr: ast.expr
     def render_call_replacement(self, call_expr, line_indent=''): return f'if {ast.unparse(self.guard_expr)}:\n{line_indent}    {call_expr}'
 @dataclass(frozen=True)
-class PrefixGuardedAndReturningSiteMixin(PropagatingReturnTypeMixin):
+class PrefixGuardedAndReturningSiteMixin:
+    propagates_function_return_type = ConstantProperty[bool](True)
     guard_expr: ast.expr
     fallback_return: ast.Return
     def render_call_replacement(self, call_expr, line_indent=''): return f'if {ast.unparse(self.guard_expr)}:\n{line_indent}    return {call_expr}\n{line_indent}{ast.unparse(self.fallback_return)}'
@@ -354,12 +354,9 @@ class DispatchSite(InlineCallReplacementMixin, PushableCallSiteMixin):
 class _GuardedNoTautologicalUnwrap:
     def tautological_unwrap_edit(self, geometry): return None
 
-class _SingleReturnExprInPlaceDefaultMixin:
-    def render_in_place_default(self, default_body: tuple[ast.stmt, ...], line_indent: str='') -> str | None:
-        return ast.unparse(ast.fix_missing_locations(default_body[0].value)) if len(default_body) == 1 and isinstance(default_body[0], ast.Return) and (default_body[0].value is not None) else None
 
 @dataclass(frozen=True)
-class TernaryDispatchSite(_SingleReturnExprInPlaceDefaultMixin, NodeOffsetsMixin, DispatchSite):
+class TernaryDispatchSite(NodeOffsetsMixin, DispatchSite):
     node: ast.IfExp
     def tautological_unwrap_edit(self, geometry: SourceTextGeometry) -> tuple[int, int, str, tuple[ast.AST, ...]] | None:
         if len(self.arms) != 1 or (seg := geometry.segment_for_node(self.node.orelse if isinstance(self.node.test, ast.UnaryOp) and isinstance(self.node.test.op, ast.Not) else self.node.body)) is None:
@@ -367,17 +364,31 @@ class TernaryDispatchSite(_SingleReturnExprInPlaceDefaultMixin, NodeOffsetsMixin
         start, end = geometry.required_node_offsets(self.node)
         return None if SourceTextSpan(start, end).contains_comment(geometry.source) else (start, end, seg, (self.node,))
 
-class _PartialExpressionDispatchSiteMixin:
-    def trailing_return_merge_parts(self, subject_dump, kind): return None
-@dataclass(frozen=True)
-class PrefixGuardedTernaryDispatchSite(PrefixGuardedTernarySiteMixin, _PartialExpressionDispatchSiteMixin, _GuardedNoTautologicalUnwrap, TernaryDispatchSite): pass
-@dataclass(frozen=True)
-class PrefixGuardedAndTernaryDispatchSite(PrefixGuardedAndTernaryRenderMixin, PrefixGuardedTernaryDispatchSite): pass
-@dataclass(frozen=True)
-class PrefixGuardedOrTernaryDispatchSite(PrefixGuardedOrTernaryRenderMixin, PrefixGuardedTernaryDispatchSite): pass
+    def render_in_place_default(self, default_body: tuple[ast.stmt, ...], line_indent: str='') -> str | None:
+        return ast.unparse(ast.fix_missing_locations(default_body[0].value)) if len(default_body) == 1 and isinstance(
+            default_body[0],
+            ast.Return,
+        ) and (default_body[0].value is not None) else None
 
 @dataclass(frozen=True)
-class BooleanPredicateDispatchSite(_SingleReturnExprInPlaceDefaultMixin, DispatchSite):
+class PrefixGuardedAndTernaryDispatchSite(
+    PrefixGuardedAndTernaryRenderMixin,
+    PrefixGuardedTernarySiteMixin,
+    _GuardedNoTautologicalUnwrap,
+    TernaryDispatchSite,
+):
+    def trailing_return_merge_parts(self, subject_dump, kind): return None
+@dataclass(frozen=True)
+class PrefixGuardedOrTernaryDispatchSite(
+    PrefixGuardedOrTernaryRenderMixin,
+    PrefixGuardedTernarySiteMixin,
+    _GuardedNoTautologicalUnwrap,
+    TernaryDispatchSite,
+):
+    def trailing_return_merge_parts(self, subject_dump, kind): return None
+
+@dataclass(frozen=True)
+class BooleanPredicateDispatchSite(DispatchSite):
     predicate_expr: ast.expr
     conjunctive_tested_exprs: tuple[ast.expr, ...] = field(default=(), kw_only=True)
     extra_conjunctive_tested_exprs = AliasProperty[tuple[ast.expr, ...]]('conjunctive_tested_exprs')
@@ -419,8 +430,14 @@ class BooleanPredicateDispatchSite(_SingleReturnExprInPlaceDefaultMixin, Dispatc
             case _:
                 return None if (seg := geometry.segment_for_node(value)) is None else (start, end, seg, self.test_nodes)
 
+    def render_in_place_default(self, default_body: tuple[ast.stmt, ...], line_indent: str='') -> str | None:
+        return ast.unparse(ast.fix_missing_locations(default_body[0].value)) if len(default_body) == 1 and isinstance(
+            default_body[0],
+            ast.Return,
+        ) and (default_body[0].value is not None) else None
+
 @dataclass(frozen=True)
-class BoolOpSuffixDispatchSite(_PartialExpressionDispatchSiteMixin, BooleanPredicateDispatchSite):
+class BoolOpSuffixDispatchSite(BooleanPredicateDispatchSite):
     end_expr: ast.expr
     constant_tautological_obsolete_nodes = AliasProperty[tuple[ast.AST, ...]]('test_nodes')
     def with_tautological_conjunction(self) -> DispatchSite:
@@ -435,14 +452,16 @@ class BoolOpSuffixDispatchSite(_PartialExpressionDispatchSiteMixin, BooleanPredi
         scan_state = TokenDelimiterScanState()
         for tok in tokenize.generate_tokens(io.StringIO(tail).readline):
             tok_end = line_offsets[tok.end[0] - 1] + tok.end[1]
-            if (delim := SourceTokenDelimiter.for_op(tok)) is not None:
-                if delim.advance_enclosing_scan(scan_state, tok_end, rel_end):
+            if (delim := source_token_delimiter_for_op(tok)) is not None:
+                if source_token_delimiter_advance_enclosing_scan(delim, scan_state, tok_end, rel_end):
                     return (start, start + tok_end)
                 if scan_state.stopped:
                     break
             if tok_end >= rel_end and scan_state.depth == 0:
                 break
         return (start, end)
+
+    def trailing_return_merge_parts(self, subject_dump, kind): return None
 
 @dataclass(frozen=True)
 class ElifDispatchSite(ElifSiteMixin, _GuardedNoTautologicalUnwrap, DispatchSite):
@@ -489,9 +508,6 @@ class StatementDispatchSite(VoidStatementSiteMixin, _StatementSpanDispatchSite):
 class YieldingStatementDispatchSite(_StatementSpanDispatchSite):
     is_yielding = ConstantProperty[bool](True)
     def render_call_replacement(self, call_expr, line_indent=''): return f'yield from {call_expr}'
-class _ReassignedTargetsMixin:
-    _reassigned_targets: frozenset[str]
-    reassigned_targets = AliasProperty[frozenset[str]]('_reassigned_targets')
 class CompOffsetsMixin:
     comp: ast.GeneratorExp | ast.ListComp | ast.SetComp
     def replaced_offsets(self, geometry): return geometry.required_node_offsets(self.comp)
@@ -517,7 +533,8 @@ class ComprehensionFlatteningRenderMixin(CompOffsetsMixin):
         return ast.unparse(ast.fix_missing_locations(new_comp))
 
 @dataclass(frozen=True)
-class AnalysisDispatchSiteAdapter(_ReassignedTargetsMixin, _GuardedNoTautologicalUnwrap, DispatchSite):
+class AnalysisDispatchSiteAdapter(_GuardedNoTautologicalUnwrap, DispatchSite):
+    reassigned_targets = AliasProperty[frozenset[str]]('_reassigned_targets')
     _reassigned_targets: frozenset[str] = frozenset()
     _is_yielding: bool = False
     is_yielding = AliasProperty[bool]('_is_yielding')
@@ -525,7 +542,8 @@ class AnalysisDispatchSiteAdapter(_ReassignedTargetsMixin, _GuardedNoTautologica
         raise NotImplementedError
 
 @dataclass(frozen=True)
-class AssigningCallSiteMixin(_ReassignedTargetsMixin):
+class AssigningCallSiteMixin:
+    reassigned_targets = AliasProperty[frozenset[str]]('_reassigned_targets')
     target_names: tuple[str, ...]
     _reassigned_targets: frozenset[str] = frozenset()
     def render_call_replacement(self, call_expr, line_indent=''): return f"{', '.join(self.target_names)} = {call_expr}"
@@ -2460,13 +2478,6 @@ class EnclosedFunctionMixin:
     @staticmethod
     def is_non_dunder_identifier(name): return name.isidentifier() and (not keyword_module.iskeyword(name)) and (not (name.startswith('__') and name.endswith('__')))
 
-class SourceEditProofABC(ABC):
-    @abstractmethod
-    def rationale(self) -> str:
-        raise NotImplementedError
-    @abstractmethod
-    def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
-        raise NotImplementedError
 
 @dataclass(frozen=True, kw_only=True)
 class PushedBranchCallCaptureMixin:
@@ -2478,8 +2489,12 @@ class ConsumerBranchProofBase(EnclosedFunctionMixin, PushedBranchCallCaptureMixi
     source_path: str
     test_line: int
 @dataclass(frozen=True, kw_only=True)
-class MethodTargetProofABC(ConsumerBranchProofBase, SourceEditProofABC):
+class MethodTargetProofABC(ConsumerBranchProofBase, ABC):
     def rationale(self): return self.method_target.rationale(self)
+
+    @abstractmethod
+    def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
+        raise NotImplementedError
 
 @dataclass(frozen=True, kw_only=True)
 class TypeTestDispatchProof(MethodTargetProofABC):

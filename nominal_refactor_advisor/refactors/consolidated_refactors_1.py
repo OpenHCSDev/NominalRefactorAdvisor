@@ -14,7 +14,7 @@ from nominal_refactor_advisor.class_families.parsed_index import IndexedClass
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
 from nominal_refactor_advisor.codemod import NominalConstructorCall
 from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
-from nominal_refactor_advisor.codemod_declaration_source import ClassBodySourceAuthority, PythonExpressionSourceFormatter
+from nominal_refactor_advisor.codemod_declaration_source import ClassBodySourceAuthority, python_expression_source_formatter_replacement_source
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
@@ -27,12 +27,10 @@ from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactor_concepts import ConstructorKwargCarrierProjectionConcept, DataclassPayloadProjectionConcept, DerivedProjectionConcept
 from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod, AnsweredUse
-from nominal_refactor_advisor.refactors.authority_extraction import SourceDerivedAuthorityProjectionOperation
-from nominal_refactor_advisor.refactors.carrier_fields import ClassDeclarationPromotionClass
+from nominal_refactor_advisor.refactors.carrier_fields import class_declaration_promotion_class_is_enum_class
 from nominal_refactor_advisor.refactors.class_base import ClassAuthorityReferenceProof
 from nominal_refactor_advisor.refactors.class_family_collection import ClassFamilyCollectionCandidate, ClassFamilyCollectionFactory, ClassFamilyCollectionMembershipProjection, ClassFamilyCollectionProjection, ClassFamilyCollectionSemanticMirrorRecipeBuilder, ClassFamilyCollectionSite, require_none
-from nominal_refactor_advisor.refactors.class_overlap import DeclaredIntermediateBaseMixin
-from nominal_refactor_advisor.refactors.dataclass_projection import DataclassAuthorityMappingRecipeBuilder, DataclassKeyValueElementRunProjection, DataclassPayloadAuthorityTarget, DataclassProjectionBoundary, DataclassesModuleReference, SourceDerivedDataclassProjection, SourceDerivedDataclassProjectionOperation, SourceDerivedDataclassProjectionRecipeParts
+from nominal_refactor_advisor.refactors.dataclass_projection import _dataclass_instance_field_projection_owner_has_nominal_authority_type, DataclassAuthorityMappingRecipeBuilder, DataclassKeyValueElementRunProjection, DataclassPayloadAuthorityTarget, DataclassProjectionBoundary, DataclassesModuleReference, SourceDerivedDataclassProjection, SourceDerivedDataclassProjectionOperation, SourceDerivedDataclassProjectionRecipeParts
 from nominal_refactor_advisor.refactors.function_projection_targets import FunctionReturnProjectionTarget, ProductFieldValue, ResolvedFunctionProjectionTarget, ReturnKeyValueSequenceProjectionTarget, from_function_location, from_return_node, return_key_value_sequence_projection_target_authority_field_value
 from nominal_refactor_advisor.refactors.semantic_mirror import MappingSemanticMirrorRecipeBuilder, SemanticMirrorOperationTargets, SemanticMirrorRecipeSeedLocations
 from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
@@ -106,7 +104,7 @@ class DataclassConstructorProjectionDerivation(SourceDerivedDataclassProjection[
         source = context.sources_by_file_path[projection.source_path]
         if (offsets := (geometry := SourceTextGeometry(source)).node_offsets(projection.call_node)) is None or (replacement_span := SourceTextSpan.from_offsets(offsets)).contains_comment(source): return None
         replacement_call = ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id=authority.name, ctx=ast.Load()), args=[], keywords=[ast.keyword(arg=field.field_name, value=copy.deepcopy(field.value_node)) for field in projection.field_arguments]), attr=authority_method.method_name, ctx=ast.Load()), args=[], keywords=[copy.deepcopy(keyword) for keyword in projection.remaining_keywords])
-        return replacement_span.replacement(source, PythonExpressionSourceFormatter().replacement_source(ast.fix_missing_locations(replacement_call), line_prefix=geometry.line_indent(replacement_span.start_offset)))
+        return replacement_span.replacement(source, python_expression_source_formatter_replacement_source((88), ast.fix_missing_locations(replacement_call), line_prefix=geometry.line_indent(replacement_span.start_offset)))
 @dataclass(frozen=True, kw_only=True)
 class DeriveDataclassConstructorProjectionOperation(SourceDerivedDataclassProjectionOperation[DataclassConstructorProjectionTarget]):
     derivation_cls = DataclassConstructorProjectionDerivation
@@ -144,7 +142,7 @@ class DataclassKeyValueSequenceProjectionDerivation(SourceDerivedDataclassProjec
         if (projection := from_return_node(boundary.function, return_node, boundary.authority.field_names)) is None: return None
         element_run = DataclassKeyValueElementRunProjection.from_targets(boundary.authority, projection)
         dataclasses_reference = DataclassesModuleReference.from_projection(context, projection)
-        if element_run is None or dataclasses_reference is None or (not element_run.instance.owner_has_nominal_authority_type(context, boundary.authority, projection, boundary.authority_import_source)): return None
+        if element_run is None or dataclasses_reference is None or (not _dataclass_instance_field_projection_owner_has_nominal_authority_type(element_run.instance, context, boundary.authority, projection, boundary.authority_import_source)): return None
         return None if (source_replacement := cls._key_value_replacement(context, boundary.authority, projection, element_run, dataclasses_reference)) is None else DataclassKeyValueSequenceProjectionCandidate(projection=projection, element_run=element_run, dataclasses_reference=dataclasses_reference, source_replacement=source_replacement)
     @staticmethod
     def _key_value_replacement(context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, projection: ReturnKeyValueSequenceProjectionTarget, element_run: DataclassKeyValueElementRunProjection, dataclasses_reference: DataclassesModuleReference) -> SourceTextReplacement | None:
@@ -153,7 +151,7 @@ class DataclassKeyValueSequenceProjectionDerivation(SourceDerivedDataclassProjec
         first_offsets = geometry.node_offsets(element_run.first_element_node)
         last_offsets = geometry.node_offsets(element_run.last_element_node)
         sequence_offsets = geometry.node_offsets(projection.sequence_node)
-        owner_source = geometry.segment_for_node(element_run.instance.owner_node)
+        owner_source = geometry.segment_for_node(element_run.instance)
         if first_offsets is None or last_offsets is None or sequence_offsets is None or (owner_source is None) or (replacement_span := SourceTextSpan(start_offset=first_offsets[0], end_offset=last_offsets[1])).contains_comment(source):
             return None
         has_trailing_comma = source[last_offsets[1]:sequence_offsets[1]].lstrip().startswith(',')
@@ -193,7 +191,7 @@ class EnumStringAuthority:
     members: tuple[EnumStringMemberDeclaration, ...]
     @classmethod
     def from_target(cls, target: ResolvedClassTarget) -> EnumStringAuthority:
-        if not ClassDeclarationPromotionClass(target.node).is_enum_class: raise ValueError('Enum subset authority must be an enum class')
+        if not class_declaration_promotion_class_is_enum_class((target.node)): raise ValueError('Enum subset authority must be an enum class')
         members = tuple((member for statement in target.node.body if (member := EnumStringMemberDeclaration.from_statement(statement)) is not None))
         if not members: raise ValueError('Enum subset authority has no string-valued members')
         if len(frozenset((member_values := tuple((member.value for member in members))))) != len(member_values): raise ValueError('Enum subset authority has aliased string values')
@@ -250,7 +248,8 @@ class EnumSubsetDerivation:
     def append_authority_import_edits(self, edits, owner):
         if self.import_source is not None: edits.extend(owner.required_import_mutations(self.projection_path, import_source=self.import_source, default_rationale='Import the enum subset authority.'))
 @dataclass(frozen=True, kw_only=True)
-class DeriveEnumSubsetOperation(SourceDerivedAuthorityProjectionOperation):
+class DeriveEnumSubsetOperation(RepositorySourceReprovedOperation):
+    projection_target: SourceRewriteTarget
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         derivation = self.required_derivation(snapshot)
         authority_target = derivation.authority.target
@@ -265,7 +264,7 @@ class DeriveEnumSubsetOperation(SourceDerivedAuthorityProjectionOperation):
 class EnumSubsetSemanticMirrorRecipeBuilder(MappingSemanticMirrorRecipeBuilder, DerivedProjectionConcept):
     finding: RefactorFinding
     @cached_property
-    def targets(self) -> SemanticMirrorOperationTargets | None: return None if (targets := SemanticMirrorOperationTargets.from_finding(self, self.finding)) is None or not ClassDeclarationPromotionClass(targets.authority.node).is_enum_class else targets
+    def targets(self) -> SemanticMirrorOperationTargets | None: return None if (targets := SemanticMirrorOperationTargets.from_finding(self, self.finding)) is None or not class_declaration_promotion_class_is_enum_class((targets.authority.node)) else targets
     @cached_property
     def candidate_operation(self) -> DeriveEnumSubsetOperation | None: return None if self.targets is None else DeriveEnumSubsetOperation(target=SourceRewriteTarget(target_id=self.targets.authority.target_id), projection_target=SourceRewriteTarget(target_id=self.targets.projection_module.target_id))
     @classmethod
@@ -387,7 +386,10 @@ class HoistedAttribute:
     name: str
     statements: tuple[ast.Assign | ast.AnnAssign, ...]
 @dataclass(frozen=True)
-class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
+class SubsetFamilyBase:
+    base_name: str
+    docstring: str
+    creation_keywords: tuple[str, ...]
     site: ClassFamilyCollectionSite
     statement: ast.Assign | ast.AnnAssign
     collection: ClassFamilyCollectionProjection
@@ -567,8 +569,14 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
         replacement = f'{indent}{name}: {ast.unparse(statement.annotation)} = {value}' if isinstance(statement, ast.AnnAssign) else f'{indent}{name} = {value}'
         edits.append(SourceSpanReplacement(file_path=self.module_path, span=SourceLineSpan(statement.lineno, statement.end_lineno or statement.lineno), replacement_lines=self.physical((replacement,)), rationale=rationale))
         return tuple(edits)
+
+    def class_header_lines(self, parent_spelling, indent): return (
+        f"class {self.base_name}({parent_spelling}{''.join((f', {keyword}=None' for keyword in self.creation_keywords))}):",
+        f'{indent}"""{self.docstring}"""',
+    )
 @dataclass(frozen=True, kw_only=True)
-class DeclareSubsetFamilyBaseOperation(SourceDerivedAuthorityProjectionOperation):
+class DeclareSubsetFamilyBaseOperation(RepositorySourceReprovedOperation):
+    projection_target: SourceRewriteTarget
     base_name: str
     docstring: str
     def source_edits_from_snapshot(self, snapshot): return (move := self.required_move(snapshot)).source_edits(self.rationale_text(f'Declare `{self.base_name}` for the members `{SingleAssignmentAndValueNameProjection(move.statement).required_name}` names.'))

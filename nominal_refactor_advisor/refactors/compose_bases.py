@@ -322,18 +322,26 @@ class BaseBundle:
     @property
     def anchor(self) -> OverlapClass: return min((each for each in self.sources if each.file_path == self.sources[0].file_path), key=lambda each: each.header_line)
     def shared_metaclass_keyword(self, snapshot: CodemodSourceSnapshot) -> str: return '' if '' in (unique := frozenset((_explicit_metaclass_identity(each) for each in self.sources))) or len(unique) != 1 else _explicit_metaclass_keyword_text(snapshot, self.anchor)
-@dataclass(frozen=True, kw_only=True)
-class _OverlapClassFamilyOperation(RepositorySourceReprovedOperation):
-    def current_source_authority_claims(self, context): return (ast_target_authority_claim_from_target(OverlapClass.require(context.execution_snapshot(), self.target), authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)
 
 @dataclass(frozen=True, kw_only=True)
-class DeclareGenericCompositeOperation(_OverlapClassFamilyOperation):
+class DeclareGenericCompositeOperation(RepositorySourceReprovedOperation):
     bases: tuple[str, ...]
     composite_name: str
     docstring: str
     metaclass_keyword: str = ''
-    def base_spellings(self, snapshot, listed, source): return CompositeGenericLayout.of(snapshot, listed, frozenset(self.bases)).base_spellings(listed, source)
-    def parameter_import_edits(self, snapshot, anchor): return CompositeGenericLayout.of(snapshot, ListedBases.of(snapshot, anchor), frozenset(self.bases)).import_edits(snapshot, anchor, self.composite_name)
+    def _is_generic_bundle(self, listed: ListedBases) -> bool:
+        return any(listed.bundle_argument_nodes(frozenset(self.bases)).values())
+    def base_spellings(self, snapshot, listed, source):
+        bundle = frozenset(self.bases)
+        if self._is_generic_bundle(listed):
+            return CompositeGenericLayout.of(snapshot, listed, bundle).base_spellings(listed, source)
+        nodes = dict(zip(listed.symbols, listed.nodes, strict=True))
+        return tuple(ClassHeaderSpanSourceAuthority.item_source_in(source, nodes[sym]) for sym in listed.bundle_order(bundle))
+    def parameter_import_edits(self, snapshot, anchor):
+        listed = ListedBases.of(snapshot, anchor)
+        if self._is_generic_bundle(listed):
+            return CompositeGenericLayout.of(snapshot, listed, frozenset(self.bases)).import_edits(snapshot, anchor, self.composite_name)
+        return ()
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         anchor = OverlapClass.require(snapshot, self.target)
         source = snapshot.sources_by_file_path[anchor.file_path]
@@ -344,6 +352,8 @@ class DeclareGenericCompositeOperation(_OverlapClassFamilyOperation):
         verdicts = snapshot.class_overlap_verdicts
         creation_keywords = _composite_creation_keywords(snapshot, self.bases, frozenset((symbol for base in self.bases for symbol in verdicts.linearized(base))))
         return (*self.parameter_import_edits(snapshot, anchor), SourceInsertion(file_path=anchor.file_path, insertion_line=first_line, inserted_lines=(f"{indentation}class {self.composite_name}({', '.join((*spelled, *((self.metaclass_keyword,) if self.metaclass_keyword else ()), *(f'{keyword}=None' for keyword in creation_keywords)))}):\n", f'{indentation}    """{self.docstring}"""\n', '\n\n'), rationale=self.rationale_text(f"Declare `{self.composite_name}` composing {', '.join(spelled)}.")))
+
+    def current_source_authority_claims(self, context): return (ast_target_authority_claim_from_target(OverlapClass.require(context.execution_snapshot(), self.target), authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)
 class GenericBaseBundle(BaseBundle):
     def declaration_operation_type(self): return DeclareGenericCompositeOperation
 
@@ -486,7 +496,7 @@ class CompositeSlot:
         BasesReaders(snapshot).require_unread(facts, dropped, creation.installed_packages())
 
 @dataclass(frozen=True, kw_only=True)
-class RebaseOntoCompositeOperation(_OverlapClassFamilyOperation):
+class RebaseOntoCompositeOperation(RepositorySourceReprovedOperation):
     composite: SourceRewriteTarget
     bases: tuple[str, ...]
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
@@ -503,6 +513,8 @@ class RebaseOntoCompositeOperation(_OverlapClassFamilyOperation):
             header_lines = header.with_items(slot.items, tuple((item for kw, item in zip(owner.node.keywords, header.keyword_items) if kw.arg != 'metaclass')))
         else: header_lines = header.with_base_items(slot.items)
         return (*(() if composite.file_path == owner.file_path else owner_import(snapshot, composite, owner, rationale).edits()), *header.source_edits(header_lines, file_path=owner.file_path, rationale=rationale), *obsolete_import_edits(snapshot, owner.file_path, replaced, rationale))
+
+    def current_source_authority_claims(self, context): return (ast_target_authority_claim_from_target(OverlapClass.require(context.execution_snapshot(), self.target), authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)
 @dataclass(frozen=True, kw_only=True)
 class _CompositePlacement(ABC):
     @property

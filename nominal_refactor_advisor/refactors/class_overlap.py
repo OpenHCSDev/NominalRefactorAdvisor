@@ -108,12 +108,6 @@ def _composing_breaks_dataclass_default_order(snapshot: CodemodSourceSnapshot, c
         if _dataclass_mro_breaks_default_order(snapshot, desc_mro, composer, moved_set): return True
     return False
 
-@dataclass(frozen=True)
-class DeclaredIntermediateBaseMixin:
-    base_name: str
-    docstring: str
-    creation_keywords: tuple[str, ...]
-    def class_header_lines(self, parent_spelling, indent): return (f"class {self.base_name}({parent_spelling}{''.join((f', {keyword}=None' for keyword in self.creation_keywords))}):", f'{indent}"""{self.docstring}"""')
 
 @dataclass(frozen=True, kw_only=True)
 class OverlapClass(ResolvedClassTarget):

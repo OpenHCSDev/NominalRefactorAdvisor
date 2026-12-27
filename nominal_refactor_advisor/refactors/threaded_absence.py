@@ -354,12 +354,10 @@ class _FamilyMethodSpec(_ProvedBranch, _ParamSignatureRewriteMixin, EnclosedFunc
     @property
     def absent_is_noop(self): return _is_noop_body(self.absent_body)
 @dataclass(frozen=True, kw_only=True)
-class _ResolvedFamilyHierarchyMixin:
+class _ResolvedThreadedHierarchy:
     family_anchor_line: int
     reaching_symbols: frozenset[str]
     owner_qualnames_by_file: Mapping[str, frozenset[str]]
-@dataclass(frozen=True, kw_only=True)
-class _ResolvedThreadedHierarchy(_ResolvedFamilyHierarchyMixin):
     passive_overrides: tuple[_ParamSignatureRewriteMixin, ...]
     branching_overrides: tuple[_FamilyMethodSpec, ...]
     passthrough_super_args: frozenset[tuple[str, int, int]]
@@ -805,14 +803,6 @@ _PLACEHOLDER_PRESENCE_DOCSTRING_RE = re.compile('^Presence family for .+ in .+\\
 def _existing_shared_presence_hint(snapshot: CodemodSourceSnapshot) -> str:
     return next((f' (existing `{indexed.qualname}` at `{indexed.file_path}:{indexed.line}`)' for indexed in snapshot.compact_class_index.classes_by_symbol.values() if indexed.qualname.rsplit('.', 1)[-1] == 'OptionalPresence'), '')
 
-@dataclass(frozen=True, kw_only=True)
-class NewNominalFamilySpecMixin:
-    family_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    family_docstring: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-@dataclass(frozen=True, kw_only=True)
-class NewNominalFamilyMethodSpecMixin(NewNominalFamilySpecMixin):
-    method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    method_docstring: str | None = codemod_payload_field(OptionalStringPayloadValueCodec(), default=None)
 
 def _dedup_by_loc(items: Sequence[object], key_fn: Callable[[object], tuple[str, int, int]]) -> tuple[object, ...]:
     seen: set[tuple[str, int, int]] = set()
@@ -824,7 +814,9 @@ def _dedup_by_loc(items: Sequence[object], key_fn: Callable[[object], tuple[str,
     return tuple(out)
 
 @dataclass(frozen=True, kw_only=True)
-class ThreadedAbsenceProof(NewNominalFamilySpecMixin):
+class ThreadedAbsenceProof:
+    family_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    family_docstring: str = codemod_payload_field(RequiredStringPayloadValueCodec())
     source_path: str
     function: FunctionNode
     param_arg: ast.arg
@@ -999,11 +991,13 @@ class ThreadedAbsenceProof(NewNominalFamilySpecMixin):
         all_edits.extend(_geom(fp).nominal_edit(file_path=fp, replacements=tuple(sorted(reps, key=lambda r: (r.start_offset, r.end_offset))), rationale=rationale) for fp, reps in replacements_by_file.items())
         return tuple(all_edits)
 
-@dataclass(frozen=True, kw_only=True)
-class NewNominalFamilyOperationABC(RepositorySourceReprovedOperation, NewNominalFamilyMethodSpecMixin): pass
 
 @dataclass(frozen=True, kw_only=True)
-class ThreadedAbsenceToFamilyOperation(NewNominalFamilyOperationABC):
+class ThreadedAbsenceToFamilyOperation(RepositorySourceReprovedOperation):
+    family_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    family_docstring: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    method_docstring: str | None = codemod_payload_field(OptionalStringPayloadValueCodec(), default=None)
     parameter_name: str
     probe_line: int
     def __post_init__(self) -> None:

@@ -22,10 +22,15 @@ from nominal_refactor_advisor.codemod_target_selectors import SourceIndexTargetS
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.detectors._base import CandidateFindingRenderer, CompactClassIndexMultiProjectionDetector, CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, CompactModuleProjectionDetectorMixin, CompactMultiModuleProjectionDetectorMixin, CompactMultiProjectionCandidateDetector, CompactProjectionGroups, ContextualGlobalCacheContract, DetectorConfig, FocusedCompactScopeContext, IssueDetector, PerModuleIssueDetector, RequireAnyTargetProjectionMixin, _contextual_global_rows_digest, _stable_context_signature_payload, _typed_family_items, finding_spec_template
-from nominal_refactor_advisor.detectors._relocation_escapes import FileScopedEscapeDetector, GroupMembershipEscapeDetector, ScanJoinedEscapeDetector, is_test_module_path
+from nominal_refactor_advisor.detectors._relocation_escapes import ScanJoinedEscapeDetector, is_test_module_path
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, SingleFamilyRestatedFactDetector, _listed
 from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
-from nominal_refactor_advisor.models import AggregateSiteCountMetrics, ForeignTypeSwitchMetrics, MappingMetrics, RefactorFinding, RepeatedModuleExpressionMetrics
+from nominal_refactor_advisor.models import (
+    AggregateSiteCountMetrics,
+    MappingMetrics,
+    RefactorFinding,
+    RepeatedModuleExpressionMetrics,
+)
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.observation_families import ModuleExpressionShapeFamily, TypeTestModuleFamily
 from nominal_refactor_advisor.observation_shapes import DeclaredClassScope, ModuleExpressionShape, RestatingSite, TypeTestModule, TypeTestShape
@@ -58,6 +63,9 @@ from nominal_refactor_advisor.value_expression import CompactValueExpression, Le
 from pathlib import Path
 from typing import ClassVar, Self, TypeVar, cast
 from dataclasses import KW_ONLY
+from nominal_refactor_advisor.relocation_escape_observations import ScanFactsT
+from nominal_refactor_advisor.detectors._restated_facts import ContextT
+from nominal_refactor_advisor.relocation_escape_observations import ScanSiteT
 
 @dataclass(frozen=True)
 class ShadowedSiblingMixinSite:
@@ -387,7 +395,7 @@ def _empty_literal_target_call_site_family_sites(parsed_module: ParsedModule) ->
     for call_node, method_name in _visitor_empty_calls:
         yield restating_site(parsed_module, call_node, method_name, method_name, (ast.unparse(call_node),))
 EmptyLiteralTargetCallSiteFamily = scan_site_family('EmptyLiteralTargetCallSiteFamily', _empty_literal_target_call_site_family_sites, _empty_literal_target_call_site_family_facts, item_type=ScanModule)
-class EmptyLiteralTargetCallDetector(GroupMembershipEscapeDetector[TargetContextFacts]):
+class EmptyLiteralTargetCallDetector(ScanJoinedEscapeDetector[RestatingSite, TargetContextFacts, frozenset[str]]):
     module_projection_family = EmptyLiteralTargetCallSiteFamily
     supports_focused_report_scope = True
     @classmethod
@@ -408,6 +416,10 @@ class EmptyLiteralTargetCallDetector(GroupMembershipEscapeDetector[TargetContext
     restated = RestatedFact(fact='This `with` call passes an empty literal `()` or `[]` as the target collection to a policy/context method whose sibling callers pass real target objects, silently turning the scope into a no-op (IMPL-10).', owner='The target objects (or their target-slot capability mixin) belong in the first argument, and the policy should reject empty targets at entry.', factoring='Pass the owned target module(s)/object(s) to the context manager and inherit the required target-slot capability mixin on the target class. Template: `class TargetModel(ProvidesCompileTargetSlots, BaseModel): ...` and `with policy.active((model,), device): ...`.')
     finding_spec = restated.spec(PatternId.EMPTY_LITERAL_TARGET_CALL, 'Empty literal target collection passed to policy context', 'owned target objects passed to the context manager with target-slot capability inherited', '`with obj.method((), ...)` passes empty collection literal where sibling call sites pass non-empty targets', (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.PROVENANCE), (ObservationTag.PARTIAL_VIEW, ObservationTag.BUILDER_CALL))
     def describe(self, sites: Sequence[RestatingSite], context: frozenset[str]) -> str: return f"{len(sites)} `with` scope(s) pass an empty literal target collection ({_listed((f'`{site.detail[0]}`' for site in sites))}) where sibling callers pass real targets — silently disabling the policy."
+
+    def restates(self, site, context): return site.group in context
+
+    def restater_of(self, site, context): return (site.file_path, '', '')
 T = TypeVar('T')
 DIVERGENCE_LISTING_LIMIT = 8
 _UNAMBIGUOUS_JIT_KERNEL_DECORATORS = AstNameFamily.from_names(frozenset({'njit', 'guvectorize', 'cfunc', 'stencil'}))
@@ -512,11 +524,16 @@ class RepeatedModuleExpressionLeadDetector(RequireAnyTargetProjectionMixin, Repe
             findings.append(self.build_finding(f'`{sites[0].expression_text}` is written out at {len(sites)} sites in {len(modules)} module(s); declare one shared owner for this value and import it instead of repeating the expression.', tuple((SourceLocation(s.file_path, s.lineno, s.symbol) for s in sites)), metrics=RepeatedModuleExpressionMetrics(site_count=len(sites), expression_key=sites[0].expression_key, module_count=len(modules))))
         return findings
 @dataclass(frozen=True)
-class ForeignTypeCohortMetrics(ForeignTypeSwitchMetrics):
+class ForeignTypeCohortMetrics(AggregateSiteCountMetrics):
+    foreign_owner: str
+    module_count: int
     type_names: tuple[str, ...]
 
     def aggregate_identity_key(self) -> str:
-        return f'{super().aggregate_identity_key()};types={self.type_names!r}'
+        return f'{self._foreigntypeswitchmetrics_aggregate_identity_key()};types={self.type_names!r}'
+
+    def _foreigntypeswitchmetrics_aggregate_identity_key(self):
+        return f'foreign_owner={self.foreign_owner}'
 def _counted_list(entries: Sequence[tuple[T, int]], render: Callable[[T], str], noun: str) -> str:
     shown = entries[:DIVERGENCE_LISTING_LIMIT]
     text = '; '.join((f'{render(item)} x{count}' for item, count in shown))
@@ -707,7 +724,7 @@ def _import_only_for_module_name_site_family_sites(parsed_module: ParsedModule) 
         if not (bound in rebound or not (read_chains := uses[bound]) or any((loaded == target_module or loaded.startswith(f'{target_module}.') for loaded in eagerly_loaded_modules))) and all((chain and chain[-1] == '__name__' for chain in read_chains)):
             yield ModuleNameCandidateSite(file_path=parsed_module.file_path, lineno=stmt.lineno, symbol=bound, group=target_module, detail=(bound, target_module), target_module=target_module, is_direct_import=is_direct_import)
 ImportOnlyForModuleNameSiteFamily = scan_site_family('ImportOnlyForModuleNameSiteFamily', _import_only_for_module_name_site_family_sites, _import_only_for_module_name_site_family_facts, item_type=ScanModule)
-class ImportOnlyForModuleNameDetector(FileScopedEscapeDetector[ModuleNameCandidateSite, str, frozenset[str]]):
+class ImportOnlyForModuleNameDetector(ScanJoinedEscapeDetector[ModuleNameCandidateSite, str, frozenset[str]]):
     supports_focused_report_scope = True
     module_projection_family = ImportOnlyForModuleNameSiteFamily
     @classmethod
@@ -723,6 +740,8 @@ class ImportOnlyForModuleNameDetector(FileScopedEscapeDetector[ModuleNameCandida
     finding_spec = restated.spec(PatternId.IMPORT_ONLY_FOR_MODULE_NAME, 'Module imported solely to read `.__name__`', 'verified module-path resolution without eager runtime import', 'a top-level non-stdlib `import` (or `from pkg import submod` naming a scanned module) whose only runtime reads anywhere in the module end in `.__name__`', (CapabilityTag.PROVENANCE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.PARTIAL_VIEW,))
     def restates(self, site: ModuleNameCandidateSite, context: frozenset[str]) -> bool: return site.is_direct_import or site.target_module in context
     def describe(self, sites: Sequence[ModuleNameCandidateSite], context: frozenset[str]) -> str: return f"{len(sites)} non-stdlib module import(s) are read solely for `.__name__`: {_listed((f'`{site.symbol}` -> `{site.target_module}`' for site in sites))}."
+
+    def restater_of(self, site, context): return (site.file_path, '', '')
 @dataclass(frozen=True)
 class CompactOptionalArgCall(RestatingSite):
     enclosing_class_symbol: str

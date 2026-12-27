@@ -90,37 +90,33 @@ class AstTemplateNameBinding:
     name: str
     value: ast.expr
 
-@dataclass(frozen=True)
-class AstNameTemplateMatch:
-    bindings: tuple[AstTemplateNameBinding, ...]
-    @classmethod
-    def from_expression_pairs(cls, template_expressions: Sequence[ast.expr], candidate_expressions: Sequence[ast.expr], bindable_names: Sequence[str]) -> AstNameTemplateMatch | None:
-        if len(template_expressions) != len(candidate_expressions): return None
-        ordered_names = tuple(dict.fromkeys(bindable_names))
-        bindings_by_name: dict[str, ast.expr] = {}
-        return None if not all((cls._matches_value(template, candidate, frozenset(ordered_names), bindings_by_name) for template, candidate in zip(template_expressions, candidate_expressions, strict=True))) else cls(tuple((AstTemplateNameBinding(name, bindings_by_name[name]) for name in ordered_names if name in bindings_by_name)))
-    def value_for(self, name: str) -> ast.expr | None: return next((binding.value for binding in self.bindings if binding.name == name), None)
-    def required_value_for(self, name: str) -> ast.expr:
-        if (value := self.value_for(name)) is None: raise ValueError(f'AST template match has no binding for {name!r}')
-        return value
-    @classmethod
-    def _matches_value(cls, template: object, candidate: object, bindable_names: frozenset[str], bindings_by_name: dict[str, ast.expr]) -> bool:
-        if isinstance(template, ast.Name) and template.id in bindable_names:
-            if not isinstance(candidate, ast.expr): return False
-            if (bound := bindings_by_name.get(template.id)) is None:
-                bindings_by_name[template.id] = candidate
-                return True
-            return ast.dump(bound, include_attributes=False) == ast.dump(candidate, include_attributes=False)
-        if isinstance(template, ast.AST):
-            if not isinstance(candidate, type(template)): return False
-            template_fields = tuple(ast.iter_fields(template))
-            candidate_fields = tuple(ast.iter_fields(candidate))
-            return False if tuple((name for name, _value in template_fields)) != tuple((name for name, _value in candidate_fields)) else bool(all((cls._matches_value(template_value, candidate_value, bindable_names, bindings_by_name) for (_template_field, template_value), (_candidate_field, candidate_value) in zip(template_fields, candidate_fields, strict=True))))
-        return bool(isinstance(candidate, list) and len(template) == len(candidate) and all((cls._matches_value(template_item, candidate_item, bindable_names, bindings_by_name) for template_item, candidate_item in zip(template, candidate, strict=True)))) if isinstance(template, list) else template == candidate
-@dataclass(frozen=True)
-class CollectionLiteral:
-    node: ast.Tuple | ast.List | ast.Set
-    elements: tuple[ast.AST, ...]
+def ast_name_template_match_from_expression_pairs(template_expressions: Sequence[ast.expr], candidate_expressions: Sequence[ast.expr], bindable_names: Sequence[str]) -> tuple[AstTemplateNameBinding, ...] | None:
+    if len(template_expressions) != len(candidate_expressions): return None
+    ordered_names = tuple(dict.fromkeys(bindable_names))
+    bindings_by_name: dict[str, ast.expr] = {}
+    return None if not all((ast_name_template_match_matches_value(template, candidate, frozenset(ordered_names), bindings_by_name) for template, candidate in zip(template_expressions, candidate_expressions, strict=True))) else (tuple((AstTemplateNameBinding(name, bindings_by_name[name]) for name in ordered_names if name in bindings_by_name)))
+
+def ast_name_template_match_value_for(bindings: Sequence[AstTemplateNameBinding], name: str) -> ast.expr | None:
+    return next((binding.value for binding in bindings if binding.name == name), None)
+
+def ast_name_template_match_required_value_for(bindings: Sequence[AstTemplateNameBinding], name: str) -> ast.expr:
+    if (value := ast_name_template_match_value_for(bindings, name)) is None:
+        raise ValueError(f'AST template match has no binding for {name!r}')
+    return value
+
+def ast_name_template_match_matches_value(template: object, candidate: object, bindable_names: frozenset[str], bindings_by_name: dict[str, ast.expr]) -> bool:
+    if isinstance(template, ast.Name) and template.id in bindable_names:
+        if not isinstance(candidate, ast.expr): return False
+        if (bound := bindings_by_name.get(template.id)) is None:
+            bindings_by_name[template.id] = candidate
+            return True
+        return ast.dump(bound, include_attributes=False) == ast.dump(candidate, include_attributes=False)
+    if isinstance(template, ast.AST):
+        if not isinstance(candidate, type(template)): return False
+        template_fields = tuple(ast.iter_fields(template))
+        candidate_fields = tuple(ast.iter_fields(candidate))
+        return False if tuple((name for name, _value in template_fields)) != tuple((name for name, _value in candidate_fields)) else bool(all((ast_name_template_match_matches_value(template_value, candidate_value, bindable_names, bindings_by_name) for (_template_field, template_value), (_candidate_field, candidate_value) in zip(template_fields, candidate_fields, strict=True))))
+    return bool(isinstance(candidate, list) and len(template) == len(candidate) and all((ast_name_template_match_matches_value(template_item, candidate_item, bindable_names, bindings_by_name) for template_item, candidate_item in zip(template, candidate, strict=True)))) if isinstance(template, list) else template == candidate
 def __attributecallmethodstep_project(self, value): return None if (attribute := as_ast(value.func, ast.Attribute)) is None or (self._state[0] and attribute.attr not in self._state[0]) else _AttributeCallParts(value, attribute)
 def _AttributeCallMethodStep(method_names: frozenset[str]) -> GuardedEffectStep[ast.Call, _AttributeCallParts]: return GuardedEffectStep[ast.Call, _AttributeCallParts](_state=(method_names,), _fn_project=__attributecallmethodstep_project)
 @dataclass(frozen=True)

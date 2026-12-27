@@ -9,7 +9,6 @@ from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex, IndexedClass, ModuleClassReferenceResolver
 from nominal_refactor_advisor.refactors.semantic_mirror import RegistrationSemanticMirrorRecipeBuilder, SemanticMirrorOperationTargets
 from nominal_refactor_advisor.refactors.class_base import ClassAuthorityReferenceProof
-from nominal_refactor_advisor.refactors.authority_extraction import SourceDerivedAuthorityProjectionOperation
 from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
@@ -23,6 +22,7 @@ from nominal_refactor_advisor.semantic_match import single_item
 from nominal_refactor_advisor.models import RefactorFinding, RegistrationMetrics, DefaultSynthesizedBasePick
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 
 class ClassFamilyCollectionFactory(AttributedStrEnum):
     _literal_node_type: type[ast.Tuple | ast.List | ast.Set] | None
@@ -192,7 +192,8 @@ def require_none(context: CodemodSelectorContext, candidate: ClassFamilyCollecti
                     raise ValueError(f'`{name}` is read by position at {path}:{node.lineno}: each position is a role the family does not declare')
 
 @dataclass(frozen=True, kw_only=True)
-class DeriveClassFamilyCollectionOperation(SourceDerivedAuthorityProjectionOperation):
+class DeriveClassFamilyCollectionOperation(RepositorySourceReprovedOperation):
+    projection_target: SourceRewriteTarget
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         derivation = self.required_derivation(snapshot)
         edits: list[NominalSourceEdit] = []

@@ -1,6 +1,7 @@
 """End-to-end tests for `--emit-plan` on `nra query boundary` and `nra query slice` piped into `nra codemod chain`."""
 
 from __future__ import annotations
+import ast
 
 import argparse
 import json
@@ -76,10 +77,10 @@ def test_boundary_emit_plan_executes_pure_hoist_and_mixed_split_via_chain(
         ]
     )
     res = BoundaryQueryVerb.execute(index, args)
-    plan = json.loads(res.text)
+    plan = ast.literal_eval(res.text)
     assert "steps" in plan and len(plan["steps"]) >= 1
     plan_file = tmp_path / "boundary_plan.json"
-    plan_file.write_text(json.dumps(plan), encoding="utf-8")
+    plan_file.write_text(repr(plan), encoding="utf-8")
 
     code = _run_chain(
         ["chain", "--root", str(root), "--plan", str(plan_file), "--apply"]
@@ -117,11 +118,11 @@ def test_slice_emit_plan_extracts_leaf_scc_via_chain(tmp_path: Path) -> None:
     SliceQueryVerb.configure_verb_arguments(parser)
     args = parser.parse_args(["--min-lines", "2", "--emit-plan"])
     res = SliceQueryVerb.execute_one(index, "pkg.monolith", args)
-    plan = json.loads(res.text)
+    plan = ast.literal_eval(res.text)
     assert len(plan["steps"]) == 1
     assert plan["steps"][0][0] == "extract"
     plan_file = tmp_path / "slice_plan.json"
-    plan_file.write_text(json.dumps(plan), encoding="utf-8")
+    plan_file.write_text(repr(plan), encoding="utf-8")
 
     code = _run_chain(
         ["chain", "--root", str(root), "--plan", str(plan_file), "--apply"]
@@ -160,7 +161,7 @@ def test_execute_query_suppresses_read_footer_for_emit_plan(
     assert code == 0
     captured = capsys.readouterr()  # type: ignore[attr-defined]
     assert "READ:" not in captured.out
-    plan = json.loads(captured.out)
+    plan = ast.literal_eval(captured.out)
     assert len(plan["steps"]) == 1
     assert plan["steps"][0][0] == "extract"
     assert "cluster_fn" in plan["steps"][0][4]

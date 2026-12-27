@@ -1,5 +1,4 @@
 from __future__ import annotations
-import argparse
 import hashlib
 from importlib import import_module
 import pickle
@@ -11,11 +10,24 @@ from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, Submitted
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.resident_store import ExecutionCancelled, ExecutionWorkingDirectory
-from nominal_refactor_advisor.heavy_run_envelope import AdmittedInLane as AdmittedInLane, ExecutionOptions as ExecutionOptions, HeavyAnswer as HeavyAnswer, HeavyRequest as HeavyRequest, HeavyRequestOwner as HeavyRequestOwner, NativeExecutionOptions as NativeExecutionOptions, SubmittedInputReceipt as SubmittedInputReceipt, ThinCliExecutionOptions as ThinCliExecutionOptions, code_identity as code_identity, detector_suite_semantic_identity as detector_suite_semantic_identity, type_checker_semantic_identity as type_checker_semantic_identity, unification_semantic_identity as unification_semantic_identity
+from nominal_refactor_advisor.heavy_run_envelope import (
+    ExecutionOptions as ExecutionOptions,
+    HeavyAnswer as HeavyAnswer,
+    HeavyRequest as HeavyRequest,
+    HeavyRequestOwner as HeavyRequestOwner,
+    NativeExecutionOptions as NativeExecutionOptions,
+    SubmittedInputReceipt as SubmittedInputReceipt,
+    ThinCliExecutionOptions as ThinCliExecutionOptions,
+    code_identity as code_identity,
+    detector_suite_semantic_identity as detector_suite_semantic_identity,
+    type_checker_semantic_identity as type_checker_semantic_identity,
+    unification_semantic_identity as unification_semantic_identity,
+)
 from nominal_refactor_advisor.sdk_environment import with_virtual_env, current_virtual_env
 from nominal_refactor_advisor.heavy_run_reservations import AdmissionLane, ResidentDiffLane, ResidentQueryLane
 from nominal_refactor_advisor.submission_inputs import SubmittedDiffInputs, SubmittedSourceCorpus
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+from abc import ABC
 @dataclass(frozen=True, kw_only=True)
 class CapturedSourceRequest(HeavyRequest):
     reader_roots: tuple[Path, ...]
@@ -88,7 +100,3 @@ class AnalysisInvocation(HeavyRequestOwner):
     def create_request(self) -> AnalysisRequest: return AnalysisRequest(argv=self.argv, scope=SubmittedAnalysisPathScope.capture(self.path_scope), reader_roots=self.reader_roots, execution_options=self.execution_options)
     @property
     def heavy_request(self) -> AnalysisRequest: return self.request_owner.create_request()
-@dataclass(frozen=True, kw_only=True)
-class ParsedAnalysisInvocation(AnalysisInvocation):
-    args: argparse.Namespace
-    argv: tuple[str, ...]

@@ -12,27 +12,8 @@ class ReuseKey[Value](ABC):
     def reused(self, value: Value) -> Value: pass
     def matches_diff_sources(self, repo_root: str, fork_point: str, module_sources: str) -> bool: return False
 
-class ResultMemo(ABC):
-    @abstractmethod
-    def has_matching(self, predicate): return None
-    @abstractmethod
-    def recall(self, key, compute): return None
-    @abstractmethod
-    def peek_many(self, keys): return None
-    @abstractmethod
-    def recall_many(self, keys, compute_missing): return None
-    @abstractmethod
-    def produced(self): return None
-    @abstractmethod
-    def absorb(self, entries): return None
-    @abstractmethod
-    def remember(self, entries): return None
-    @abstractmethod
-    def clear(self): return None
-    @abstractmethod
-    def resized(self, capacity): return None
 
-class ForgottenResults(ResultMemo):
+class ForgottenResults(ABC):
     def has_matching(self, predicate: Callable[[ReuseKey[object]], bool]) -> bool: return False
     def recall[Value](self, key: ReuseKey[Value], compute: Callable[[], Value]) -> Value: return compute()
     def peek_many[Value](self, keys: Sequence[ReuseKey[Value]]) -> dict[ReuseKey[Value], Value]: return {}
@@ -44,9 +25,9 @@ class ForgottenResults(ResultMemo):
     def absorb(self, entries: Sequence[tuple[ReuseKey[object], object]]) -> None: return
     def remember(self, entries: Sequence[tuple[ReuseKey[object], object]]) -> None: return
     def clear(self) -> int: return 0
-    def resized(self, capacity: int) -> ResultMemo: return KeptResults(capacity)
+    def resized(self, capacity: int) -> ForgottenResults | KeptResults: return KeptResults(capacity)
 
-class KeptResults(ResultMemo):
+class KeptResults(ABC):
     def __init__(self, capacity: int) -> None:
         self.capacity = capacity
         self._lock = threading.Lock()
@@ -144,7 +125,7 @@ class KeptResults(ResultMemo):
             for stale in finished:
                 del self._results[stale]
             return len(finished)
-    def resized(self, capacity: int) -> ResultMemo:
+    def resized(self, capacity: int) -> ForgottenResults | KeptResults:
         with self._lock:
             self.capacity = max(self.capacity, capacity)
             self._trim_locked()
@@ -159,8 +140,8 @@ class ProducedReuse:
         ResultReuse.baselines.absorb(self.baselines)
 
 class ResultReuse:
-    reports: ClassVar[ResultMemo] = ForgottenResults()
-    baselines: ClassVar[ResultMemo] = ForgottenResults()
+    reports: ClassVar[ForgottenResults | KeptResults] = ForgottenResults()
+    baselines: ClassVar[ForgottenResults | KeptResults] = ForgottenResults()
     @classmethod
     def keep(cls, *, reports: int, baselines: int=256) -> None:
         cls.reports = KeptResults(reports)

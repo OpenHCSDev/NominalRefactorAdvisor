@@ -1,5 +1,5 @@
 from __future__ import annotations
-from abc import ABC, abstractmethod
+from abc import ABC
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -12,9 +12,9 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantP
 from nominal_refactor_advisor.scan_cache import ScanCache
 
 @ScanCache.cached
-def _static_class_declarations_cache() -> dict[int, tuple[CompactIndexedClass, dict[str, ClassBodyDeclaration]]]: return {}
+def _static_class_declarations_cache() -> dict[int, tuple[CompactIndexedClass, dict[str, ProvedClassBodyDeclaration | UnprovedClassBodyDeclaration]]]: return {}
 
-def _static_declaration(declaration: ClassBodyDeclarationDigest) -> ClassBodyDeclaration:
+def _static_declaration(declaration: ClassBodyDeclarationDigest) -> ProvedClassBodyDeclaration | UnprovedClassBodyDeclaration:
     return UnprovedClassBodyDeclaration(declaration) if declaration.unbound else ProvedClassBodyDeclaration(declaration, (identity := ClassBodyDeclarationIdentity(declaration.digest, tuple(sorted(declaration.bindings)))), field_identity=declaration.field_declaration.static_field_identity(identity))
 
 class ClassBodyDeclarationIdentity(NamedTuple):
@@ -22,26 +22,11 @@ class ClassBodyDeclarationIdentity(NamedTuple):
     bindings: tuple[tuple[str, str], ...]
 
 @dataclass(frozen=True, slots=True)
-class ClassBodyDeclaration(ABC):
+class ProvedClassBodyDeclaration(ABC):
     declaration: ClassBodyDeclarationDigest
-    @property
-    @abstractmethod
-    def identities(self) -> tuple[ClassBodyDeclarationIdentity, ...]: raise NotImplementedError
-    @abstractmethod
-    def has_identity(self, identity: ClassBodyDeclarationIdentity) -> bool: raise NotImplementedError
-    @abstractmethod
-    def same_declaration_as(self, other: ClassBodyDeclaration) -> bool: raise NotImplementedError
-    @abstractmethod
-    def same_field_as(self, other: ClassBodyDeclaration) -> bool: raise NotImplementedError
-    @abstractmethod
-    def has_field_identity(self, identity: ClassBodyDeclarationIdentity) -> bool: raise NotImplementedError
-    @abstractmethod
-    def require_proved(self, spelling: str) -> ProvedClassBodyDeclaration: raise NotImplementedError
     name = AliasProperty[str]('declaration.name')
     kind = AliasProperty[ClassBodyDeclarationKind]('declaration.kind')
     line = AliasProperty[int]('declaration.line')
-@dataclass(frozen=True, slots=True)
-class ProvedClassBodyDeclaration(ClassBodyDeclaration):
     identity: ClassBodyDeclarationIdentity
     field_identity: ClassBodyDeclarationIdentity | None = None
     @property
@@ -55,11 +40,15 @@ class ProvedClassBodyDeclaration(ClassBodyDeclaration):
     def require_proved(self, spelling): return self
 
 @dataclass(frozen=True, slots=True)
-class UnprovedClassBodyDeclaration(ClassBodyDeclaration):
+class UnprovedClassBodyDeclaration(ABC):
+    declaration: ClassBodyDeclarationDigest
+    name = AliasProperty[str]('declaration.name')
+    kind = AliasProperty[ClassBodyDeclarationKind]('declaration.kind')
+    line = AliasProperty[int]('declaration.line')
     identities = ConstantProperty(())
     def has_identity(self, identity: ClassBodyDeclarationIdentity) -> bool: return False
-    def same_declaration_as(self, other: ClassBodyDeclaration) -> bool: return False
-    def same_field_as(self, other: ClassBodyDeclaration) -> bool: return False
+    def same_declaration_as(self, other: ProvedClassBodyDeclaration | UnprovedClassBodyDeclaration) -> bool: return False
+    def same_field_as(self, other: ProvedClassBodyDeclaration | UnprovedClassBodyDeclaration) -> bool: return False
     def has_field_identity(self, identity: ClassBodyDeclarationIdentity) -> bool: return False
     def require_proved(self, spelling: str) -> ProvedClassBodyDeclaration: raise ValueError(f'{spelling} reads names nothing binds')
 
@@ -75,13 +64,13 @@ class SharedClassBodyDeclaration(NamedTuple):
     def receipt_text(self) -> str: return f'`{self.name}` is the same field, declared differently' if self.declaration_differs else f'`{self.name}` is declared identically'
 
 class ResolvedClassBodyDeclaration(NamedTuple):
-    declaration: ClassBodyDeclaration
+    declaration: ProvedClassBodyDeclaration | UnprovedClassBodyDeclaration
     owner: CompactIndexedClass
 
 class DivergentClassBodyDeclaration(NamedTuple):
     name: str
-    first: ClassBodyDeclaration
-    second: ClassBodyDeclaration
+    first: ProvedClassBodyDeclaration | UnprovedClassBodyDeclaration
+    second: ProvedClassBodyDeclaration | UnprovedClassBodyDeclaration
 
 @dataclass(frozen=True)
 class ClassBodyOverlap:
@@ -89,11 +78,11 @@ class ClassBodyOverlap:
     second: CompactIndexedClass
     shared: tuple[SharedClassBodyDeclaration, ...]
     divergent: tuple[DivergentClassBodyDeclaration, ...]
-    first_only: tuple[ClassBodyDeclaration, ...]
-    second_only: tuple[ClassBodyDeclaration, ...]
+    first_only: tuple[ProvedClassBodyDeclaration | UnprovedClassBodyDeclaration, ...]
+    second_only: tuple[ProvedClassBodyDeclaration | UnprovedClassBodyDeclaration, ...]
     withheld: tuple[SharedClassBodyDeclaration, ...] = ()
     @classmethod
-    def of(cls, first: CompactIndexedClass, first_declarations: Mapping[str, ClassBodyDeclaration], second: CompactIndexedClass, second_declarations: Mapping[str, ClassBodyDeclaration]) -> ClassBodyOverlap:
+    def of(cls, first: CompactIndexedClass, first_declarations: Mapping[str, ProvedClassBodyDeclaration | UnprovedClassBodyDeclaration], second: CompactIndexedClass, second_declarations: Mapping[str, ProvedClassBodyDeclaration | UnprovedClassBodyDeclaration]) -> ClassBodyOverlap:
         shared: list[SharedClassBodyDeclaration] = []
         divergent: list[DivergentClassBodyDeclaration] = []
         for name, first_declaration in first_declarations.items():
@@ -142,7 +131,7 @@ class ClassBodyIndex:
     def field_declarations(self) -> FieldDeclarationIndex: return FieldDeclarationIndex.of_projections(self.projections)
     @cached_property
     def classes_by_symbol(self) -> Mapping[str, CompactIndexedClass]: return {indexed_class.symbol: indexed_class for projection in sorted(self.projections, key=lambda projection: projection.module_name) for indexed_class in projection.classes}
-    def _declarations_for_class(self, indexed_class: CompactIndexedClass, cache: dict[int, tuple[CompactIndexedClass, dict[str, ClassBodyDeclaration]]] | None=None) -> dict[str, ClassBodyDeclaration]:
+    def _declarations_for_class(self, indexed_class: CompactIndexedClass, cache: dict[int, tuple[CompactIndexedClass, dict[str, ProvedClassBodyDeclaration | UnprovedClassBodyDeclaration]]] | None=None) -> dict[str, ProvedClassBodyDeclaration | UnprovedClassBodyDeclaration]:
         if cache is not None and (cached := cache.get(id(indexed_class))) is not None and (cached[0] is indexed_class): return cached[1]
         body_declarations = indexed_class.body_declarations
         if not any((declaration.deferred or declaration.field_declaration.depends_on_repository for declaration in body_declarations)):
@@ -152,17 +141,17 @@ class ClassBodyIndex:
         module_name = indexed_class.module_name
         return {declaration.name: self._declaration(module_name, declaration) for declaration in body_declarations}
     @cached_property
-    def declarations_by_symbol(self) -> Mapping[str, Mapping[str, ClassBodyDeclaration]]:
+    def declarations_by_symbol(self) -> Mapping[str, Mapping[str, ProvedClassBodyDeclaration | UnprovedClassBodyDeclaration]]:
         cache = _static_class_declarations_cache() if ScanCache.active() is not None else None
         lazy = self.__dict__.get('_lazy_declarations_by_symbol')
-        result: dict[str, dict[str, ClassBodyDeclaration]] = {}
+        result: dict[str, dict[str, ProvedClassBodyDeclaration | UnprovedClassBodyDeclaration]] = {}
         for symbol, indexed_class in self.classes_by_symbol.items():
             if lazy is not None and symbol in lazy:
                 result[symbol] = lazy[symbol]
                 continue
             result[symbol] = self._declarations_for_class(indexed_class, cache)
         return result
-    def declarations_of(self, symbol: str) -> Mapping[str, ClassBodyDeclaration]:
+    def declarations_of(self, symbol: str) -> Mapping[str, ProvedClassBodyDeclaration | UnprovedClassBodyDeclaration]:
         if 'declarations_by_symbol' in self.__dict__: return self.declarations_by_symbol[symbol]
         if (found := (lazy := self.__dict__.setdefault('_lazy_declarations_by_symbol', {})).get(symbol)) is None:
             found = self._declarations_for_class(self.classes_by_symbol[symbol], _static_class_declarations_cache() if ScanCache.active() is not None else None)
@@ -226,7 +215,7 @@ class ClassBodyIndex:
         holders = self.holders_for_identities(frozenset(target_names), frozenset(target_identities))
         return self._overlaps_of((holders.get(identity, ()) for identity in target_identities))
     def _overlaps_of(self, holder_groups: Iterable[tuple[str, ...]]) -> tuple[ClassBodyOverlap, ...]: return tuple((self.overlap(first, second) for first, second in sorted({_item for symbols in holder_groups if not len(symbols) > self.holder_limit for _item in combinations(sorted(symbols), 2)})))
-    def _declaration(self, module_name: str, declaration: ClassBodyDeclarationDigest) -> ClassBodyDeclaration:
+    def _declaration(self, module_name: str, declaration: ClassBodyDeclarationDigest) -> ProvedClassBodyDeclaration | UnprovedClassBodyDeclaration:
         return UnprovedClassBodyDeclaration(declaration) if declaration.unbound else ProvedClassBodyDeclaration(declaration, (identity := ClassBodyDeclarationIdentity(declaration.digest, tuple(sorted(declaration.bindings)))), field_identity=declaration.field_declaration.resolved_body_declaration(identity, module_name, declaration, self)) if not declaration.deferred else UnprovedClassBodyDeclaration(declaration) if (settlements := StarSettlements.keyed(((deferred.name, self.exposure.star_settlement(module_name, deferred.name, deferred.unshadowed)) for deferred in declaration.deferred))).unsettled else ProvedClassBodyDeclaration(declaration, (identity := ClassBodyDeclarationIdentity(declaration.digest, tuple(sorted((*declaration.bindings, *settlements.settled))))), field_identity=self._field_identity(module_name, declaration, identity))
     def _field_identity(self, module_name: str, declaration: ClassBodyDeclarationDigest, identity: ClassBodyDeclarationIdentity) -> ClassBodyDeclarationIdentity | None: return declaration.field_declaration.field_identity(identity, lambda bare: next(iter(self._declaration(module_name, bare).identities), None), self.field_declarations)
-__all__ = ('ClassBodyDeclaration', 'ClassBodyDeclarationIdentity', 'ClassBodyIndex', 'ClassBodyOverlap', 'ProvedClassBodyDeclaration', 'ResolvedClassBodyDeclaration', 'UnprovedClassBodyDeclaration', 'DivergentClassBodyDeclaration', 'SharedClassBodyDeclaration')
+__all__ = ('ClassBodyDeclarationIdentity', 'ClassBodyIndex', 'ClassBodyOverlap', 'ProvedClassBodyDeclaration', 'ResolvedClassBodyDeclaration', 'UnprovedClassBodyDeclaration', 'DivergentClassBodyDeclaration', 'SharedClassBodyDeclaration')

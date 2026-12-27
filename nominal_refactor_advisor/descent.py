@@ -17,46 +17,43 @@ from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.ast_tools import REGISTERED_TYPE_LINEAGE, ParsedModule, PythonSourcePathPolicy
 from nominal_refactor_advisor.class_index import PROPERTY_DECORATOR, CompactModuleClassProjectionFamily, ModuleNominalBindingAuthority
 from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGuardRule, ArchitectureGuardTargetScope, ForbiddenAttributeArchitectureGuardConstraint
-from nominal_refactor_advisor.codemod_imports import ImportFromSource, ImportLayout
+from nominal_refactor_advisor.codemod_imports import import_from_source_source, ImportLayout
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_source_edits import Include, NominalSourceEdit, SourceNodeSpan, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.enum_keyed_query import EnumKeyedDerivedMapFacadeComponent, EnumKeyedDerivedMapFacadeComponentBuilder
+from nominal_refactor_advisor.enum_keyed_query import EnumKeyedDerivedMapFacadeComponent, enum_keyed_derived_map_facade_component_builder_proven_components
 from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY, ImportBoundNameProjection, ImportFromModuleName
 from nominal_refactor_advisor.semantic_descent import AuthorityClaim, SemanticAuthorityKind
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 from functools import partial
 
-class Question(ABC):
-    def __init__(self, module: ParsedModule, node: ast.AST) -> None: self.site = f'{module.file_path}:{node.lineno}'
+
+class GroupName(ABC):
     _fn_prompt: object = None
+    def __init__(self, module: ParsedModule, node: ast.AST, members: Iterable[str]):
+        self.site = f'{module.file_path}:{node.lineno}'
+        self.members = tuple(members)
     @property
-    def prompt(self) -> str: return self._fn_prompt
+    def prompt(self) -> str: return f"name of the parent shared by {', '.join(self.members)}"
+
     @classmethod
     def _make_variant(cls, _attrs, *args, **kwargs):
         obj = object.__new__(cls)
         obj.__dict__.update(_attrs)
         obj.__init__(*args, **kwargs)
         return obj
-
-class GroupName(Question):
-    def __init__(self, module: ParsedModule, node: ast.AST, members: Iterable[str]):
-        super().__init__(module, node)
-        self.members = tuple(members)
-    @property
-    def prompt(self) -> str: return f"name of the parent shared by {', '.join(self.members)}"
-MethodName = partial(Question._make_variant, {'_fn_prompt': 'name of the method this branch becomes on the family'})
-ReceiverName = partial(Question._make_variant, {'_fn_prompt': 'parameter name for the object the branch was read from'})
-TailName = partial(Question._make_variant, {'_fn_prompt': "name of the method holding the branch's fall-through"})
+MethodName = partial(GroupName._make_variant, {'_fn_prompt': 'name of the method this branch becomes on the family'})
+ReceiverName = partial(GroupName._make_variant, {'_fn_prompt': 'parameter name for the object the branch was read from'})
+TailName = partial(GroupName._make_variant, {'_fn_prompt': "name of the method holding the branch's fall-through"})
 
 @dataclass
 class Answers:
     names: tuple[str, ...]
-    asked: list[Question] = field(default_factory=list)
-    def __call__(self, question: Question) -> str:
+    asked: list[GroupName] = field(default_factory=list)
+    def __call__(self, question: GroupName) -> str:
         self.asked.append(question)
         return self.names[index] if (index := (len(self.asked) - 1)) < len(self.names) else f'_unanswered_{index}'
     def require_complete(self) -> None:
@@ -241,7 +238,7 @@ class Rewrite:
         earlier = [statement for statement in from_imports if self.import_order(module, ImportFromModuleName.from_node(statement)) < order]
         later = [statement for statement in from_imports if statement not in earlier]
         geometry = self.geometry(module)
-        rendered = ImportFromSource(source, tuple((ast.alias(name) for name in missing)), ImportLayout.fitted(module.file_path)).source
+        rendered = import_from_source_source(_f_module_name=source, _f_aliases=tuple((ast.alias(name) for name in missing)), _f_layout=ImportLayout.fitted(module.file_path))
         sections = {id(statement): self.import_order(module, ImportFromModuleName.from_node(statement))[0] for statement in from_imports}
         if earlier and sections[id(earlier[-1])] == order[0]: offset = geometry.line_offsets[earlier[-1].end_lineno]
         elif later and sections[id(later[0])] == order[0]: offset = geometry.line_offsets[later[0].lineno - 1]
@@ -286,7 +283,7 @@ class Rewrite:
             if (authored := [alias.name for alias in statement.names]) == sorted(authored, key=alias_order): aliases.sort(key=lambda alias: alias_order(alias.name))
             if [ast.dump(alias) for alias in aliases] == [ast.dump(alias) for alias in statement.names]: continue
             start, end = self.geometry(module).node_span_offsets(SourceNodeSpan(statement))
-            self.span(module, start, end, ImportFromSource(ImportFromModuleName.from_node(statement).source, tuple(aliases), ImportLayout.of(statement, module.file_path)).source)
+            self.span(module, start, end, import_from_source_source(_f_module_name=ImportFromModuleName.from_node(statement).source, _f_aliases=tuple(aliases), _f_layout=ImportLayout.of(statement, module.file_path)))
     def edits(self, rationale: str) -> tuple[NominalSourceEdit, ...]:
         for file_path, needed in self.imports.items():
             module = self.module_at(file_path)
@@ -551,16 +548,12 @@ class FamilyRoot:
     file_path: str
     qualname: str
 
-class Mirror(Descent):
-    def claims(self, snapshot: CodemodSourceSnapshot) -> tuple[AuthorityClaim, ...]: return (AuthorityClaim(claimed_symbol=(root := self.family_root(snapshot)).qualname, authority_kind=SemanticAuthorityKind.CLASS_FAMILY, file_path=root.file_path, qualname=root.qualname),)
-    @abstractmethod
-    def family_root(self, snapshot: CodemodSourceSnapshot) -> FamilyRoot: raise NotImplementedError
 
 def _scope_names(scope: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> frozenset[str]:
     arguments = scope.args
     return frozenset({argument.arg for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, *(argument for argument in (arguments.vararg, arguments.kwarg) if argument))}) | LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(scope.body if isinstance(scope.body, list) else [scope.body])
 
-class KeyedMirror(Mirror, Enumerated):
+class KeyedMirror(Enumerated):
     family_method = 'family'
     def family_root(self, snapshot: CodemodSourceSnapshot) -> FamilyRoot: return FamilyRoot((keyed := self.keyed(snapshot, self.enum(snapshot))).module.file_path, keyed.root)
     def mirrored(self, snapshot: CodemodSourceSnapshot, module: ParsedModule, root: str, values: Iterable[str], site: str) -> Family:
@@ -618,7 +611,7 @@ class KeyedMirror(Mirror, Enumerated):
                 raise NeedsInput(f'handback: {module.file_path}:{node.lineno}: map {keyed.method.name} read outside an index or reverse query', NeededInput.SOURCE_CHANGE)
             if isinstance(node, ast.Name) and node.id in names.enum: self.enum_read(rewrite, module, node, parents.get(node), id(node) in annotations, keyed.values, keyed.root, shadowed)
     def keyed(self, snapshot: CodemodSourceSnapshot, enum: EnumDeclaration) -> KeyedMap:
-        components = tuple((component for component in EnumKeyedDerivedMapFacadeComponentBuilder(enum.module, snapshot.parsed_modules).proven_components() if component.enum_symbol == enum.symbol))
+        components = tuple((component for component in enum_keyed_derived_map_facade_component_builder_proven_components(_f_module=enum.module, _f_repository_modules=snapshot.parsed_modules) if component.enum_symbol == enum.symbol))
         if len((maps := {(component.map_owner_symbol, component.map_method_name) for component in components})) != 1:
             raise NeedsInput(f'{enum.name} keys {len(maps)} proven map(s); a mirror needs exactly one', NeededInput.OPERATION)
         component = components[0]
@@ -633,6 +626,8 @@ class KeyedMirror(Mirror, Enumerated):
             values[next(iter(members))] = value.id
         NeedsInput.fail_if(not (isinstance((value_annotation := ast.parse(component.value_annotation_source, mode='eval').body), ast.Subscript) and _is_name(value_annotation.value, 'type') and isinstance(value_annotation.slice, ast.Name)), f'{site}: map values are not declared as type[Root]', NeededInput.PROOF)
         return KeyedMap(enum.module, owner, method, values, value_annotation.slice.id, components)
+
+    def claims(self, snapshot: CodemodSourceSnapshot) -> tuple[AuthorityClaim, ...]: return (AuthorityClaim(claimed_symbol=(root := self.family_root(snapshot)).qualname, authority_kind=SemanticAuthorityKind.CLASS_FAMILY, file_path=root.file_path, qualname=root.qualname),)
 class CasesFold(Cases):
     def claims(self, snapshot: CodemodSourceSnapshot) -> tuple[AuthorityClaim, ...]: return (AuthorityClaim(claimed_symbol=(holder := self.holder(snapshot, self.enum(snapshot))).name, authority_kind=SemanticAuthorityKind.CLASS_FAMILY, file_path=holder.module.file_path, qualname=holder.name),)
     def holder(self, snapshot: CodemodSourceSnapshot, enum: EnumDeclaration) -> Holder:
@@ -806,7 +801,7 @@ class CasesFold(Cases):
             return
         raise NeedsInput(f"handback: {f'{module.file_path}:{call.lineno}'}: construction does not name one literal member", NeededInput.OPERATION)
     @staticmethod
-    def implied_instance_check(node: ast.Assert, parents: dict[ast.AST, ast.AST], holder_names: frozenset[str], field_name: str) -> bool:
+    def implied_instance_check(node: ast.Assert, parents: Mapping[ast.AST, ast.AST], holder_names: frozenset[str], field_name: str) -> bool:
         if not (isinstance((test := node.test), ast.Call) and BuiltinCallName.is_isinstance_callee(test.func) and (len(test.args) == 2) and isinstance(test.args[0], ast.Name) and _is_any_name(test.args[1], holder_names)):
             return False
         parent = parents.get(node)

@@ -14,11 +14,18 @@ from nominal_refactor_advisor.import_cycle_cuts import collect_module_lightweigh
 from nominal_refactor_advisor.python_module_identity import PythonImportNamespace
 from nominal_refactor_advisor.query_ast_probes import _ConstantValueAdapter, _FirstUseIndex, _bare_name_id, _collect_bound_targets, _constant_str_values, _dotted_name, _is_property_decorator, _name_or_attr_tail
 from nominal_refactor_advisor.query_collector import _ReferenceAndFieldCollector, first_docstring_line
-from nominal_refactor_advisor.query_compilation import CompiledModuleSummary, ForeignSyntaxSkip, ModuleCompilationOutcome, ModuleSummary, PendingModuleSummary, SummaryInput
+from nominal_refactor_advisor.query_compilation import (
+    CompiledModuleSummary,
+    ForeignSyntaxSkip,
+    ModuleCompilationOutcome,
+    ModuleSummary,
+    SummaryInput,
+)
 from nominal_refactor_advisor.query_records import AssignmentDecl, AsyncFunctionDecl, ClassDecl, ClassMemberTuple, DataclassFieldTuple, DefaultFactoryTuple, FamilyKeySpecTuple, FunctionDecl, ImportEdgeTuple, InstanceFieldTuple, QueryClassRecord, QueryModuleRecord, QuerySymbolRecord, TypeAliasDecl, _BUILTIN_NAMES, _ENUM_BASE_NAMES, _MEMBER_ROSTER_ATTR_NAMES, _STDLIB_ROOTS
 from nominal_refactor_advisor.query_syntax import QuerySourceText
 from nominal_refactor_advisor.semantic_match import is_classvar_annotation as _is_classvar_annotation
 from nominal_refactor_advisor.source_geometry import SourceLineSegmentAuthority
+from nominal_refactor_advisor.query_compilation import ModuleSummaryRequest, SourceModuleSummaryRequest
 
 _DEFAULT_FACTORY_KEYWORD: str = dataclasses.Field.default_factory.__name__  # type: ignore[misc,union-attr]
 _CONSTANT_TYPE_NAMES: dict[type[object], str] = {type(None): 'None', bool: 'bool', int: 'int', float: 'float', str: 'str', bytes: 'bytes'}
@@ -409,7 +416,7 @@ def member_source_spans(tree: ast.Module, source: str) -> dict[int, tuple[int, i
         elif isinstance(node, (ast.Assign, ast.AnnAssign)): spans.setdefault(node.lineno, (node.lineno, _node_end_line(node)))
     return spans
 
-def compile_summary_request(request: PendingModuleSummary) -> ModuleCompilationOutcome:
+def compile_summary_request(request: ModuleSummaryRequest | SourceModuleSummaryRequest) -> ModuleCompilationOutcome:
     try: inputs, source_text, syntax, tree = request.prepare()
     except SyntaxError as error: return ForeignSyntaxSkip(source_path=error.filename or request.display_source_path, lineno=error.lineno, reason=error.msg or 'invalid syntax')
     return CompiledModuleSummary(summary=_summarize_module(inputs, tree, source_text), syntax=syntax)

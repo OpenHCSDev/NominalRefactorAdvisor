@@ -149,7 +149,8 @@ def _factory_callee_name(func: ast.expr) -> str | None:
         case ast.Attribute(attr=name): return name
     return None
 
-class SyntheticClassDef(ast.ClassDef): pass
+class SyntheticClassDef(ast.ClassDef):
+    type_params: list[ast.type_param] = []
 
 _REGISTER_KIND_MAP: dict[str, tuple[str, ...]] = {
     'classmethod': ('classmethod',),
@@ -287,22 +288,30 @@ def _synthetic_dynamic_class_def(statement: ast.stmt) -> ast.ClassDef | None:
         body.extend(_dict_literal_assigns(call.args[2], statement))
     elif callee.startswith('declare_'):
         arg_name: str | None = None
+        name_arg_idx = -1
         first_base: ast.expr | None = None
         if len(call.args) >= 2:
             match (call.args[0], call.args[1]):
-                case [ast.Name() | ast.Attribute() | ast.Subscript() as b0, ast.Constant(value=str() as s)] if s.isidentifier(): first_base, arg_name = (b0, s)
-                case [ast.Constant(value=str() as s), _] if s.isidentifier(): arg_name = s
+                case [ast.Name() | ast.Attribute() | ast.Subscript() | ast.Tuple() | ast.List() as b0, ast.Constant(value=str() as s)] if s.isidentifier():
+                    first_base, arg_name, name_arg_idx = (b0, s, 1)
+                case [ast.Constant(value=str() as s), _] if s.isidentifier():
+                    arg_name, name_arg_idx = (s, 0)
         elif len(call.args) == 1:
             match call.args[0]:
-                case ast.Constant(value=str() as s) if s.isidentifier(): arg_name = s
+                case ast.Constant(value=str() as s) if s.isidentifier():
+                    arg_name, name_arg_idx = (s, 0)
         if not (cls_name := (cls_name or arg_name)): return None
         if '_bases' in kw_by_name: bases = _expr_tuple(kw_by_name['_bases'])
         elif 'bases' in kw_by_name: bases = _expr_tuple(kw_by_name['bases'])
-        elif first_base is not None: bases = [first_base]
+        elif first_base is not None: bases = _expr_tuple(first_base)
         elif 'member' in callee and len(call.args) >= 2 and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str): bases = _expr_tuple(call.args[1])
         elif 'record' not in callee and 'dataclass' not in callee: return None
-        if (fields_expr := (kw_by_name.get('fields') or kw_by_name.get('_fields'))) is None and ('record' in callee or 'dataclass' in callee) and (len(call.args) >= 2) and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str):
-            fields_expr = call.args[1]
+        if (fields_expr := (kw_by_name.get('fields') or kw_by_name.get('_fields'))) is None and ('record' in callee or 'dataclass' in callee):
+            scan_start = name_arg_idx + 1 if name_arg_idx >= 0 else 1
+            for cand_arg in call.args[scan_start:]:
+                if isinstance(cand_arg, (ast.Tuple, ast.List)):
+                    fields_expr = cand_arg
+                    break
         if fields_expr is not None: body.extend(_make_dataclass_field_stmts(fields_expr, statement))
         if 'namespace' in kw_by_name: body.extend(_dict_literal_assigns(kw_by_name['namespace'], statement))
         if '_annotations' in kw_by_name and isinstance(kw_by_name['_annotations'], ast.Dict):
@@ -407,14 +416,25 @@ def _synthetic_dynamic_class_defs(statement: ast.stmt) -> tuple[ast.ClassDef, ..
     if call and is_plural_declare:
         if len(call.args) >= 3 and isinstance(call.args[2], ast.Dict):
             spec_outer = call.args[2]
-            default_base = (call.args[0],)
-            is_dc_multi = 'dataclass' in callee
+            default_base = tuple(_expr_tuple(call.args[0]))
+            is_dc_multi = 'dataclass' in callee or 'record' in callee
             multi: list[ast.ClassDef] = []
             for k_n, v_n in zip(spec_outer.keys, spec_outer.values):
                 k_nm = _const_ident(k_n)
-                if k_nm and isinstance(v_n, ast.Dict):
+                if not k_nm or v_n is None:
+                    continue
+                if isinstance(v_n, ast.Dict):
                     pairs = [(sk_s, sv) for sk, sv in zip(v_n.keys, v_n.values) if (sk_s := _const_ident(sk)) and sv]
-                    multi.append(_synthetic_from_dict_pairs(k_nm, pairs, default_base, (), is_dc_multi, statement))
+                    f_expr_m = _pair_value(pairs, frozenset({'fields', '_fields'}))
+                    f_stmts_m = _make_dataclass_field_stmts(f_expr_m, statement) if f_expr_m is not None else ()
+                    multi.append(_synthetic_from_dict_pairs(k_nm, pairs, default_base, f_stmts_m, is_dc_multi, statement))
+                elif 'record' in callee:
+                    f_expr_r: ast.expr = v_n
+                    pairs_r: list[tuple[str, ast.expr]] = []
+                    if isinstance(v_n, ast.Tuple) and len(v_n.elts) == 2 and isinstance(v_n.elts[1], ast.Dict):
+                        f_expr_r = v_n.elts[0]
+                        pairs_r = [(sk_s, sv) for sk, sv in zip(v_n.elts[1].keys, v_n.elts[1].values) if (sk_s := _const_ident(sk)) and sv]
+                    multi.append(_synthetic_from_dict_pairs(k_nm, pairs_r, default_base, _make_dataclass_field_stmts(f_expr_r, statement), True, statement))
             if multi:
                 return tuple(multi)
         elif 'record' in callee and len(call.args) >= 2:

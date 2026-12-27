@@ -5,6 +5,7 @@ import keyword as keyword_module
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+
 from nominal_refactor_advisor.ast_field_decoders import ParameterAnnotations, declared_annotations, variadic_parameters
 from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference
 from nominal_refactor_advisor.ast_tools import AstParentIndex, ParsedModule, rewrite_ast
@@ -20,10 +21,25 @@ from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.probe_owner import MethodOwnerReceiverProof
 from nominal_refactor_advisor.refactors.constant_subtype_answer import _contains_super_call, _statement_full_line_span
-from nominal_refactor_advisor.refactors.threaded_absence import NewNominalFamilyMethodSpecMixin, NewNominalFamilyOperationABC, _ResolvedFamilyHierarchyMixin, _is_abstract_or_stub_body, _locate_class_method, _module_exports_name, _module_top_level_bound_names, _top_level_enclosing_stmt
-from nominal_refactor_advisor.refactors.type_test_dispatch import EnclosedFunctionMixin, FunctionEnclosure, FunctionNode, InstanceDispatchKind, SourceEditProofABC, TypeTestDispatchProof, _render_method
+from nominal_refactor_advisor.refactors.threaded_absence import (
+    _is_abstract_or_stub_body,
+    _locate_class_method,
+    _module_exports_name,
+    _module_top_level_bound_names,
+    _top_level_enclosing_stmt,
+)
+from nominal_refactor_advisor.refactors.type_test_dispatch import (
+    EnclosedFunctionMixin,
+    FunctionEnclosure,
+    FunctionNode,
+    InstanceDispatchKind,
+    TypeTestDispatchProof,
+    _render_method,
+)
 from nominal_refactor_advisor.relocation_observations import function_nodes
 from functools import partial
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
+from nominal_refactor_advisor.codemod_payload import OptionalStringPayloadValueCodec
 _PURE_ITER_BUILTINS = frozenset(('tuple', 'list', 'set', 'frozenset', 'iter'))
 _SINGLE_ELEM_CONTAINER_NAMES = frozenset(('Iterable', 'Sequence', 'Collection'))
 
@@ -85,12 +101,13 @@ class _HierarchyOverrideMember:
         return tuple(reps)
 
 @dataclass(frozen=True, kw_only=True)
-class _ZeroOneHierarchySpecMixin:
+class _ResolvedZeroOneHierarchy:
+    family_anchor_line: int
+    reaching_symbols: frozenset[str]
+    owner_qualnames_by_file: Mapping[str, frozenset[str]]
     family_file_path: str
     element_type: ast.expr
     members: tuple[_HierarchyOverrideMember, ...]
-@dataclass(frozen=True, kw_only=True)
-class _ResolvedZeroOneHierarchy(_ZeroOneHierarchySpecMixin, _ResolvedFamilyHierarchyMixin): pass
 
 def _quoted_annotation_unwrapper_fn(expr: ast.expr) -> ast.expr:
     unwrapped: ast.expr | None = None
@@ -172,22 +189,17 @@ def _collect_zero_one_returns(function: FunctionNode) -> tuple[_ZeroOneReturnRew
     NeedsInput.fail_if({rw.arity() for rw in rewrites} != {0, 1}, f'`{function.name}` does not return both `()` and `(x,)`', NeededInput.PROOF)
     return tuple(rewrites)
 
-class _ZeroOneConsumer(ABC):
-    @abstractmethod
-    def requires_iter(self) -> bool: raise NotImplementedError
-    @abstractmethod
-    def pushed_loop(self) -> _PushedForLoopConsumer | None: raise NotImplementedError
 
 @dataclass(frozen=True)
-class _IterableProtocolConsumer(_ZeroOneConsumer):
+class _IterableProtocolConsumer(ABC):
     file_path: str
     line: int
     @classmethod
     def for_node(cls, caller_mod, node): return cls(file_path=caller_mod.file_path, line=node.lineno)
-    def requires_iter(self): return True
+    requires_iter = True
     def pushed_loop(self): return None
 @dataclass(frozen=True)
-class _PushedForLoopConsumer(_ZeroOneConsumer):
+class _PushedForLoopConsumer(ABC):
     file_path: str
     for_stmt: ast.For
     call_expr: ast.expr
@@ -196,7 +208,7 @@ class _PushedForLoopConsumer(_ZeroOneConsumer):
     param_names: tuple[str, ...]
     call_arg_exprs: tuple[str, ...]
     param_annotations: Mapping[str, ast.expr]
-    def requires_iter(self): return False
+    requires_iter = False
     def pushed_loop(self): return self
 
 @dataclass(frozen=True)
@@ -253,7 +265,7 @@ def _is_iterable_protocol_context(caller_node_index: ModuleNodeIndex, parent: as
         if parent.args == [consumer_expr]: return isinstance(parent.func, ast.Name) and parent.func.id in _PURE_ITER_BUILTINS or (isinstance(parent.func, ast.Attribute) and parent.func.attr == 'extend')
     return False
 
-def _classify_consumer_use(caller_mod: ParsedModule, caller_node_index: ModuleNodeIndex, call_node: ast.Call, *, is_async: bool, function_name: str, source_path: str) -> _ZeroOneConsumer:
+def _classify_consumer_use(caller_mod: ParsedModule, caller_node_index: ModuleNodeIndex, call_node: ast.Call, *, is_async: bool, function_name: str, source_path: str) -> _IterableProtocolConsumer | _PushedForLoopConsumer:
     parent = caller_node_index.parents.get(call_node)
     consumer_expr: ast.expr = call_node
     if is_async:
@@ -382,13 +394,13 @@ def _resolved_non_reaching_receiver(
     else: return False
     return False if qualified in reaching_symbols else qualified in classes or qualified in scanned_module_names or qualified.split('.', 1)[0] not in scanned_top_level_packages
 
-def _collect_closed_consumers(snapshot: CodemodSourceSnapshot, source_path: str, enclosure: FunctionEnclosure, function: FunctionNode, hierarchy: _ResolvedZeroOneHierarchy) -> tuple[_ZeroOneConsumer, ...]:
+def _collect_closed_consumers(snapshot: CodemodSourceSnapshot, source_path: str, enclosure: FunctionEnclosure, function: FunctionNode, hierarchy: _ResolvedZeroOneHierarchy) -> tuple[_IterableProtocolConsumer | _PushedForLoopConsumer, ...]:
     is_private = function.name.startswith('_')
     is_async = isinstance(function, ast.AsyncFunctionDef)
     bindings = snapshot.module_binding_proof
     source_module = snapshot.parsed_module_for_source_path(source_path)
     owner_symbol = enclosure.declaring_class_symbol(snapshot)
-    consumers: list[_ZeroOneConsumer] = []
+    consumers: list[_IterableProtocolConsumer | _PushedForLoopConsumer] = []
     if owner_symbol is None:
         NeedsInput.fail_if(enclosure.enclosing_function_chain(), f'`{function.name}` is nested inside another function; cannot prove closed callers', NeededInput.PROOF)
         NeedsInput.fail_if(_module_exports_name(source_module.module, function.name), f'`{function.name}` is listed in `__all__`; callers are not closed', NeededInput.PROOF)
@@ -443,7 +455,14 @@ def _collect_closed_consumers(snapshot: CodemodSourceSnapshot, source_path: str,
     return tuple(consumers)
 
 @dataclass(frozen=True, kw_only=True)
-class ZeroOneTupleProof(EnclosedFunctionMixin, SourceEditProofABC, _ZeroOneHierarchySpecMixin, NewNominalFamilyMethodSpecMixin):
+class ZeroOneTupleProof(EnclosedFunctionMixin, ABC):
+    family_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    family_docstring: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    method_docstring: str | None = codemod_payload_field(OptionalStringPayloadValueCodec(), default=None)
+    family_file_path: str
+    element_type: ast.expr
+    members: tuple[_HierarchyOverrideMember, ...]
     cross_module_imports: tuple[tuple[str, str], ...]
     pushed_loop_plan: _ActivePushedLoop
     needs_iter: bool
@@ -486,7 +505,7 @@ class ZeroOneTupleProof(EnclosedFunctionMixin, SourceEditProofABC, _ZeroOneHiera
         if len(pushed_candidates) != 1:
             NeedsInput.fail_if(not pushed_candidates, f'`{target.qualname}` has no pushable consumer `for`-loop; generating a bare `__iter__`-only 3-class wrapper owns no domain behavior and duplicates sibling presence wrappers (`duplicate_class`)', NeededInput.SOURCE_CHANGE)
             raise NeedsInput(f'`{target.qualname}` has {len(pushed_candidates)} pushable consumer `for`-loops; push one domain behavior onto the family explicitly instead of emitting a bare `__iter__` wrapper', NeededInput.SOURCE_CHANGE)
-        return cls(family_file_path=family_file_path, function=function, enclosure=enclosure, element_type=hierarchy.element_type, members=hierarchy.members, cross_module_imports=tuple(cross_module_imports), pushed_loop_plan=_ActivePushedLoop(consumer=pushed_candidates[0]), needs_iter=any((consumer.requires_iter() for consumer in consumers)), family_name=family_name, family_docstring=family_docstring, method_name=method_name, method_docstring=method_docstring, insert_before_stmt=insert_before)
+        return cls(family_file_path=family_file_path, function=function, enclosure=enclosure, element_type=hierarchy.element_type, members=hierarchy.members, cross_module_imports=tuple(cross_module_imports), pushed_loop_plan=_ActivePushedLoop(consumer=pushed_candidates[0]), needs_iter=any((consumer.requires_iter for consumer in consumers)), family_name=family_name, family_docstring=family_docstring, method_name=method_name, method_docstring=method_docstring, insert_before_stmt=insert_before)
     def rationale(self) -> str: return f'Replace 0/1 tuple returns in `{self.function.name}` with nominal family `{self.family_name}` (`Absent{self.family_name}` / `Held{self.family_name}`)'
     def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
         family_module = snapshot.parsed_module_for_source_path(self.family_file_path)
@@ -523,8 +542,11 @@ class ZeroOneTupleProof(EnclosedFunctionMixin, SourceEditProofABC, _ZeroOneHiera
         return (*extra_edits, *tuple((SourceTextGeometry(snapshot.sources_by_file_path[file_path]).nominal_edit(file_path=file_path, replacements=tuple(sorted(reps, key=lambda item: (item.start_offset, item.end_offset))), rationale=rationale) for file_path, reps in replacements_by_file.items())))
 
 @dataclass(frozen=True, kw_only=True)
-class ZeroOneTupleToFamilyOperation(NewNominalFamilyOperationABC):
+class ZeroOneTupleToFamilyOperation(RepositorySourceReprovedOperation):
+    family_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    family_docstring: str = codemod_payload_field(RequiredStringPayloadValueCodec())
     method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec(), default='apply')
+    method_docstring: str | None = codemod_payload_field(OptionalStringPayloadValueCodec(), default=None)
     def __post_init__(self) -> None:
         for label, ident in (('family_name', self.family_name), ('method_name', self.method_name)):
             if not ident.isidentifier() or keyword_module.iskeyword(ident) or (ident.startswith('__') and ident.endswith('__')): raise ValueError(f'{label} `{ident}` must be a valid non-dunder identifier')

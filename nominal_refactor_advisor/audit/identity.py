@@ -18,17 +18,19 @@ from nominal_refactor_advisor.audit.project import Project
 from nominal_refactor_advisor.audit.gate import Counts, InventoryMeasure, PerFileMeasure
 from nominal_refactor_advisor.audit.repository import ChangedPaths
 from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
+from enum import Enum
 
-class IdentityReading: """How one literal string stands for an identity instead of a typed reference."""
+class IdentityReading(Enum):
+    """How one literal string stands for an identity instead of a typed reference."""
+    NAMED_DECLARATION = 'named_declaration'
+    COMPARED_KIND = 'compared_kind'
+    NAMED_ACCESS = 'named_access'
 
-class NamedDeclaration(IdentityReading): pass
-class ComparedKind(IdentityReading): pass
-class NamedAccess(IdentityReading): pass
 @dataclass(frozen=True)
 class IdentitySite:
     line: int
     spelling: str
-    reading: type[IdentityReading]
+    reading: IdentityReading
     target: str
 @dataclass(frozen=True)
 class ModuleDeclarations:
@@ -158,29 +160,29 @@ class DeclaredSpellings:
         exempt = self.exempt(tree)
         found: dict[int, IdentitySite] = {}
         selecting_calls = repo.selecting_calls()
-        def record(literal: ast.AST, reading: type[IdentityReading], target: str) -> None:
+        def record(literal: ast.AST, reading: IdentityReading, target: str) -> None:
             if isinstance(literal, ast.Constant) and isinstance(literal.value, str) and (id(literal) not in exempt): found.setdefault(id(literal), IdentitySite(literal.lineno, literal.value, reading, target))
         for node in ast.walk(tree):
             match node:
                 case ast.Call(func=ast.Name(id=call) | ast.Attribute(attr=call), args=arguments):
                     if call in self.named_calls:
                         position = int(call not in {__import__.__name__, importlib.import_module.__name__})
-                        for argument in arguments[position:position + 1]: record(argument, NamedAccess, f'{call} by name')
+                        for argument in arguments[position:position + 1]: record(argument, IdentityReading.NAMED_ACCESS, f'{call} by name')
                     if call in selecting_calls:
-                        for argument in arguments: record(argument, NamedAccess, f'family member selected by {call}')
+                        for argument in arguments: record(argument, IdentityReading.NAMED_ACCESS, f'family member selected by {call}')
                 case ast.Compare(left=left, ops=operators, comparators=comparators):
                     for operator, right in zip(operators, comparators, strict=True):
                         match (operator, right):
                             case [ast.Eq() | ast.NotEq(), _]:
                                 for side in (left, right):
-                                    if self.kind(side): record(side, ComparedKind, 'kind compared by spelling')
+                                    if self.kind(side): record(side, IdentityReading.COMPARED_KIND, 'kind compared by spelling')
                             case [ast.In() | ast.NotIn(), ast.Set(elts=items) | ast.Tuple(elts=items) | ast.List(elts=items)]:
-                                for item in filter(self.kind, items): record(item, ComparedKind, 'kind compared by spelling')
+                                for item in filter(self.kind, items): record(item, IdentityReading.COMPARED_KIND, 'kind compared by spelling')
                         left = right
-                case ast.MatchValue(value=value) if self.kind(value): record(value, ComparedKind, 'kind matched by spelling')
+                case ast.MatchValue(value=value) if self.kind(value): record(value, IdentityReading.COMPARED_KIND, 'kind matched by spelling')
         for spellings, nodes in ((self.unmistakable, ast.walk(tree)), (self.names, TypePositions.literals(tree)), (self.modules, ModulePositions.literals(tree))):
             for node in nodes:
-                if isinstance(node, ast.Constant) and isinstance(node.value, str) and (node.value in spellings): record(node, NamedDeclaration, spellings[node.value])
+                if isinstance(node, ast.Constant) and isinstance(node.value, str) and (node.value in spellings): record(node, IdentityReading.NAMED_DECLARATION, spellings[node.value])
         return sorted(found.values(), key=lambda site: site.line)
     def kind(self, node: ast.AST) -> bool: return isinstance(node, ast.Constant) and isinstance(node.value, str) and (self.kind_spelling.fullmatch(node.value) is not None)
 

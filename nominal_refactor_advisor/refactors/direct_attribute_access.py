@@ -208,16 +208,13 @@ def _collect_attribute_calls(scope_nodes: Iterable[ast.AST], receiver_source: st
         matched.append(resolved)
     matched.sort(key=lambda item: (item.call_node.lineno, item.call_node.col_offset))
     return tuple(matched)
+
 @dataclass(frozen=True)
-class _AttributeProbeProof:
+class DirectAttributeAccessProof:
     file_path: str
     receiver_source: str
     replacements: tuple[SourceTextSpanReplacement, ...]
     attributes: tuple[str, ...]
-    def edits(self, snapshot, rationale): return (SourceTextGeometry(snapshot.sources_by_file_path[self.file_path]).nominal_edit(file_path=self.file_path, replacements=self.replacements, rationale=rationale),)
-
-@dataclass(frozen=True)
-class DirectAttributeAccessProof(_AttributeProbeProof):
     @classmethod
     def proved(cls, snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget, receiver_source: str, site_lines: tuple[int, ...]) -> DirectAttributeAccessProof:
         NeedsInput.fail_if(not site_lines, 'direct attribute access requires at least one site line', NeededInput.PROOF)
@@ -252,13 +249,13 @@ class DirectAttributeAccessProof(_AttributeProbeProof):
         for prev, nxt in itertools.pairwise(offset_replacements): NeedsInput.fail_if(prev[1] > nxt[0], f'nested `getattr` calls on `{receiver_source}` overlap in source span', NeededInput.SOURCE_CHANGE)
         return cls(file_path=file_path, receiver_source=receiver_source, replacements=tuple((SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=replacement_expr) for start, end, replacement_expr in offset_replacements)), attributes=tuple(dict.fromkeys(attributes)))
     def rationale(self) -> str: return f"Replace provably-present literal attribute probe on `{self.receiver_source}` with direct attribute access ({', '.join((f'.{name}' for name in self.attributes))})."
+
+    def edits(self, snapshot, rationale): return (SourceTextGeometry(snapshot.sources_by_file_path[self.file_path]).nominal_edit(file_path=self.file_path, replacements=self.replacements, rationale=rationale),)
 @dataclass(frozen=True, kw_only=True)
-class _AttributeProbeOperation(RepositorySourceReprovedOperation):
+class DirectAttributeAccessOperation(RepositorySourceReprovedOperation):
     target: SourceRewriteTarget
     receiver_source: str
     site_lines: tuple[int, ...]
-@dataclass(frozen=True, kw_only=True)
-class DirectAttributeAccessOperation(_AttributeProbeOperation):
     operation_key_value: ClassVar[str] = 'direct_attribute_access'
     def source_edits_from_snapshot(self, snapshot): return (proof := DirectAttributeAccessProof.proved(snapshot, self.target, self.receiver_source, self.site_lines)).edits(snapshot, self.rationale_text(proof.rationale()))
 __all__ = ('DirectAttributeAccessOperation', 'DirectAttributeAccessProof', 'NamedAttributeFindingRecipeSynthesizer', 'name_is_shadowed_in_scope', 'verify_guaranteed_receiver_attribute')

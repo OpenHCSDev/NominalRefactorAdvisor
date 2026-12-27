@@ -25,6 +25,7 @@ def _unconditional_external_local_imports(module: ParsedModule, known_module_nam
 class PromoteHiddenImportsOperation(RepositorySourceReprovedOperation):
     only: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec(), default=())
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
+        assert self.target.file_path is not None
         plan = snapshot.module_set.fact(HiddenImportPlan)
         only = frozenset(self.only) or None
         return plan.edits_for(self.target.file_path, self.rationale_text(f"Import {len([hidden for hidden in plan.accepted_in(self.target.file_path) if only is None or hidden.identity in only])} hidden import(s) at the module's top: none closes a load-time cycle."), only)

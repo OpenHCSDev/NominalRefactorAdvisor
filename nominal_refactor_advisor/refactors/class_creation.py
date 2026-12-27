@@ -36,7 +36,11 @@ from nominal_refactor_advisor.foreign_family import AssignmentStatement, Functio
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import CONDITIONAL_BRANCH_NODES, SCOPE_DECLARATION_NODES, ExpressionReference, ast_line_span
 from nominal_refactor_advisor.ast_tools import AstParentIndex, ParsedModule, ParsedModuleFact, ParsedModuleSet, ParsedModuleSetFact
-from nominal_refactor_advisor.class_index import CompactCallableMemberDeclaration, CompactClassMemberDeclaration, CompactIndexedClass, DefinedMemberAnswers
+from nominal_refactor_advisor.class_index import (
+    CompactCallableMemberDeclaration,
+    CompactClassMemberDeclaration,
+    CompactIndexedClass,
+)
 from nominal_refactor_advisor.class_creation_store import ABC_META, AUTO_REGISTER_PROTOCOL_NAMES, MODELLED_METACLASSES, REGISTRY_NAMES, module_callees, unwrap_cast
 from nominal_refactor_advisor.class_mro import NativeMroBase, native_root_type
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -47,6 +51,7 @@ from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.lexical_bindings import ScopeBindingCollector
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+from nominal_refactor_advisor.class_index import ClassMemberAnswersABC, CompactAnnotatedMethod, CompactAnnotatedProperty, MemberAnswerT
 _ITERATING_LOOP_NODES: Final = (ast.For, ast.comprehension)
 _METACLASS_CREATION_HOOKS: Final = ('__new__', '__prepare__')
 _PYDANTIC_COMPLETION_HOOKS: Final = ('__pydantic_init_subclass__', '__pydantic_on_complete__')
@@ -2089,7 +2094,7 @@ class ConstructionReads(CreationReads):
         super().require_new_class(node, parent)
 
 @dataclass(frozen=True)
-class NewClassCall(DefinedMemberAnswers[CreationCode]):
+class NewClassCall(ClassMemberAnswersABC[CreationCode]):
     reads: CreationReads
     call: ast.Call
     def assigned(self, owner: CompactIndexedClass, declaration: CompactClassMemberDeclaration) -> CreationCode: self.reads.refuse(self.call, f'calls a value `{owner.qualname}` assigns, not a method it defines')
@@ -2103,3 +2108,9 @@ class NewClassCall(DefinedMemberAnswers[CreationCode]):
         mro = authority.resolve(self.reads.proof.composer.symbol).mro_type
         outside = [entry.__name__ for entry in mro.__mro__ if authority.bases.is_opaque(entry)] if mro is not None else []
         self.reads.refuse(self.call, f"calls a method no scanned class declares; the MRO reaches {outside or 'an unresolved base'} outside the scan")
+
+    def annotated_property(self, owner: CompactIndexedClass, declaration: CompactAnnotatedProperty) -> CreationCode: return self.defined(owner, declaration)
+
+    def annotated_method(self, owner: CompactIndexedClass, declaration: CompactAnnotatedMethod) -> CreationCode: return self.defined(owner, declaration)
+
+    def unannotated_callable(self, owner: CompactIndexedClass, declaration: CompactCallableMemberDeclaration) -> CreationCode: return self.defined(owner, declaration)

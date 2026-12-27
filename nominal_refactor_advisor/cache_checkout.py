@@ -206,6 +206,8 @@ class CheckoutRelocation:
         token = _ACTIVE_RELOCATED_PATH_LOAD.set(self)
         try: return pickle.load(handle)
         finally: _ACTIVE_RELOCATED_PATH_LOAD.reset(token)
+    def load_bytes(self, data: bytes) -> object:
+        return self.load(io.BytesIO(data))
     def load(self, handle: BinaryIO) -> object:
         token = _ACTIVE_RELOCATED_PATH_LOAD.set(self)
         try: return _RelocatingUnpickler(handle, self).load()

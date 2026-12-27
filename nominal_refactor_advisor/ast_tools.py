@@ -28,7 +28,7 @@ from enum import Enum, StrEnum
 from functools import cache, cached_property
 from pathlib import Path, PurePath
 from types import EllipsisType
-from typing import BinaryIO, Callable, ClassVar, Generic, Self, TypeAlias, TypeVar, cast, Any
+from typing import overload, BinaryIO, Callable, ClassVar, Generic, Self, TypeAlias, TypeVar, cast, Any
 from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.ast_field_decoders import ParameterAnnotations, declared_annotations, declared_type_expressions
 from nominal_refactor_advisor.builtin_calls import BuiltinCall, BuiltinCallName
@@ -58,15 +58,12 @@ from nominal_refactor_advisor.semantic_match import GuardedEffectStep, Maybe, as
 from nominal_refactor_advisor.value_graph import DeclaredPickleState, StoredDataclassState, _dataclass_repr_field_names
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 FunctionDefinitionNode: TypeAlias = ast.FunctionDef | ast.AsyncFunctionDef
-@dataclass(frozen=True)
-class SemanticHashCacheSchema:
-    version: int = 5
 @dataclass(frozen=True, kw_only=True)
 class FileStat:
     path: str
     mtime_ns: int
     size: int
-semantic_hash_cache_schema = SemanticHashCacheSchema()
+semantic_hash_cache_schema = (5)
 @dataclass(frozen=True)
 class CollectedFamilyCacheSchema:
     version: int = 38
@@ -249,7 +246,72 @@ _PYTHON_MODULE_INPUTS: ContextVar[PythonModuleInputs] = ContextVar('python_modul
 class PythonModuleParseContext(ParseCacheDirectory):
     analysis_root: Path
     inputs: PythonModuleInputs = field(default_factory=PythonModuleInputs.current, compare=False, repr=False)
-    source_root = AliasProperty[Path]('analysis_root')
+    root: Path = field(kw_only=False)
+    source_policy: PythonSourcePathPolicy = field(kw_only=False, default_factory=PythonSourcePathPolicy)
+    source_root = AliasProperty[Path]('root')
+    @classmethod
+    def for_root(cls, root: Path, *, cache_dir: Path | None=None, use_parse_cache: bool=True, source_policy: PythonSourcePathPolicy | None=None) -> PythonModuleParseContext:
+        return cls(root=root, analysis_root=PythonModuleInputs.current().analysis_root(root), parse_cache_dir=cache_dir if cache_dir is not None or not use_parse_cache else default_parse_cache_dir(), use_parse_cache=use_parse_cache, source_policy=source_policy or PythonSourcePathPolicy())
+    @classmethod
+    def parse(cls, root: Path, *, cache_dir: Path | None=None, use_parse_cache: bool=True, source_policy: PythonSourcePathPolicy | None=None) -> list[ParsedModule]: return cls.for_root(root, cache_dir=cache_dir, use_parse_cache=use_parse_cache, source_policy=source_policy).parsed_modules()
+    def parsed_modules(self) -> list[ParsedModule]: return self.parsed_source_paths(self.inputs.paths(self.root, self.source_policy))
+    def source_path_identities(self) -> tuple[PythonModulePathIdentity, ...]: return self.source_path_identities_for_paths(self.inputs.paths(self.root, self.source_policy))
+    def _admitted_source_paths(self, paths: tuple[Path, ...]) -> tuple[Path, ...]:
+        admitted: list[Path] = []
+        for path in paths:
+            if not self.inputs.is_file(path): raise FileNotFoundError(f'Python source path is not a file: {path}')
+            if self.source_policy.allows_file_path(path): admitted.append(path)
+        return tuple(admitted)
+    def source_path_identities_for_paths(self, paths: tuple[Path, ...]) -> tuple[PythonModulePathIdentity, ...]: return tuple((self.inputs.identity(path, self.root) for path in self._admitted_source_paths(paths)))
+    def parsed_source_paths(self, paths: tuple[Path, ...]) -> list[ParsedModule]:
+        root_parser, _paths = (self, self._admitted_source_paths(paths))
+        modules: list[ParsedModule] = []
+        store = root_parser.semantic_hash_store(schema_version=semantic_hash_cache_schema)
+        with suspend_cyclic_gc():
+            source_entries: list[tuple[SourceModule, str]] = []
+            for path in _paths:
+                scan_deadline_checkpoint('parse_python_module')
+                if not root_parser.inputs.is_file(path) or not root_parser.source_policy.allows_file_path(path): raise ValueError(f'Python source path is not admitted: {path}')
+                source_module = root_parser.inputs.source_module(path, root_parser)
+                source_entries.append((source_module, python_source_cache_signature(source_module.source)))
+            resident_enabled = ResidentRepoStore.is_enabled() and root_parser.use_parse_cache
+            resident_hashes: dict[int, str] = {}
+            missing_sig_indices: list[int] = []
+            for idx, (source_module, source_signature) in enumerate(source_entries):
+                if resident_enabled and (cached_hash := ResidentRepoStore.get_semantic_hash(source_module.module_name, source_signature)) is not None:
+                    resident_hashes[idx] = cached_hash
+                    continue
+                missing_sig_indices.append(idx)
+            cached_hashes = store.load_many([source_entries[idx][1] for idx in missing_sig_indices]) if missing_sig_indices else {}
+            single_file_root = root_parser.root.is_file()
+            missing_hashes: list[tuple[str, str]] = []
+            skipped_foreign: list[str] = []
+            first_syntax_error: SyntaxError | None = None
+            for idx, (source_module, source_signature) in enumerate(source_entries):
+                scan_deadline_checkpoint('parse_python_module')
+                if (semantic_hash := (resident_hashes.get(idx) or cached_hashes.get(source_signature))) is not None: parsed = source_module.lazy_parsed_module(semantic_hash=semantic_hash)
+                else:
+                    try: module = ast.parse(source_module.source, filename=str(source_module.path))
+                    except SyntaxError as error:
+                        if len(source_entries) == 1 or single_file_root: raise
+                        if first_syntax_error is None: first_syntax_error = error
+                        skipped_foreign.append(f"{source_module.file_path}{(f':{error.lineno}' if error.lineno else '')}: {error.msg}")
+                        continue
+                    if root_parser.use_parse_cache:
+                        semantic_hash = semantic_python_source_hash(source_module.source)
+                        cached_hashes[source_signature] = semantic_hash
+                        missing_hashes.append((source_signature, semantic_hash))
+                        parsed = source_module.lazy_parsed_module(semantic_hash=semantic_hash)
+                    else: parsed = source_module.parsed_module(module, semantic_hash=semantic_hash)
+                parsed.__dict__['source_signature'] = source_signature
+                if resident_enabled and semantic_hash is not None: ResidentRepoStore.put_semantic_hash(source_module.module_name, source_signature, semantic_hash)
+                modules.append(parsed)
+            if skipped_foreign:
+                if not modules and first_syntax_error is not None: raise first_syntax_error
+                preview = '; '.join(skipped_foreign[:3])
+                print(f"nra: skipped {len(skipped_foreign)} non-Python-3 file(s) outside explicit targets ({preview}{(f' (+{len(skipped_foreign) - 3} more)' if len(skipped_foreign) > 3 else '')})", file=sys.stderr)
+            store.store_many(missing_hashes)
+        return modules
 
 def semantic_python_source_hash(source: str) -> str:
     digest = hashlib.blake2s(digest_size=16)
@@ -348,6 +410,7 @@ class ParsedModuleFact(ABC):
     @abstractmethod
     def derive(cls, parsed_module: ParsedModule) -> Self: raise NotImplementedError
 
+_FactResultT = TypeVar('_FactResultT')
 ParsedModuleFactT = TypeVar('ParsedModuleFactT', bound=ParsedModuleFact)
 _SOURCE_SEGMENT_LINE_RE = re.compile('(.*?(?:\\r\\n|\\n|\\r|$))')
 
@@ -406,9 +469,17 @@ class ParsedModule(ModulePathRecord):
     def has_star_import(self) -> bool: return False if '*' not in self.source or 'import' not in self.source else any((isinstance(statement, ast.ImportFrom) and any((alias.name == '*' for alias in statement.names)) for statement in ast.walk(self.module)))
     @cached_property
     def _facts(self) -> dict[object, object]: return {}
+    @overload
+    def fact(self, kind: type[ParsedModuleFactT]) -> ParsedModuleFactT: ...
+    @overload
+    def fact(self, kind: Callable[[ParsedModule], _FactResultT]) -> _FactResultT: ...
     def fact(self, kind: type[ParsedModuleFactT] | Callable[[ParsedModule], Any]) -> Any:
         if kind not in (facts := self._facts): facts[kind] = kind.derive(self) if isinstance(kind, type) else kind(self)
         return facts[kind]
+    @overload
+    def existing_fact(self, kind: type[ParsedModuleFactT]) -> ParsedModuleFactT | None: ...
+    @overload
+    def existing_fact(self, kind: Callable[[ParsedModule], _FactResultT]) -> _FactResultT | None: ...
     def existing_fact(self, kind: type[ParsedModuleFactT] | Callable[[ParsedModule], Any]) -> Any | None: return self._facts.get(kind)
     _TRANSIENT_AST_CACHE_ATTRS: ClassVar[tuple[str, ...]] = ('module', 'syntax_index', 'scoped_observations', 'source_segments', '_source_lines_no_ff_utf8', 'native_compilation', '_facts')
     def release_transient_ast_caches(self) -> None:
@@ -455,7 +526,7 @@ class ParsedModule(ModulePathRecord):
     def family_batch(self, family: type[CollectedFamily[ShapeItemT]], demand: object | None=None, *, skip_disk_cache_read: bool=False) -> CollectedFamilyBatch[ShapeItemT]:
         if (cached := (self.in_memory_family_batch(family, demand) if skip_disk_cache_read else self.cached_family_batch(family, demand))) is not None: return cached
         signature = '' if demand is None else collected_family_demand_cache_signature(demand)
-        items = tuple((item for item in COLLECTED_ITEM_PROJECTION.flatten(self._collected(family, demand)) if isinstance(item, family.item_type)))
+        items = tuple((item for item in _collected_item_projection_flatten(self._collected(family, demand)) if isinstance(item, family.item_type)))
         loaded = CollectedFamilyBatch(items, self.collected_family_cache.store_items(family, items, signature))
         self._family_batches[family, signature] = loaded
         return cast(CollectedFamilyBatch[ShapeItemT], loaded)
@@ -510,10 +581,18 @@ class ParsedModuleSet(Sequence[ParsedModule]):
     def __iter__(self) -> Iterator[ParsedModule]: return iter(self.modules)
     @cached_property
     def _facts(self) -> dict[object, object]: return {}
+    @overload
+    def fact(self, kind: type[ParsedModuleSetFactT]) -> ParsedModuleSetFactT: ...
+    @overload
+    def fact(self, kind: Callable[[ParsedModuleSet], _FactResultT]) -> _FactResultT: ...
     @ScanCache.scope()
     def fact(self, kind: type[ParsedModuleSetFactT] | Callable[[ParsedModuleSet], Any]) -> Any:
         if kind not in (facts := self._facts): facts[kind] = kind.derive(self) if isinstance(kind, type) else kind(self)
         return facts[kind]
+    @overload
+    def existing_fact(self, kind: type[ParsedModuleSetFactT]) -> ParsedModuleSetFactT | None: ...
+    @overload
+    def existing_fact(self, kind: Callable[[ParsedModuleSet], _FactResultT]) -> _FactResultT | None: ...
     def existing_fact(self, kind: type[ParsedModuleSetFactT] | Callable[[ParsedModuleSet], Any]) -> Any | None: return self._facts.get(kind)
     def with_fact(self, fact: ParsedModuleSetFact) -> None:
         if type(fact) in self._facts: raise ValueError(f'this set already holds its {type(fact).__name__}')
@@ -558,7 +637,7 @@ class SourceModule(ModulePathRecord):
         source = source_module.source
         source_signature = python_source_cache_signature(source)
         semantic_hash = None if source_semantic_hash is None else source_semantic_hash.for_source_signature(source_signature)
-        store = context.semantic_hash_store(schema_version=semantic_hash_cache_schema.version)
+        store = context.semantic_hash_store(schema_version=semantic_hash_cache_schema)
         if semantic_hash is None: semantic_hash = store.load_one(source_signature)
         if semantic_hash is not None: return source_module.lazy_parsed_module(semantic_hash=semantic_hash)
         module = ast.parse(source, filename=str(path))
@@ -787,29 +866,38 @@ ContextShapeHelperArg: TypeAlias = ast.AST | str | None
 LiteralDispatchScalar: TypeAlias = str | int
 LiteralConstantValue: TypeAlias = str | int | float | complex | bool | bytes | None
 
+
 @dataclass(frozen=True)
-class _CollectedFamilyCacheMetadata(ABC):
+class _SplitCollectedFamilyCacheHeader(ABC):
     identity: CollectedFamilyCacheIdentity
     ast_free: bool
     checkout_root: str | None = None
+    def decode_cached_items(self, *, content_signature, raw_bytes, stream, context): return () if content_signature == _EMPTY_TUPLE_CACHE_DIGEST.signature else cast(tuple[object, ...], pickle.load(stream)) if self.checkout_root is not None else cast(tuple[object, ...], context.decode_portable_stream(raw_bytes, stream))
+
     @property
     def is_portable(self): return self.checkout_root is None
-    def accepts_relocation(self, relocation): return self.checkout_root is None or self.checkout_root in relocation.root_texts
-    def matches_cache_entry(self, expected_identity, context): return self.identity == expected_identity and self.ast_free is True and context.accepts_metadata(self)
-    @abstractmethod
-    def decode_cached_items(self, *, content_signature, raw_bytes, stream, context): return None
 
+    def accepts_relocation(self, relocation): return self.checkout_root is None or self.checkout_root in relocation.root_texts
+
+    def matches_cache_entry(self, expected_identity, context): return self.identity == expected_identity and self.ast_free is True and context.accepts_metadata(self)
 @dataclass(frozen=True)
-class _SplitCollectedFamilyCacheHeader(_CollectedFamilyCacheMetadata):
-    def decode_cached_items(self, *, content_signature, raw_bytes, stream, context): return () if content_signature == _EMPTY_TUPLE_CACHE_DIGEST.signature else cast(tuple[object, ...], pickle.load(stream)) if self.checkout_root is not None else cast(tuple[object, ...], context.decode_portable_stream(raw_bytes, stream))
-@dataclass(frozen=True)
-class _PreSerializedFamilyCachePayload(_CollectedFamilyCacheMetadata):
+class _PreSerializedFamilyCachePayload(ABC):
+    identity: CollectedFamilyCacheIdentity
+    ast_free: bool
+    checkout_root: str | None = None
     items: tuple[ShapeItemT, ...] = ()
     pickled_items: bytes = b''
     portable: bool = True
     def serialized_payload_bytes(self, owner, prefix): return owner.serialize_preserialized_payload(self, prefix)
 
     def decode_cached_items(self, *, content_signature, raw_bytes, stream, context): return self.items
+
+    @property
+    def is_portable(self): return self.checkout_root is None
+
+    def accepts_relocation(self, relocation): return self.checkout_root is None or self.checkout_root in relocation.root_texts
+
+    def matches_cache_entry(self, expected_identity, context): return self.identity == expected_identity and self.ast_free is True and context.accepts_metadata(self)
 def _registry_member_key(registered_type: type[_TRegistered] | CollectedFamilySpec[object]) -> tuple[str, int, str]:
     firstlineno = registered_type.firstlineno if isinstance(registered_type, CollectedFamilySpec) else cast(int, registered_type.__dict__.get('__firstlineno__', 0))
     return (registered_type.__module__, firstlineno, registered_type.__qualname__)
@@ -1559,7 +1647,7 @@ class CollectedFamilyCacheContext(ModulePathRecord):
             header_bytes, header_portable = self.relocation.portable_dumps(header)
             return prefix + header_bytes + items_bytes if header_portable else prefix + pickle.dumps(_SplitCollectedFamilyCacheHeader(identity=payload.identity, ast_free=payload.ast_free, checkout_root=self.relocation.root_texts[0]), protocol=pickle.HIGHEST_PROTOCOL) + pickle.dumps(payload.items, protocol=pickle.HIGHEST_PROTOCOL)
         return prefix + pickle.dumps(header, protocol=pickle.HIGHEST_PROTOCOL) + items_bytes
-    def accepts_metadata(self, metadata: _CollectedFamilyCacheMetadata) -> bool: return metadata.is_portable if self.relocation is None else metadata.accepts_relocation(self.relocation)
+    def accepts_metadata(self, metadata: _SplitCollectedFamilyCacheHeader | _PreSerializedFamilyCachePayload) -> bool: return metadata.is_portable if self.relocation is None else metadata.accepts_relocation(self.relocation)
     def decode_portable_stream(self, raw_bytes: bytes, stream: io.BytesIO) -> object: return pickle.load(stream) if self.relocation is None else self.relocation.load_with_relocation_context(stream) if not self.relocation.stream_needs_relocation(raw_bytes, stream.tell()) else self.relocation.load(stream)
     def read_signature(self, path: Path) -> str | None:
         with path.open("rb") as handle: prefix = handle.read(self.SIGNATURE_BYTES)
@@ -1582,7 +1670,7 @@ class CollectedFamilyCacheContext(ModulePathRecord):
             content_signature = raw_bytes[:self.SIGNATURE_BYTES].decode('ascii')
             buf = io.BytesIO(raw_bytes)
             buf.seek(self.SIGNATURE_BYTES)
-            if not isinstance((loaded := (self.relocation.load(buf) if (self.relocation is not None and (not raw_bytes.find(b'_SplitCollectedFamilyCacheHeader', self.SIGNATURE_BYTES, self.SIGNATURE_BYTES + 128) != -1) and self.relocation.stream_needs_relocation(raw_bytes, self.SIGNATURE_BYTES)) and self.relocation is not None else pickle.load(buf))), _CollectedFamilyCacheMetadata) or not loaded.matches_cache_entry(identity, self):
+            if not isinstance((loaded := (self.relocation.load(buf) if (self.relocation is not None and (not raw_bytes.find(b'_SplitCollectedFamilyCacheHeader', self.SIGNATURE_BYTES, self.SIGNATURE_BYTES + 128) != -1) and self.relocation.stream_needs_relocation(raw_bytes, self.SIGNATURE_BYTES)) and self.relocation is not None else pickle.load(buf))), (_SplitCollectedFamilyCacheHeader, _PreSerializedFamilyCachePayload)) or not loaded.matches_cache_entry(identity, self):
                 return None
             items = loaded.decode_cached_items(content_signature=content_signature, raw_bytes=raw_bytes, stream=buf, context=self)
         except (OSError, pickle.PickleError, EOFError, TypeError, ValueError, AttributeError, ImportError, UnicodeDecodeError): return None
@@ -2028,12 +2116,12 @@ class RegisteredSpecCollectedFamily(CollectedFamily[ShapeItemT], Generic[ShapeIt
     spec_root: ClassVar[type[AutoRegisteredModuleShapeSpec]]
     _registry_skip = True
     @classmethod
-    def collect(cls, parsed_module): return COLLECTED_ITEM_PROJECTION.from_spec_root(cls.spec_root, parsed_module, cls.item_type)
+    def collect(cls, parsed_module): return _collected_item_projection_from_spec_root(cls.spec_root, parsed_module, cls.item_type)
 class SingleSpecCollectedFamily(CollectedFamily[ShapeItemT], Generic[ShapeItemT]):
     spec: ClassVar[ModuleShapeSpec[ShapeItemT]]
     _registry_skip = True
     @classmethod
-    def collect(cls, parsed_module): return [item for item in COLLECTED_ITEM_PROJECTION.flatten(cls.spec.collect(parsed_module)) if isinstance(item, cls.item_type)]
+    def collect(cls, parsed_module): return [item for item in _collected_item_projection_flatten(cls.spec.collect(parsed_module)) if isinstance(item, cls.item_type)]
 
 class ObservationShapeSpec(RegistryProtocolMixin, ModuleShapeSpec[ShapeItemT], Generic[ShapeItemT], metaclass=AutoRegisterMeta):
     @property
@@ -2059,12 +2147,6 @@ class ContextHelperShapeSpec(ContextForwardingShapeSpec[ShapeItemT], Generic[Sha
     def shape_helper_args(self, node, observation): return (node, observation.class_name, observation.function_name)
     def build_from_context(self, parsed_module, node, observation): return type(self).shape_helper(parsed_module, *self.shape_helper_args(node, observation))
 
-class FunctionObservationSpec(ObservationShapeSpec[ShapeItemT], Generic[ShapeItemT]):
-    @property
-    def node_types(self) -> tuple[type[ast.AST], ...]: return (ast.FunctionDef, ast.AsyncFunctionDef)
-    def build_from_observation(self, parsed_module: ParsedModule, observation: ScopedAstObservation) -> ShapeEmission[ShapeItemT] | None: return None if not isinstance((node := observation.node), (ast.FunctionDef, ast.AsyncFunctionDef)) else self.build_from_function(parsed_module, node, observation)
-    @abstractmethod
-    def build_from_function(self, parsed_module: ParsedModule, function: ast.FunctionDef | ast.AsyncFunctionDef, observation: ScopedAstObservation) -> ShapeEmission[ShapeItemT] | None: raise NotImplementedError
 
 @contextmanager
 def suspend_cyclic_gc() -> Iterator[None]:
@@ -2097,82 +2179,14 @@ def python_source_paths_for_roots(roots: tuple[Path, ...], *, source_policy: Pyt
             paths.append(path)
     return tuple(paths)
 
-@dataclass(frozen=True)
-class PythonModuleRootParser(PythonModuleParseContext):
-    root: Path
-    source_root = AliasProperty[Path]('root')
-    source_policy: PythonSourcePathPolicy = field(default_factory=PythonSourcePathPolicy)
-    @classmethod
-    def for_root(cls, root: Path, *, cache_dir: Path | None=None, use_parse_cache: bool=True, source_policy: PythonSourcePathPolicy | None=None) -> PythonModuleRootParser:
-        return cls(root=root, analysis_root=PythonModuleInputs.current().analysis_root(root), parse_cache_dir=cache_dir if cache_dir is not None or not use_parse_cache else default_parse_cache_dir(), use_parse_cache=use_parse_cache, source_policy=source_policy or PythonSourcePathPolicy())
-    @classmethod
-    def parse(cls, root: Path, *, cache_dir: Path | None=None, use_parse_cache: bool=True, source_policy: PythonSourcePathPolicy | None=None) -> list[ParsedModule]: return cls.for_root(root, cache_dir=cache_dir, use_parse_cache=use_parse_cache, source_policy=source_policy).parsed_modules()
-    def parsed_modules(self) -> list[ParsedModule]: return self.parsed_source_paths(self.inputs.paths(self.root, self.source_policy))
-    def source_path_identities(self) -> tuple[PythonModulePathIdentity, ...]: return self.source_path_identities_for_paths(self.inputs.paths(self.root, self.source_policy))
-    def _admitted_source_paths(self, paths: tuple[Path, ...]) -> tuple[Path, ...]:
-        admitted: list[Path] = []
-        for path in paths:
-            if not self.inputs.is_file(path): raise FileNotFoundError(f'Python source path is not a file: {path}')
-            if self.source_policy.allows_file_path(path): admitted.append(path)
-        return tuple(admitted)
-    def source_path_identities_for_paths(self, paths: tuple[Path, ...]) -> tuple[PythonModulePathIdentity, ...]: return tuple((self.inputs.identity(path, self.root) for path in self._admitted_source_paths(paths)))
-    def parsed_source_paths(self, paths: tuple[Path, ...]) -> list[ParsedModule]:
-        root_parser, _paths = (self, self._admitted_source_paths(paths))
-        modules: list[ParsedModule] = []
-        store = root_parser.semantic_hash_store(schema_version=semantic_hash_cache_schema.version)
-        with suspend_cyclic_gc():
-            source_entries: list[tuple[SourceModule, str]] = []
-            for path in _paths:
-                scan_deadline_checkpoint('parse_python_module')
-                if not root_parser.inputs.is_file(path) or not root_parser.source_policy.allows_file_path(path): raise ValueError(f'Python source path is not admitted: {path}')
-                source_module = root_parser.inputs.source_module(path, root_parser)
-                source_entries.append((source_module, python_source_cache_signature(source_module.source)))
-            resident_enabled = ResidentRepoStore.is_enabled() and root_parser.use_parse_cache
-            resident_hashes: dict[int, str] = {}
-            missing_sig_indices: list[int] = []
-            for idx, (source_module, source_signature) in enumerate(source_entries):
-                if resident_enabled and (cached_hash := ResidentRepoStore.get_semantic_hash(source_module.module_name, source_signature)) is not None:
-                    resident_hashes[idx] = cached_hash
-                    continue
-                missing_sig_indices.append(idx)
-            cached_hashes = store.load_many([source_entries[idx][1] for idx in missing_sig_indices]) if missing_sig_indices else {}
-            single_file_root = root_parser.root.is_file()
-            missing_hashes: list[tuple[str, str]] = []
-            skipped_foreign: list[str] = []
-            first_syntax_error: SyntaxError | None = None
-            for idx, (source_module, source_signature) in enumerate(source_entries):
-                scan_deadline_checkpoint('parse_python_module')
-                if (semantic_hash := (resident_hashes.get(idx) or cached_hashes.get(source_signature))) is not None: parsed = source_module.lazy_parsed_module(semantic_hash=semantic_hash)
-                else:
-                    try: module = ast.parse(source_module.source, filename=str(source_module.path))
-                    except SyntaxError as error:
-                        if len(source_entries) == 1 or single_file_root: raise
-                        if first_syntax_error is None: first_syntax_error = error
-                        skipped_foreign.append(f"{source_module.file_path}{(f':{error.lineno}' if error.lineno else '')}: {error.msg}")
-                        continue
-                    if root_parser.use_parse_cache:
-                        semantic_hash = semantic_python_source_hash(source_module.source)
-                        cached_hashes[source_signature] = semantic_hash
-                        missing_hashes.append((source_signature, semantic_hash))
-                        parsed = source_module.lazy_parsed_module(semantic_hash=semantic_hash)
-                    else: parsed = source_module.parsed_module(module, semantic_hash=semantic_hash)
-                parsed.__dict__['source_signature'] = source_signature
-                if resident_enabled and semantic_hash is not None: ResidentRepoStore.put_semantic_hash(source_module.module_name, source_signature, semantic_hash)
-                modules.append(parsed)
-            if skipped_foreign:
-                if not modules and first_syntax_error is not None: raise first_syntax_error
-                preview = '; '.join(skipped_foreign[:3])
-                print(f"nra: skipped {len(skipped_foreign)} non-Python-3 file(s) outside explicit targets ({preview}{(f' (+{len(skipped_foreign) - 3} more)' if len(skipped_foreign) > 3 else '')})", file=sys.stderr)
-            store.store_many(missing_hashes)
-        return modules
 
-def parse_python_modules(root: Path, *, cache_dir: Path | None=None, use_parse_cache: bool=True, source_policy: PythonSourcePathPolicy | None=None) -> ParsedModuleSet: return ParsedModuleSet(tuple(PythonModuleRootParser.parse(root, cache_dir=cache_dir, use_parse_cache=use_parse_cache, source_policy=source_policy)))
+def parse_python_modules(root: Path, *, cache_dir: Path | None=None, use_parse_cache: bool=True, source_policy: PythonSourcePathPolicy | None=None) -> ParsedModuleSet: return ParsedModuleSet(tuple(PythonModuleParseContext.parse(root, cache_dir=cache_dir, use_parse_cache=use_parse_cache, source_policy=source_policy)))
 
 def parse_python_module_roots(roots: tuple[Path, ...], *, cache_dir: Path | None=None, use_parse_cache: bool=True, source_policy: PythonSourcePathPolicy | None=None) -> ParsedModuleSet:
     modules: list[ParsedModule] = []
     seen_paths: set[Path] = set()
     for root in roots:
-        parser = PythonModuleRootParser.for_root(root, cache_dir=cache_dir, use_parse_cache=use_parse_cache, source_policy=source_policy)
+        parser = PythonModuleParseContext.for_root(root, cache_dir=cache_dir, use_parse_cache=use_parse_cache, source_policy=source_policy)
         admitted_paths: list[Path] = []
         for path in parser.inputs.paths(root, parser.source_policy):
             if (normalized_path := parser.inputs.normalized_path(path)) in seen_paths: continue
@@ -2185,7 +2199,7 @@ def python_module_path_identities_for_roots(roots: tuple[Path, ...], *, source_p
     identities: list[PythonModulePathIdentity] = []
     seen_paths: set[Path] = set()
     for root in roots:
-        parser = PythonModuleRootParser.for_root(root, use_parse_cache=False, source_policy=source_policy)
+        parser = PythonModuleParseContext.for_root(root, use_parse_cache=False, source_policy=source_policy)
         for identity in parser.source_path_identities():
             if (normalized_path := parser.inputs.normalized_path(identity.path)) in seen_paths: continue
             seen_paths.add(normalized_path)
@@ -2474,16 +2488,16 @@ def _iter_class_decorator_family_calls(parsed_module: ParsedModule, family: AstN
 
 def collect_scoped_observations(parsed_module: ParsedModule, node_types: tuple[type[ast.AST], ...]) -> tuple[ScopedAstObservation, ...]: return tuple((observation for observation in parsed_module.scoped_observations if isinstance(observation.node, node_types)))
 
-class CollectedItemProjection:
-    def flatten(self, items: list[FlattenedItemT | tuple[FlattenedItemT, ...]]) -> tuple[FlattenedItemT, ...]:
-        flattened: list[FlattenedItemT] = []
-        for item in items:
-            if isinstance(item, tuple): flattened.extend(item)
-            else: flattened.append(item)
-        return tuple(flattened)
-    def from_spec_root(self, spec_root: type[AutoRegisteredModuleShapeSpec], parsed_module: ParsedModule, item_type: type[FlattenedItemT]) -> list[FlattenedItemT]: return [_item for spec in spec_root.registered_specs() for _item in (item for item in self.flatten(spec.collect(parsed_module)) if isinstance(item, item_type))]
+def _collected_item_projection_flatten(items: list[FlattenedItemT | tuple[FlattenedItemT, ...]]) -> tuple[FlattenedItemT, ...]:
+    flattened: list[FlattenedItemT] = []
+    for item in items:
+        if isinstance(item, tuple): flattened.extend(item)
+        else: flattened.append(item)
+    return tuple(flattened)
 
-COLLECTED_ITEM_PROJECTION = CollectedItemProjection()
+def _collected_item_projection_from_spec_root(spec_root: type[AutoRegisteredModuleShapeSpec], parsed_module: ParsedModule, item_type: type[FlattenedItemT]) -> list[FlattenedItemT]:
+    return [_item for spec in spec_root.registered_specs() for _item in (item for item in _collected_item_projection_flatten(spec.collect(parsed_module)) if isinstance(item, item_type))]
+
 
 @dataclass(frozen=True, kw_only=True)
 class _LiteralDispatchScope(ABC):

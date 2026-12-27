@@ -22,7 +22,7 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty, Collectio
 from nominal_refactor_advisor.detectors._base import _PIPELINE_ASSIGN_STAGE, _PIPELINE_RETURN_STAGE, ClassMethodLineWitnessCandidate, ConcreteConfigFieldProbeCandidate, ConcreteTypeUnionContractCandidate, DerivedQueryIndexCandidate, DetectorConfig, DynamicSelfFieldSelectionCandidate, EnumMetadataTableCandidate, FindingAssemblyPipelineCandidate, FragmentedFamilyAuthorityCandidate, GuardedDelegatorCandidate, GuardedWrapperSpecPair, IssueDetector, NamedFunctionNode, OverlappingInheritanceFamiliesCandidate, PipelineAssemblyStage, PropertyAliasHookGroup, ReflectiveSelfAttributeCandidate, RegisteredUnionSurfaceCandidate, RepeatedBaseBundleCandidate, RepeatedResultAssemblyPipelineCandidate, ResultAssemblyPipelineFunction, SchemaAccessorFamilyCandidate, SemanticOverlapMethodCandidate, SemanticOverlapMethodFamilyCandidate, SemanticOverlapResidueAxisCandidate, StaticTypedObservationDetectorCandidate, StringBackedReflectiveNominalLookupCandidate, StructuralObservationPropertyCandidate, TupleIndexSemanticOpacityCandidate, TypedCandidateCastBoilerplateCandidate, _ast_node_candidates, _concrete_candidate_detector_base_name, _is_classmethod, _module_builder_call_shapes, _module_named_value_bindings, _named_function_candidates, _self_attr_name
 from nominal_refactor_advisor.detectors._substrate_support import _IGNORED_BASE_NAMES, _class_ancestor_name_map, _class_methods, _constant_string, _declared_base_names, _descendant_names, _direct_assignments, _is_abstract_class, _is_private_symbol_name, _method_named, _module_class_defs_by_name, _selector_attribute_name
 from nominal_refactor_advisor.exact_method_authority import ExactLeafMethodAncestorPromotionComponent, ExactLeafMethodAncestorPromotionComponentBuilder, ExactMethodRoleComponent, ExactMethodRoleComponentBuilder
-from nominal_refactor_advisor.factorization import FactorizationRow, ResidueHookNamesCarrier, factorization_axis_catalog_certificate
+from nominal_refactor_advisor.factorization import FactorizationRow, factorization_axis_catalog_certificate
 from nominal_refactor_advisor.foreign_family import FunctionDefinition, ast_within
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.native_syntax import NativePythonSyntaxIndex
@@ -417,7 +417,10 @@ def _concrete_type_union_contract_candidates(module: ParsedModule) -> tuple[Conc
     return _named_function_candidates(module, _concrete_type_union_contract_candidates_for_function, defs, _class_ancestor_name_map({cn: set(_declared_base_names(n)) for cn, n in defs.items()}), sort_key=lambda i: (i.file_path, i.line, i.function_name))
 
 @dataclass(frozen=True)
-class _MethodFamilyMethodGroupProfile(ResidueHookNamesCarrier):
+class _MethodFamilyMethodGroupProfile:
+    classvar_names: tuple[str, ...]
+    property_hook_names: tuple[str, ...]
+    behavior_hook_names: tuple[str, ...]
     shared_statement_count: int
     varying_coordinates: tuple[CompactMethodSemanticCoordinate, ...]
     compression_certificate: CompressionCertificate

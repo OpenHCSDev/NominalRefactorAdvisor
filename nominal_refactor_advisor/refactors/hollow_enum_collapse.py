@@ -40,8 +40,18 @@ def _upper_snake(name: str) -> str:
     return 'MEMBER' if not (cleaned := name.lstrip('_')) else _CAMEL_SPLIT_RE.sub('_', cleaned).replace('__', '_').upper()
 
 def _is_pure_constant_expr(node: ast.expr) -> bool:
+    allowed_sets: set[int] = set()
     for sub in ast.walk(node):
-        if isinstance(sub, (ast.Yield, ast.YieldFrom, ast.Await, ast.NamedExpr, ast.Call, ast.List, ast.Dict, ast.Set, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.Lambda)): return False
+        if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == 'frozenset' and not sub.keywords and len(sub.args) <= 1:
+            if sub.args and isinstance(sub.args[0], (ast.Set, ast.Tuple)):
+                allowed_sets.add(id(sub.args[0]))
+            continue
+    for sub in ast.walk(node):
+        if isinstance(sub, (ast.Yield, ast.YieldFrom, ast.Await, ast.NamedExpr, ast.List, ast.Dict, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.Lambda)): return False
+        if isinstance(sub, ast.Set) and id(sub) not in allowed_sets: return False
+        if isinstance(sub, ast.Call):
+            if not (isinstance(sub.func, ast.Name) and sub.func.id == 'frozenset' and not sub.keywords and len(sub.args) <= 1 and (not sub.args or id(sub.args[0]) in allowed_sets)):
+                return False
         if isinstance(sub, ast.Name) and sub.id in ('self', 'cls'): return False
     return True
 
@@ -200,7 +210,7 @@ _DESCRIPTOR_FACTORY_NAMES: frozenset[str] = frozenset({
     'property', 'cached_property', 'classmethod', 'staticmethod',
     'ConstantProperty', 'AliasProperty', 'ClassAliasProperty',
     'CollectionAttributeProjection',
-    'JsonReportProperty', 'JsonReportCachedProperty', 'JsonReportAliasProperty',
+    'property', 'cached_property', 'AliasProperty',
     'attrgetter', 'itemgetter',
 })
 
@@ -733,13 +743,16 @@ class CollapseHollowHierarchyToEnumOperation(DynamicTargetLoweringOperation):
             for reason in (_registered_family_refusal_reason(snapshot, child_obj, allow_declared_family=True), _open_extension_ancestor_refusal_reason(snapshot, child_obj)): NeedsInput.fail_if(reason, reason, NeededInput.SOURCE_CHANGE)
             NeedsInput.fail_if(len(child_obj.node.bases) != 1 or [kw for kw in child_obj.node.keywords if not (uses_df and kw.arg == 'declared_name')], f'subclass `{child_obj.qualname}` has multiple bases or class keywords.', NeededInput.SOURCE_CHANGE)
             child_src = parsed_by_path[child_obj.file_path].source
-            body = _extract_class_body_attrs(child_obj.node, child_src)
+            body = _extract_class_body_attrs(child_obj.node, child_src, lower_descriptor_properties=True)
             NeedsInput.fail_if(child_obj.node.decorator_list and not _is_zero_field_dataclass_leaf(child_obj.node, body), f'subclass `{child_obj.qualname}` carries decorators.', NeededInput.SOURCE_CHANGE)
             NeedsInput.fail_if(body.unsupported_reason, f'subclass `{child_obj.qualname}` {body.unsupported_reason}.', NeededInput.SOURCE_CHANGE)
             triv_map: dict[str, TrivialReturnMethodDecl] = {}
+            for dname, ddecl in body.descriptor_properties.items():
+                if not ddecl.is_constant_value: raise NeedsInput(f'subclass `{child_obj.qualname}` defines non-constant descriptor `{dname}`; keep nominal class.', NeededInput.SOURCE_CHANGE)
+                triv_map[dname] = ddecl
             for mfn in body.methods:
                 decl = extract_trivial_return_method_decl(mfn, child_src) if isinstance(mfn, ast.FunctionDef) else None
-                if decl is None: raise NeedsInput(f'subclass `{child_obj.qualname}` overrides method `{mfn.name}`; not a pure-data hollow leaf.', NeededInput.SOURCE_CHANGE)
+                if decl is None or not decl.is_constant_value: raise NeedsInput(f'subclass `{child_obj.qualname}` defines behavioral method `{mfn.name}`; keep nominal class.', NeededInput.SOURCE_CHANGE)
                 triv_map[decl.name] = decl
             for attr in body.attr_order:
                 NeedsInput.fail_if(not body.attr_is_pure.get(attr, False), f'subclass `{child_obj.qualname}` binds non-constant expression on `{attr}`.', NeededInput.PROOF)
@@ -891,12 +904,15 @@ def is_stateless_hollow_enum_candidate_ast(base_node: ast.ClassDef, base_source:
     leaf_meth_sigs: list[dict[str, tuple[str, tuple[str, ...]]]] = []
     for leaf_node, leaf_source in leaf_nodes_and_sources:
         if len(leaf_node.bases) != 1 or _class_keyword_refusal_reason(leaf_node, allow_standard_metaclass=False, allow_declared_name=uses_df): return False
-        leaf_body = _extract_class_body_attrs(leaf_node, leaf_source)
+        leaf_body = _extract_class_body_attrs(leaf_node, leaf_source, lower_descriptor_properties=True)
         if leaf_node.decorator_list and not _is_zero_field_dataclass_leaf(leaf_node, leaf_body): return False
         if leaf_body.unsupported_reason: return False
         msigs: dict[str, tuple[str, int, tuple[str, ...], bool, bool, bool]] = {}
+        for dname, ddecl in leaf_body.descriptor_properties.items():
+            if not ddecl.is_constant_value: return False
+            msigs[dname] = ddecl.sig_shape()
         for mfn in leaf_body.methods:
-            if not isinstance(mfn, ast.FunctionDef) or (decl := extract_trivial_return_method_decl(mfn, leaf_source)) is None: return False
+            if not isinstance(mfn, ast.FunctionDef) or (decl := extract_trivial_return_method_decl(mfn, leaf_source)) is None or not decl.is_constant_value: return False
             msigs[decl.name] = decl.sig_shape()
         for attr in leaf_body.attr_order:
             if attr not in leaf_body.attr_values or not leaf_body.attr_is_pure.get(attr, False): return False

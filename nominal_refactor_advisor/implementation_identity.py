@@ -33,7 +33,7 @@ class ImplementationSource:
         except OSError: return cls(module_name, _text_signature(str(path)), str(path))
         return cls(module_name, _source_signature((path_text := _resolved_source_path(source_path)), path_stat.st_mtime_ns, path_stat.st_size), path_text)
 
-def implementation_module_names(values: Iterable[object]) -> tuple[str, ...]: return _ImplementationDependencyTraversal.for_values((declared_values := tuple(values))).collect(declared_values)
+def implementation_module_names(values: Iterable[object]) -> tuple[str, ...]: return _implementation_dependency_traversal_collect(_implementation_dependency_traversal_for_values((declared_values := tuple(values))), declared_values)
 
 def declaration_implementation_module_names(declarations: Iterable[type[object]]) -> tuple[str, ...]: return _declaration_implementation_module_names(tuple(declarations))
 _PACKAGE_ROOT = Path(__file__).resolve().parent
@@ -137,16 +137,14 @@ def _declaration_implementation_module_names(declaration_tuple: tuple[type[objec
     disk_cache.put(declaration_tuple, computed)
     return computed
 
-@dataclass(frozen=True)
-class _ImplementationDependencyTraversal:
-    expansion_roots: frozenset[str]
-    @classmethod
-    def for_values(cls, values: tuple[object, ...]) -> _ImplementationDependencyTraversal: return cls(frozenset((module_name.partition('.')[0] for value in values if (module_name := _module_name(value)) is not None)))
-    def collect(self, values: Iterable[object]) -> tuple[str, ...]:
-        graph = _dependency_graph(self.expansion_roots)
-        reached = 0
-        for value in values: reached |= graph.reached_modules(value)
-        return graph.module_names(reached)
+def _implementation_dependency_traversal_for_values(values: tuple[object, ...]) -> frozenset[str]:
+    return (frozenset((module_name.partition('.')[0] for value in values if (module_name := _module_name(value)) is not None)))
+
+def _implementation_dependency_traversal_collect(self: frozenset[str], values: Iterable[object]) -> tuple[str, ...]:
+    graph = _dependency_graph(self)
+    reached = 0
+    for value in values: reached |= graph.reached_modules(value)
+    return graph.module_names(reached)
 
 class AnswerDeclaration: pass
 class AnswerFreeDeclaration:

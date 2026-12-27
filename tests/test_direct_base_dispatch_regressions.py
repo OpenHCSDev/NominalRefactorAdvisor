@@ -1,6 +1,11 @@
 from __future__ import annotations
 
 import ast
+def _to_native_payload(obj):
+    return obj.to_payload() if hasattr(obj, 'to_payload') else asdict(obj)
+
+
+import ast
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import parse_python_modules
@@ -11,14 +16,13 @@ from nominal_refactor_advisor.codemod_imports import RequestedImportStatement
 from nominal_refactor_advisor.codemod_module_declarations import _StarProjectedModuleImportBinding
 from nominal_refactor_advisor.codemod_workflow import (
     CodemodProjectedScanMode,
-    DeferredStageProofCoverage,
     EvidenceLocalCoverage,
     StageProofCoverage,
 )
 from nominal_refactor_advisor.detectors._base import DetectorConfig
 from nominal_refactor_advisor.detectors._registration_owners import HandRolledRegistrationDetector
 from nominal_refactor_advisor.installed_owners import OwnerPackagesDeclaration
-from nominal_refactor_advisor.json_reports import json_report_object
+from dataclasses import asdict
 from nominal_refactor_advisor.query_verbs.mro import (
     DefaultedGenericParamBinding,
     ExplicitGenericParamBinding,
@@ -79,7 +83,7 @@ def test_unresolved_and_deleted_module_import_sentences_and_json_report() -> Non
     deleted = DeletedModuleImport("pkg.gone", "*", "pkg/consumer.py", 15)
     assert unresolved.sentence == "pkg/consumer.py:12 importing 'Widget' from pkg.mod"
     assert deleted.sentence == "pkg/consumer.py:15 importing deleted module pkg.gone"
-    assert json_report_object(unresolved) == {
+    assert _to_native_payload(unresolved) == {
         "module": "pkg.mod",
         "name": "Widget",
         "file_path": "pkg/consumer.py",
@@ -106,11 +110,7 @@ def test_stage_proof_coverage_defaults_and_deferred_specialization() -> None:
     assert direct.stale_file_paths == frozenset()
     assert "the stage proof" in direct.counted(2)
 
-    deferred = DeferredStageProofCoverage(
-        ("det_a", "det_b"),
-        deferred_detector_ids=("det_b",),
-        deferred_file_paths=("pkg/a.py",),
-    )
+    deferred = StageProofCoverage(('det_a', 'det_b'), deferred_detector_ids=('det_b',), deferred_file_paths=('pkg/a.py',))
     assert deferred.mode == CodemodProjectedScanMode.TARGET_DETECTOR_PARTIAL
     assert deferred.source == "the stage proof"
     assert deferred.exact_detector_ids == frozenset({"det_a"})
