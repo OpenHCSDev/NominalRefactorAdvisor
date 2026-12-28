@@ -12,6 +12,19 @@ permissions:
   statuses: read
 
 jobs:
+  action-pins:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Verify immutable GitHub Action SHA pins via release-ops
+        run: |
+          python -m pip install --quiet "git+https://github.com/OpenHCSDev/release-ops@e651ee5ac1f5bec8edbf024370113663ce2844e9"
+          release-ops check-action-pins
+
   nra-self-run:
     # NRA checked the way it is used: on a real tree, its own. A query, a codemod
     # dry run that must plan cleanly, and the diff gate against the base commit.
@@ -24,7 +37,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -34,7 +47,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Restore NRA incremental cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/nominal-refactor-advisor
           key: nra-cache-${{ runner.os }}-py${{ matrix.python-version }}-${{ github.sha }}
@@ -114,7 +127,7 @@ jobs:
 
       - name: Save NRA incremental cache on main
         if: "!cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache_check.outputs.populated == 'true'"
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/nominal-refactor-advisor
           key: nra-cache-${{ runner.os }}-py${{ matrix.python-version }}-${{ github.sha }}
@@ -138,7 +151,7 @@ jobs:
 
       - name: Checkout
         if: steps.local.outputs.skip != 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -150,7 +163,7 @@ jobs:
 
       - name: Restore mypy growth cache
         if: steps.local.outputs.skip != 'true'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/nra-mypy-growth
           key: mypy-growth-${{ runner.os }}-py3.12-${{ github.sha }}
@@ -169,7 +182,7 @@ jobs:
 
       - name: Save mypy growth cache on main
         if: "!cancelled() && steps.local.outputs.skip != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'"
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/nra-mypy-growth
           key: mypy-growth-${{ runner.os }}-py3.12-${{ github.sha }}
@@ -191,7 +204,7 @@ jobs:
 
       - name: Checkout
         if: steps.local.outputs.skip != 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -203,7 +216,7 @@ jobs:
 
       - name: Restore NRA wheel-smoke incremental cache
         if: steps.local.outputs.skip != 'true'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/nominal-refactor-advisor
           key: nra-wheel-smoke-cache-${{ runner.os }}-py3.12-${{ github.sha }}
@@ -260,7 +273,7 @@ jobs:
 
       - name: Save NRA wheel-smoke incremental cache on main
         if: "!cancelled() && steps.local.outputs.skip != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache_check.outputs.populated == 'true'"
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/nominal-refactor-advisor
           key: nra-wheel-smoke-cache-${{ runner.os }}-py3.12-${{ github.sha }}
