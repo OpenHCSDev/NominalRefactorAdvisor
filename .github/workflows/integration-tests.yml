@@ -22,7 +22,7 @@ jobs:
           python-version: "3.12"
       - name: Verify immutable GitHub Action SHA pins via release-ops
         run: |
-          python -m pip install --quiet "git+https://github.com/OpenHCSDev/release-ops@e651ee5ac1f5bec8edbf024370113663ce2844e9"
+          python -m pip install --quiet "git+https://github.com/OpenHCSDev/release-ops@a6a335c1c71053844a4ade37d395b3c42066309f"
           release-ops check-action-pins
 
   nra-self-run:
