@@ -39,15 +39,14 @@ class MypyRun:
 
     @classmethod
     def of(cls, tree: Path, cache: Path) -> MypyRun:
-        completed = subprocess.run(
-            [sys.executable, "-m", "mypy", PACKAGE, *FLAGS, "--cache-dir", str(cache)],
-            cwd=tree,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        cmd = [sys.executable, "-m", "mypy", PACKAGE, *FLAGS, "--cache-dir", str(cache)]
+        completed = subprocess.run(cmd, cwd=tree, capture_output=True, text=True, check=False)
+        if completed.returncode not in (0, 1) and "INTERNAL ERROR" in (completed.stderr + completed.stdout):
+            shutil.rmtree(cache, ignore_errors=True)
+            cache.mkdir(parents=True, exist_ok=True)
+            completed = subprocess.run(cmd, cwd=tree, capture_output=True, text=True, check=False)
         if completed.returncode not in (0, 1):
-            raise SystemExit(f"mypy failed on {tree}:\n{completed.stderr}")
+            raise SystemExit(f"mypy failed on {tree}:\n{completed.stderr}{completed.stdout}")
         by_file: Counter[str] = Counter()
         by_code: Counter[str] = Counter()
         for line in completed.stdout.splitlines():
@@ -77,6 +76,9 @@ def main() -> int:
         # Without this, `python -m mypy` exits 1 with no error lines, which reads as a
         # tree with zero errors and passes every comparison.
         raise SystemExit(f"mypy is not installed for {sys.executable}; install the [dev] extra")
+    if subprocess.run(["git", "diff", "--quiet", arguments.base_ref, "HEAD", "--", PACKAGE, "pyproject.toml", "uv.lock"], check=False).returncode == 0:
+        print("mypy errors: unchanged (no package or type-config diff)")
+        return 0
     head_tree = Path.cwd()
     with tempfile.TemporaryDirectory() as scratch:
         base_tree = Path(scratch) / "base"
