@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import os
 import re
 import shutil
 import subprocess
@@ -65,30 +66,38 @@ class MypyRun:
         *,
         allow_crash: bool = False,
     ) -> MypyRun:
-        existing = [path for path in rel_paths if (tree / path).is_file()]
-        if not existing:
-            return cls(Counter(), Counter())
-        return cls._exec(
-            tree,
-            [
-                sys.executable,
-                "-m",
-                "mypy",
-                "--follow-imports=silent",
-                *FLAGS,
-                "--cache-dir",
-                str(cache),
-                *existing,
-            ],
-            allow_crash=allow_crash,
-        )
+        total_by_file: Counter[str] = Counter()
+        total_by_code: Counter[str] = Counter()
+        any_crashed = False
+        for idx, path in enumerate(rel_paths):
+            if not (tree / path).is_file():
+                continue
+            single = cls._exec(
+                tree,
+                [
+                    sys.executable,
+                    "-m",
+                    "mypy",
+                    "--follow-imports=silent",
+                    *FLAGS,
+                    "--cache-dir",
+                    str(cache / f"f{idx}"),
+                    path,
+                ],
+                allow_crash=allow_crash,
+            )
+            total_by_file.update(single.by_file)
+            total_by_code.update(single.by_code)
+            any_crashed = any_crashed or single.crashed
+        return cls(total_by_file, total_by_code, crashed=any_crashed)
 
     @classmethod
     def _exec(
         cls, tree: Path, argv: list[str], *, allow_crash: bool
     ) -> MypyRun:
+        env = {**os.environ, "MYPYPATH": str(tree)}
         completed = subprocess.run(
-            argv, cwd=tree, capture_output=True, text=True, check=False
+            argv, cwd=tree, env=env, capture_output=True, text=True, check=False
         )
         if completed.returncode not in (0, 1):
             if allow_crash and "INTERNAL ERROR" in (completed.stderr + completed.stdout):
