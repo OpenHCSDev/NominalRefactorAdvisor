@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
-import os
 import re
 import shutil
 import subprocess
@@ -95,9 +94,8 @@ class MypyRun:
     def _exec(
         cls, tree: Path, argv: list[str], *, allow_crash: bool
     ) -> MypyRun:
-        env = {**os.environ, "MYPYPATH": str(tree)}
         completed = subprocess.run(
-            argv, cwd=tree, env=env, capture_output=True, text=True, check=False
+            argv, cwd=tree, capture_output=True, text=True, check=False
         )
         if completed.returncode not in (0, 1):
             if allow_crash and "INTERNAL ERROR" in (completed.stderr + completed.stdout):
