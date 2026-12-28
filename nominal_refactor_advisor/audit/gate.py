@@ -722,6 +722,29 @@ class Comparison:
     delta = property(lambda self: {name: value - self.base[name] for name, value in self.head.items()})
     missing = property(lambda self: sorted((key for measure in Compared.members() for key in measure.missing(self.head, self.introduced))))
 
+    def report(self) -> dict[str, object]:
+        return {
+            **{
+                field.name: getattr(
+                    self,
+                    field.name,
+                )
+                for field in dataclasses.fields(
+                    Comparison
+                )
+            },
+            "paths": list(self.paths),
+            "base": {key.text: value for key, value in self.base.items()},
+            "head": {key.text: value for key, value in self.head.items()},
+            "delta": {key.text: value for key, value in self.delta.items()},
+            "introduced": {key.text: list(lines) for key, lines in self.introduced.items()},
+            "found": {
+                key.text: [asdict(site) for site in sites]
+                for key, sites in self.found.items()
+            },
+            "missing": [key.text for key in self.missing],
+        }
+
     @property
     def failed(self):
         return any((measure.blocks(self.delta) for measure in Compared.members())) or any(self.introduced.values()) or bool(self.missing)
@@ -765,7 +788,7 @@ def compare(repo: Project, base: str, head: str, root: str, workers: int, measur
 def gate(repo: Project, base: str, head: str, root: str, workers: int) -> int:
     repo.prune()
     result = compare(repo, base, head, root, workers, Compared.members())
-    print(repr(asdict(result)), flush=True)
+    print(repr(result.report()), flush=True)
     for key, grown in sorted(result.delta.items()):
         if grown > 0:
             print(key.measure.grew(key, grown), file=sys.stderr)
