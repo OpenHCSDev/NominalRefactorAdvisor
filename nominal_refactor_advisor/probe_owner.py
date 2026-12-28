@@ -142,8 +142,10 @@ class InferredReceiverType(ReceiverType):
             raise NeedsInput(f'{file_path}:{line} accesses `.{method_name}` on `{self.spelled}`', NeededInput.PROOF)
         return any((sym in reaching_symbols for sym in candidates))
 
+def _failedreceivertype_untyped_detail(self): return f'the type checker gives no type for the receiver ({self._state[0]})'
+def _failedreceivertype_owner(self, classes): return UnresolvedProbeOwner(f'type checker: {self._state[0]}')
 def _failedreceivertype_require_namespace_unseen(self, read: str, sees: Callable[[str], bool]) -> None: raise NeedsInput(f'{read}; type checker: {self._state[0]}', NeededInput.PROOF)
-def FailedReceiverType(reason: str) -> ReceiverType: return ReceiverType(_state=(reason,), _fn_untyped_detail=lambda self: f'the type checker gives no type for the receiver ({self._state[0]})', _fn_owner=lambda self, classes: UnresolvedProbeOwner(f'type checker: {self._state[0]}'), _fn_require_namespace_unseen=_failedreceivertype_require_namespace_unseen)
+def FailedReceiverType(reason: str) -> ReceiverType: return ReceiverType(_state=(reason,), _fn_untyped_detail=_failedreceivertype_untyped_detail, _fn_owner=_failedreceivertype_owner, _fn_require_namespace_unseen=_failedreceivertype_require_namespace_unseen)
 def _declaredfamilyprobeowner_describe(self, field_name, context): return '; '.join((context.classes.describe_field(name, field_name) for name in self._state[0]))
 def _declaredfamilyprobeowner_class_symbols(self): return self._state[0]
 def _declaredfamilyprobeowner_is_foreign_scanned_owner(self, classes, scope, *, external_decoded=lambda _: False): return True if not self._state[0] or any((name == 'builtins.object' for name in self._state[0])) else any((external_decoded(name) for name in self._state[0])) if not (scanned := tuple((name for name in self._state[0] if name in classes.by_symbol))) else not all((scope.owns(symbol) for symbol in scanned))
