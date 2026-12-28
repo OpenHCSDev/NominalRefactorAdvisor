@@ -30,34 +30,96 @@ FLAGS = (
 ERROR = re.compile(r"^(?P<path>[^:]+):\d+(?::\d+)?: error: .*\[(?P<code>[a-z-]+)\]$")
 
 
+def _parse_mypy_output(stdout: str) -> tuple[Counter[str], Counter[str]]:
+    by_file: Counter[str] = Counter()
+    by_code: Counter[str] = Counter()
+    for line in stdout.splitlines():
+        if (match := ERROR.match(line)) is not None:
+            by_file[match["path"]] += 1
+            by_code[match["code"]] += 1
+    return by_file, by_code
+
+
 @dataclass(frozen=True)
 class MypyRun:
     """Error counts of one tree, by file and by error code."""
 
     by_file: Counter[str]
     by_code: Counter[str]
+    crashed: bool = False
 
     @classmethod
-    def of(cls, tree: Path, cache: Path) -> MypyRun:
-        cmd = [sys.executable, "-m", "mypy", PACKAGE, *FLAGS, "--cache-dir", str(cache)]
-        completed = subprocess.run(cmd, cwd=tree, capture_output=True, text=True, check=False)
-        if completed.returncode not in (0, 1) and "INTERNAL ERROR" in (completed.stderr + completed.stdout):
-            shutil.rmtree(cache, ignore_errors=True)
-            cache.mkdir(parents=True, exist_ok=True)
-            completed = subprocess.run(cmd, cwd=tree, capture_output=True, text=True, check=False)
+    def of(cls, tree: Path, cache: Path, *, allow_crash: bool = False) -> MypyRun:
+        return cls._exec(
+            tree,
+            [sys.executable, "-m", "mypy", PACKAGE, *FLAGS, "--cache-dir", str(cache)],
+            allow_crash=allow_crash,
+        )
+
+    @classmethod
+    def of_isolated_files(
+        cls,
+        tree: Path,
+        cache: Path,
+        rel_paths: tuple[str, ...],
+        *,
+        allow_crash: bool = False,
+    ) -> MypyRun:
+        existing = [path for path in rel_paths if (tree / path).is_file()]
+        if not existing:
+            return cls(Counter(), Counter())
+        return cls._exec(
+            tree,
+            [
+                sys.executable,
+                "-m",
+                "mypy",
+                "--follow-imports=silent",
+                *FLAGS,
+                "--cache-dir",
+                str(cache),
+                *existing,
+            ],
+            allow_crash=allow_crash,
+        )
+
+    @classmethod
+    def _exec(
+        cls, tree: Path, argv: list[str], *, allow_crash: bool
+    ) -> MypyRun:
+        completed = subprocess.run(
+            argv, cwd=tree, capture_output=True, text=True, check=False
+        )
         if completed.returncode not in (0, 1):
-            raise SystemExit(f"mypy failed on {tree}:\n{completed.stderr}{completed.stdout}")
-        by_file: Counter[str] = Counter()
-        by_code: Counter[str] = Counter()
-        for line in completed.stdout.splitlines():
-            if (match := ERROR.match(line)) is not None:
-                by_file[match["path"]] += 1
-                by_code[match["code"]] += 1
+            if allow_crash and "INTERNAL ERROR" in (completed.stderr + completed.stdout):
+                by_file, by_code = _parse_mypy_output(completed.stdout)
+                return cls(by_file, by_code, crashed=True)
+            raise SystemExit(f"mypy failed on {tree}:\n{completed.stderr}")
+        by_file, by_code = _parse_mypy_output(completed.stdout)
         return cls(by_file, by_code)
 
     @property
     def total(self) -> int:
         return sum(self.by_file.values())
+
+
+def _changed_package_files(tree: Path, base_ref: str) -> tuple[str, ...]:
+    completed = subprocess.run(
+        [
+            "git",
+            "diff",
+            "--name-only",
+            "--diff-filter=ACMR",
+            f"{base_ref}...HEAD",
+            "--",
+            PACKAGE,
+        ],
+        cwd=tree,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return tuple(path for path in completed.stdout.splitlines() if path.endswith(".py"))
 
 
 def main() -> int:
@@ -73,13 +135,11 @@ def main() -> int:
     )
     arguments = parser.parse_args()
     if importlib.util.find_spec("mypy") is None:
-        # Without this, `python -m mypy` exits 1 with no error lines, which reads as a
-        # tree with zero errors and passes every comparison.
-        raise SystemExit(f"mypy is not installed for {sys.executable}; install the [dev] extra")
-    if subprocess.run(["git", "diff", "--quiet", arguments.base_ref, "HEAD", "--", PACKAGE, "pyproject.toml", "uv.lock"], check=False).returncode == 0:
-        print("mypy errors: unchanged (no package or type-config diff)")
-        return 0
+        raise SystemExit(
+            f"mypy is not installed for {sys.executable}; install the [dev] extra"
+        )
     head_tree = Path.cwd()
+    changed_py = _changed_package_files(head_tree, arguments.base_ref)
     with tempfile.TemporaryDirectory() as scratch:
         base_tree = Path(scratch) / "base"
         if arguments.cache_dir is not None:
@@ -100,8 +160,19 @@ def main() -> int:
             capture_output=True,
         )
         try:
-            base = MypyRun.of(base_tree, cache_base)
-            head = MypyRun.of(head_tree, cache_head)
+            head = MypyRun.of(head_tree, cache_head, allow_crash=False)
+            base = MypyRun.of(base_tree, cache_base, allow_crash=True)
+            if base.crashed:
+                print(
+                    "base commit hit pre-existing mypy INTERNAL ERROR; "
+                    "comparing changed package files in isolation"
+                )
+                base = MypyRun.of_isolated_files(
+                    base_tree, Path(scratch) / "iso-base", changed_py, allow_crash=True
+                )
+                head = MypyRun.of_isolated_files(
+                    head_tree, Path(scratch) / "iso-head", changed_py, allow_crash=False
+                )
         finally:
             subprocess.run(
                 ["git", "worktree", "remove", "--force", str(base_tree)], check=False

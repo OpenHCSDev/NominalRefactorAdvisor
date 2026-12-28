@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import ClassVar
 from nominal_refactor_advisor.heavy_run_reservations import AdmissionLane, HeavyAuditLane, ResidentDiffLane
 from nominal_refactor_advisor.resident_store import ExecutionCancelToken
-from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 from dataclasses import KW_ONLY
 def _write_progress(progress: HeavyRunProgress) -> None: print(f'nra: {progress.label}: {progress.description}', file=sys.stderr, flush=True)
 _CONTEXT_PUBLISHER: ContextVar[Callable[[HeavyRunProgress], None] | None] = ContextVar('nra_progress_publisher', default=None)
@@ -69,7 +68,8 @@ class HeavyRunProgress:
             return
         if (owner_pid := HeavyRunProgress._publisher_pid) is not None and os.getpid() != owner_pid: return
         HeavyRunProgress._publisher(self)
-    description = ConstantProperty[str]('No admission phase has been recorded')
+    @property
+    def description(self) -> str: return 'No admission phase has been recorded'
     @property
     def display_key(self) -> object: return self
     def summary(self) -> dict[str, object]: return {'phase': self.label, 'description': self.description, **asdict(self)}
@@ -80,7 +80,8 @@ class StructuralProgress(HeavyRunProgress):
     step: str
     started_at: float = field(default_factory=time.time)
     label = 'STRUCTURE'
-    description = AliasProperty[str]('step')
+    @property
+    def description(self) -> str: return self.step
 @dataclass(frozen=True)
 class CodemodStageProgress(StructuralProgress):
     label = 'CODEMOD'
@@ -91,8 +92,8 @@ class QueuedProgress(HeavyRunProgress):
     def description(self) -> str: return self._fn_description(self) if self._fn_description is not None else 'Waiting for repository and host memory capacity'
     _: KW_ONLY
     _state: tuple[object, ...] = ()
-    _fn_description: object = None
-    _fn_summary: object = None
+    _fn_description: Callable[[QueuedProgress], str] | None = None
+    _fn_summary: Callable[[QueuedProgress], dict[str, object]] | None = None
     def summary(self) -> dict[str, object]: return self._fn_summary(self) if self._fn_summary is not None else super().summary()
 
 class ResidentQueueBlocker(ABC):
@@ -188,24 +189,28 @@ def QueuedMemoryProgress(forecast_kib: int, host_budget_kib: int, reserved_growt
 @dataclass(frozen=True)
 class RunningProgress(HeavyRunProgress):
     label = 'RUNNING'
-    description = ConstantProperty[str]('The admitted worker is running')
+    @property
+    def description(self) -> str: return 'The admitted worker is running'
 @dataclass(frozen=True)
 class WaitingOnSeedProgress(HeavyRunProgress):
     fork_point: str
     label = 'WAITING_ON_SEED'
-    _: KW_ONLY
-    _state: tuple[object, ...] = ()
-    label: object = 'WAITING_ON_SEED'
-    _fn_description: object = None
     @property
-    def description(self):
-        if self._fn_description is not None: return self._fn_description(self)
-        return f'Waiting for baseline {self.fork_point[:8]} within admitted job capacity'
-def _buildingseedprogress_description(self): return f'Building baseline {self.fork_point[:8]} in seed worker {self._state[0]}'
-def BuildingSeedProgress(fork_point, pid: int) -> WaitingOnSeedProgress: return WaitingOnSeedProgress(fork_point=fork_point, _state=(pid,), label='BUILDING_SEED', _fn_description=_buildingseedprogress_description)
-def _failedseedprogress_description(self): return f'Baseline {self.fork_point[:8]} failed: {self._state[0]}'
-def FailedSeedProgress(fork_point, detail: str) -> WaitingOnSeedProgress: return WaitingOnSeedProgress(fork_point=fork_point, _state=(detail,), label='SEED_FAILED', _fn_description=_failedseedprogress_description)
+    def description(self) -> str: return f'Waiting for baseline {self.fork_point[:8]} within admitted job capacity'
+@dataclass(frozen=True)
+class BuildingSeedProgress(WaitingOnSeedProgress):
+    pid: int
+    label = 'BUILDING_SEED'
+    @property
+    def description(self) -> str: return f'Building baseline {self.fork_point[:8]} in seed worker {self.pid}'
+@dataclass(frozen=True)
+class FailedSeedProgress(WaitingOnSeedProgress):
+    detail: str
+    label = 'SEED_FAILED'
+    @property
+    def description(self) -> str: return f'Baseline {self.fork_point[:8]} failed: {self.detail}'
+@dataclass(frozen=True)
 class ReadySeedProgress(WaitingOnSeedProgress):
     label = 'SEED_READY'
     @property
-    def description(self): return f'Baseline {self.fork_point[:8]} is ready; comparing head diagnostics'
+    def description(self) -> str: return f'Baseline {self.fork_point[:8]} is ready; comparing head diagnostics'

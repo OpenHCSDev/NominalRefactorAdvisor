@@ -111,7 +111,7 @@ jobs:
           if git diff --quiet "$BASE_REF" HEAD -- nominal_refactor_advisor; then
             echo "No changed files in nominal_refactor_advisor; diff gate vacuous."
           else
-            "$RUNNER_TEMP/nra-mcp/bin/nra" --no-economics nominal_refactor_advisor --diff-base "$BASE_REF" --fail-on-new
+            "$RUNNER_TEMP/nra-mcp/bin/nra" --no-economics nominal_refactor_advisor .github/scripts --diff-base "$BASE_REF" --fail-on-new
           fi
 
       - name: Prune ephemeral server state and verify cache before saving
