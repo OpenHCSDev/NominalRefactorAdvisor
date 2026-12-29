@@ -247,7 +247,7 @@ class AnalysisContextRootResolver:
         return not has_direct_py
     @classmethod
     def _sibling_package_roots(cls, context_root: Path, *, include_tests: bool=False) -> tuple[Path, ...]:
-        return () if (container := context_root.parent) == context_root or not container.is_dir() else (*cls._discover_container_siblings(container, skip=context_root, repo_root=(repo_root := container.parent), include_tests=include_tests), *cls._discover_container_siblings(repo_root, skip=container, repo_root=repo_root, include_tests=include_tests)) if container.name == 'src' and ((container.parent / '.git').exists() or (container.parent / 'pyproject.toml').is_file()) else tuple(cls._discover_container_siblings(container, skip=context_root, repo_root=container, include_tests=include_tests)) if (container / '.git').exists() or (container / 'pyproject.toml').is_file() else ()
+        return () if (context_root / '.git').exists() or (context_root / 'pyproject.toml').is_file() or (container := context_root.parent) == context_root or not container.is_dir() else (*cls._discover_container_siblings(container, skip=context_root, repo_root=(repo_root := container.parent), include_tests=include_tests), *cls._discover_container_siblings(repo_root, skip=container, repo_root=repo_root, include_tests=include_tests)) if container.name == 'src' and ((container.parent / '.git').exists() or (container.parent / 'pyproject.toml').is_file()) else tuple(cls._discover_container_siblings(container, skip=context_root, repo_root=container, include_tests=include_tests)) if (container / '.git').exists() or (container / 'pyproject.toml').is_file() else ()
     @staticmethod
     def _dedupe(roots: Iterable[Path]) -> tuple[Path, ...]:
         unique: list[Path] = []

@@ -458,6 +458,10 @@ def _summarize_module(inputs: SummaryInput, tree: ast.Module, source_text: Query
     collector = _ReferenceAndFieldCollector(module_name=module_name, module_bindings=ModuleNominalBindingTimeline.from_syntax(tree, inputs), top_bindings=top_bindings, local_top_level=local_top_level, local_class_names=local_class_names, first_uses=runtime_bases)
     collector.precollect_module(tree)
     collector.visit(tree)
+    for _top_st in tree.body:
+        if not isinstance(_top_st, ast.ClassDef):
+            for _syn_cls in _synthetic_dynamic_class_defs(_top_st):
+                collector.visit_synthetic_class_annotations(_syn_cls)
     free_name_facts.request_functions(tuple(d.node for d in collector.nested_functions))
     callees = module_callees(tree.body)
     classes: list[QueryClassRecord] = []

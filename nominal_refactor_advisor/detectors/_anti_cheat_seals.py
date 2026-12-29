@@ -430,7 +430,26 @@ class DynamicClassFactoryDetector(_AntiCheatSealDetector, PrimaryEvidenceActionK
         loc = finding.evidence[0]
         if not loc.file_path or not loc.symbol:
             return self.rejected_evaluation('dynamic class factory finding lacks file_path or symbol', (NeededInput.PROOF,))
-        return self.prove_operation_for_finding(finding, context, materialize_dynamic_factory_operation(loc.file_path, loc.symbol), f'Materialize dynamic class factory `{loc.symbol}` into an explicit Python `class` declaration.')
+
+        def _prove_file_batch():
+            file_op = materialize_dynamic_factory_operation(loc.file_path)
+            return self.prove_operation_for_finding(
+                finding,
+                context,
+                file_op,
+                f'Materialize dynamic class factory declarations in `{loc.file_path}` into explicit Python `class` statements.',
+                recipe_id=f'materialize-dynamic-factory-{file_op.operation_key()}',
+            )
+
+        ev = context.execution_snapshot().derived(('_dynamic_factory_file_recipe', loc.file_path), _prove_file_batch)
+        if ev.recipe:
+            return ev
+        return self.prove_operation_for_finding(
+            finding,
+            context,
+            materialize_dynamic_factory_operation(loc.file_path, loc.symbol),
+            f'Materialize dynamic class factory `{loc.symbol}` into an explicit Python `class` declaration.',
+        )
 
 __all__ = ('AntiCheatSealsModuleFamily', 'AntiCheatSealsModuleProjection', 'AttrBranchSiteRecord', 'BaseClassVarDiscriminantOrNoopOptOutDetector', 'ClassMethodBodyRecord', 'ClassVarTagRecord', 'DynamicClassFactoryDetector', 'DynamicClassFactorySiteRecord', 'FacadeCandidateRecord', 'NominalReflectionEscapeDetector', 'PrivateAttrFreeFunctionDumpDetector', 'PrivateAttrFreeFuncRecord', 'ReflectionEscapeSiteRecord', 'SilentExceptFallbackSwallowDetector', 'SilentExceptSiteRecord', 'SingleOwnerPassthroughFacadeDetector')
 class InlineDelegatingWrapperFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer):
