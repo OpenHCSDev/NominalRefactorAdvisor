@@ -93,24 +93,43 @@ def _expr_tuple(node: ast.expr) -> list[ast.expr]:
         case ast.Tuple(elts=elts) | ast.List(elts=elts): return list(elts)
         case _: return [node]
 
+def _const_ident(node: ast.expr | None) -> str:
+    if isinstance(node, ast.Constant) and type(node.value) is str:
+        return node.value if node.value.isidentifier() else ''
+    return ''
+
+_LAMBDA_METHOD_DECORATORS: frozenset[str] = frozenset({'property', 'cached_property', 'classmethod', 'staticmethod', 'abstractmethod'})
+
+def _unwrap_single_lambda_decorator(expr: ast.expr) -> tuple[str, ast.expr] | None:
+    match expr:
+        case ast.Call(func=fn, args=[inner], keywords=[]):
+            dec_name = _factory_callee_name(fn)
+            if dec_name and dec_name in _LAMBDA_METHOD_DECORATORS:
+                return (dec_name, inner)
+    return None
+
 def _lambda_to_method_def(name: str, val: ast.expr, template: ast.stmt) -> ast.FunctionDef | None:
-    dec_name: str | None = None
-    lam: ast.Lambda | None = None
-    match val:
-        case ast.Lambda() as fn: lam = fn
-        case ast.Call(func=ast.Name(id='property' | 'classmethod' | 'staticmethod' as d), args=[ast.Lambda() as fn], keywords=[]): dec_name, lam = (d, fn)
-        case _: return None
-    return ast.copy_location(ast.FunctionDef(name=name, args=lam.args, body=[ast.copy_location(ast.Return(value=lam.body), template)], decorator_list=[ast.copy_location(ast.Name(id=dec_name, ctx=ast.Load()), template)] if dec_name else [], returns=None, type_params=[]), template)
+    dec_names: list[str] = []
+    cur: ast.expr = val
+    while unwrapped := _unwrap_single_lambda_decorator(cur):
+        dec_names.append(unwrapped[0])
+        cur = unwrapped[1]
+    match cur:
+        case ast.Lambda(args=lam_args, body=lam_body):
+            is_abs_stub = 'abstractmethod' in dec_names and ast.unparse(lam_body) in ('None', '...')
+            body_stmt: ast.stmt = ast.Expr(value=ast.Constant(value=Ellipsis)) if is_abs_stub else ast.Return(value=lam_body)
+            decs: list[ast.expr] = [ast.copy_location(ast.Name(id=d, ctx=ast.Load()), template) for d in dec_names]
+            return ast.copy_location(ast.FunctionDef(name=name, args=lam_args, body=[ast.copy_location(body_stmt, template)], decorator_list=decs, returns=None, type_params=[]), template)
+    return None
 
 def _dict_literal_assigns(node: ast.expr, template: ast.stmt) -> list[ast.stmt]:
     stmts: list[ast.stmt] = []
     match node:
         case ast.Dict(keys=keys, values=values):
             for key, val in zip(keys, values):
-                match key:
-                    case ast.Constant(value=str() as name) if name.isidentifier():
-                        if (mdef := _lambda_to_method_def(name, val, template)) is not None: stmts.append(mdef)
-                        else: stmts.append(ast.copy_location(ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=val), template))
+                if name := _const_ident(key):
+                    if (mdef := _lambda_to_method_def(name, val, template)) is not None: stmts.append(mdef)
+                    else: stmts.append(ast.copy_location(ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=val), template))
     return stmts
 
 def _parse_annotation_expr(ann: ast.expr) -> ast.expr:
@@ -128,19 +147,35 @@ def _parse_annotation_expr(ann: ast.expr) -> ast.expr:
             return parsed
     return ann
 
+_LITERAL_DEFAULT_TYPE_NAMES: dict[type, str] = {bool: 'bool', int: 'int', float: 'float', str: 'str', bytes: 'bytes'}
+
+def _infer_literal_default_type(default: ast.expr) -> ast.expr:
+    try:
+        t_name = _LITERAL_DEFAULT_TYPE_NAMES.get(type(ast.literal_eval(default)), 'object')
+    except (ValueError, SyntaxError):
+        t_name = 'object'
+    return ast.Name(id=t_name, ctx=ast.Load())
+
 def _make_dataclass_field_stmts(node: ast.expr, template: ast.stmt) -> list[ast.stmt]:
     stmts: list[ast.stmt] = []
     match node:
         case ast.List(elts=elts) | ast.Tuple(elts=elts):
             for elt in elts:
-                fname: str | None = None
+                fname = _const_ident(elt)
                 fann: ast.expr = ast.Name(id='object', ctx=ast.Load())
                 fval: ast.expr | None = None
-                match elt:
-                    case ast.Constant(value=str() as s) if s.isidentifier(): fname = s
-                    case ast.Tuple(elts=[ast.Constant(value=str() as s), ann]) if s.isidentifier(): fname, fann = (s, _parse_annotation_expr(ann))
-                    case ast.Tuple(elts=[ast.Constant(value=str() as s), ann, default]) if s.isidentifier(): fname, fann, fval = (s, _parse_annotation_expr(ann), default)
-                if fname is not None: stmts.append(ast.copy_location(ast.AnnAssign(target=ast.Name(id=fname, ctx=ast.Store()), annotation=fann, value=fval, simple=1), template))
+                if not fname:
+                    match elt:
+                        case ast.List(elts=parts) | ast.Tuple(elts=parts) if 1 <= len(parts) <= 3:
+                            fname = _const_ident(parts[0])
+                            if len(parts) >= 2:
+                                fann = _parse_annotation_expr(parts[1])
+                            if len(parts) == 3:
+                                fval = parts[2]
+                                if ast.unparse(parts[1]) in ('None', "''", '""'):
+                                    fann = _infer_literal_default_type(fval)
+                if fname:
+                    stmts.append(ast.copy_location(ast.AnnAssign(target=ast.Name(id=fname, ctx=ast.Store()), annotation=fann, value=fval, simple=1), template))
     return stmts
 
 def _factory_callee_name(func: ast.expr) -> str | None:
@@ -168,12 +203,6 @@ _DYNAMIC_META_KEYS: frozenset[str] = frozenset({
     'frozen', '_frozen', 'slots', '_slots', 'kw_only', '_kw_only', 'eq', '_eq', 'order', '_order',
     '_kind', '_wrap', '_doc', 'doc',
 })
-
-
-def _const_ident(node: ast.expr | None) -> str:
-    if isinstance(node, ast.Constant) and type(node.value) is str:
-        return node.value if node.value.isidentifier() else ''
-    return ''
 
 
 def _keyword_pairs(keywords: Sequence[ast.keyword]) -> list[tuple[str, ast.expr]]:

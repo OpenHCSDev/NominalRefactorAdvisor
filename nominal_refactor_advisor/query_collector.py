@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_symbols import _parse_annotation_expr
 import ast
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -441,6 +442,29 @@ class _ReferenceAndFieldCollector:
             if not self._scope_stack and (it or ie) and (ident := _bare_name_id(target)) and ident not in self.module_func_types: self.module_func_types[ident] = (it, ie)
             self.visit(target)
         self._record_class_writes(node.targets, line=node.lineno)
+    def visit_annotation_expr(self, annotation: ast.expr) -> None:
+        parsed_top = _parse_annotation_expr(annotation)
+        if parsed_top is not annotation:
+            self.visit(parsed_top)
+            return
+        self.visit(annotation)
+        for sub in ast.walk(annotation):
+            match sub:
+                case ast.Constant():
+                    parsed = _parse_annotation_expr(sub)
+                    if parsed is not sub:
+                        self.visit(parsed)
+
+    def visit_synthetic_class_annotations(self, syn: ast.ClassDef) -> None:
+        for b in syn.bases:
+            self.visit_annotation_expr(b)
+        for kw in syn.keywords:
+            self.visit(kw.value)
+        for item in syn.body:
+            match item:
+                case ast.AnnAssign(annotation=ann):
+                    self.visit_annotation_expr(ann)
+
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         at, et, ic = self._type_from_annotation(node.annotation), self._elem_type_from_annotation(node.annotation), ''
         for val_expr in optional_values(node):
@@ -448,7 +472,7 @@ class _ReferenceAndFieldCollector:
             if not at: at, ic = self._receiver_type_and_chain(val_expr)
             if not et: et = self._infer_iter_elem_type(val_expr)
         _bind_target_var_or_self_field(self, node.target, at, et, ic)
-        self.visit(node.annotation); self.visit(node.target)
+        self.visit_annotation_expr(node.annotation); self.visit(node.target)
     def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
         self.visit(node.value)
         it, ic = self._receiver_type_and_chain(node.value)
@@ -533,7 +557,7 @@ class _ReferenceAndFieldCollector:
         for item in node.body:
             if isinstance(item, ast.AnnAssign) and (fn := _bare_name_id(item.target)):
                 self._add_field(fn, line=item.lineno, mode=DeclareAccess.label, owner_hint=node.name, receiver_type=cur_cls_fqn)
-                self.visit(item.annotation)
+                self.visit_annotation_expr(item.annotation)
                 for val in optional_values(item): self.visit(val)
             else:
                 if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(_is_property_decorator(d) for d in item.decorator_list):

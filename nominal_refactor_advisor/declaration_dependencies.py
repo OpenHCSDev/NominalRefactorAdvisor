@@ -513,6 +513,7 @@ class _DeclarationDependencyCollector(FunctionAnnotationVisitor, LexicalScopeCon
             self._visit_type_parameters(node)
             with self._scope(ClassNamespaceScope(node=node)): self._visit_nodes(node.body)
         self._record_class_binding((node.name,), LexicalNameResolution.INTERNAL)
+    visit_SyntheticClassDef = visit_ClassDef
     def visit_TypeAlias(self, node: ast.TypeAlias) -> None:
         with self._type_parameter_scope(node):
             self._visit_type_parameters(node)

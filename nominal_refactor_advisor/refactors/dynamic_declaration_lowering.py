@@ -51,6 +51,7 @@ _HELPER_IMPORT_LINES: tuple[tuple[str, str], ...] = (
     ('ClassVar', 'from typing import ClassVar\n'),
     ('abstractmethod', 'from abc import abstractmethod\n'),
     ('cached_property', 'from functools import cached_property\n'),
+    ('Self', 'from typing import Self\n'),
 )
 
 _DOC_KEYWORD_NAMES: frozenset[str] = frozenset({'_doc', 'doc'})
@@ -279,6 +280,8 @@ def _render_synthetic_class_lines(
                     ds = ast.unparse(dec)
                     if ds in ('abstractmethod', 'cached_property'):
                         needed_helpers.add(ds)
+                if any((nm := as_ast(sub, ast.Name)) and nm.id == 'Self' for sub in ast.walk(s_fn)):
+                    needed_helpers.add('Self')
                 body_lines.extend(_render_decorated_register_method(orig_reg_fn, s_fn, src_lines))
                 continue
         render_st = _quote_forward_ref_annotations(b_st, bound_above) if bound_above is not None else b_st
@@ -289,6 +292,8 @@ def _render_synthetic_class_lines(
             needed_helpers.add('abstractmethod')
         if '@cached_property' in unp:
             needed_helpers.add('cached_property')
+        if any((nm := as_ast(sub, ast.Name)) and nm.id == 'Self' for sub in ast.walk(render_st)):
+            needed_helpers.add('Self')
         unp_lines = unp.splitlines()
         if (compact_lines := _compact_one_line_method_lines(unp_lines)) is not None:
             body_lines.extend(compact_lines)
@@ -993,11 +998,21 @@ def _collect_transitive_dynamic_dependencies(
 ) -> dict[str, set[str]]:
     parsed_by_path, _cand_set, by_loc = _snapshot_lowering_lookup(snapshot)
     cidx = snapshot.overlap_class_index
-    synths_by_file: dict[str, dict[str, ast.ClassDef]] = {}
-    for fp, pm in parsed_by_path.items():
-        smap = {syn.name: syn for st in pm.syntax_index.module.body for syn in _synthetic_dynamic_class_defs(st)}
-        if smap:
-            synths_by_file[fp] = smap
+
+    def _build_synths_index() -> tuple[dict[str, dict[str, ast.ClassDef]], dict[str, tuple[tuple[str, str], ...]], dict[str, str]]:
+        s_by_file: dict[str, dict[str, ast.ClassDef]] = {}
+        d_by_name: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        f_by_mod: dict[str, str] = {}
+        for p_fp, pm in parsed_by_path.items():
+            f_by_mod[pm.module_name] = p_fp
+            smap = {syn.name: syn for st in pm.syntax_index.module.body for syn in _synthetic_dynamic_class_defs(st)}
+            if smap:
+                s_by_file[p_fp] = smap
+                for s_nm in smap:
+                    d_by_name[s_nm].append((p_fp, s_nm))
+        return (s_by_file, {k: tuple(v) for k, v in d_by_name.items()}, f_by_mod)
+
+    synths_by_file, dyn_by_name, file_by_mod = snapshot.derived(('_dynamic_synths_index',), _build_synths_index)
     if seed_file_path not in synths_by_file:
         return {}
     initial_names = set(synths_by_file[seed_file_path]) if lower_all_in_seed else (set(seed_names) & set(synths_by_file[seed_file_path]))
@@ -1006,11 +1021,6 @@ def _collect_transitive_dynamic_dependencies(
     needed: dict[str, set[str]] = defaultdict(set)
     queue: list[tuple[str, str]] = [(seed_file_path, nm) for nm in sorted(initial_names)]
     seen: set[tuple[str, str]] = set()
-    # Map short dynamic class name -> [(fp, name)] for cross-file imported dynamic bases/annotations
-    dyn_by_name: dict[str, list[tuple[str, str]]] = defaultdict(list)
-    for fp, smap in synths_by_file.items():
-        for nm in smap:
-            dyn_by_name[nm].append((fp, nm))
 
     while queue:
         fp, nm = queue.pop()
@@ -1019,39 +1029,55 @@ def _collect_transitive_dynamic_dependencies(
         seen.add((fp, nm))
         if not snapshot.read_only_violation_paths((fp,)):
             needed[fp].add(nm)
-        # 1. Include all dynamic MRO ancestors via overlap_class_index
         if (sym := by_loc.get((fp, nm))) is not None:
             for anc_sym in cidx.ancestor_symbols(sym):
                 if (anc_decl := cidx.classes_by_symbol.get(anc_sym)) is not None:
                     afp, aqn = anc_decl.file_path, anc_decl.qualname.split('.', 1)[0]
                     if aqn in synths_by_file.get(afp, {}) and (afp, aqn) not in seen:
                         queue.append((afp, aqn))
-        # 2. Include dynamic classes referenced in synthetic bases or field/method annotations
         syn_cls = synths_by_file[fp][nm]
         ref_idents: set[str] = set()
-        for b in syn_cls.bases:
-            for sub in ast.walk(b):
+
+        def _collect_ann_idents(expr: ast.expr) -> None:
+            for sub in ast.walk(expr):
                 if isinstance(sub, ast.Name):
                     ref_idents.add(sub.id)
+                elif isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                    try:
+                        p_ann = ast.parse(sub.value, mode='eval').body
+                    except SyntaxError:
+                        continue
+                    for p_sub in ast.walk(p_ann):
+                        if isinstance(p_sub, ast.Name):
+                            ref_idents.add(p_sub.id)
+
+        for b in syn_cls.bases:
+            _collect_ann_idents(b)
         for bst in syn_cls.body:
             if isinstance(bst, ast.AnnAssign):
-                for sub in ast.walk(bst.annotation):
-                    if isinstance(sub, ast.Name):
-                        ref_idents.add(sub.id)
+                _collect_ann_idents(bst.annotation)
             elif isinstance(bst, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 for arg in (*bst.args.posonlyargs, *bst.args.args, *bst.args.kwonlyargs):
                     if arg.annotation:
-                        for sub in ast.walk(arg.annotation):
-                            if isinstance(sub, ast.Name):
-                                ref_idents.add(sub.id)
+                        _collect_ann_idents(arg.annotation)
                 if bst.returns:
-                    for sub in ast.walk(bst.returns):
-                        if isinstance(sub, ast.Name):
-                            ref_idents.add(sub.id)
+                    _collect_ann_idents(bst.returns)
+        import_map: dict[str, tuple[str, str]] = {}
+        if fp in parsed_by_path:
+            for m_st in parsed_by_path[fp].syntax_index.module.body:
+                if (imp_st := as_ast(m_st, ast.ImportFrom)) and imp_st.module:
+                    imp_fp = file_by_mod.get(imp_st.module)
+                    if imp_fp:
+                        for alias in imp_st.names:
+                            import_map[alias.asname or alias.name] = (imp_fp, alias.name)
         for ident in ref_idents:
             if ident in synths_by_file.get(fp, {}):
                 if (fp, ident) not in seen:
                     queue.append((fp, ident))
+            elif ident in import_map:
+                ifp, inm = import_map[ident]
+                if inm in synths_by_file.get(ifp, {}) and (ifp, inm) not in seen:
+                    queue.append((ifp, inm))
             elif len(dyn_by_name.get(ident, ())) == 1:
                 dfp, dnm = dyn_by_name[ident][0]
                 if (dfp, dnm) not in seen and ident in snapshot.sources_by_file_path.get(fp, ''):

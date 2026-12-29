@@ -356,7 +356,7 @@ class LiveRecordedRuntime(ABC):
         return value
 
     def render_summary(self, journal: OperationJournal, operation: OperationIdentity) -> dict[str, object]:
-        return self._invoke_summary_helper(journal, operation, 'null')
+        return self._invoke_summary_helper(journal, operation, 'None')
 
     def render_completed_summary(self, journal: OperationJournal, operation: OperationIdentity, observed: ExecutionRecord) -> dict[str, object]:
         return self._invoke_summary_helper(journal, operation, repr(observed.to_dict()))
