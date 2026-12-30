@@ -70,66 +70,61 @@ def _extract_answer_read(expr: ast.expr, member_name: str) -> ast.expr | None:
         case ast.Call(func=ast.Attribute(value=subj, attr=a), args=[], keywords=[]) if a == member_name and _is_dispatchable_match_subject(subj): return subj
     return None
 
-class _SymbolicEqConstProbe(MroDispatch):
-    def __init__(self) -> None:
-        self.values: tuple[bool | str, ...] = ()
+AnswerExprSummary = tuple[tuple[ParsedAnswerTest, ...], tuple[ConstantValue, ...]]
+_EMPTY_ANSWER_SUMMARY: AnswerExprSummary = ((), ())
 
-    @handles(bool)
-    def on_bool(self, v: bool) -> object:
-        self.values = (v,)
-        return self.DISCARD
 
-    @handles(str)
-    def on_str(self, v: str) -> object:
-        self.values = (v,)
-        return self.DISCARD
-
-class _CompareConstSideProbe(MroDispatch):
-    def __init__(self, op: ast.cmpop) -> None:
-        self.op = op
-        self.values: tuple[ConstantValue, ...] = ()
+class _AnswerTestProjection(MroDispatch):
+    @classmethod
+    def const_side(cls, op: ast.cmpop, node: ast.expr) -> tuple[ConstantValue, ...]:
+        symbolic = cast(AnswerExprSummary, cls.project(node, '', False, node))[1]
+        if symbolic:
+            return symbolic
+        return int_equality_constants(node) if is_equality_op(op) else ()
 
     @classmethod
-    def of(cls, op: ast.cmpop, node: ast.expr) -> tuple[ConstantValue, ...]:
-        p = cls(op)
-        p.dispatch_sync(node)
-        if not p.values and is_equality_op(op):
-            p.values = int_equality_constants(node)
-        return p.values
+    def parse_compare(cls, inner: ast.expr, member_name: str, negated: bool, outer_expr: ast.expr) -> ParsedAnswerTest | None:
+        parsed = cast(AnswerExprSummary, cls.project(inner, member_name, negated, outer_expr))[0]
+        return parsed[0] if parsed else None
+
+    @handles(bool, str)
+    @staticmethod
+    def _on_symbolic(value: bool | str) -> tuple[ConstantValue, ...]:
+        return (value,)
 
     @handles(ast.Constant)
-    def on_const(self, node: ast.Constant) -> object:
-        sp = _SymbolicEqConstProbe()
-        sp.dispatch_sync(node.value)
-        self.values = sp.values
-        return self.DISCARD
-
-class _AnswerCompareProbe(MroDispatch):
-    def __init__(self, member_name: str, negated: bool, outer_expr: ast.expr) -> None:
-        self.member_name = member_name
-        self.negated = negated
-        self.outer_expr = outer_expr
-        self.parsed: tuple[ParsedAnswerTest, ...] = ()
+    @classmethod
+    def _on_const(cls, node: ast.Constant, _member_name: str, _negated: bool, _outer_expr: ast.expr) -> AnswerExprSummary:
+        return ((), cast(tuple[ConstantValue, ...], cls.project(node.value)))
 
     @handles(ast.Compare)
-    def on_compare(self, node: ast.Compare) -> object:
+    @classmethod
+    def _on_compare(cls, node: ast.Compare, member_name: str, negated: bool, outer_expr: ast.expr) -> AnswerExprSummary:
         if len(node.ops) == 1 and len(node.comparators) == 1:
             op, right = node.ops[0], node.comparators[0]
             if is_equality_or_identity_op(op):
-                neg = self.negated ^ is_negated_equality_op(op)
+                neg = negated ^ is_negated_equality_op(op)
                 for side_read, side_const in ((node.left, right), (right, node.left)):
-                    consts = _CompareConstSideProbe.of(op, side_const)
-                    if consts and (subj := _extract_answer_read(side_read, self.member_name)) is not None:
-                        self.parsed = (ParsedAnswerTest(subj, consts[0], neg, self.outer_expr),)
-                        break
-        return self.DISCARD
+                    consts = cls.const_side(op, side_const)
+                    if consts and (subj := _extract_answer_read(side_read, member_name)) is not None:
+                        return ((ParsedAnswerTest(subj, consts[0], neg, outer_expr),), ())
+        return _EMPTY_ANSWER_SUMMARY
+
+    @handles(ast.expr)
+    @staticmethod
+    def _on_other_expr(_node: ast.expr, _member_name: str, _negated: bool, _outer_expr: ast.expr) -> AnswerExprSummary:
+        return _EMPTY_ANSWER_SUMMARY
+
+    @handles(object)
+    @staticmethod
+    def _on_other_val(_value: object) -> tuple[()]:
+        return ()
+
 
 def _parse_answer_test(expr: ast.expr, member_name: str) -> ParsedAnswerTest | None:
     negated, inner = (True, expr.operand) if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.Not) else (False, expr)
     if (subj := _extract_answer_read(inner, member_name)) is not None: return ParsedAnswerTest(subj, True, negated, expr)
-    cp = _AnswerCompareProbe(member_name, negated, expr)
-    cp.dispatch_sync(inner)
-    return cp.parsed[0] if cp.parsed else None
+    return _AnswerTestProjection.parse_compare(inner, member_name, negated, expr)
 
 def _match_comp_and_filter(if_expr: ast.expr, test_line: int, member_name: str) -> tuple[ParsedAnswerTest, ast.expr | None, ast.expr | None] | None:
     if (direct := _parse_answer_test(if_expr, member_name)) is not None and ast_node_covers_line(if_expr, test_line): return (direct, None, None)

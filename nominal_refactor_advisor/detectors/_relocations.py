@@ -45,6 +45,7 @@ from nominal_refactor_advisor.relocation_observations import (
     ClassShape,
     ClassShapeFamily,
     ConstantAnswerSiteFamily,
+    ConsumerMemberObservation,
     ConsumerShapeFamily,
     ConsumerShapesModule,
     IteratedAbsenceSiteFamily,
@@ -61,7 +62,7 @@ from nominal_refactor_advisor.relocation_observations import (
 )
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-UseT = TypeVar('UseT', bound=BranchRead | LambdaCall)
+UseT = TypeVar('UseT', bound=ConsumerMemberObservation)
 
 @dataclass(frozen=True)
 class ReachingUses(Generic[UseT]):

@@ -536,8 +536,8 @@ wheels = [
 
 [[package]]
 name = "metaclass-registry"
-version = "0.5.2"
-source = { git = "https://github.com/OpenHCSDev/metaclass-registry?branch=main#3c140a1171a31293a8e27eb166ad99500657036c" }
+version = "0.5.7"
+source = { git = "https://github.com/OpenHCSDev/metaclass-registry?branch=main#8ad21d6a0b802df76a9dafad22864a4d27334245" }
 
 [[package]]
 name = "mypy"
