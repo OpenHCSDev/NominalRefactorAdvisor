@@ -113,9 +113,15 @@ class NamespaceDict(MroDispatch):
         if node.attr == '__dict__':
             self.receivers.append(ast.unparse(node.value))
 
+    @staticmethod
+    def _is_single_arg_vars(node: ast.Call) -> bool:
+        if ast.unparse(node.func) != vars.__name__:
+            return False
+        return len(node.args) == 1 and not node.keywords
+
     @handles(ast.Call)
     def call(self, node: ast.Call) -> None:
-        if ast.unparse(node.func) == vars.__name__ and len(node.args) == 1 and not node.keywords:
+        if self._is_single_arg_vars(node):
             self.receivers.append(ast.unparse(node.args[0]))
 
     @classmethod
