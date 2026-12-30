@@ -1,8 +1,10 @@
 from __future__ import annotations
+from abc import ABC, abstractmethod
 import shlex
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import ClassVar
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.source_location import SourceLocation
@@ -39,13 +41,38 @@ def findings_matching_stable_id(findings: Iterable[RefactorFinding], stable_id: 
     return exact if (exact := tuple((finding for finding in candidates if finding.stable_id == token))) else () if len(token) < 8 else tuple((finding for finding in candidates if finding.stable_id.startswith(token)))
 
 @dataclass(frozen=True)
-class OwnerPickNeedPrompt:
+class FindingNeedPrompt(ABC):
     finding: RefactorFinding
     needs: tuple[NeededInput, ...]
     reason: str
-    NEW_NAME_PLACEHOLDER = '<NewClassName>'
-    JUDGEMENT_PLACEHOLDER = '<one-line docstring>'
-    OWNER_PLACEHOLDER = '<candidate>'
+    @classmethod
+    def of(cls, finding: RefactorFinding, needs: tuple[NeededInput, ...], reason: str) -> FindingNeedPrompt:
+        prompt_cls: type[FindingNeedPrompt] = OwnerPickNeedPrompt if any((need.covers_sibling_pick for need in needs)) else ObligationNeedPrompt
+        return prompt_cls(finding, needs, reason)
+    @property
+    def where(self) -> str: return '(no source location)' if (anchor := FixAnchor.of_finding(self.finding)) is None else str(anchor)
+    @property
+    @abstractmethod
+    def next_step(self) -> str: ...
+    @abstractmethod
+    def lines(self) -> tuple[str, ...]: ...
+
+@dataclass(frozen=True)
+class ObligationNeedPrompt(FindingNeedPrompt):
+    @property
+    def needs_label(self) -> str: return ', '.join((f'{need.value} (from {need.supplied_by})' for need in self.needs))
+    @property
+    def next_step(self) -> str:
+        action = self.needs[0].action if self.needs else ''
+        return f'needs {self.needs_label} at {self.where}: {self.reason} {action}'.strip()
+    def lines(self) -> tuple[str, ...]:
+        return (f'  [{self.finding.detector_id}] {self.where} needs {self.needs_label}:', f'      {self.reason}', *tuple((f'      at {FixAnchor.of(location)} ({location.symbol})' for location in self.finding.evidence[:4])), *(f'      next: {need.action}' for need in self.needs[:1]))
+
+@dataclass(frozen=True)
+class OwnerPickNeedPrompt(FindingNeedPrompt):
+    NEW_NAME_PLACEHOLDER: ClassVar[str] = '<NewClassName>'
+    JUDGEMENT_PLACEHOLDER: ClassVar[str] = '<one-line docstring>'
+    OWNER_PLACEHOLDER: ClassVar[str] = '<candidate>'
     @property
     def template_defaults(self) -> tuple[str, str, tuple[str, ...]]:
         owner, because, candidates = self.finding.metrics.owner_pick_template_defaults(self.finding.authority_evidence)
@@ -59,9 +86,5 @@ class OwnerPickNeedPrompt:
     def lines(self) -> tuple[str, ...]:
         owner, because, candidates = self.template_defaults
         return (f'  [{self.finding.detector_id}] {self.where} needs owner picks:', f'      {self.reason}', f"      --pick owner=...      {owner or self.OWNER_PLACEHOLDER}  (candidates: {', '.join(candidates) or 'none offered; name the owner yourself'}){('  [default]' if owner else '')}", *((f'      --pick because=...    {because}  [default]',) if because else ()), "      --pick name=...       the new class's name (you choose it)", '      --pick judgement=...  its one-line docstring (you write it)', f'      rerun: {self.rerun_command}')
-    @classmethod
-    def of(cls, finding, needs, reason): return (OwnerPickNeedPrompt if NeededInput.OWNER_PICK in needs else OwnerPickNeedPrompt)(finding, needs, reason)
-    @property
-    def where(self): return '(no source location)' if (anchor := FixAnchor.of_finding(self.finding)) is None else str(anchor)
 
-__all__ = ('OwnerPickNeedPrompt', 'FixAnchor', 'OwnerPickNeedPrompt', 'display_path')
+__all__ = ('FindingNeedPrompt', 'FixAnchor', 'ObligationNeedPrompt', 'OwnerPickNeedPrompt', 'display_path')

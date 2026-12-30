@@ -24,6 +24,7 @@ from nominal_refactor_advisor.class_symbols import (
     _lambda_to_method_def,
     _synthetic_dynamic_class_defs,
 )
+from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
 from nominal_refactor_advisor.codemod_paths import SourcePathCandidateSet, SourcePathResolutionAuthority
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation, SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, NominalEditBatch
@@ -1625,8 +1626,11 @@ def _collect_transitive_dynamic_dependencies(
         f_by_mod: dict[str, str] = {}
         for p_fp, pm in parsed_by_path.items():
             f_by_mod[pm.module_name] = p_fp
+            f_by_mod.setdefault(pm.module_path_identity.import_name, p_fp)
             parts = Path(p_fp).with_suffix('').parts
-            for k_len in range(1, min(len(parts), 5) + 1):
+            if parts and parts[-1] == '__init__':
+                parts = parts[:-1]
+            for k_len in range(2, min(len(parts), 5) + 1):
                 f_by_mod.setdefault('.'.join(parts[-k_len:]), p_fp)
             mod_ast = pm.syntax_index.module
             bools_by_file[p_fp] = _module_static_bool_constants(mod_ast)
@@ -1646,7 +1650,7 @@ def _collect_transitive_dynamic_dependencies(
         return (s_by_file, abs_static_by_file, bools_by_file, f_by_mod)
 
     synths_by_file, abs_static_by_file, bools_by_file, file_by_mod = snapshot.derived(
-        ('_dynamic_synths_index_v2',),
+        ('_dynamic_synths_index_v3',),
         _build_synths_index,
     )
     seed_synths = synths_by_file.get(seed_file_path, {})
@@ -1684,14 +1688,28 @@ def _collect_transitive_dynamic_dependencies(
 
         ref_idents = _collect_synth_referenced_idents(target_cls)
         import_map: dict[str, tuple[str, str]] = {}
-        if fp in parsed_by_path:
-            for m_st in parsed_by_path[fp].syntax_index.module.body:
-                imp_st = as_ast(m_st, ast.ImportFrom)
-                if imp_st and imp_st.module:
-                    imp_fp = file_by_mod.get(imp_st.module)
-                    if imp_fp:
+        if (pm := parsed_by_path.get(fp)):
+            mod_node = pm.syntax_index.module
+            identity = pm.module_path_identity
+            for scope in ModuleImportScope:
+                for m_st in scope.import_statements(mod_node):
+                    imp_st = as_ast(m_st, ast.ImportFrom)
+                    if not imp_st:
+                        continue
+                    resolved_mod = identity.resolve_import_from_module(
+                        imported_module=imp_st.module,
+                        level=imp_st.level,
+                    )
+                    if not resolved_mod:
+                        continue
+                    if (imp_fp := file_by_mod.get(resolved_mod)):
                         for alias in imp_st.names:
-                            import_map[alias.asname or alias.name] = (imp_fp, alias.name)
+                            if alias.name != '*':
+                                import_map[alias.asname or alias.name] = (imp_fp, alias.name)
+                    elif not imp_st.module and imp_st.level > 0:
+                        for alias in imp_st.names:
+                            if alias.name != '*' and (sub_fp := file_by_mod.get(f'{resolved_mod}.{alias.name}')):
+                                import_map[alias.asname or alias.name] = (sub_fp, alias.name)
         for ident in ref_idents:
             if ident == nm:
                 continue
