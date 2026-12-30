@@ -17,7 +17,7 @@ from metaclass_registry.mro_dispatch import MroDispatch, handles
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.audit.findings import Package, RawShape
-from nominal_refactor_advisor.audit.identity import TypePositions
+from nominal_refactor_advisor.audit.identity import NamespaceCallee, NamespaceDict, TypePositions
 from nominal_refactor_advisor.audit.lexical import DecoratorBinding, ModuleScope, Scope
 from nominal_refactor_advisor.audit.measures import ForeignAttributeProbe, Headline, MechanismOwners, NodeCount, PatternMeasure
 from nominal_refactor_advisor.audit.project import Project
@@ -68,19 +68,83 @@ class PlainStrIdAnnotation(PerFileOccurrenceMeasure):
     def occurrences(node):
         return 1
 
+class WriteContext(MroDispatch):
+    def __init__(self) -> None:
+        self.found = False
+
+    @handles(ast.Store, ast.Del)
+    def writes(self, node: ast.expr_context) -> None:
+        self.found = True
+
+    @classmethod
+    def matches(cls, node: ast.expr_context) -> bool:
+        probe = cls()
+        probe.dispatch_sync(node)
+        return probe.found
+
+
+class FrozenWriteProbe(MroDispatch):
+    mutators: typing.ClassVar[frozenset[str]] = frozenset({'update', 'pop', 'popitem', 'clear', 'setdefault'})
+    object_setattr: typing.ClassVar[str] = f'{object.__name__}.{object.__setattr__.__name__}'
+
+    def __init__(self) -> None:
+        self.found = 0
+        self.receivers: list[str] = []
+
+    @handles(ast.Call)
+    def call(self, node: ast.Call) -> None:
+        if ast.unparse(node.func) == self.object_setattr:
+            self.found += 1
+            self.receivers.extend(map(ast.unparse, node.args[:1]))
+            return
+        receivers = NamespaceCallee.receiver_names(node.func, self.mutators)
+        if receivers:
+            self.found += 1
+            self.receivers.extend(receivers)
+
+    @handles(ast.Subscript)
+    def subscript(self, node: ast.Subscript) -> None:
+        if WriteContext.matches(node.ctx):
+            receivers = NamespaceDict.receiver_names(node.value)
+            if receivers:
+                self.found += 1
+                self.receivers.extend(receivers)
+
+    @classmethod
+    def of(cls, node: ast.AST) -> FrozenWriteProbe:
+        probe = cls()
+        probe.dispatch_sync(node)
+        return probe
+
+
+class NestedScopeProbe(MroDispatch):
+    def __init__(self) -> None:
+        self.nested = False
+
+    @handles(ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+    def scope(self, node: ast.AST) -> None:
+        self.nested = True
+
+    @classmethod
+    def matches(cls, node: ast.AST) -> bool:
+        probe = cls()
+        probe.dispatch_sync(node)
+        return probe.nested
+
+
 def _own_instance_writes(_roots, instance: str):
     _s_found = []
     def _visit(_node):
-        match _node:
-            case ast.FunctionDef() | ast.AsyncFunctionDef() as node: pass
-            case ast.Lambda() as node: pass
-            case ast.ClassDef() as node: pass
-            case ast.Call() as node:
-                if FrozenFieldWrite.occurrences(node) and [*map(ast.unparse, node.args[:1])] == [instance]: _s_found.append(node)
-                visit_children(node, _visit)
-            case _: visit_children(_node, _visit)
-    for _item in _roots: _visit(_item)
+        if NestedScopeProbe.matches(_node):
+            return
+        probe = FrozenWriteProbe.of(_node)
+        if probe.found and probe.receivers == [instance]:
+            _s_found.append(_node)
+        visit_children(_node, _visit)
+    for _item in _roots:
+        _visit(_item)
     return _s_found
+
 
 class FrozenFieldWrite(CleanChangedLines, PerFileOccurrenceMeasure):
     construction: typing.ClassVar[str] = '__post_init__'
@@ -89,7 +153,7 @@ class FrozenFieldWrite(CleanChangedLines, PerFileOccurrenceMeasure):
         constructing = {id(write) for node in ast.walk(module.tree) for write in cls.constructing(node)}
         return (node for node in ast.walk(module.tree) if id(node) not in constructing)
     @classmethod
-    def constructing(cls, node: ast.AST) -> Iterator[ast.Call]:
+    def constructing(cls, node: ast.AST) -> Iterator[ast.AST]:
         match node:
             case ast.ClassDef(body=members):
                 for member in members:
@@ -98,9 +162,7 @@ class FrozenFieldWrite(CleanChangedLines, PerFileOccurrenceMeasure):
                             yield from _own_instance_writes(body, instance.arg)
     @staticmethod
     def occurrences(node: ast.AST) -> int:
-        match node:
-            case ast.Call(func=ast.Attribute(value=ast.Name(id='object'), attr='__setattr__')): return 1
-        return 0
+        return FrozenWriteProbe.of(node).found
 
 class BannedVocabulary(CleanChangedLines, PerFileOccurrenceMeasure):
     words: typing.ClassVar[tuple[str, ...]] = ('admission', 'admit', 'custody', 'receipt')
