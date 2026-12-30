@@ -357,18 +357,28 @@ class ClassAttributeReaders:
         for desc in descendants:
             try: mro = verdicts.linearized(desc)
             except NeedsInput: return False
-            if not any(anc_symbol != owner_symbol and (anc_indexed := verdicts.class_index.class_for(anc_symbol)) is not None and (ann := self._method_parameter_annotation(ResolvedClassTarget.from_rewrite_target(self.snapshot, SourceRewriteTarget(file_path=anc_indexed.file_path, qualname=anc_indexed.qualname)).node, scope.name, positional_index=positional_index, kwonly_name=kwonly_name)) is not None and self._is_non_type_annotation(self.snapshot.parsed_module_for_source_path(anc_indexed.file_path), ann) for anc_symbol in mro):
+            has_typed_anc = False
+            for anc_symbol in mro:
+                if anc_symbol == owner_symbol or not (anc_indexed := verdicts.class_index.class_for(anc_symbol)): continue
+                if anc_indexed.file_path not in self.snapshot.sources_by_file_path: continue
+                if not (anc_node := self._class_ast_node(anc_indexed)): continue
+                if (ann := self._method_parameter_annotation(anc_node, scope.name, positional_index=positional_index, kwonly_name=kwonly_name)) and self._is_non_type_annotation(self.snapshot.parsed_module_for_source_path(anc_indexed.file_path), ann):
+                    has_typed_anc = True
+                    break
+            if not has_typed_anc:
                 return False
         return True
     def mro_universe_holds(self, family: str, indexed: CompactIndexedClass) -> bool: return True if (universe := self.snapshot.class_overlap_verdicts.mro_universe_for_family(family)) is None else indexed.symbol in universe
     def _class_ast_node(self, indexed: CompactIndexedClass) -> ast.ClassDef | None:
-        if self.snapshot.class_overlap_verdicts.class_index.class_for(indexed.symbol) is not None:
-            return ResolvedClassTarget.from_rewrite_target(self.snapshot, SourceRewriteTarget(file_path=indexed.file_path, qualname=indexed.qualname)).node
-        if (installed := InstalledModule.parsed(indexed.module_name)) is None: return None
-        body: list[ast.stmt] = installed.module.body
+        if indexed.file_path in self.snapshot.sources_by_file_path:
+            body: list[ast.stmt] = list(self.snapshot.parsed_module_for_source_path(indexed.file_path).module.body)
+        elif (installed := InstalledModule.parsed(indexed.module_name)):
+            body = list(installed.module.body)
+        else:
+            return None
         target: ast.ClassDef | None = None
         for part in indexed.qualname.split('.'):
-            if (found := next((st for st in body if isinstance(st, ast.ClassDef) and st.name == part), None)) is None: return None
+            if not (found := next((st for st in body if isinstance(st, ast.ClassDef) and st.name == part), None)): return None
             target, body = found, found.body
         return target
     def _class_may_be_dataclass(self, indexed: CompactIndexedClass) -> bool:

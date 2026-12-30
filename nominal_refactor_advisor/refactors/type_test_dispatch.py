@@ -1,5 +1,6 @@
 from __future__ import annotations
 import ast
+from metaclass_registry import MroDispatch, handles
 import builtins
 import copy
 import io
@@ -41,7 +42,8 @@ from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod, c
 from nominal_refactor_advisor.refactors.class_overlap import is_typing_self_qualified_name, obsolete_import_edits
 from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, PrewarmTypeCheckerMixin
 from nominal_refactor_advisor.relocation_observations import CallParamChurchRole, ChurchDispatchRole, ChurchFamilySummary, NoOpChurchRole, ParametricReturnChurchRole, effective_method_statements
-from nominal_refactor_advisor.semantic_match import as_ast, has_future_annotations as _has_future_annotations, is_docstring_stmt as _is_docstring_stmt, name_id
+from nominal_refactor_advisor.semantic_match import as_ast, constant_str, decorator_leaf_name, has_future_annotations as _has_future_annotations, is_ast, is_classvar_annotation, is_dataclass_class, is_docstring_stmt as _is_docstring_stmt, name_id, single_assign_target, single_item
+_RECEIVER_PARAM_NAMES = frozenset(('self', 'cls'))
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
 from functools import partial
 
@@ -125,6 +127,27 @@ class ClassDispatchKind(DispatchKind):
         return resolver.class_symbol(source_path, subject, cast(dict[ast.AST, ast.AST], parents))
 
 @dataclass(frozen=True)
+class _StringTagArmKey:
+    attr_name: str
+    literals: tuple[str, ...]
+
+class _StringTagArmKeyProjection(MroDispatch):
+    @handles(object)
+    @staticmethod
+    def _untagged(_key: object) -> tuple[str, tuple[str, ...]] | None:
+        return None
+    @handles(_StringTagArmKey)
+    @staticmethod
+    def _tagged(key: _StringTagArmKey) -> tuple[str, tuple[str, ...]] | None:
+        return (key.attr_name, key.literals)
+
+def _encode_string_tag_arm_key(attr_name: str, literals: tuple[str, ...]) -> _StringTagArmKey:
+    return _StringTagArmKey(attr_name, literals)
+
+def _decode_string_tag_arm_key(arm_key: object) -> tuple[str, tuple[str, ...]] | None:
+    return _StringTagArmKeyProjection.project(arm_key)
+
+@dataclass(frozen=True)
 class ParsedTypeTest:
     subject: ast.expr
     tested_exprs: tuple[ast.expr, ...]
@@ -134,6 +157,23 @@ class ParsedTypeTest:
     test_node: ast.expr
     arm_key: object = None
     def arm(self, body, *, falls_through_to_default=False): return TypeTestArm(self.tested_exprs, body, self.exact, falls_through_to_default=falls_through_to_default, arm_key=self.arm_key)
+    def tag_info(self) -> tuple[str, tuple[str, ...]] | None:
+        return _decode_string_tag_arm_key(self.arm_key)
+    def same_dispatch_family(self, other: ParsedTypeTest) -> bool:
+        my_tag = self.tag_info()
+        other_tag = other.tag_info()
+        my_attr = my_tag[0] if my_tag else ''
+        other_attr = other_tag[0] if other_tag else ''
+        return self.kind.receiver == other.kind.receiver and my_attr == other_attr
+    def matches_preferred_tested(self, preferred_tested_names: frozenset[str]) -> bool:
+        if not preferred_tested_names or bool(self.tag_info()):
+            return True
+        return bool(_tested_leaf_names(self.tested_exprs) & preferred_tested_names)
+    def upgraded_for_class_objects(self, class_object_names: frozenset[str]) -> ParsedTypeTest:
+        if self.tag_info() and (subj_nm := name_id(self.subject)):
+            if subj_nm in class_object_names:
+                return replace(self, kind=ClassDispatchKind())
+        return self
 
 def _is_pure_subject(expr: ast.expr) -> bool:
     cur = expr
@@ -163,48 +203,181 @@ def _unpack_exact_class_members(expr: ast.expr) -> tuple[ast.expr, ...] | None:
             return None
     return tuple(elts) if elts and all(_looks_like_class_reference(i) for i in elts) else None
 
-def _unpack_type_targets(expr: ast.expr) -> tuple[ast.expr, ...] | None:
-    match expr:
-        case ast.Tuple(elts=elts) if elts:
-            return tuple(elts)
-        case ast.BinOp(op=ast.BitOr(), left=left, right=right):
-            l, r = _unpack_type_targets(left), _unpack_type_targets(right)
-            return (*l, *r) if l is not None and r is not None else None
-        case ast.Name() | ast.Attribute():
-            return (expr,)
+_CAMEL_TAG_BOUNDARY_RE = re.compile('(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])')
+_COLLECTION_WRAPPER_NAMES = frozenset(('set', 'frozenset', 'tuple', 'list'))
+_SET_WRAPPER_NAMES = frozenset(('set', 'frozenset'))
+_TYPE_TEST_CALL_NAMES = frozenset(('isinstance', 'issubclass'))
+
+def _unpack_class_probe(expr: ast.expr) -> ast.expr | None:
+    if (call := as_ast(expr, ast.Call)) and name_id(call.func) == 'type':
+        arg0 = single_item(call.args) if not call.keywords else None
+        return arg0 if (arg0 and _is_dispatchable_type_test_subject(arg0)) else None
+    if (attr := as_ast(expr, ast.Attribute)) and attr.attr == '__class__':
+        return attr.value if _is_dispatchable_type_test_subject(attr.value) else None
     return None
 
+def _unpack_family_members_target(expr: ast.expr) -> ast.expr | None:
+    inner = expr
+    if (wrap := as_ast(expr, ast.Call)) and name_id(wrap.func) in _COLLECTION_WRAPPER_NAMES:
+        if not wrap.keywords and (warg := single_item(wrap.args)):
+            inner = warg
+    if not (mcall := as_ast(inner, ast.Call)) or mcall.keywords:
+        return None
+    if not (mattr := as_ast(mcall.func, ast.Attribute)) or mattr.attr != 'members_with':
+        return None
+    if not (marg := single_item(mcall.args)) or not _looks_like_class_reference(mattr.value):
+        return None
+    return mattr.value if ast.dump(mattr.value) == ast.dump(marg) else None
+
+def _unpack_tag_subject_and_attr(expr: ast.expr) -> tuple[ast.expr, str] | None:
+    inner = expr
+    if (scall := as_ast(expr, ast.Call)) and name_id(scall.func) == 'str':
+        if not scall.keywords and (sarg := single_item(scall.args)):
+            inner = sarg
+    if not (attr := as_ast(inner, ast.Attribute)) or attr.attr.startswith('__'):
+        return None
+    return (attr.value, attr.attr) if _is_dispatchable_type_test_subject(attr.value) else None
+
+def _extract_collection_elements(expr: ast.expr) -> list[ast.expr] | None:
+    if (tup := as_ast(expr, ast.Tuple)):
+        return list(tup.elts)
+    if (lst := as_ast(expr, ast.List)):
+        return list(lst.elts)
+    if (st := as_ast(expr, ast.Set)):
+        return list(st.elts)
+    if (call := as_ast(expr, ast.Call)) and name_id(call.func) in _SET_WRAPPER_NAMES:
+        if not call.keywords and (arg0 := single_item(call.args)):
+            return _extract_collection_elements(arg0)
+    return None
+
+def _unpack_string_tag_literals(op: ast.cmpop, comparator: ast.expr) -> tuple[tuple[str, ...], bool] | None:
+    if is_ast(op, ast.Eq) or is_ast(op, ast.NotEq):
+        lit = constant_str(comparator)
+        return ((lit,), is_ast(op, ast.NotEq)) if lit else None
+    if not (is_ast(op, ast.In) or is_ast(op, ast.NotIn)):
+        return None
+    items = _extract_collection_elements(comparator)
+    if not items:
+        return None
+    lits: list[str] = []
+    for item in items:
+        s = constant_str(item)
+        if not s:
+            return None
+        if s not in lits:
+            lits.append(s)
+    return (tuple(lits), is_ast(op, ast.NotIn))
+
+def _unpack_type_targets(expr: ast.expr) -> tuple[ast.expr, ...] | None:
+    if (tup := as_ast(expr, ast.Tuple)):
+        return tuple(tup.elts) if tup.elts else None
+    if (bop := as_ast(expr, ast.BinOp)) and is_ast(bop.op, ast.BitOr):
+        l, r = (_unpack_type_targets(bop.left), _unpack_type_targets(bop.right))
+        return (*l, *r) if (l and r) else None
+    if is_ast(expr, ast.Name) or is_ast(expr, ast.Attribute):
+        return (expr,)
+    return None
+
+def _is_negated_cmp(op: ast.cmpop) -> bool:
+    if is_ast(op, ast.IsNot) or is_ast(op, ast.NotIn):
+        return True
+    return is_ast(op, ast.NotEq)
+
+def _parse_call_type_test(call: ast.Call, negated: bool, outer_expr: ast.expr) -> ParsedTypeTest | None:
+    if call.keywords or len(call.args) != 2:
+        return None
+    fn = name_id(call.func)
+    if fn not in _TYPE_TEST_CALL_NAMES:
+        return None
+    arg0, target = (call.args[0], call.args[1])
+    if fn == 'issubclass' and (probed := _unpack_class_probe(arg0)):
+        targets = _unpack_type_targets(target)
+        return ParsedTypeTest(probed, targets, InstanceDispatchKind(), negated, False, outer_expr) if targets else None
+    if not _is_dispatchable_type_test_subject(arg0):
+        return None
+    targets = _unpack_type_targets(target)
+    if not targets:
+        return None
+    kind: DispatchKind = ClassDispatchKind() if fn == 'issubclass' else InstanceDispatchKind()
+    return ParsedTypeTest(arg0, targets, kind, negated, False, outer_expr)
+
+def _parse_compare_type_test(cmp_node: ast.Compare, negated: bool, outer_expr: ast.expr) -> ParsedTypeTest | None:
+    op = single_item(cmp_node.ops)
+    comp = single_item(cmp_node.comparators)
+    if not op or not comp:
+        return None
+    lhs = cmp_node.left
+    is_id_cmp = is_ast(op, ast.Is) or is_ast(op, ast.IsNot)
+    is_mem_cmp = is_ast(op, ast.In) or is_ast(op, ast.NotIn)
+    if (probed := _unpack_class_probe(lhs)):
+        if is_id_cmp and _looks_like_class_reference(comp):
+            return ParsedTypeTest(probed, (comp,), InstanceDispatchKind(), negated ^ _is_negated_cmp(op), True, outer_expr)
+        if is_mem_cmp:
+            if (targets := _unpack_exact_class_members(comp)):
+                return ParsedTypeTest(probed, targets, InstanceDispatchKind(), negated ^ _is_negated_cmp(op), True, outer_expr)
+            if (family_base := _unpack_family_members_target(comp)):
+                return ParsedTypeTest(probed, (family_base,), InstanceDispatchKind(), negated ^ _is_negated_cmp(op), False, outer_expr)
+        return None
+    if is_id_cmp and _is_dispatchable_type_test_subject(lhs):
+        if _looks_like_class_reference(comp):
+            return ParsedTypeTest(lhs, (comp,), ClassDispatchKind(), negated ^ _is_negated_cmp(op), True, outer_expr)
+    if is_mem_cmp and _is_dispatchable_type_test_subject(lhs):
+        if (targets := _unpack_exact_class_members(comp)):
+            return ParsedTypeTest(lhs, targets, ClassDispatchKind(), negated ^ _is_negated_cmp(op), True, outer_expr)
+    if (tag_subj := _unpack_tag_subject_and_attr(lhs)) and (tag_lits := _unpack_string_tag_literals(op, comp)):
+        subj, attr_name = tag_subj
+        lits, op_neg = tag_lits
+        return ParsedTypeTest(subj, (), InstanceDispatchKind(), negated ^ op_neg, False, outer_expr, arm_key=_encode_string_tag_arm_key(attr_name, lits))
+    return None
+
+def _parse_boolop_type_test(bnode: ast.BoolOp, negated: bool, outer_expr: ast.expr) -> ParsedTypeTest | None:
+    is_or = is_ast(bnode.op, ast.Or)
+    is_and = is_ast(bnode.op, ast.And)
+    if len(bnode.values) < 2 or not (is_or or is_and):
+        return None
+    parts: list[ParsedTypeTest] = []
+    for value in bnode.values:
+        part = _parse_type_test(value)
+        if not part or part.negated != is_and:
+            return None
+        parts.append(part)
+    first = parts[0]
+    first_dump = ast.dump(first.subject)
+    for p in parts[1:]:
+        if not p.same_dispatch_family(first) or ast.dump(p.subject) != first_dump:
+            return None
+    if (first_tag := first.tag_info()):
+        acc_lits = list(first_tag[1])
+        for p in parts[1:]:
+            ptag = p.tag_info()
+            for lit in (ptag[1] if ptag else ()):
+                if lit not in acc_lits:
+                    acc_lits.append(lit)
+        return ParsedTypeTest(first.subject, (), first.kind, negated ^ is_and, False, outer_expr, arm_key=_encode_string_tag_arm_key(first_tag[0], tuple(acc_lits)))
+    if any((p.exact != first.exact for p in parts[1:])):
+        return None
+    return ParsedTypeTest(first.subject, tuple((t for p in parts for t in p.tested_exprs)), first.kind, negated ^ is_and, first.exact, outer_expr)
+
 def _parse_type_test(expr: ast.expr) -> ParsedTypeTest | None:
-    negated, inner = (True, expr.operand) if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.Not) else (False, expr)
-    match inner:
-        case ast.Call(func=ast.Name(id='issubclass'), args=[ast.Call(func=ast.Name(id='type'), args=[subject], keywords=[]), target], keywords=[]) if _is_dispatchable_type_test_subject(subject):
-            return None if (targets := _unpack_type_targets(target)) is None else ParsedTypeTest(subject, targets, InstanceDispatchKind(), negated, False, expr)
-        case ast.Call(func=ast.Name(id='isinstance' | 'issubclass' as fn), args=[subject, target], keywords=[]) if _is_dispatchable_type_test_subject(subject):
-            return None if (targets := _unpack_type_targets(target)) is None else ParsedTypeTest(subject, targets, ClassDispatchKind() if fn == 'issubclass' else InstanceDispatchKind(), negated, False, expr)
-        case ast.Compare(left=ast.Call(func=ast.Name(id='type'), args=[subject], keywords=[]), ops=[ast.Is() | ast.IsNot() as op], comparators=[ast.Name() | ast.Attribute() as target]) if _is_dispatchable_type_test_subject(subject):
-            return ParsedTypeTest(subject, (target,), InstanceDispatchKind(), negated ^ isinstance(op, ast.IsNot), True, expr)
-        case ast.Compare(left=subject, ops=[ast.Is() | ast.IsNot() as op], comparators=[ast.Name() | ast.Attribute() as target]) if _is_dispatchable_type_test_subject(subject):
-            return ParsedTypeTest(subject, (target,), ClassDispatchKind(), negated ^ isinstance(op, ast.IsNot), True, expr)
-        case ast.Compare(left=subject, ops=[ast.In() | ast.NotIn() as op], comparators=[container]) if _is_dispatchable_type_test_subject(subject):
-            return None if (targets := _unpack_exact_class_members(container)) is None else ParsedTypeTest(subject, targets, ClassDispatchKind(), negated ^ isinstance(op, ast.NotIn), True, expr)
-        case ast.BoolOp(op=ast.Or() | ast.And() as bool_op, values=values) if len(values) >= 2:
-            want_negated = isinstance(bool_op, ast.And)
-            parts: list[ParsedTypeTest] = []
-            for value in values:
-                if (part := _parse_type_test(value)) is None or part.negated != want_negated:
-                    return None
-                parts.append(part)
-            first, first_dump, first_kind_type = parts[0], ast.dump(parts[0].subject), type(parts[0].kind)
-            if any(ast.dump(p.subject) != first_dump or type(p.kind) is not first_kind_type or p.exact != first.exact for p in parts[1:]):
-                return None
-            return ParsedTypeTest(first.subject, tuple(t for p in parts for t in p.tested_exprs), first.kind, negated ^ want_negated, first.exact, expr)
+    negated, inner = (False, expr)
+    if (un := as_ast(expr, ast.UnaryOp)) and is_ast(un.op, ast.Not):
+        negated, inner = (True, un.operand)
+    if (call := as_ast(inner, ast.Call)):
+        return _parse_call_type_test(call, negated, expr)
+    if (cmp_node := as_ast(inner, ast.Compare)):
+        return _parse_compare_type_test(cmp_node, negated, expr)
+    if (bnode := as_ast(inner, ast.BoolOp)):
+        return _parse_boolop_type_test(bnode, negated, expr)
     return None
 
 def _tested_leaf_names(tested_exprs: Sequence[ast.expr]) -> frozenset[str]:
-    return frozenset(e.id if isinstance(e, ast.Name) else e.attr for e in tested_exprs if isinstance(e, (ast.Name, ast.Attribute)))
-
-def _matches_preferred_tested(parsed: ParsedTypeTest, preferred_tested_names: frozenset[str]) -> bool:
-    return not preferred_tested_names or bool(_tested_leaf_names(parsed.tested_exprs) & preferred_tested_names)
+    names: set[str] = set()
+    for e in tested_exprs:
+        if (nm := name_id(e)):
+            names.add(nm)
+        elif (attr := as_ast(e, ast.Attribute)):
+            names.add(attr.attr)
+    return frozenset(names)
 
 @dataclass(frozen=True)
 class TypeTestArm:
@@ -350,6 +523,10 @@ class DispatchSite(InlineCallReplacementMixin, PushableCallSiteMixin):
     extra_conjunctive_tested_exprs = ConstantProperty(())
     def with_assigning_targets(self, target_names: tuple[str, ...], arms: tuple[TypeTestArm, ...], default_body: tuple[ast.stmt, ...], *, reassigned_targets: frozenset[str]=frozenset()) -> DispatchSite | None:
         return None
+    def with_prepended_replaced_node(self, node: ast.stmt, is_whole_function: bool) -> DispatchSite:
+        return self
+    def with_unwrapped_arm_bodies(self, arms: tuple[TypeTestArm, ...], default_body: tuple[ast.stmt, ...]) -> DispatchSite:
+        return replace(self, arms=arms, default_body=default_body)
 
 class _GuardedNoTautologicalUnwrap:
     def tautological_unwrap_edit(self, geometry): return None
@@ -480,6 +657,7 @@ class ElifDispatchSite(ElifSiteMixin, _GuardedNoTautologicalUnwrap, DispatchSite
 
 @dataclass(frozen=True)
 class _StatementSpanDispatchSite(StatementSpanSiteMixin, DispatchSite):
+    def with_prepended_replaced_node(self, node: ast.stmt, is_whole_function: bool) -> DispatchSite: return replace(self, replaced_nodes=(node, *self.replaced_nodes), is_whole_function=is_whole_function)
     def tautological_unwrap_edit(self, geometry: SourceTextGeometry) -> tuple[int, int, str, tuple[ast.AST, ...]] | None:
         if len(self.arms) != 1 or not self.replaced_nodes or not isinstance((first_stmt := self.replaced_nodes[0]), ast.If) or not (arm_body := self.arms[0].body):
             return None
@@ -925,7 +1103,7 @@ def _boolop_expr(op: ast.boolop, values: Sequence[ast.expr]) -> ast.expr:
 def _find_boolop_test_match(values: Sequence[ast.expr], test_line: int | None, preferred_tested_names: frozenset[str], parse_test: Callable[[ast.expr], ParsedTypeTest | None], *, start: int=0) -> tuple[int, ParsedTypeTest] | None:
     for idx in range(start, len(values)):
         val = values[idx]
-        if (test_line is None or val.lineno <= test_line <= (val.end_lineno or val.lineno)) and (cand := parse_test(val)) is not None and _matches_preferred_tested(cand, preferred_tested_names):
+        if (test_line is None or val.lineno <= test_line <= (val.end_lineno or val.lineno)) and (cand := parse_test(val)) is not None and ParsedTypeTest.matches_preferred_tested(cand, preferred_tested_names):
             return (idx, cand)
     return None
 
@@ -937,7 +1115,7 @@ def _extract_if_site(container: list[ast.stmt], index: int, stmt: ast.If, whole_
             return None
         v0 = test_expr.values[0]
         first_cand = parse_test(v0) if v0.lineno <= test_line <= (v0.end_lineno or v0.lineno) else None
-        if (_first_test := (first_cand if first_cand is not None and _matches_preferred_tested(first_cand, preferred_tested_names) else None)) is None:
+        if (_first_test := (first_cand if first_cand is not None and ParsedTypeTest.matches_preferred_tested(first_cand, preferred_tested_names) else None)) is None:
             if not isinstance(test_expr.op, (ast.Or, ast.And)) or (found_m := _find_boolop_test_match(test_expr.values, test_line, preferred_tested_names, parse_test, start=1)) is None:
                 return None
             match_index, matched_test = found_m
@@ -1022,7 +1200,7 @@ def _extract_if_site(container: list[ast.stmt], index: int, stmt: ast.If, whole_
             ab, db = _polarity_bodies(_first_test.negated, cond_void if is_and else tuple(stmt.body), (ast.Pass(),) if is_and else cond_void)
             return StatementDispatchSite(subject=_first_test.subject, kind=_first_test.kind, arms=(_first_test.arm(ab),), default_body=db, is_whole_function=container is whole_fn_body and len(whole_fn_body) == 1, test_nodes=(_first_test.test_node,), replaced_nodes=(stmt,))
         return None
-    if not _matches_preferred_tested(first_test, preferred_tested_names):
+    if not ParsedTypeTest.matches_preferred_tested(first_test, preferred_tested_names):
         return None
     subject_dump = ast.dump(first_test.subject)
     if first_test.negated:
@@ -1047,15 +1225,16 @@ def _extract_if_site(container: list[ast.stmt], index: int, stmt: ast.If, whole_
     arms_list: list[TypeTestArm] = [first_test.arm(tuple(stmt.body))]
     test_nodes: list[ast.AST] = [first_test.test_node]
     current_orelse = stmt.orelse
+
     while len(current_orelse) == 1 and isinstance((branch := current_orelse[0]), ast.If):
-        if (bt := parse_test(branch.test)) is None:
-            if _contains_type_test_on(branch, subject_dump):
+        if not (bt := parse_test(branch.test)):
+            if _contains_type_test_on(branch, subject_dump, parse_test=parse_test):
                 return None
             break
         if bt.negated:
             return None
-        if ast.dump(bt.subject) != subject_dump or type(bt.kind) is not type(first_test.kind):
-            if _contains_type_test_on(branch, subject_dump):
+        if ast.dump(bt.subject) != subject_dump or not bt.same_dispatch_family(first_test):
+            if _contains_type_test_on(branch, subject_dump, parse_test=parse_test):
                 return None
             break
         arms_list.append(bt.arm(tuple(branch.body)))
@@ -1066,11 +1245,21 @@ def _extract_if_site(container: list[ast.stmt], index: int, stmt: ast.If, whole_
     merged_arms, merged_test_nodes, end_index = list(arms_list), list(test_nodes), index + 1
     if all(_always_terminates(a.body) for a in merged_arms):
         while end_index < len(container):
-            if not isinstance((nxt := container[end_index]), ast.If) or (nt := parse_test(nxt.test)) is None or nt.negated or ast.dump(nt.subject) != subject_dump or type(nt.kind) is not type(first_test.kind):
+            nxt = as_ast(container[end_index], ast.If)
+            nt = parse_test(nxt.test) if nxt else None
+            if not nxt or not nt:
+                break
+            if nt.negated or not nt.same_dispatch_family(first_test):
+                break
+            if ast.dump(nt.subject) != subject_dump:
                 break
             nxt_arms, nxt_tests, nxt_orelse, valid = [nt.arm(tuple(nxt.body))], [nt.test_node], nxt.orelse, True
             while len(nxt_orelse) == 1 and isinstance((br := nxt_orelse[0]), ast.If):
-                if (bt := parse_test(br.test)) is None or bt.negated or ast.dump(bt.subject) != subject_dump or type(bt.kind) is not type(first_test.kind):
+                bt = parse_test(br.test)
+                if not bt or bt.negated:
+                    valid = False
+                    break
+                if ast.dump(bt.subject) != subject_dump or not bt.same_dispatch_family(first_test):
                     valid = False
                     break
                 nxt_arms.append(bt.arm(tuple(br.body)))
@@ -1104,7 +1293,20 @@ def _extract_if_site(container: list[ast.stmt], index: int, stmt: ast.If, whole_
         if len(arms_list) == 1 and first_test.exact and not _has_loop_escape(stmt.body):
             ev_arms, ev_tests, seen_targets, void_end = list(arms_list), list(test_nodes), {ast.dump(e) for e in first_test.tested_exprs}, index + 1
             while void_end < len(container):
-                if not isinstance((nxt := container[void_end]), ast.If) or nxt.orelse or (nt := parse_test(nxt.test)) is None or nt.negated or not nt.exact or ast.dump(nt.subject) != subject_dump or type(nt.kind) is not type(first_test.kind) or _has_any_return(nxt.body) or _has_loop_escape(nxt.body) or not seen_targets.isdisjoint((nd := {ast.dump(e) for e in nt.tested_exprs})):
+                nxt = as_ast(container[void_end], ast.If)
+                if not nxt or nxt.orelse:
+                    break
+                nt = parse_test(nxt.test)
+                if not nt or nt.negated:
+                    break
+                if not nt.exact or not nt.same_dispatch_family(first_test):
+                    break
+                if ast.dump(nt.subject) != subject_dump:
+                    break
+                if _has_any_return(nxt.body) or _has_loop_escape(nxt.body):
+                    break
+                nd = {ast.dump(e) for e in nt.tested_exprs}
+                if not seen_targets.isdisjoint(nd):
                     break
                 seen_targets.update(nd)
                 ev_arms.append(nt.arm(tuple(nxt.body)))
@@ -1221,7 +1423,7 @@ def _is_pure_short_circuit_expr(expr: ast.expr) -> bool:
 
 def _extract_ternary_site(node: ast.IfExp, is_whole_return: bool, test_line: int | None=None, preferred_tested_names: frozenset[str]=frozenset(), parse_test: Callable[[ast.expr], ParsedTypeTest | None]=_parse_type_test) -> TernaryDispatchSite | None:
     if (parsed := parse_test(node.test)) is not None:
-        if not _matches_preferred_tested(parsed, preferred_tested_names):
+        if not parsed.matches_preferred_tested(preferred_tested_names):
             return None
         ab, db = _polarity_bodies(parsed.negated, (ast.Return(value=node.body),), (ast.Return(value=node.orelse),))
         return TernaryDispatchSite(subject=parsed.subject, kind=parsed.kind, arms=(parsed.arm(ab),), default_body=db, is_whole_function=is_whole_return, test_nodes=(parsed.test_node,), node=node)
@@ -1287,7 +1489,7 @@ def _extract_multi_test_boolop_site(expr: ast.BoolOp, is_whole_return: bool, tes
 
 def _extract_boolean_expr_site(expr: ast.expr, is_whole_return: bool, test_line: int | None=None, preferred_tested_names: frozenset[str]=frozenset(), parse_test: Callable[[ast.expr], ParsedTypeTest | None]=_parse_type_test, allow_bare: bool=True, allow_multi: bool=True) -> BooleanPredicateDispatchSite | None:
     if allow_bare and (parsed := parse_test(expr)) is not None:
-        if not _matches_preferred_tested(parsed, preferred_tested_names):
+        if not parsed.matches_preferred_tested(preferred_tested_names):
             return None
         tv = not parsed.negated
         return BooleanPredicateDispatchSite(subject=parsed.subject, kind=parsed.kind, arms=(parsed.arm((ast.Return(value=ast.Constant(value=tv)),)),), default_body=(ast.Return(value=ast.Constant(value=not tv)),), is_whole_function=is_whole_return, test_nodes=(parsed.test_node,), predicate_expr=expr)
@@ -1310,18 +1512,144 @@ def _extract_boolean_expr_site(expr: ast.expr, is_whole_return: bool, test_line:
         return BooleanPredicateDispatchSite(subject=matched.subject, kind=matched.kind, arms=(matched.arm(arm_body),), default_body=default_body, is_whole_function=is_whole_return, test_nodes=(matched.test_node,), predicate_expr=expr)
     return BoolOpSuffixDispatchSite(subject=matched.subject, kind=matched.kind, arms=(matched.arm(arm_body),), default_body=default_body, is_whole_function=False, test_nodes=(matched.test_node,), predicate_expr=expr.values[match_idx], end_expr=expr.values[-1])
 
+def _is_type_subscript_annotation(ann: ast.expr | None) -> bool:
+    sub = as_ast(ann, ast.Subscript)
+    if not sub:
+        return False
+    if name_id(sub.value) == 'type':
+        return True
+    attr = as_ast(sub.value, ast.Attribute)
+    return bool(attr and attr.attr == 'type')
+
+def _function_names_declared_as_class_objects(function: FunctionNode) -> frozenset[str]:
+    cls_names: set[str] = set()
+    pos = (*function.args.posonlyargs, *function.args.args)
+    if pos and any((decorator_leaf_name(d) == 'classmethod' for d in function.decorator_list)):
+        cls_names.add(pos[0].arg)
+    for arg in (*pos, *function.args.kwonlyargs):
+        if _is_type_subscript_annotation(arg.annotation):
+            cls_names.add(arg.arg)
+    for stmt in function.body:
+        ann_stmt = as_ast(stmt, ast.AnnAssign)
+        if ann_stmt and _is_type_subscript_annotation(ann_stmt.annotation):
+            if (nm := name_id(ann_stmt.target)):
+                cls_names.add(nm)
+    return frozenset(cls_names)
+
+def _extract_named_value_binding(stmt: ast.stmt) -> tuple[str, ast.expr] | None:
+    if (tgt := single_assign_target(stmt)) and (nm := name_id(tgt)):
+        assign_node = as_ast(stmt, ast.Assign)
+        if assign_node:
+            return (nm, assign_node.value)
+    if (ann_node := as_ast(stmt, ast.AnnAssign)) and ann_node.value:
+        if (nm := name_id(ann_node.target)):
+            return (nm, ann_node.value)
+    return None
+
+def _is_ssa_dispatch_probe_rhs(rhs_val: ast.expr) -> bool:
+    if _unpack_class_probe(rhs_val) or _unpack_family_members_target(rhs_val):
+        return True
+    return bool(_unpack_exact_class_members(rhs_val) or _unpack_tag_subject_and_attr(rhs_val))
+
+def _substitute_ssa_expr(node: ast.expr, ssa_exprs: Mapping[str, ast.expr]) -> ast.expr:
+    if (nm_node := as_ast(node, ast.Name)) and is_ast(nm_node.ctx, ast.Load):
+        return ssa_exprs.get(nm_node.id, node)
+    if (un := as_ast(node, ast.UnaryOp)):
+        new_op = _substitute_ssa_expr(un.operand, ssa_exprs)
+        return node if new_op is un.operand else ast.copy_location(ast.UnaryOp(op=un.op, operand=new_op), node)
+    if (bop := as_ast(node, ast.BoolOp)):
+        new_vals = [_substitute_ssa_expr(v, ssa_exprs) for v in bop.values]
+        same_vals = all((nv is ov for nv, ov in zip(new_vals, bop.values, strict=True)))
+        return node if same_vals else ast.copy_location(ast.BoolOp(op=bop.op, values=new_vals), node)
+    if (cmp_node := as_ast(node, ast.Compare)):
+        new_lhs = _substitute_ssa_expr(cmp_node.left, ssa_exprs)
+        new_comps = [_substitute_ssa_expr(c, ssa_exprs) for c in cmp_node.comparators]
+        same_cmp = new_lhs is cmp_node.left and all((nc is oc for nc, oc in zip(new_comps, cmp_node.comparators, strict=True)))
+        return node if same_cmp else ast.copy_location(ast.Compare(left=new_lhs, ops=list(cmp_node.ops), comparators=new_comps), node)
+    if (call := as_ast(node, ast.Call)):
+        new_fn = _substitute_ssa_expr(call.func, ssa_exprs)
+        new_args = [_substitute_ssa_expr(a, ssa_exprs) for a in call.args]
+        same_call = new_fn is call.func and all((na is oa for na, oa in zip(new_args, call.args, strict=True)))
+        return node if same_call else ast.copy_location(ast.Call(func=new_fn, args=new_args, keywords=list(call.keywords)), node)
+    return node
+
+def _build_block_ssa_parse_test(container: Sequence[ast.stmt], index: int, class_object_names: frozenset[str]) -> tuple[Callable[[ast.expr], ParsedTypeTest | None], dict[str, int]]:
+    prefix = container[:index]
+    if not prefix:
+        def _direct_parse(expr: ast.expr) -> ParsedTypeTest | None:
+            parsed = _parse_type_test(expr)
+            return parsed.upgraded_for_class_objects(class_object_names) if parsed else None
+        return (_direct_parse, {})
+    store_counts: dict[str, int] = {}
+    for s in prefix:
+        for nm in names_stored_in((s,)):
+            store_counts[nm] = store_counts.get(nm, 0) + 1
+    ssa_exprs: dict[str, ast.expr] = {}
+    ssa_stmt_idx: dict[str, int] = {}
+    for k, s in enumerate(prefix):
+        pair = _extract_named_value_binding(s)
+        if not pair:
+            continue
+        lhs_name, rhs_val = pair
+        if store_counts.get(lhs_name, 0) != 1:
+            continue
+        if not names_loaded_in((rhs_val,)).isdisjoint(names_stored_in(prefix[k + 1:])):
+            continue
+        if _is_ssa_dispatch_probe_rhs(rhs_val):
+            ssa_exprs[lhs_name] = rhs_val
+            ssa_stmt_idx[lhs_name] = k
+    def _contextual_parse(expr: ast.expr) -> ParsedTypeTest | None:
+        has_ssa = bool(ssa_exprs) and bool(names_loaded_in((expr,)) & frozenset(ssa_exprs))
+        target_expr = _substitute_ssa_expr(expr, ssa_exprs) if has_ssa else expr
+        parsed = _parse_type_test(target_expr)
+        if not parsed:
+            return None
+        if target_expr is not expr:
+            parsed = replace(parsed, test_node=expr)
+        return parsed.upgraded_for_class_objects(class_object_names)
+    return (_contextual_parse, ssa_stmt_idx)
+
+def _maybe_absorb_adjacent_dead_ssa_binding(function: FunctionNode, body: list[ast.stmt], container: list[ast.stmt], index: int, stmt: ast.If, site: DispatchSite, ssa_stmt_idx: Mapping[str, int]) -> DispatchSite:
+    if index < 1 or not ssa_stmt_idx:
+        return site
+    replaced = site.replaced_ast_nodes()
+    if not replaced or replaced[0] is not stmt:
+        return site
+    adj_vars = [nm for nm, k in ssa_stmt_idx.items() if k == index - 1]
+    if len(adj_vars) != 1:
+        return site
+    dead_var = adj_vars[0]
+    if any((dead_var in names_loaded_in(b) for b in (*(a.body for a in site.arms), site.default_body))):
+        return site
+    replaced_ids = {id(container[index - 1]), *(id(n) for n in replaced)}
+    stack: list[ast.AST] = [function]
+    while stack:
+        cur = stack.pop()
+        if id(cur) in replaced_ids:
+            continue
+        if (nm_node := as_ast(cur, ast.Name)) and is_ast(nm_node.ctx, ast.Load):
+            if nm_node.id == dead_var:
+                return site
+        stack.extend(ast.iter_child_nodes(cur))
+    at_body_start = container is body and index == 1
+    new_whole = at_body_start and (len(replaced) + 1) == len(body)
+    return site.with_prepended_replaced_node(container[index - 1], new_whole)
+
 def _find_dispatch_site_pass(function: FunctionNode, test_line: int, preferred_tested_names: frozenset[str]) -> DispatchSite | None:
     body = _body_without_docstring(function)
     used_local_names = _function_local_names(function)
+    class_object_names = _function_names_declared_as_class_objects(function)
     children = _statement_list_children_with_fallthrough(body)
     elif_if_ids = frozenset(id(s.orelse[0]) for _c, _i, s, _l, _f in children if isinstance(s, ast.If) and len(s.orelse) == 1 and isinstance(s.orelse[0], ast.If) and s.orelse[0].col_offset == s.col_offset)
     for container, index, stmt, in_loop, ft_returns in children:
-        if isinstance(stmt, ast.If) and (ast_node_covers_line(stmt.test, test_line) or (isinstance(stmt.test, ast.BoolOp) and any(ast_node_covers_line(v, test_line) for v in stmt.test.values))) and (ex := _extract_if_site(container, index, stmt, body, test_line, in_loop_body=in_loop, preferred_tested_names=preferred_tested_names, fallthrough_returns=ft_returns, used_local_names=used_local_names)) is not None and ex.has_single_evaluation_subject():
-            if id(stmt) in elif_if_ids:
-                if ex.replaced_ast_nodes() == (stmt,):
-                    return ElifDispatchSite.wrapping(ex)
-                continue
-            return ex
+        if isinstance(stmt, ast.If) and (ast_node_covers_line(stmt.test, test_line) or (isinstance(stmt.test, ast.BoolOp) and any(ast_node_covers_line(v, test_line) for v in stmt.test.values))):
+            ctx_parse, ssa_idx = _build_block_ssa_parse_test(container, index, class_object_names)
+            if (ex := _extract_if_site(container, index, stmt, body, test_line, in_loop_body=in_loop, preferred_tested_names=preferred_tested_names, fallthrough_returns=ft_returns, used_local_names=used_local_names, parse_test=ctx_parse)) and ex.has_single_evaluation_subject():
+                if id(stmt) in elif_if_ids:
+                    if ex.replaced_ast_nodes() == (stmt,):
+                        return ElifDispatchSite.wrapping(ex)
+                    continue
+                return _maybe_absorb_adjacent_dead_ssa_binding(function, body, container, index, stmt, ex, ssa_idx)
         if isinstance(stmt, ast.Match) and (stmt.lineno == test_line or any(c.pattern.lineno == test_line for c in stmt.cases)) and (ex := _extract_match_site(container, index, stmt, body, in_loop_body=in_loop, fallthrough_returns=ft_returns)) is not None and (not preferred_tested_names or bool(frozenset().union(*(_tested_leaf_names(a.tested_exprs) for a in ex.arms)) & preferred_tested_names)):
             return ex
         if isinstance(stmt, ast.Return) and isinstance((ret := stmt.value), ast.expr):
@@ -2019,7 +2347,9 @@ class ResolvedMethodAnnotations:
                         imp_src = _import_source_for_binding(snapshot, source_module, dest.file_path, name, expected, scanned_module_names)
                     except ValueError:
                         return None
-                    if imp_src is None or snapshot.module_import_graph.introduced_external_roots_for_import_source(importing_file_path=dest.file_path, import_source=imp_src):
+                    if not imp_src or snapshot.module_import_graph.introduced_external_roots_for_import_source(importing_file_path=dest.file_path, import_source=imp_src):
+                        return None
+                    if (imp_file := _imported_file_for_binding(snapshot, expected, scanned_module_names)) and snapshot.module_import_graph.import_would_create_cycle(importing_file_path=dest.file_path, imported_file_path=imp_file):
                         return None
                     needed.setdefault((dest.file_path, imp_src), ModuleImportMutation.from_source(file_path=dest.file_path, import_source=imp_src, rationale=rationale))
             return (expr, needed)
@@ -2086,10 +2416,10 @@ def _class_append_edits(file_path: str, geometry: SourceTextGeometry, node: ast.
             span = (start, end, '\n'.join(f'{indent}{l}' if i > 0 and l else l for i, l in enumerate(member_source.splitlines())))
         else:
             span = (end, end, ''.join(f'\n{indent}{l}' if l else '\n' for l in ('', *member_source.splitlines())))
-        return (geometry.nominal_edit(file_path=file_path, replacements=(SourceTextSpanReplacement.from_offsets(*span),), rationale=rationale),)
+        return tuple(geometry.physical_edits(file_path=file_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=span[0], end_offset=span[1], replacement_source=span[2]),), rationale=rationale))
     body_lines = tuple(f'{indent}{l}\n' if l else '\n' for l in member_source.splitlines())
     if _is_pass_only_class_body(node):
-        return (SourceSpanDeletion(file_path=file_path, span=SourceLineSpan(last.lineno, last.lineno), rationale=rationale), SourceInsertion(file_path=file_path, insertion_line=last.lineno + 1, inserted_lines=body_lines, leading_boundary=SourceInsertionBoundary.NONE, layer=SourceInsertionLayer.CLASS_MEMBER, declared_member_names=member_names, enclosing_header_lines=(node.lineno,), rationale=rationale))
+        return (SourceSpanDeletion(file_path=file_path, span=SourceLineSpan(last.lineno, last.lineno), rationale=rationale), SourceInsertion(file_path=file_path, insertion_line=last.lineno + 1, inserted_lines=body_lines, leading_boundary=SourceInsertionBoundary.PRESERVE, layer=SourceInsertionLayer.CLASS_MEMBER, declared_member_names=member_names, enclosing_header_lines=(node.lineno,), rationale=rationale))
     while last_end_line < len(logical_lines):
         nxt = logical_lines[last_end_line]
         stripped = nxt.lstrip(' \t')
@@ -2391,7 +2721,7 @@ def _upgrade_dispatch_site_to_assigning(function: FunctionNode, site: DispatchSi
         return None
     target_names = tuple(escaping)
     is_single_subject = len(target_names) == 1 and isinstance(site.subject, ast.Name) and site.subject.id == target_names[0]
-    if not (replaced := site.replaced_ast_nodes()) or any(a.embeds_default or a.falls_through_to_default for a in site.arms) or (not is_single_subject and any(n in ('self', 'cls') for n in target_names)) or any(isinstance(n, SCOPE_DECLARATION_NODES) and any(t in n.names for t in target_names) for n in ast.walk(function)):
+    if not (replaced := site.replaced_ast_nodes()) or any(a.embeds_default or a.falls_through_to_default for a in site.arms) or (not is_single_subject and any(n in _RECEIVER_PARAM_NAMES for n in target_names)) or any(isinstance(n, SCOPE_DECLARATION_NODES) and any(t in n.names for t in target_names) for n in ast.walk(function)):
         return None
     all_bodies = (*(a.body for a in site.arms), site.default_body)
     target_set = frozenset(target_names)
@@ -2496,6 +2826,176 @@ class MethodTargetProofABC(ConsumerBranchProofBase, ABC):
     def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
         raise NotImplementedError
 
+def _static_class_tag_on_node(cls_node: ast.ClassDef, attr_name: str) -> tuple[bool, str | None]:
+    if attr_name == 'declared_name':
+        for kw in cls_node.keywords:
+            if kw.arg == 'declared_name':
+                s = constant_str(kw.value)
+                return (True, s if s else None)
+    is_dc = is_dataclass_class(cls_node)
+    for stmt in cls_node.body:
+        if (tgt := single_assign_target(stmt)) and name_id(tgt) == attr_name:
+            assign_st = as_ast(stmt, ast.Assign)
+            if assign_st and not is_dc:
+                if (s := constant_str(assign_st.value)):
+                    return (True, s)
+        if (ann_st := as_ast(stmt, ast.AnnAssign)) and name_id(ann_st.target) == attr_name:
+            if not is_dc or is_classvar_annotation(ann_st.annotation):
+                if ann_st.value and (s := constant_str(ann_st.value)):
+                    return (True, s)
+    return (False, None)
+
+def _derived_affix_tag(class_name: str, affix: str) -> str:
+    has_affix = bool(affix) and class_name.endswith(affix)
+    stem = class_name[:-len(affix)] if (has_affix and len(class_name) > len(affix)) else class_name
+    return _CAMEL_TAG_BOUNDARY_RE.sub('_', stem).lower()
+
+def _resolve_string_tag_arms_for_family(snapshot: CodemodSourceSnapshot, site: DispatchSite, subject_family: frozenset[str]) -> tuple[DispatchSite, list[tuple[str, ...]], list[str]]:
+    NeedsInput.fail_if(len(subject_family) < 2, f'`{ast.unparse(site.subject)}` has no multi-class nominal family for string-tag dispatch', NeededInput.SOURCE_CHANGE)
+    index = snapshot.required_class_family_index
+    compact_classes = snapshot.compact_class_index.classes_by_symbol
+    authority = snapshot.compact_class_index.declared_mro_authority
+    first_decoded = NeedsInput.require_some(_decode_string_tag_arm_key(site.arms[0].arm_key), 'expected string-tag dispatch arm', NeededInput.SOURCE_CHANGE)
+    attr_name = first_decoded[0]
+    cls_nodes: dict[str, ast.ClassDef] = {}
+    for sym in subject_family:
+        if (decl := compact_classes.get(sym)) and decl.file_path in snapshot.sources_by_file_path:
+            cls_nodes[sym] = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(decl.file_path, decl.qualname)).node
+    tags_by_sym: dict[str, str | None] = {}
+    for sym in sorted(subject_family):
+        mro = authority.resolve(sym).mro_type
+        if not mro:
+            raise NeedsInput(f'cannot resolve MRO of `{sym}` for `{attr_name}` tag dispatch', NeededInput.PROOF)
+        sym_node = cls_nodes.get(sym)
+        if not sym_node:
+            raise NeedsInput(f'`{sym}` is outside the writable source snapshot for `{attr_name}` tag dispatch', NeededInput.SOURCE_CHANGE)
+        found, tag_val = _static_class_tag_on_node(sym_node, attr_name)
+        if not found:
+            for anc_decl in mro.declarations[1:]:
+                if (anc_node := cls_nodes.get(anc_decl.symbol)):
+                    anc_found, anc_val = _static_class_tag_on_node(anc_node, attr_name)
+                    if anc_found and anc_val:
+                        found, tag_val = (True, anc_val)
+                        break
+        if not found and attr_name == 'declared_name':
+            inherited_affix: str | None = None
+            is_declared_family = False
+            for d in mro.declarations:
+                if (dn := cls_nodes.get(d.symbol)):
+                    if any(('DeclaredFamily' in ast.unparse(b) for b in dn.bases)) or any((kw.arg in ('declared_name', 'affix') for kw in dn.keywords)):
+                        is_declared_family = True
+                    for kw in dn.keywords:
+                        if kw.arg == 'affix':
+                            if (afx := constant_str(kw.value)) is not None:
+                                inherited_affix = afx
+                            break
+                    if inherited_affix is not None:
+                        break
+            if is_declared_family:
+                is_abs = any((b_src in ('ABC', 'abc.ABC') for b_src in (ast.unparse(b) for b in sym_node.bases))) or bool(compact_classes[sym].abstract_method_names)
+                if not is_abs:
+                    found, tag_val = (True, _derived_affix_tag(sym_node.name, inherited_affix or ''))
+        tags_by_sym[sym] = tag_val if found else None
+    tagged_members = {sym: tag for sym, tag in tags_by_sym.items() if tag}
+    NeedsInput.fail_if(not tagged_members, f'no scanned class in `{ast.unparse(site.subject)}` declares static `{attr_name}` string tags', NeededInput.SOURCE_CHANGE)
+    for sym in sorted(subject_family):
+        has_family_children = bool(frozenset(index.descendant_symbols(sym)) & (subject_family - {sym}))
+        if not has_family_children and sym not in tagged_members:
+            raise NeedsInput(f'leaf class `{sym}` has no static `{attr_name}` tag, so `{attr_name}` dispatch cannot be proved exhaustive', NeededInput.PROOF)
+    all_tagged_syms = frozenset(tagged_members)
+    updated_arms: list[TypeTestArm] = []
+    resolved_arm_symbols: list[tuple[str, ...]] = []
+    all_tested_symbols: list[str] = []
+    for arm in site.arms:
+        decoded = NeedsInput.require_some(_decode_string_tag_arm_key(arm.arm_key), 'mixed tag and non-tag dispatch arms are unsupported', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(decoded[0] != attr_name or not decoded[1], 'mixed tag and non-tag dispatch arms are unsupported', NeededInput.SOURCE_CHANGE)
+        literals = decoded[1]
+        for lit in literals:
+            if not any((t == lit for t in tagged_members.values())):
+                raise NeedsInput(f'`{attr_name}` literal {lit!r} does not match any scanned member of `{ast.unparse(site.subject)}`', NeededInput.SOURCE_CHANGE)
+        matched = frozenset((sym for sym, t in tagged_members.items() if t in literals))
+        valid_covers: set[str] = set()
+        for cand in subject_family:
+            closure_tagged = frozenset((cand, *index.descendant_symbols(cand))) & all_tagged_syms
+            if not closure_tagged or not (closure_tagged <= matched):
+                continue
+            if cand in tagged_members and cand not in matched:
+                continue
+            if closure_tagged == all_tagged_syms and matched != all_tagged_syms:
+                continue
+            if matched == all_tagged_syms and len(subject_family) > 1:
+                if not (frozenset(index.ancestor_symbols(cand)) & subject_family):
+                    continue
+            valid_covers.add(cand)
+        maximal_covers = tuple(sorted((c for c in valid_covers if not (frozenset(index.ancestor_symbols(c)) & valid_covers))))
+        covered_union = frozenset().union(*(frozenset((c, *index.descendant_symbols(c))) & all_tagged_syms for c in maximal_covers)) if maximal_covers else frozenset()
+        exact_cover = bool(maximal_covers) and covered_union == matched
+        unmatched_tags = all_tagged_syms - matched
+        disjoint_from_unmatched = all((not (frozenset((c, *index.descendant_symbols(c))) & unmatched_tags) for c in maximal_covers))
+        if exact_cover and disjoint_from_unmatched:
+            chosen_syms = maximal_covers
+            is_exact = False
+        else:
+            chosen_syms = tuple(sorted(matched))
+            is_exact = True
+        updated_arms.append(replace(arm, exact=is_exact, arm_key=None))
+        resolved_arm_symbols.append(chosen_syms)
+        all_tested_symbols.extend(chosen_syms)
+    return (replace(site, arms=tuple(updated_arms)), resolved_arm_symbols, all_tested_symbols)
+
+def _extract_subject_narrowing_alias(first_stmt: ast.stmt, subject_dump: str) -> str | None:
+    pair = _extract_named_value_binding(first_stmt)
+    if not pair:
+        return None
+    alias_name, rhs = pair
+    if alias_name in _RECEIVER_PARAM_NAMES:
+        return None
+    if ast.dump(rhs) == subject_dump:
+        return alias_name
+    call = as_ast(rhs, ast.Call)
+    if not call or call.keywords:
+        return None
+    if len(call.args) != 2 or ast.dump(call.args[1]) != subject_dump:
+        return None
+    if name_id(call.func) == 'cast':
+        return alias_name
+    cattr = as_ast(call.func, ast.Attribute)
+    return alias_name if (cattr and cattr.attr == 'cast') else None
+
+def _unwrap_body_leading_subject_alias(body: tuple[ast.stmt, ...], subject: ast.expr, subject_dump: str, escaping_names: frozenset[str]) -> tuple[ast.stmt, ...]:
+    if len(body) < 2:
+        return body
+    alias_name = _extract_subject_narrowing_alias(body[0], subject_dump)
+    if not alias_name or alias_name in escaping_names:
+        return body
+    if alias_name in names_stored_in(body[1:]):
+        return body
+    def _replace_alias_load(n: ast.AST) -> ast.AST | None:
+        nm_node = as_ast(n, ast.Name)
+        if not nm_node or not is_ast(nm_node.ctx, ast.Load):
+            return None
+        return copy.deepcopy(subject) if nm_node.id == alias_name else None
+    return _transform_stmts(body[1:], _replace_alias_load)
+
+def _unwrap_leading_narrowing_aliases(function: FunctionNode, site: DispatchSite) -> DispatchSite:
+    if not _is_pure_subject(site.subject):
+        return site
+    subject_dump = ast.dump(site.subject)
+    escaping = frozenset(escaping_local_stores(function, site.replaced_ast_nodes(), (*(a.body for a in site.arms), site.default_body)))
+    new_arms: list[TypeTestArm] = []
+    changed = False
+    for arm in site.arms:
+        unwrapped = _unwrap_body_leading_subject_alias(arm.body, site.subject, subject_dump, escaping)
+        if unwrapped is not arm.body:
+            changed = True
+            new_arms.append(replace(arm, body=unwrapped))
+        else:
+            new_arms.append(arm)
+    new_default = _unwrap_body_leading_subject_alias(site.default_body, site.subject, subject_dump, escaping)
+    if new_default is not site.default_body:
+        changed = True
+    return site.with_unwrapped_arm_bodies(tuple(new_arms), new_default) if changed else site
+
 @dataclass(frozen=True, kw_only=True)
 class TypeTestDispatchProof(MethodTargetProofABC):
     site: DispatchSite
@@ -2548,23 +3048,37 @@ class TypeTestDispatchProof(MethodTargetProofABC):
         index = snapshot.required_class_family_index
         classes_by_symbol = index.classes_by_symbol
         resolver = AnsweredMethod(snapshot, base_selection.resolver_class(snapshot), function)
-        resolved_arm_symbols: list[tuple[str, ...]] = []
-        all_tested_symbols: list[str] = []
-        for arm in site.arms:
-            arm_syms: list[str] = []
-            for expr in arm.tested_exprs:
-                if (sym := resolver.class_symbol(source_path, expr, cast(dict[ast.AST, ast.AST], parents))) is None or sym not in classes_by_symbol:
-                    raise NeedsInput(f'`{ast.unparse(expr)}` is not a class declared in the scan', NeededInput.SOURCE_CHANGE)
-                arm_syms.append(sym)
-                all_tested_symbols.append(sym)
-            resolved_arm_symbols.append(tuple(arm_syms))
+        has_string_tag_arms = any(bool(_decode_string_tag_arm_key(arm.arm_key)) for arm in site.arms)
+        if has_string_tag_arms:
+            try:
+                subject_roots = _resolve_subject_roots(snapshot, resolver, enclosure, function, site, parents, source_path)
+            except ValueError:
+                if site.kind.receiver == 'self':
+                    site = replace(site, kind=ClassDispatchKind())
+                    subject_roots = _resolve_subject_roots(snapshot, resolver, enclosure, function, site, parents, source_path)
+                else:
+                    raise
+            subject_family = frozenset().union(*(frozenset.intersection(*(frozenset((s, *index.descendant_symbols(s))) for s in br)) for br in subject_roots))
+            site, resolved_arm_symbols, all_tested_symbols = _resolve_string_tag_arms_for_family(snapshot, site, subject_family)
+        else:
+            resolved_arm_symbols = []
+            all_tested_symbols = []
+            for arm in site.arms:
+                arm_syms: list[str] = []
+                for expr in arm.tested_exprs:
+                    if not (sym := resolver.class_symbol(source_path, expr, cast(dict[ast.AST, ast.AST], parents))) or sym not in classes_by_symbol:
+                        raise NeedsInput(f'`{ast.unparse(expr)}` is not a class declared in the scan', NeededInput.SOURCE_CHANGE)
+                    arm_syms.append(sym)
+                    all_tested_symbols.append(sym)
+                resolved_arm_symbols.append(tuple(arm_syms))
+            subject_roots = _resolve_subject_roots(snapshot, resolver, enclosure, function, site, parents, source_path)
+            subject_family = frozenset().union(*(frozenset.intersection(*(frozenset((s, *index.descendant_symbols(s))) for s in br)) for br in subject_roots))
         NeedsInput.fail_if(required_tested_symbols and not frozenset(required_tested_symbols).issubset(all_tested_symbols), f'type test at {source_path}:{test_line} is not a pushable dispatch shape', NeededInput.SOURCE_CHANGE)
-        subject_roots = _resolve_subject_roots(snapshot, resolver, enclosure, function, site, parents, source_path)
-        subject_family = frozenset().union(*(frozenset.intersection(*(frozenset((s, *index.descendant_symbols(s))) for s in br)) for br in subject_roots))
         base, base_symbol = base_selection.select_base(snapshot, subject_roots, site.arms, resolved_arm_symbols, ast.unparse(site.subject))
         NeedsInput.fail_if(PythonSourcePathPolicy.crosses_test_to_production_boundary(source_path, base.file_path) or any(PythonSourcePathPolicy.crosses_test_to_production_boundary(source_path, classes_by_symbol[s].file_path) for s in all_tested_symbols), f'test module {source_path} cannot push dispatch `{method_name}` onto production class `{base.qualname}` in {base.file_path}', NeededInput.SOURCE_CHANGE)
+        site = _unwrap_leading_narrowing_aliases(function, site)
         folds_onto_base = len(site.arms) == 1 and resolved_arm_symbols == [(base_symbol,)] and not site.arms[0].exact and site.arms[0].embeds_default
-        if site.checks_local_store_escapes and not folds_onto_base and (escaping := escaping_local_stores(function, site.replaced_ast_nodes(), (*(a.body for a in site.arms), site.default_body))) and (upgraded := _upgrade_dispatch_site_to_assigning(function, site, escaping)) is not None:
+        if site.checks_local_store_escapes and not folds_onto_base and (escaping := escaping_local_stores(function, site.replaced_ast_nodes(), (*(a.body for a in site.arms), site.default_body))) and (upgraded := _upgrade_dispatch_site_to_assigning(function, site, escaping)):
             site = upgraded
         all_site_bodies = (*(a.body for a in site.arms), site.default_body)
         if not folds_onto_base and not isinstance(function, ast.AsyncFunctionDef) and any(_has_top_level_yield(b) for b in all_site_bodies) and not any(isinstance(n, ast.Return) and n.value is not None for b in all_site_bodies for n, _ in _iter_arm_scope_nodes(b)) and (upgraded_y := site.with_yielding_arms(tuple(replace(a, body=_ensure_generator_body(a.body)) for a in site.arms), _ensure_generator_body(site.default_body))) is not None:
@@ -2867,7 +3381,7 @@ class TypeTestDispatchProof(MethodTargetProofABC):
         target_edits, target_retained = self.method_target.member_and_import_edits(self, snapshot, geometry, param_names, rationale)
         retained = set(names_loaded_in_source(line_indent + rep_text)) | set(target_retained)
         obsolete = (*self.site.tested_expr_nodes(), *self.site.replaced_ast_nodes())
-        return (src_geom.nominal_edit(file_path=self.source_path, replacements=(SourceTextSpanReplacement.from_offsets(start, end, rep_text),), rationale=rationale), *target_edits, *obsolete_import_edits(snapshot, self.source_path, obsolete, rationale, retained_names=frozenset(retained)))
+        return (*src_geom.physical_edits(file_path=self.source_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=rep_text),), rationale=rationale), *target_edits, *obsolete_import_edits(snapshot, self.source_path, obsolete, rationale, retained_names=frozenset(retained)))
 
 def _enclosing_comprehension_locals(node: ast.AST, function: FunctionNode, parents: AstParentIndex) -> frozenset[str]:
     names: set[str] = set()
@@ -2924,7 +3438,7 @@ class TautologicalTypeTestProof:
         geom = SourceTextGeometry(snapshot.sources_by_file_path[self.source_path])
         if not (line_indent := geom.source[geom.source.rfind('\n', 0, self.replace_start) + 1:self.replace_start]).isspace():
             line_indent = ''
-        return (geom.nominal_edit(file_path=self.source_path, replacements=(SourceTextSpanReplacement.from_offsets(self.replace_start, self.replace_end, self.replacement_text),), rationale=rationale), *obsolete_import_edits(snapshot, self.source_path, self.obsolete_nodes, rationale, retained_names=frozenset(names_loaded_in_source(line_indent + self.replacement_text)) if self.replacement_text else frozenset()))
+        return (*geom.physical_edits(file_path=self.source_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=self.replace_start, end_offset=self.replace_end, replacement_source=self.replacement_text),), rationale=rationale), *obsolete_import_edits(snapshot, self.source_path, self.obsolete_nodes, rationale, retained_names=frozenset(names_loaded_in_source(line_indent + self.replacement_text)) if self.replacement_text else frozenset()))
     def rationale(self) -> str:
         return f'Removes the tautological `{self.tested_qualname}` type test in `{self.function_name}` because its subject is already proved to inherit `{self.tested_qualname}`.'
 
