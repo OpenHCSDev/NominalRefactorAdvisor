@@ -1,4 +1,5 @@
 from __future__ import annotations
+from metaclass_registry.mro_dispatch import MroDispatch, handles
 from nominal_refactor_advisor.detectors._non_nominal_and_codec_guards import is_non_nominal_exception_allowed
 from nominal_refactor_advisor.ast_tools import collected_family
 import ast
@@ -217,6 +218,198 @@ def _collect_fn_seals(fn: ast.FunctionDef | ast.AsyncFunctionDef, fn_nodes: Sequ
                 if (caught_set & _BROAD_EXCEPT_NAMES or (wraps_decoder and (caught_set & _LOOKUP_EXCEPT_NAMES) and not (caught_set & _IO_DESER_EXCEPT_NAMES))) and (fallback_kind := _silent_handler_fallback_kind(handler.body)) is not None:
                     silent_excepts.append(SilentExceptSiteRecord(caught, fallback_kind, wraps_decoder, SourceLocation(file_path, handler.lineno, fn.name)))
 
+
+class _EmptyDictProbe(MroDispatch):
+    def __init__(self) -> None:
+        self.is_empty_dict = False
+
+    @handles(ast.Dict)
+    def dict_node(self, node: ast.Dict) -> None:
+        self.is_empty_dict = len(node.keys) == 0
+
+    @handles(object)
+    def other(self, node: object) -> None:
+        del node
+
+    @classmethod
+    def matches(cls, node: ast.AST) -> bool:
+        probe = cls()
+        probe.dispatch_sync(node)
+        return probe.is_empty_dict
+
+
+class _StringValueCollector(MroDispatch):
+    def __init__(self) -> None:
+        self.texts: list[str] = []
+
+    @handles(str)
+    def str_val(self, val: str) -> None:
+        self.texts.append(val)
+
+    @handles(object)
+    def other(self, val: object) -> None:
+        del val
+
+
+class _StringConstantProbe(MroDispatch):
+    def __init__(self) -> None:
+        self.texts: list[str] = []
+
+    @handles(ast.Constant)
+    def constant_node(self, node: ast.Constant) -> None:
+        val_probe = _StringValueCollector()
+        val_probe.dispatch_sync(node.value)
+        self.texts.extend(val_probe.texts)
+
+    @handles(object)
+    def other(self, node: object) -> None:
+        del node
+
+    @classmethod
+    def values_of(cls, node: ast.AST) -> list[str]:
+        probe = cls()
+        probe.dispatch_sync(node)
+        return probe.texts
+
+
+class _StarredCarrierTupleProbe(MroDispatch):
+    def __init__(self) -> None:
+        self.has_starred = False
+        self.has_anchor = False
+
+    @handles(ast.Starred)
+    def starred_elt(self, node: ast.Starred) -> None:
+        del node
+        self.has_starred = True
+
+    @handles(ast.Tuple)
+    def tuple_node(self, node: ast.Tuple) -> None:
+        for elt in node.elts:
+            self.dispatch_sync(elt)
+
+    @handles(object)
+    def anchor_elt(self, node: object) -> None:
+        del node
+        self.has_anchor = True
+
+    @classmethod
+    def matches(cls, node: ast.AST) -> bool:
+        probe = cls()
+        unparsed = ast.unparse(node)
+        if unparsed.startswith("(") or "," in unparsed:
+            probe.dispatch_sync(node)
+        return probe.has_starred and probe.has_anchor
+
+
+class _DunderNewReceiver(MroDispatch):
+    def __init__(self) -> None:
+        self.kinds: list[str] = []
+
+    @handles(ast.Attribute)
+    def attr_node(self, node: ast.Attribute) -> None:
+        if node.attr != "__new__":
+            return
+        target = ast.unparse(node.value)
+        if target == "type":
+            self.kinds.append("type.__new__")
+        elif target.startswith("super("):
+            self.kinds.append("super.__new__")
+
+    @handles(object)
+    def other(self, node: object) -> None:
+        del node
+
+    @classmethod
+    def kinds_of(cls, node: ast.AST) -> list[str]:
+        probe = cls()
+        probe.dispatch_sync(node)
+        return probe.kinds
+
+
+class _NewCallProbe(MroDispatch):
+    def __init__(self, *, in_metaclass: bool, file_path: str) -> None:
+        self.in_metaclass = in_metaclass
+        self.file_path = file_path
+        self.found: list[DynamicClassFactorySiteRecord] = []
+
+    def _is_authenticated_mro_projection(
+        self,
+        receiver: str,
+        const_names: list[str],
+        bases_arg: ast.AST,
+        ns_arg: ast.AST,
+    ) -> bool:
+        if receiver != "super.__new__" or not self.in_metaclass:
+            return False
+        if const_names or not _EmptyDictProbe.matches(ns_arg):
+            return False
+        return _StarredCarrierTupleProbe.matches(bases_arg)
+
+    @handles(ast.Call)
+    def call_node(self, node: ast.Call) -> None:
+        if len(node.args) != 4 or node.keywords:
+            return
+        for receiver in _DunderNewReceiver.kinds_of(node.func):
+            _, name_arg, bases_arg, ns_arg = node.args
+            const_names = _StringConstantProbe.values_of(name_arg)
+            if self._is_authenticated_mro_projection(receiver, const_names, bases_arg, ns_arg):
+                return
+            synth_name = const_names[0] if const_names else receiver
+            self.found.append(
+                DynamicClassFactorySiteRecord(
+                    receiver,
+                    synth_name,
+                    SourceLocation(self.file_path, node.lineno, synth_name),
+                )
+            )
+
+    @handles(object)
+    def other(self, node: object) -> None:
+        del node
+
+
+class _MetaclassNewCallExtractor(MroDispatch):
+    """Audits 4-arg ``type.__new__`` and metaclass ``super().__new__`` calls outside ``def __new__``."""
+
+    _METACLASS_BASES = frozenset({"type", "ABCMeta"})
+
+    def __init__(self, *, file_path: str) -> None:
+        self.file_path = file_path
+        self.in_metaclass = False
+        self.in_dunder_new = False
+        self.records: list[DynamicClassFactorySiteRecord] = []
+
+    @handles(ast.Module)
+    def visit_module(self, node: ast.Module) -> None:
+        for stmt in node.body:
+            self.dispatch_sync(stmt)
+
+    @handles(ast.ClassDef)
+    def visit_class(self, node: ast.ClassDef) -> None:
+        prev_meta = self.in_metaclass
+        self.in_metaclass = any(
+            _annotation_simple_name(base) in self._METACLASS_BASES for base in node.bases
+        )
+        for item in node.body:
+            self.dispatch_sync(item)
+        self.in_metaclass = prev_meta
+
+    @handles(ast.FunctionDef, ast.AsyncFunctionDef)
+    def visit_fn(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        prev_new = self.in_dunder_new
+        self.in_dunder_new = prev_new or (self.in_metaclass and node.name == "__new__")
+        if not self.in_dunder_new:
+            for sub in fast_ast_nodes(node):
+                if sub is not node:
+                    probe = _NewCallProbe(in_metaclass=self.in_metaclass, file_path=self.file_path)
+                    probe.dispatch_sync(sub)
+                    self.records.extend(probe.found)
+        self.in_dunder_new = prev_new
+
+    @handles(object)
+    def visit_other(self, node: object) -> None:
+        del node
+
 def _anti_cheat_seals_module_family_collect(parsed_module: ParsedModule) -> list[AntiCheatSealsModuleProjection]:
     if is_test_module_path(parsed_module.file_path):
         return []
@@ -295,6 +488,12 @@ def _anti_cheat_seals_module_family_collect(parsed_module: ParsedModule) -> list
                         _collect_fn_seals(stmt, stmt_nodes, enclosing_class_name=None, file_path=file_path, has_reflection=has_reflection, has_except=has_except, reflections=reflections, silent_excepts=silent_excepts)
                     if p0_arg and tname and (priv_attrs := sorted({n.attr for n in stmt_nodes if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and (n.value.id == p0_arg) and n.attr.startswith('_') and (not (n.attr.startswith('__') and n.attr.endswith('__')))})):
                         free_funcs.append(PrivateAttrFreeFuncRecord(stmt.name, SourceLocation(file_path, stmt.lineno, stmt.name), tname, tuple(priv_attrs)))
+    meta_new_extractor = _MetaclassNewCallExtractor(file_path=file_path)
+    meta_new_extractor.dispatch_sync(parsed_module.module)
+    for rec in meta_new_extractor.records:
+        if rec.location.line not in seen_dyn_lines:
+            seen_dyn_lines.add(rec.location.line)
+            dyn_factories.append(rec)
     visit_body(parsed_module.module.body, ())
     dedup_excepts = tuple({(e.location.file_path, e.location.line): e for e in reversed(silent_excepts)}.values())[::-1]
     dedup_refs = tuple({(r.location.file_path, r.location.line, r.attr_literal): r for r in reversed(reflections)}.values())[::-1]
