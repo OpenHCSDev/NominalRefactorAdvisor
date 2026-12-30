@@ -3018,18 +3018,18 @@ def run_diff_base_analysis(requested_paths: Sequence[Path], *, base_ref: str, co
                             head_findings = tuple((_normalize_finding_paths(finding, repo_root) for finding in head_findings_raw))
                             if preloaded_normalized_base is not None or base_scope is None:
                                 head_class_index_holder.index()
-                        needs_fresh_base = preloaded_normalized_base is None and base_scope is not None
-                        base_shared_ids = frozenset((id(module) for module in base_modules.modules)) if needs_fresh_base else frozenset()
-                        deferred_head_batch_releases: tuple[ParsedModule, ...] = tuple((module for module in head_modules.modules if id(module) not in base_shared_ids)) if needs_fresh_base and head_scope is not None else ()
-                        release_differing_head_batches_now = needs_fresh_base and head_scope is None
-                        for module in head_modules.modules:
-                            module.release_transient_ast_caches()
-                            if release_differing_head_batches_now and id(module) not in base_shared_ids:
-                                module.release_family_batches()
-                        if needs_fresh_base:
-                            ResidentRepoStore.trim_between_sides()
-                            gc.collect(1)
-                            release_process_heap_pages()
+                    needs_fresh_base = preloaded_normalized_base is None and base_scope is not None
+                    base_shared_ids = frozenset((id(module) for module in base_modules.modules)) if needs_fresh_base else frozenset()
+                    deferred_head_batch_releases: tuple[ParsedModule, ...] = tuple((module for module in head_modules.modules if id(module) not in base_shared_ids)) if needs_fresh_base and head_scope is not None else ()
+                    release_differing_head_batches_now = needs_fresh_base and head_scope is None
+                    for module in head_modules.modules:
+                        module.release_transient_ast_caches()
+                        if release_differing_head_batches_now and id(module) not in base_shared_ids:
+                            module.release_family_batches()
+                    if needs_fresh_base:
+                        ResidentRepoStore.trim_between_sides()
+                        gc.collect(1)
+                        release_process_heap_pages()
                     head_seconds = round(head_preparation_seconds + time.perf_counter() - t_head_analysis, 3)
                     t_base = time.perf_counter()
                     if base_scope is None:
