@@ -54,7 +54,7 @@ from nominal_refactor_advisor.relocation_escape_observations import ScanModule, 
 from nominal_refactor_advisor.relocation_observations import scoped_definitions
 from nominal_refactor_advisor.restated_fact_observations import RestatingSiteModule
 from nominal_refactor_advisor.semantic_algebra import UndirectedGraph, VertexIndexEdge
-from nominal_refactor_advisor.semantic_match import as_ast, base_simple_name
+from nominal_refactor_advisor.semantic_match import as_ast, base_simple_name, is_ast, statements_after_docstring
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
 from nominal_refactor_advisor.source_location import SourceLocation
@@ -995,9 +995,14 @@ def _register_call_target_and_arg(dec: ast.expr) -> tuple[str, ast.expr] | None:
     if isinstance(func, ast.Attribute) and func.attr == 'register' and isinstance(func.value, ast.Name):
         return (func.value.id, dec.args[0])
     return None
+def _normalized_dispatch_body_sig(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
+    stmts = [st for st in statements_after_docstring(fn.body) if not is_ast(st, ast.Delete)]
+    return '|'.join(ast.dump(st, include_attributes=False) for st in stmts)
+
+
 def _collect_module_singledispatch_sites(module: ParsedModule) -> tuple[OwnedSingleDispatchSite, ...]:
     if 'singledispatch' not in module.source: return ()
-    dispatchers: dict[str, tuple[int, str, bool, bool]] = {}
+    dispatchers: dict[str, tuple[int, str, bool, bool, str]] = {}
     registered_by_dispatcher: dict[str, list[tuple[tuple[str, ...], int]]] = defaultdict(list)
     def _visit_block(statements: Sequence[ast.stmt], *, enclosing_class: str | None=None) -> None:
         for stmt in statements:
@@ -1014,19 +1019,24 @@ def _collect_module_singledispatch_sites(module: ParsedModule) -> tuple[OwnedSin
                         dec_name,
                         is_method,
                         _is_object_fallback_dispatcher(stmt, is_method=is_method),
+
+                        _normalized_dispatch_body_sig(stmt),
                     )
                     continue
                 if (reg_call := _register_call_target_and_arg(dec)) is not None:
                     base_name, first_arg = reg_call
                     target_name = f'{enclosing_class}.{base_name}' if enclosing_class is not None and f'{enclosing_class}.{base_name}' in dispatchers else base_name
-                    for chain in _extract_registered_type_chains(first_arg):
-                        registered_by_dispatcher[target_name].append((chain, stmt.lineno))
+                    base_sig = dispatchers[target_name][4] if target_name in dispatchers else None
+                    if base_sig is None or _normalized_dispatch_body_sig(stmt) != base_sig:
+                        for chain in _extract_registered_type_chains(first_arg):
+                            registered_by_dispatcher[target_name].append((chain, stmt.lineno))
                 elif isinstance(dec, ast.Attribute) and dec.attr == 'register' and isinstance(dec.value, ast.Name):
                     target_name = f'{enclosing_class}.{dec.value.id}' if enclosing_class is not None and f'{enclosing_class}.{dec.value.id}' in dispatchers else dec.value.id
                     is_m = dispatchers[target_name][2] if target_name in dispatchers else enclosing_class is not None
                     if (ann := _first_dispatched_parameter_annotation(stmt, is_method=is_m)) is not None:
-                        for chain in _extract_registered_type_chains(ann):
-                            registered_by_dispatcher[target_name].append((chain, stmt.lineno))
+                        if target_name not in dispatchers or _normalized_dispatch_body_sig(stmt) != dispatchers[target_name][4]:
+                            for chain in _extract_registered_type_chains(ann):
+                                registered_by_dispatcher[target_name].append((chain, stmt.lineno))
     _visit_block(module.module.body)
     return tuple(
         OwnedSingleDispatchSite(
@@ -1041,7 +1051,7 @@ def _collect_module_singledispatch_sites(module: ParsedModule) -> tuple[OwnedSin
             registered_targets=tuple(regs),
             base_dispatches_object_fallback=is_obj_fallback,
         )
-        for dispatcher_name, (line, decorator_name, _is_method, is_obj_fallback) in sorted(
+        for dispatcher_name, (line, decorator_name, _is_method, is_obj_fallback, _base_sig) in sorted(
             dispatchers.items(), key=lambda item: (item[1][0], item[0])
         )
         if (regs := registered_by_dispatcher.get(dispatcher_name, ()))

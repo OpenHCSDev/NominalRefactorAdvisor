@@ -246,6 +246,7 @@ class QueryClassRecord(QueryDeclaration):
     method_digests: tuple[tuple[str, str], ...] = ()
     instance_fields: tuple[InstanceFieldTuple, ...] = ()
     is_dynamic_factory: bool = False
+    has_subclass_kwargs: bool = False
     def declarations_named(self, name): return tuple((member for member in self.members if member[0] == name))
     def member_named(self, name): return None if not (declarations := self.declarations_named(name)) else next((member for member in reversed(declarations) if member[5]), declarations[0])
     def member_signatures(self, name): return tuple((member[3] for member in self.declarations_named(name) if member[5]))

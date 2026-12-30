@@ -2,6 +2,7 @@ from __future__ import annotations
 from nominal_refactor_advisor.ast_tools import collected_family
 from dataclasses import dataclass
 import ast
+from functools import singledispatch
 import re
 from abc import abstractmethod
 from collections import defaultdict
@@ -117,6 +118,7 @@ class IdenBoundaryModuleProjection(FastSlottedState):
     replace_kwarg_writes: tuple[tuple[str, frozenset[str]], ...] = ()
     class_field_type_names: tuple[tuple[str, tuple[str, ...]], ...] = ()
     branched_attr_sites: tuple[tuple[str, str, SourceLocation], ...] = ()
+    substantive_attr_reads: frozenset[str] = frozenset()
 
 def _meaningful_tokens(name: str) -> frozenset[str]:
     return frozenset((tok for tok in name.strip('_').lower().split('_') if len(tok) >= 3 and tok not in _COMMON_STOP_TOKENS))
@@ -282,6 +284,28 @@ def _collect_class_info(stmt: ast.ClassDef, *, class_symbol: str, file_path: str
         carrier_classes.append(CarrierClassRecord(class_symbol, SourceLocation(file_path, stmt.lineno, stmt.name), tuple(dict.fromkeys(instance_fields)), is_excluded_carrier, uses_reflection, tuple(dict.fromkeys(annotated_fields))))
     return is_nominal_record
 
+@singledispatch
+def _mark_inert_display_nodes(node: ast.AST, out: set[int]) -> None:
+    del node, out
+
+
+@_mark_inert_display_nodes.register(ast.FormattedValue)
+def _(node: ast.FormattedValue, out: set[int]) -> None:
+    out.update(id(sub) for sub in fast_ast_nodes(node.value))
+
+
+def _is_unary_display_call(node: ast.Call) -> bool:
+    if _base_simple_name(node.func) not in {'str', 'repr', 'ascii'}:
+        return False
+    return len(node.args) == 1 and not node.keywords
+
+
+@_mark_inert_display_nodes.register(ast.Call)
+def _(node: ast.Call, out: set[int]) -> None:
+    if _is_unary_display_call(node):
+        out.update(id(sub) for sub in fast_ast_nodes(node.args[0]))
+
+
 def _iden_boundary_module_family_collect(parsed_module: ParsedModule) -> list[IdenBoundaryModuleProjection]:
     if is_test_module_path(parsed_module.file_path):
         return []
@@ -346,9 +370,15 @@ def _iden_boundary_module_family_collect(parsed_module: ParsedModule) -> list[Id
                 _record_scope_boundary_facts(stmt, file_path, {}, enclosing_attr_types, replace_kwarg_writes, branched_attr_sites)
     visit_body(parsed_module.module.body, (), False)
     mod_nodes = fast_ast_nodes(parsed_module.module)
+    inert_display_attr_ids: set[int] = set()
+    for node in mod_nodes:
+        _mark_inert_display_nodes(node, inert_display_attr_ids)
+    substantive_attr_reads: set[str] = set()
     for node in mod_nodes:
         if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
             attr_load_reads.add(node.attr)
+            if id(node) not in inert_display_attr_ids:
+                substantive_attr_reads.add(node.attr)
         elif isinstance(node, ast.Constant) and isinstance((val := node.value), str) and val and (len(val) <= 64) and (' ' not in val):
             string_literals.add(val)
         elif isinstance(node, ast.Call) and node.args and (arg_name := _base_simple_name(node.args[0])):
@@ -356,7 +386,7 @@ def _iden_boundary_module_family_collect(parsed_module: ParsedModule) -> list[Id
                 reflected_class_names.add(arg_name)
             elif called in DATACLASS_PROJECTOR_CALL_NAMES:
                 projected_target_names.add(arg_name)
-    return [IdenBoundaryModuleProjection(file_path, mod_name, tuple(nominal_schemas), tuple(dict_read_groups), tuple(carrier_classes), tuple(dead_derived_reads), tuple(emission_calls), frozenset(non_init_attr_writes), frozenset(attr_load_reads), frozenset(string_literals), frozenset(reflected_class_names), tuple(class_bool_flags), tuple(((a, loc) for a, _r, loc in branched_attr_sites)), tuple(_collect_unit_scope_sites(mod_nodes, file_path)), frozenset(reflected_owner_symbols), frozenset(projected_target_names), tuple(replace_kwarg_writes), tuple(class_field_type_names), tuple(branched_attr_sites))]
+    return [IdenBoundaryModuleProjection(file_path, mod_name, tuple(nominal_schemas), tuple(dict_read_groups), tuple(carrier_classes), tuple(dead_derived_reads), tuple(emission_calls), frozenset(non_init_attr_writes), frozenset(attr_load_reads), frozenset(string_literals), frozenset(reflected_class_names), tuple(class_bool_flags), tuple(((a, loc) for a, _r, loc in branched_attr_sites)), tuple(_collect_unit_scope_sites(mod_nodes, file_path)), frozenset(reflected_owner_symbols), frozenset(projected_target_names), tuple(replace_kwarg_writes), tuple(class_field_type_names), tuple(branched_attr_sites), frozenset(substantive_attr_reads))]
 IdenBoundaryModuleFamily = collected_family('IdenBoundaryModuleFamily', _iden_boundary_module_family_collect, item_type=IdenBoundaryModuleProjection, focused_report_local_only=False)
 
 
@@ -370,7 +400,7 @@ class StringlyTypedWireReadDetector(SingleProjectionSpecDetector[IdenBoundaryMod
         for sym, cls in class_index.classes_by_symbol.items():
             names = ancestor_names_by_class[cls.simple_name]
             names.add(cls.simple_name)
-            names.update((anc.simple_name for anc_sym in class_index.ancestor_symbols(sym) if (anc := class_index.class_for(anc_sym)) is not None))
+            names.update(anc.simple_name for anc in class_index.ancestor_classes(sym))
         schemas_by_key: dict[str, list[NominalSchemaRecord]] = defaultdict(list)
         for schema in schemas:
             for key in schema.field_names: schemas_by_key[key].append(schema)
@@ -526,10 +556,12 @@ class MisplacedCarrierFieldDetector(_CarrierFieldBoundaryDetector):
     finding_spec = finding_spec_template(PatternId.MISPLACED_CARRIER_FIELD, 'Lower-layer carrier record parks fields consumed only in upper layer(s)', 'relocate upper-layer-only fields off the lower-layer carrier record into the upper-layer package(s) that consume them', 'a carrier record whose own package reads other fields of the record, while one or more declared fields have zero readers in the defining package/stratum and all readers live in distinct upper package(s)/stratum(s)', 'Parking upper-layer-only fields on a lower-layer carrier record forces lower layers to bridge or erase upper-layer types; relocate the field group to the upper-layer package(s) that actually read it.', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE), (ObservationTag.ATTRIBUTE_PROBE,))
     def _match_carrier_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[IdenBoundaryModuleProjection], in_scope_paths: frozenset[str], effective_reflected: frozenset[str], projected_reads: dict[str, set[str]]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
         reader_mods_by_attr: dict[str, set[str]] = defaultdict(set, {f: set(ms) for f, ms in projected_reads.items()})
+        substantive_mods_by_attr: dict[str, set[str]] = defaultdict(set, {f: set(ms) for f, ms in projected_reads.items()})
         declared_pkgs_by_field: dict[str, set[str]] = defaultdict(set)
         for proj in projections:
             pkg = package_of_module(proj.module_name) or proj.module_name
             for attr in proj.attr_load_reads: reader_mods_by_attr[attr].add(proj.module_name)
+            for attr in (proj.substantive_attr_reads or proj.attr_load_reads): substantive_mods_by_attr[attr].add(proj.module_name)
             for c in proj.carrier_classes:
                 if not (c.is_excluded_carrier or c.uses_reflection):
                     for f in c.declared_fields: declared_pkgs_by_field[f].add(pkg)
@@ -545,7 +577,7 @@ class MisplacedCarrierFieldDetector(_CarrierFieldBoundaryDetector):
                 if not any(((rpkg := package_of_module(rm)) == owner_pkg or rpkg.startswith(f'{owner_pkg}.') for f in c.declared_fields for rm in reader_mods_by_attr.get(f, ()))): continue
                 misplaced, ext_mods, ext_pkgs = ([], set(), set())
                 for f in c.declared_fields:
-                    if f.startswith('_') or not (readers := reader_mods_by_attr.get(f, set())): continue
+                    if f.startswith('_') or not (readers := (substantive_mods_by_attr.get(f) or reader_mods_by_attr.get(f, set()))): continue
                     field_pkgs: set[str] = set()
                     in_owner_layer = False
                     for rm in readers:

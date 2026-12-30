@@ -1116,6 +1116,9 @@ class ClassDeclarationIndex(Generic[ClassDeclarationT]):
     def competing_file_paths_for(self, *, file_path: str, qualname: str) -> tuple[str, ...]:
         return tuple(sorted({record.file_path for record in self.classes_by_symbol.values() if record.qualname == qualname and record.file_path != file_path} | {path for path in self.duplicate_file_paths_by_qualname.get(qualname, ()) if path != file_path}))
     def ancestor_symbols(self, class_symbol: str) -> tuple[str, ...]: return self.inheritance_graph.reachable_from(class_symbol)
+    def ancestor_classes(self, class_symbol: str) -> tuple[ClassDeclarationT, ...]:
+        classes = self.classes_by_symbol
+        return tuple(classes[sym] for sym in self.ancestor_symbols(class_symbol) if sym in classes)
     def overridden_declarations(self, class_symbol: str, member: str) -> tuple[str, ...]: return (*self.declaring_ancestors(class_symbol, member), *dict.fromkeys((spelled for _symbol, spelled in self.unscanned_bases_that_may_declare(class_symbol, member))))
     def _override_lineage(self, class_symbol: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
         descendants = self.descendant_symbols(class_symbol)
