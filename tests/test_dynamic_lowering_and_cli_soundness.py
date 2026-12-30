@@ -112,8 +112,7 @@ def test_stringified_pep593_annotated_extras_mark_metadata_classes_live(tmp_path
     )
     idx = RepositoryQueryIndex.load(tmp_path, include_tests=False)
     parser = argparse.ArgumentParser()
-    parser.add_argument("--timing", action="store_true")
-    LeverageQueryVerb.configure_parser(parser)
+    LeverageQueryVerb.configure_example_parser(parser)
     args = parser.parse_args(["--fast-only", "--min-net-loc", "1", str(tmp_path)])
     res = LeverageQueryVerb._execute(idx, args)
     rendered = res.text

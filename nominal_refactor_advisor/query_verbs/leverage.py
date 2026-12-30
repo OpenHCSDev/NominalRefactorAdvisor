@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.query_options import filter_read_only_plan_steps, format_read_only_flags
 from nominal_refactor_advisor.ast_tools import FunctionDefinitionNode
 import argparse
 import ast
@@ -288,9 +289,11 @@ class LeverageChainPlan(QueryPayload):
     estimated_net_loc: int
     estimated_classes_delta: int
     with_roots: tuple[str, ...] = ()
+    read_only_paths: tuple[str, ...] = ()
 
     def to_payload(self) -> dict[str, object]:
-        return super().to_payload() | {'step_count': len(self.steps), 'steps': [list(s) for s in self.steps], 'chain_command': f"nra codemod chain --root {self.root}{''.join(f' --with {s}' for s in self.with_roots)} --skip-unproved --fixpoint --plan -"}
+        ro_flags = format_read_only_flags(self.read_only_paths)
+        return super().to_payload() | {'step_count': len(self.steps), 'steps': [list(s) for s in self.steps], 'chain_command': f"nra codemod chain --root {self.root}{''.join(f' --with {s}' for s in self.with_roots)}{ro_flags} --fixpoint --plan -"}
 
 
 @dataclass(frozen=True)
@@ -2068,6 +2071,8 @@ def _find_dead_and_thin_modules(ctx: _LeverageContext, subtrees: Sequence[str], 
             if (entry_pts.protects_entry_point(m.import_name) if allow_internal else entry_pts.protects(m.import_name)) or (dm := mods_by_name.get(next(iter(imps)))) is None or is_package_entry_path(dm.source_path): continue
             if (ts := [s for s in m.symbols if '.' not in s.local_qualname]) and (max_thin_symbols <= 0 or len(ts) <= max_thin_symbols): thin_pre.append((m, dm))
     walk_roots: set[PackageWalkRoot] = set()
+    enumerating_packages: set[str] = set()
+    prod_named_packages: set[str] = set()
     dead_names = {m.import_name for m in dead_pre}
     rpref = f'{index.root.name}.' if index.root.name else ''
     pref_to_dead = {f'{rpref}{n}': n for n in dead_names if rpref and not n.startswith(rpref)}
@@ -2090,6 +2095,9 @@ def _find_dead_and_thin_modules(ctx: _LeverageContext, subtrees: Sequence[str], 
             if other.source_path in seen_paths: continue
             seen_paths.add(other.source_path)
             if (otext := _read_module_text_safe(other.source_path)) is None: continue
+            is_test_mod = test_col.collects(other.source_path)
+            if not is_test_mod and '.' in otext:
+                prod_named_packages.update(ModuleReferenceFamily.DOTTED_NAME.findall(otext))
             for cn in tuple(dead_names - mentioned):
                 if other.import_name != cn and cn in otext: mentioned.add(cn)
             for pn, cn in pref_to_dead.items():
@@ -2099,25 +2107,35 @@ def _find_dead_and_thin_modules(ctx: _LeverageContext, subtrees: Sequence[str], 
             if not has_path and '/' in otext:
                 odir = other.source_path.rpartition('/')[0]
                 has_path = any(odir != ps and not odir.startswith(psl) and (sa in otext or sb in otext) for ps, psl, sa, sb in dneed_t)
-            if has_dyn or has_path or any(k in otext for k in ('discovery_package', 'walk_packages', 'iter_modules')):
+            if has_dyn or has_path or any(k in otext for k in ('discovery_package', 'walk_packages', 'iter_modules', 'RegistryConfig')):
                 cc = CollectedFamilyCacheContext.from_source(path=(op := Path(other.source_path)), module_name=other.import_name, source=otext, family_cache_dir=fcache_dir)
                 if (rfacts := cc.load_items(ModuleReferenceFamily)) is None:
                     if (pp := _parse_module_source_safe(other.source_path)) is None: continue
                     rfacts = tuple(ModuleReferenceFamily.collect(ParsedModule(path=op, module_name=other.import_name, module=pp[1], source=otext)))
                     cc.store_items(ModuleReferenceFamily, rfacts)
                 for facts in rfacts:
+                    if not is_test_mod:
+                        if facts.enumerates_modules and facts.package_name:
+                            enumerating_packages.add(facts.package_name)
+                            if rpref and facts.package_name.startswith(rpref):
+                                enumerating_packages.add(facts.package_name[len(rpref):])
+                        for r in facts.enumerated:
+                            walk_roots.add(r)
+                            if (st := r.package.lstrip('.')) and st != r.package: walk_roots.add(PackageWalkRoot(package=st, recursive=r.recursive))
                     if has_dyn:
                         for nm in facts.named:
                             if nm != other.import_name:
                                 dyn_named.add(nm); mentioned.add(nm)
                                 if rpref and nm.startswith(rpref): dyn_named.add(nm[len(rpref):]); mentioned.add(nm[len(rpref):])
                     if has_path and facts.paths: reached_paths.update(facts.reached_files())
-                    for r in facts.enumerated:
-                        walk_roots.add(r)
-                        if (st := r.package.lstrip('.')) and st != r.package: walk_roots.add(PackageWalkRoot(package=st, recursive=r.recursive))
-        if walk_roots or reached_paths:
+        listable_packages = (enumerating_packages | prod_named_packages) if enumerating_packages else set()
+        has_walk_or_path = bool(walk_roots or reached_paths)
+        if has_walk_or_path or listable_packages:
             for c in dead_pre:
-                if c.import_name not in mentioned and (is_file_path_reached(c.source_path, reached_paths, stop_at=index.root) or any(wr.walks(c.import_name) or wr.walks_file_path(c.source_path) for wr in walk_roots)):
+                if c.import_name in mentioned:
+                    continue
+                is_walked = is_file_path_reached(c.source_path, reached_paths, stop_at=index.root) or any(wr.walks(c.import_name) or wr.walks_file_path(c.source_path) for wr in walk_roots)
+                if is_walked or any(c.import_name.startswith(f'{pkg}.') for pkg in listable_packages):
                     mentioned.add(c.import_name)
     dead_rows: list[_CollapseRow] = []
     for m in dead_pre:
@@ -2135,6 +2153,8 @@ def _find_dead_and_thin_modules(ctx: _LeverageContext, subtrees: Sequence[str], 
                 hook_fqns.add(cr.fqn)
     dest_cache: dict[str, tuple[str, ast.Module, _TopLevelStatementClassifier] | None] = {}
     for m, dm in thin_pre:
+        listable_thin_pkgs = (enumerating_packages | prod_named_packages) if enumerating_packages else ()
+        if any(m.import_name.startswith(f'{pkg}.') and not dm.import_name.startswith(f'{pkg}.') for pkg in listable_thin_pkgs): continue
         if m.import_name in dyn_named or is_file_path_reached(m.source_path, reached_paths, stop_at=index.root) or any(wr.leaving_reason(m.import_name, dm.import_name) is not None for wr in walk_roots): continue
         if any(af.rsplit('.', 1)[-1] in MODULE_IDENTITY_BOUND_BASES or af in hook_fqns or ((ar := index.classes_by_fqn.get(af)) is not None and any(_base_tail(rb) in MODULE_IDENTITY_BOUND_BASES for rb in ar.raw_bases)) for cr in m.classes for af in index.c3_mro(cr.fqn)): continue
         if (ps := _parse_module_source_safe(m.source_path)) is None or (max_thin_lines > 0 and len(ps[0].splitlines()) > max_thin_lines) or any(ModuleReferenceFamily.is_main_guard(s) for s in ps[1].body) or (sc := _classify_module_tree(ps[1])).side_effect_lines or not sc.declarations or declarations_module_global_dependency(sc.declarations, same_package=m.import_name.rpartition('.')[0] == dm.import_name.rpartition('.')[0]) is not None or dm.import_name in m.internal_imports: continue
@@ -2464,7 +2484,7 @@ class LeverageQueryVerb(SubtreeScoped):
         parser.add_argument('--min-lines', type=int, default=400, help='Minimum line count for monolith candidates (default: 400)')
         parser.add_argument('--min-motif-loc', type=int, default=30, help='Minimum estimated removable prod LOC for cross-module motif clusters (default: 30)')
         parser.add_argument('--min-net-loc', type=int, default=0, help='Minimum estimated LOC reduction for net-negative targets / --emit-chain (default: 0)')
-        parser.add_argument('--emit-chain', '--emit-plan', dest='emit_plan', action='store_true', help="Emit one unified dependency-ordered JSON plan (`{'steps': [...]}`) combining all executable net-negative targets (fast zero-mypy class collapses first, then extract-mixin, delete-member, inline-forwarder) pipeable into `nra codemod chain --skip-unproved --plan -`")
+        parser.add_argument('--emit-chain', '--emit-plan', dest='emit_plan', action='store_true', help="Emit one unified dependency-ordered JSON plan (`{'steps': [...]}`) combining all executable net-negative targets (fast zero-mypy class collapses first, then extract-mixin, delete-member, inline-forwarder) pipeable into `nra codemod chain --plan -`")
         parser.add_argument(
             '--verbs',
             default='',
@@ -2501,6 +2521,7 @@ class LeverageQueryVerb(SubtreeScoped):
         max_thin_symbols: int = _THIN_MODULE_MAX_SYMBOLS,
         allow_internal: bool = False,
         explicit_with_roots: tuple[str, ...] = (),
+        read_only_paths: Sequence[str | Path] = (),
         fast_only: bool = False,
         parsed_modules: Sequence[ParsedModule] = (),
         indirection_module_cache: dict[str, tuple[str, _ParsedModuleContext]] | None = None,
@@ -2524,13 +2545,46 @@ class LeverageQueryVerb(SubtreeScoped):
         convs = find_converter_chains(index, norm_sub, target_filter='') if (wants_merge or wants_conv) else []
         cands: list[tuple[int, int, int, int, str, tuple[str, ...]]] = []
         seen = set(exclude_step_keys)
-        def _add(phase: int, step: tuple[str, ...], verb: str, net_loc: int, net_cls: int, bonus: int = 0) -> None:
+        deleted_module_files: set[str] = set()
+        resolved_root = index.root.resolve()
+        def _touches_deleted_module(step: tuple[str, ...]) -> bool:
+            if not deleted_module_files:
+                return False
+            for tok in step[1:]:
+                if tok.startswith('-'):
+                    continue
+                for part in tok.split(','):
+                    fp = part[:part.index('.py:') + 3] if '.py:' in part else part
+                    if fp.endswith('.py'):
+                        resolved_fp = str(Path(fp).resolve() if Path(fp).is_absolute() else (resolved_root / fp).resolve())
+                        if resolved_fp in deleted_module_files:
+                            return True
+            return False
+        def _add(phase: int, step: tuple[str, ...], verb: str, net_loc: int, net_cls: int, bonus: int = 0) -> bool:
+            if not step or verb not in allowed:
+                return False
+            if step in seen or _touches_deleted_module(step):
+                return False
             loc_ok = (-net_loc >= min_loc) or (min_loc == 0 and net_cls < 0 and verb in ('collapse-field-subset-mixin', 'dissolve-procedure-class', 'collapse-mixin', 'collapse-sole-subclass') and net_loc <= 24)
-            if step and verb in allowed and loc_ok and step not in seen:
-                seen.add(step); cands.append((phase, max(-net_loc, 0) + bonus, net_loc, net_cls, verb, step))
-        for d in dead_mods: _add(0, d.step, str(d.extra['verb']), d.estimated_net_loc, d.net_classes, 18)
+            if not loc_ok:
+                return False
+            seen.add(step); cands.append((phase, max(-net_loc, 0) + bonus, net_loc, net_cls, verb, step))
+            return True
         dropped: set[str] = set()
-        for t in thin_mods: _add(1, t.step, 'inline-thin-module', t.estimated_net_loc, 0, 14)
+        for d in dead_mods:
+            if _add(0, d.step, str(d.extra['verb']), d.estimated_net_loc, d.net_classes, 18):
+                dfp = str(Path(d.file_path).resolve())
+                deleted_module_files.add(dfp)
+        for t in thin_mods:
+            if _add(1, t.step, 'inline-thin-module', t.estimated_net_loc, 0, 14):
+                tfp = str(Path(t.file_path).resolve())
+                deleted_module_files.add(tfp)
+        if deleted_module_files:
+            for mod in index.modules:
+                mfp = str(Path(mod.source_path).resolve())
+                if mfp in deleted_module_files:
+                    for crec in mod.classes:
+                        dropped.add(f'{mfp}:{crec.local_qualname}')
         for ph in (_find_phantom_abc_collapses(ctx, norm_sub) if 'collapse-phantom-abc' in allowed else ()):
             _add(1, ph.step, 'collapse-phantom-abc', ph.estimated_net_loc, ph.net_classes, 14 if ph.extra['resolution_kind'] == 'dead' else 12 if ph.extra['same_file'] else 8)
             dropped.add(f'{ph.file_path}:{ph.local_qualname}')
@@ -2648,6 +2702,10 @@ class LeverageQueryVerb(SubtreeScoped):
             'collapse-shadow-enum-strategy': 14,
             'collapse-namespace-class': 15,
         }
+        ro_tuple = tuple(str(p) for p in read_only_paths if str(p).strip())
+        if ro_tuple:
+            allowed_steps = frozenset(filter_read_only_plan_steps(index, [it[5] for it in cands], ro_tuple))
+            cands = [it for it in cands if it[5] in allowed_steps]
         cands.sort(key=lambda it: (it[2], it[3], -it[1], it[0], it[5]))
         sel = sorted(
             limit.take(cands),
@@ -2666,7 +2724,7 @@ class LeverageQueryVerb(SubtreeScoped):
         net_loc_tot = net_cls_tot = 0
         for _, _, nl, nc, v, st in sel:
             steps.append(st); breakdown[v] = breakdown.get(v, 0) + 1; net_loc_tot += nl; net_cls_tot += nc
-        return LeverageChainPlan(str(index.root), norm_sub, min_loc, tuple(steps), breakdown, net_loc_tot, net_cls_tot, with_roots)
+        return LeverageChainPlan(str(index.root), norm_sub, min_loc, tuple(steps), breakdown, net_loc_tot, net_cls_tot, with_roots, ro_tuple)
 
     @classmethod
     def execute_for_siblings(cls, index: RepositoryQueryIndex, args: argparse.Namespace, siblings: Sequence[RepositoryQueryIndex]) -> QueryResult: return cls._execute(index, args, siblings=siblings)
@@ -2702,6 +2760,7 @@ class LeverageQueryVerb(SubtreeScoped):
                 max_thin_symbols=max_ts,
                 allow_internal=allow_int,
                 explicit_with_roots=exp_roots,
+                read_only_paths=tuple(args.read_only_paths),
                 fast_only=fast_only,
             )
             payload = dict(plan_obj.to_payload())
@@ -2910,14 +2969,14 @@ class LeverageQueryVerb(SubtreeScoped):
             (denom_ledger := ClassDenominatorLedger.build(ctx, subtrees, tuple([*(ph.step for ph in phantom_abcs), *(sc.step for sc in single_consumers), *(ss.step for ss in sole_subclasses), *(ns.step for ns in ns_classes), *(sw.step for sw in sc_wrappers)]))).format_summary_line(),
         ]
         if subtree_depleted and zoom_root is not None:
-            lines.extend(['  SUBTREE DEPLETED: few net-negative deletion targets remain in this scope — zoom out instead of nibbling tiny local helpers or adding wrapper classes:', f'    nra query leverage {zoom_root}', f'    nra query shared-members {zoom_root} --kind member --emit-chain | nra codemod chain --root {zoom_root} --skip-unproved --plan -', f'    nra query parallel-paths {zoom_root}', f'    nra fix --frontier {zoom_root}'])
+            lines.extend(['  SUBTREE DEPLETED: few net-negative deletion targets remain in this scope; zoom out instead of nibbling tiny local helpers or adding wrapper classes:', f'    nra query leverage {zoom_root}', f'    nra query shared-members {zoom_root} --kind member --emit-chain | nra codemod chain --root {zoom_root} --plan -', f'    nra query parallel-paths {zoom_root}', f'    nra fix --frontier {zoom_root}'])
         shown = limit.or_first(1000)
         if single_excluded:
             lines.append('  Single-owner leads withheld by indexed evidence:')
             lines.extend(f"    {d['location']} {d['cls_fqn']}: {d['reason']} (external refs={d['external_ref_count']}, base refs={d['base_ref_count']}, resolved children={len(d['known_child_fqns'])})" for d in shown.take(single_excluded))  # type: ignore[arg-type]
             lines.extend(shown.more(len(single_excluded), '    '))
         wflags = ''.join(f' --with {r}' for r in exp_roots)
-        fast_cmd = f'nra query leverage {index.root}{wflags} --emit-chain --fast-only | nra codemod chain --root {index.root}{wflags} --skip-unproved --plan -'
+        fast_cmd = f'nra query leverage {index.root}{wflags} --emit-chain --fast-only | nra codemod chain --root {index.root}{wflags} --plan -'
         design_items, proved_items = [i for i in items if not i.executable], [i for i in items if i.executable]
         proved_net_loc, proved_net_cls = sum(i.estimated_net_loc for i in proved_items), sum(i.net_classes for i in proved_items)
         proved_headline = [i for i in proved_items if -i.estimated_net_loc >= 50][:3]

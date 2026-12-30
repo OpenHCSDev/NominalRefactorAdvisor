@@ -18,7 +18,7 @@ from nominal_refactor_advisor.query_verbs.shared_members import SharedMembersQue
 
 def _make_parallel_paths_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
-    ParallelPathsQueryVerb.configure_parser(parser)
+    ParallelPathsQueryVerb.configure_example_parser(parser)
     args = parser.parse_args([])
     args.root_override = None
     return args
@@ -26,7 +26,7 @@ def _make_parallel_paths_args() -> argparse.Namespace:
 
 def _make_shared_members_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
-    SharedMembersQueryVerb.configure_parser(parser)
+    SharedMembersQueryVerb.configure_example_parser(parser)
     return parser.parse_args([])
 
 

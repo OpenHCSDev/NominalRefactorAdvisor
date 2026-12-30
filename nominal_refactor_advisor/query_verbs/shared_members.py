@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.query_options import filter_read_only_plan_steps, format_read_only_flags, is_read_only_target, resolve_read_only_paths
 import argparse
 import keyword
 import os
@@ -418,18 +419,26 @@ class SharedMembersQueryVerb(MergedSiblingsQueryVerbMixin, SubtreeScopedQueryVer
         parser.add_argument('--kind', type=SharedKind.parse, default=MemberKind, metavar='|'.join(SharedKind.__registry__), help='Declarations to compare (default: member, fields and methods together)')
         parser.add_argument('--min-declarations', type=int, default=2, help='Shared declarations a block needs (default: 2)')
         parser.add_argument('--min-classes', type=int, default=None, help='Minimum classes sharing a block (default: 2 for member/method/field, 3 for base to suppress 2-leaf classitis wrappers)')
-        parser.add_argument('--emit-chain', '--emit-plan', dest='emit_plan', action='store_true', help="Emit a ready-to-run JSON plan (`{'steps': [...]}`) of top non-overlapping blocks pipeable straight into `nra codemod chain --skip-unproved --plan -`")
+        parser.add_argument('--emit-chain', '--emit-plan', dest='emit_plan', action='store_true', help="Emit a ready-to-run JSON plan (`{'steps': [...]}`) of top non-overlapping blocks pipeable straight into `nra codemod chain --plan -`")
         ResultLimit.add_argument(parser, default=20, what='Blocks')
     @staticmethod
     def location(index: RepositoryQueryIndex, record: QueryClassRecord) -> str: return f'{index.relpath(index.module_source_path(record.owner_module))}:{record.start_line}'
     @classmethod
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
-        classes = [record for record in index.classes_by_fqn.values() if cls.in_scope(args, cls.location(index, record))]
+        raw_ro = tuple(args.read_only_paths) if args.emit_plan else ()
+        protected = resolve_read_only_paths(index.root, raw_ro) if args.emit_plan and raw_ro else ()
+        classes = [
+            record
+            for record in index.classes_by_fqn.values()
+            if cls.in_scope(args, cls.location(index, record))
+            and not (protected and is_read_only_target(index.module_source_path(record.owner_module), index.root, protected))
+        ]
         grid = SharedDeclarations(index, args.kind, classes)
         blocks = grid.blocks(args.min_declarations, min_classes=args.min_classes)
         if args.emit_plan:
-            steps = grid.chain_steps(blocks, limit=args.limit)
-            plan_payload: dict[str, object] = {'root': str(index.root), 'kind': args.kind.label, 'in_subtrees': list(cls.scoped_subtrees(args)), 'suppressed_classitis_blocks': grid.suppressed_classitis_blocks, 'steps': steps, 'chain_command': f'nra codemod chain --root {index.root} --skip-unproved --plan -'}
+            steps = [list(step) for step in filter_read_only_plan_steps(index, grid.chain_steps(blocks, limit=args.limit), raw_ro)]
+            ro_flags = format_read_only_flags(raw_ro)
+            plan_payload: dict[str, object] = {'root': str(index.root), 'kind': args.kind.label, 'in_subtrees': list(cls.scoped_subtrees(args)), 'suppressed_classitis_blocks': grid.suppressed_classitis_blocks, 'steps': steps, 'chain_command': f'nra codemod chain --root {index.root}{ro_flags} --plan -'}
             return QueryResult.from_lines([repr({'steps': steps})], plan_payload)
         return QueryResult.from_lines([cls.heading(index, args), f"  summary: kind={args.kind.label} classes={len(classes)} shared declarations={len(grid.columns)} blocks={len(blocks)} copies={sum((block.copies for block in blocks))}{(f' suppressed_2_leaf_classitis={grid.suppressed_classitis_blocks}' if grid.suppressed_classitis_blocks else '')}", *([f'  stopped after {grid.max_extents} class sets: blocks below are incomplete'] if grid.truncated else []), *(line for block in args.limit.take(blocks) for line in block.lines()), *args.limit.more(len(blocks), '  ')], {'root': str(index.root), 'kind': args.kind.label, 'in_subtrees': list(cls.scoped_subtrees(args)), 'suppressed_classitis_blocks': grid.suppressed_classitis_blocks, 'blocks': [block.to_payload() for block in blocks]})
 

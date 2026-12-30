@@ -149,7 +149,7 @@ def test_parse_layer_rule_and_hub_ranking_orders_keystone_above_leaf(tmp_path: P
     import argparse
     from nominal_refactor_advisor.query_index import RepositoryQueryIndex
     parser = argparse.ArgumentParser()
-    BoundaryQueryVerb.configure_parser(parser)
+    BoundaryQueryVerb.configure_example_parser(parser)
     ns = parser.parse_args(["--layer-rule", "pkg.kernel !-> pkg.array"])
     qidx = RepositoryQueryIndex.load(tmp_path)
     out = BoundaryQueryVerb.execute(qidx, ns).text

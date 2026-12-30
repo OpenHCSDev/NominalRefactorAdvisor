@@ -22,6 +22,7 @@ from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryInd
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import CallSiteTuple, ClassMemberTuple, QueryClassRecord, UseAccess, _is_receiver_param_name, matches_subtrees, normalize_subtree_prefixes
 from nominal_refactor_advisor.query_report_rows import QueryReportRow
+from nominal_refactor_advisor.query_options import filter_read_only_plan_steps, format_read_only_flags
 from nominal_refactor_advisor.query_verbs.base import (
     IndexRepoMap,
     MergedSiblingsQueryVerbMixin,
@@ -586,8 +587,13 @@ class ParallelPathsQueryVerb(MergedSiblingsQueryVerbMixin, _OptionalTargetQueryV
             dto_overlaps = [row for row in dto_overlaps if repo_map.classes_span_multiple_repos(row.classes)]
             converter_chains = [row for row in converter_chains if repo_map.classes_span_multiple_repos((row.source_type, row.target_type))]
         if bool(args.emit_plan):
-            steps_list = [list(step) for _verb, step in cls.emit_chain_steps(index, method_clusters, dto_overlaps, converter_chains, limit=limit)]
-            payload = {'root': str(index.root), 'in_subtrees': list(subtrees), 'step_count': len(steps_list), 'steps': steps_list, 'chain_command': f'nra codemod chain --root {index.root} --skip-unproved --fixpoint --plan -'}
+            raw_ro = tuple(args.read_only_paths)
+            raw_with = tuple(args.with_roots)
+            raw_steps = [step for _verb, step in cls.emit_chain_steps(index, method_clusters, dto_overlaps, converter_chains, limit=limit)]
+            steps_list = [list(step) for step in filter_read_only_plan_steps(index, raw_steps, raw_ro)]
+            with_flags = ''.join(f' --with {w}' for w in raw_with)
+            ro_flags = format_read_only_flags(raw_ro)
+            payload = {'root': str(index.root), 'in_subtrees': list(subtrees), 'step_count': len(steps_list), 'steps': steps_list, 'chain_command': f'nra codemod chain --root {index.root}{with_flags}{ro_flags} --fixpoint --plan -'}
             return QueryResult.from_lines([repr(payload)], payload)
         new_keys: frozenset[str] = frozenset()
         if args.diff_base:

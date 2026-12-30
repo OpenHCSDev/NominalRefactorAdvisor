@@ -64,7 +64,7 @@ def test_boundary_emit_plan_executes_pure_hoist_and_mixed_split_via_chain(
 
     index = RepositoryQueryIndex.load(root, use_cache=False)
     parser = argparse.ArgumentParser()
-    BoundaryQueryVerb.configure_parser(parser)
+    BoundaryQueryVerb.configure_example_parser(parser)
     args = parser.parse_args(
         [
             "--lower",

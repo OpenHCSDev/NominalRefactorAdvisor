@@ -1936,7 +1936,7 @@ def _touched_file_recipes_callout(findings: Sequence[RefactorFinding], *, fronti
         counts[finding.detector_id] = counts.get(finding.detector_id, 0) + 1
     breakdown = ', '.join((f'{det} x{cnt}' for det, cnt in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:4]))
     unique_files = sorted({loc.file_path for finding in covered for loc in finding.evidence})
-    return f"TOUCHED-FILE RECIPES: {len(covered)} deterministic auto-fixable finding(s) in touched files ({breakdown}) -> `nra fix {(' '.join(unique_files) if 0 < len(unique_files) <= 4 else '.')} --apply --drop-failing`"
+    return f"TOUCHED-FILE RECIPES: {len(covered)} deterministic auto-fixable finding(s) in touched files ({breakdown}) -> `nra fix {(' '.join(unique_files) if 0 < len(unique_files) <= 4 else '.')} --apply`"
 
 def _batch_fix_banner(findings: Sequence[RefactorFinding]) -> str | None:
     covered_ids = codemod_detector_ids()
@@ -1944,7 +1944,7 @@ def _batch_fix_banner(findings: Sequence[RefactorFinding]) -> str | None:
         return None
     total_sites = sum((len(finding.evidence) for finding in covered))
     unique_files = sorted({loc.file_path for finding in covered for loc in finding.evidence})
-    return None if len(covered) <= 1 and total_sites <= 1 else f"BULK PLAN (1 command -> -{len(covered)} findings, {total_sites} sites across {len(unique_files)} file(s)): `nra fix {(' '.join(unique_files) if 0 < len(unique_files) <= 4 else '.')} --apply --drop-failing`"
+    return None if len(covered) <= 1 and total_sites <= 1 else f"BULK PLAN (1 command -> -{len(covered)} findings, {total_sites} sites across {len(unique_files)} file(s)): `nra fix {(' '.join(unique_files) if 0 < len(unique_files) <= 4 else '.')} --apply`"
 
 def _fix_line(finding: RefactorFinding, *, frontier: RefactorPlanFrontier=_EMPTY_FRONTIER) -> str:
     sites = len(finding.evidence)

@@ -1,6 +1,7 @@
 """`nra query indirection` — global typed indirection graph & boundary audit."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.query_options import filter_read_only_plan_steps
 
 import argparse
 from collections.abc import Sequence
@@ -66,7 +67,12 @@ class IndirectionQueryVerb(SubtreeScopedQueryVerb):
 
         if bool(args.emit_plan):
             fast_only = bool(args.fast_only)
-            chains = report.contractible_chains[:limit] if limit > 0 else report.contractible_chains
+            raw_ro = tuple(args.read_only_paths)
+            all_chains = report.contractible_chains
+            if raw_ro:
+                allowed = frozenset(filter_read_only_plan_steps(index, [c.chain_step(fast_only=fast_only) for c in all_chains], raw_ro))
+                all_chains = tuple(c for c in all_chains if c.chain_step(fast_only=fast_only) in allowed)
+            chains = all_chains[:limit] if limit > 0 else all_chains
             steps = [list(chain.chain_step(fast_only=fast_only)) for chain in chains]
             payload = {
                 'root': str(index.root),
