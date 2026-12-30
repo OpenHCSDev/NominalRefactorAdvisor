@@ -54,22 +54,21 @@ class StructuralObservationTemplate(StructuralObservationCarrier):
         return StructuralObservation(file_path=self.file_path, owner_symbol=self.owner_symbol, nominal_witness=self.nominal_witness, line=self.observation_line, observation_kind=self.observation_kind, execution_level=self.observation_execution_level, observed_name=self.observed_name, fiber_key=self.fiber_key)
     @property
     def source_location(self) -> SourceLocation: return SourceLocation(self.file_path, self.observation_line, self.owner_symbol)
-class LineSymbolObservationMixin(ABC):
+class FileSymbolObservationMixin(ABC):
     file_path: str
-    line: int
     symbol: str
+    @property
+    def owner_symbol(self): return cast(Any, self).symbol
+class FamilySymbolObservationMixin(FileSymbolObservationMixin):
+    family: str
+class LineSymbolObservationMixin(FileSymbolObservationMixin):
+    line: int
     observation_line = AliasProperty[int]('line')
     @property
-    def owner_symbol(self): return cast(Any, self).symbol
-    @property
     def nominal_witness(self): return cast(Any, self).symbol
-class LinenoSymbolObservationMixin(ABC):
-    file_path: str
+class LinenoSymbolObservationMixin(FileSymbolObservationMixin):
     lineno: int
-    symbol: str
     observation_line = AliasProperty[int]('lineno')
-    @property
-    def owner_symbol(self): return cast(Any, self).symbol
 @dataclass(frozen=True)
 class BuilderCallShape(LinenoSymbolObservationMixin, StructuralObservationTemplate):
     class_name: str | None
@@ -313,7 +312,7 @@ class TypeTestModule:
     module_name: str
     sites: tuple[TypeTestShape, ...]
 @dataclass(frozen=True)
-class ForeignFamilySiteShape(LinenoSymbolObservationMixin):
+class ForeignFamilySiteShape(LinenoSymbolObservationMixin, FamilySymbolObservationMixin):
     file_path: str
     lineno: int
     symbol: str

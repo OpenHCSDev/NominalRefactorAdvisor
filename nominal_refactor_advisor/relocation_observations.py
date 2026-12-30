@@ -119,299 +119,274 @@ class ConstantAnswer:
     def interval(cls, member: str, expr: ast.expr, lineno: int, tag: str) -> ConstantAnswer:
         return cls(member, ast.unparse(expr), lineno, numeric=True, interval_tag=tag)
 
-class _ScalarValueProbe(MroDispatch):
-    def __init__(self) -> None:
-        self.is_scalar = False
-        self.is_symbolic = False
-        self.is_numeric = False
-        self.is_false = False
-        self.num_value = 0.0
-        self.raw_number: int | float = 0
-        self.int_values: tuple[int, ...] = ()
+ConstLiteralFacts = tuple[bool, bool, bool, bool, float, str, tuple[int, ...]]
+CmpOpCategoryFlags = tuple[bool, bool, bool, bool, bool]
+_EMPTY_CONST_FACTS: ConstLiteralFacts = (False, False, False, False, 0.0, '', ())
+_EMPTY_CMPOP_FLAGS: CmpOpCategoryFlags = (False, False, False, False, False)
+_NONNEG_SIGNS = frozenset({'>0', '>=0', '0'})
+_STRICT_INTERVAL_SIGNS = frozenset({'>0', '<0'})
 
-    @handles(bool)
-    def on_bool(self, value: bool) -> object:
-        self.is_scalar = True
-        self.is_symbolic = True
-        self.is_false = not value
-        return self.DISCARD
-
-    @handles(str)
-    def on_str(self, _value: str) -> object:
-        self.is_scalar = True
-        self.is_symbolic = True
-        return self.DISCARD
-
-    @handles(int)
-    def on_int(self, value: int) -> object:
-        self.is_scalar = True
-        self.is_numeric = True
-        self.num_value = float(value)
-        self.raw_number = value
-        self.int_values = (value,)
-        return self.DISCARD
-
-    @handles(float)
-    def on_float(self, value: float) -> object:
-        if value == value:
-            self.is_scalar = True
-            self.is_numeric = True
-            self.num_value = value
-            self.raw_number = value
-        return self.DISCARD
-
-class _UnarySignProbe(MroDispatch):
-    def __init__(self) -> None:
-        self.sign = 0
-        self.is_not = False
-
-    @handles(ast.UAdd)
-    def on_uadd(self, _op: ast.UAdd) -> object:
-        self.sign = 1
-        return self.DISCARD
-
-    @handles(ast.USub)
-    def on_usub(self, _op: ast.USub) -> object:
-        self.sign = -1
-        return self.DISCARD
-
-    @handles(ast.Not)
-    def on_not(self, _op: ast.Not) -> object:
-        self.is_not = True
-        return self.DISCARD
-
-class _ConstExprProbe(MroDispatch):
-    def __init__(self) -> None:
-        self.is_scalar = False
-        self.is_symbolic = False
-        self.is_numeric = False
-        self.is_false = False
-        self.num_value = 0.0
-        self.repr_text = ''
-        self.int_values: tuple[int, ...] = ()
-
-    @classmethod
-    def of(cls, expr: ast.AST) -> _ConstExprProbe:
-        probe = cls()
-        probe.dispatch_sync(expr)
-        return probe
-
-    @property
-    def is_zero_number(self) -> bool:
-        return self.is_numeric and self.num_value == 0.0
-
-    @property
-    def is_positive_number(self) -> bool:
-        return self.is_numeric and self.num_value > 0.0
-
-    @property
-    def is_negative_number(self) -> bool:
-        return self.is_numeric and self.num_value < 0.0
-
-    @property
-    def is_nonneg_number(self) -> bool:
-        return self.is_numeric and self.num_value >= 0.0
-
-    @property
-    def signed_direction(self) -> int:
-        if not self.is_numeric or self.num_value == 0.0:
-            return 0
-        return 1 if self.num_value > 0.0 else -1
-
-    @handles(ast.Constant)
-    def on_constant(self, node: ast.Constant) -> object:
-        sv = _ScalarValueProbe()
-        sv.dispatch_sync(node.value)
-        if sv.is_scalar:
-            self.is_scalar = True
-            self.is_symbolic = sv.is_symbolic
-            self.is_numeric = sv.is_numeric
-            self.is_false = sv.is_false
-            self.num_value = sv.num_value
-            self.repr_text = repr(node.value)
-            self.int_values = sv.int_values
-        return self.DISCARD
-
-    @handles(ast.UnaryOp)
-    def on_unary(self, node: ast.UnaryOp) -> object:
-        sp = _UnarySignProbe()
-        sp.dispatch_sync(node.op)
-        if sp.sign != 0:
-            inner = _ConstExprProbe.of(node.operand)
-            if inner.is_numeric:
-                self.is_scalar = True
-                self.is_numeric = True
-                self.num_value = sp.sign * inner.num_value
-                if inner.int_values:
-                    val = sp.sign * inner.int_values[0]
-                    self.int_values = (val,)
-                    self.repr_text = repr(val)
-                else:
-                    self.repr_text = repr(self.num_value)
-        return self.DISCARD
-
-def int_equality_constants(expr: ast.expr) -> tuple[int, ...]:
-    return _ConstExprProbe.of(expr).int_values
-
-class _ReceiverChainProbe(MroDispatch):
-    def __init__(self, receiver: str) -> None:
-        self.receiver = receiver
-        self.matches = False
-
-    @handles(ast.Attribute)
-    def on_attr(self, node: ast.Attribute) -> object:
-        self.dispatch_sync(node.value)
-        return self.DISCARD
-
-    @handles(ast.Name)
-    def on_name(self, node: ast.Name) -> object:
-        self.matches = bool(self.receiver) and node.id == self.receiver
-        return self.DISCARD
-
-class _BinOpKindProbe(MroDispatch):
-    def __init__(self) -> None:
-        self.is_add = False
-        self.is_sub = False
-        self.is_add_or_mult = False
-        self.is_pow = False
-
-    @handles(ast.Add)
-    def on_add(self, _op: ast.Add) -> object:
-        self.is_add = True
-        self.is_add_or_mult = True
-        return self.DISCARD
-
-    @handles(ast.Mult)
-    def on_mult(self, _op: ast.Mult) -> object:
-        self.is_add_or_mult = True
-        return self.DISCARD
-
-    @handles(ast.Sub)
-    def on_sub(self, _op: ast.Sub) -> object:
-        self.is_sub = True
-        return self.DISCARD
-
-    @handles(ast.Pow)
-    def on_pow(self, _op: ast.Pow) -> object:
-        self.is_pow = True
-        return self.DISCARD
 
 def _positional_builtin_call(node: ast.Call) -> tuple[str, tuple[ast.expr, ...]]:
     return ('', ()) if node.keywords else (ExpressionReference.decoded(node.func).identifier or '', tuple(node.args))
 
-_CLAMP_INTERVAL_SPECS: dict[str, tuple[str, int]] = {'max': ('>0', 1), 'min': ('<0', -1)}
 
-class _NonNegTermProbe(MroDispatch):
-    def __init__(self, receiver: str) -> None:
-        self.receiver = receiver
-        self.ok = False
+class _LiteralAndTokenProjection(MroDispatch):
+    @classmethod
+    def const_expr(cls, expr: ast.AST) -> ConstLiteralFacts:
+        return cast(ConstLiteralFacts, cls.project(expr))
 
     @classmethod
-    def check(cls, expr: ast.expr, receiver: str) -> bool:
-        if _ConstExprProbe.of(expr).is_nonneg_number:
-            return True
-        probe = cls(receiver)
-        probe.dispatch_sync(expr)
-        return probe.ok
+    def unary_op(cls, op: ast.unaryop) -> tuple[int, bool]:
+        return cast(tuple[int, bool], cls.project(op))
 
-    @handles(ast.Attribute)
-    def on_attr(self, node: ast.Attribute) -> object:
-        rc = _ReceiverChainProbe(self.receiver)
-        rc.dispatch_sync(node)
-        self.ok = rc.matches
-        return self.DISCARD
+    @classmethod
+    def cmpop_flags(cls, op: ast.cmpop) -> CmpOpCategoryFlags:
+        return cast(CmpOpCategoryFlags, cls.project(op))
 
-    @handles(ast.Call)
-    def on_call(self, node: ast.Call) -> object:
-        fn, args = _positional_builtin_call(node)
-        if fn in ('abs', 'len'):
-            self.ok = len(args) == 1
-        elif fn == 'max' and len(args) >= 2:
-            self.ok = any(_ConstExprProbe.of(a).is_nonneg_number for a in args)
-        return self.DISCARD
+    @classmethod
+    def pattern_flags(cls, pattern: ast.pattern) -> tuple[bool, bool]:
+        return cast(tuple[bool, bool], cls.project(pattern))
 
-    @handles(ast.BinOp)
-    def on_binop(self, node: ast.BinOp) -> object:
-        bk = _BinOpKindProbe()
-        bk.dispatch_sync(node.op)
-        if bk.is_add_or_mult:
-            self.ok = _NonNegTermProbe.check(node.left, self.receiver) and _NonNegTermProbe.check(node.right, self.receiver)
-        elif bk.is_pow:
-            ints = _ConstExprProbe.of(node.right).int_values
-            self.ok = bool(ints) and ints[0] > 0 and ints[0] % 2 == 0
-        return self.DISCARD
+    @handles(bool)
+    @staticmethod
+    def _on_bool(value: bool) -> ConstLiteralFacts:
+        return (True, True, False, not value, 0.0, repr(value), ())
+
+    @handles(str)
+    @staticmethod
+    def _on_str(value: str) -> ConstLiteralFacts:
+        return (True, True, False, False, 0.0, repr(value), ())
+
+    @handles(int)
+    @staticmethod
+    def _on_int(value: int) -> ConstLiteralFacts:
+        return (True, False, True, False, float(value), repr(value), (value,))
+
+    @handles(float)
+    @staticmethod
+    def _on_float(value: float) -> ConstLiteralFacts:
+        return (True, False, True, False, value, repr(value), ()) if value == value else _EMPTY_CONST_FACTS
+
+    @handles(ast.Constant)
+    @classmethod
+    def _on_constant(cls, node: ast.Constant) -> ConstLiteralFacts:
+        return cast(ConstLiteralFacts, cls.project(node.value))
+
+    @handles(ast.UnaryOp)
+    @classmethod
+    def _on_unary_expr(cls, node: ast.UnaryOp) -> ConstLiteralFacts:
+        sign, _ = cls.unary_op(node.op)
+        if sign != 0:
+            inner = cls.const_expr(node.operand)
+            if inner[2]:
+                num_val = sign * inner[4]
+                if inner[6]:
+                    ival = sign * inner[6][0]
+                    return (True, False, True, False, num_val, repr(ival), (ival,))
+                return (True, False, True, False, num_val, repr(num_val), ())
+        return _EMPTY_CONST_FACTS
+
+    @handles(ast.UAdd)
+    @staticmethod
+    def _on_uadd(_op: ast.UAdd) -> tuple[int, bool]:
+        return (1, False)
+
+    @handles(ast.USub)
+    @staticmethod
+    def _on_usub(_op: ast.USub) -> tuple[int, bool]:
+        return (-1, False)
+
+    @handles(ast.Not)
+    @staticmethod
+    def _on_not(_op: ast.Not) -> tuple[int, bool]:
+        return (0, True)
+
+    @handles(ast.unaryop)
+    @staticmethod
+    def _on_other_unary(_op: ast.unaryop) -> tuple[int, bool]:
+        return (0, False)
+
+    @handles(ast.NotEq)
+    @staticmethod
+    def _on_not_eq(_op: ast.NotEq) -> CmpOpCategoryFlags:
+        return (True, True, True, False, False)
+
+    @handles(ast.IsNot)
+    @staticmethod
+    def _on_is_not(_op: ast.IsNot) -> CmpOpCategoryFlags:
+        return (True, False, True, False, False)
+
+    @handles(ast.Eq)
+    @staticmethod
+    def _on_eq(_op: ast.Eq) -> CmpOpCategoryFlags:
+        return (True, True, False, False, False)
+
+    @handles(ast.Is)
+    @staticmethod
+    def _on_is(_op: ast.Is) -> CmpOpCategoryFlags:
+        return (True, False, False, False, False)
+
+    @handles(ast.Lt, ast.LtE, ast.Gt, ast.GtE)
+    @staticmethod
+    def _on_order(_op: ast.cmpop) -> CmpOpCategoryFlags:
+        return (False, False, False, True, False)
+
+    @handles(ast.In, ast.NotIn)
+    @staticmethod
+    def _on_membership(_op: ast.cmpop) -> CmpOpCategoryFlags:
+        return (False, False, False, False, True)
+
+    @handles(ast.cmpop)
+    @staticmethod
+    def _on_other_cmpop(_op: ast.cmpop) -> CmpOpCategoryFlags:
+        return _EMPTY_CMPOP_FLAGS
+
+    @handles(ast.MatchSingleton)
+    @classmethod
+    def _on_singleton(cls, node: ast.MatchSingleton) -> tuple[bool, bool]:
+        return (cast(ConstLiteralFacts, cls.project(node.value))[1], False)
+
+    @handles(ast.MatchValue)
+    @classmethod
+    def _on_match_value(cls, node: ast.MatchValue) -> tuple[bool, bool]:
+        ce = cls.const_expr(node.value)
+        return (ce[0], ce[2] and ce[4] == 0.0)
+
+    @handles(ast.MatchOr)
+    @classmethod
+    def _on_match_or(cls, node: ast.MatchOr) -> tuple[bool, bool]:
+        if node.patterns:
+            flags = tuple(cls.pattern_flags(p) for p in node.patterns)
+            ok = all(f[0] for f in flags)
+            return (ok, ok and all(f[1] for f in flags))
+        return (False, False)
+
+    @handles(ast.pattern)
+    @staticmethod
+    def _on_other_pattern(_pat: ast.pattern) -> tuple[bool, bool]:
+        return (False, False)
+
+    @handles(object)
+    @staticmethod
+    def _on_other(_value: object) -> ConstLiteralFacts:
+        return _EMPTY_CONST_FACTS
+
+
+def int_equality_constants(expr: ast.expr) -> tuple[int, ...]:
+    return _LiteralAndTokenProjection.const_expr(expr)[6]
+
 
 def _literal_constant_answers(member: str, expr: ast.expr, lineno: int) -> tuple[ConstantAnswer, ...]:
-    ce = _ConstExprProbe.of(expr)
-    return (ConstantAnswer(member, ce.repr_text, lineno, numeric=ce.is_numeric),) if ce.is_scalar else ()
+    ce = _LiteralAndTokenProjection.const_expr(expr)
+    return (ConstantAnswer(member, ce[5], lineno, numeric=ce[2]),) if ce[0] else ()
 
-class _FieldDefaultProbe(MroDispatch):
-    def __init__(self, member: str, lineno: int) -> None:
-        self.member = member
-        self.lineno = lineno
-        self.answers: tuple[ConstantAnswer, ...] = ()
 
-    @handles(ast.Call)
-    def on_call(self, node: ast.Call) -> object:
-        if not node.args and ExpressionReference.decoded(node.func).terminal_name == 'field':
-            has_init_false = any(kw.arg == 'init' and _ConstExprProbe.of(kw.value).is_false for kw in node.keywords if kw.arg)
-            if has_init_false:
-                for kw in node.keywords:
-                    if kw.arg == 'default':
-                        self.answers = _literal_constant_answers(self.member, kw.value, self.lineno)
-        return self.DISCARD
+_CLAMP_CALL_SPECS: dict[str, tuple[str, int, bool]] = {'max': ('>0', 1, True), 'min': ('<0', -1, False)}
+_NONNEG_UNARY_CALLS = frozenset({'abs', 'len'})
 
-class _IntervalReturnProbe(MroDispatch):
-    def __init__(self, member: str, lineno: int, receiver: str) -> None:
-        self.member = member
-        self.lineno = lineno
-        self.receiver = receiver
-        self.answers: tuple[ConstantAnswer, ...] = ()
+
+class _SignIntervalProjection(MroDispatch):
+    @classmethod
+    def sign_of(cls, expr: ast.expr, receiver: str) -> str:
+        ce = _LiteralAndTokenProjection.const_expr(expr)
+        if ce[2]:
+            return '>0' if ce[4] > 0.0 else '<0' if ce[4] < 0.0 else '0'
+        return cast(str, cls.project(expr, receiver))
 
     @classmethod
-    def resolve(cls, member: str, expr: ast.expr, lineno: int, receiver: str) -> tuple[ConstantAnswer, ...]:
+    def resolve_answers(cls, member: str, expr: ast.expr, lineno: int, receiver: str) -> tuple[ConstantAnswer, ...]:
         if (lits := _literal_constant_answers(member, expr, lineno)):
             return lits
-        probe = cls(member, lineno, receiver)
-        probe.dispatch_sync(expr)
-        return probe.answers
+        tag = cls.sign_of(expr, receiver)
+        return (ConstantAnswer.interval(member, expr, lineno, tag),) if tag in _STRICT_INTERVAL_SIGNS else ()
 
-    def _binop_interval_tag(self, bk: _BinOpKindProbe, node: ast.BinOp) -> str:
-        lc, rc = _ConstExprProbe.of(node.left), _ConstExprProbe.of(node.right)
-        if bk.is_add:
-            pos_right = rc.is_positive_number and _NonNegTermProbe.check(node.left, self.receiver)
-            pos_left = lc.is_positive_number and _NonNegTermProbe.check(node.right, self.receiver)
-            return '>0' if pos_right or pos_left else ''
-        if bk.is_sub:
-            return '<0' if lc.is_zero_number and rc.is_positive_number else ''
+    @classmethod
+    def return_answers(cls, stmt: ast.stmt, member: str, lineno: int, receiver: str) -> tuple[ConstantAnswer, ...]:
+        return cast(tuple[ConstantAnswer, ...], cls.project(stmt, member, lineno, receiver))
+
+    @handles(ast.Add)
+    @classmethod
+    def _on_add(cls, _op: ast.Add, node: ast.BinOp, receiver: str) -> str:
+        lc, rc = _LiteralAndTokenProjection.const_expr(node.left), _LiteralAndTokenProjection.const_expr(node.right)
+        ls, rs = cls.sign_of(node.left, receiver), cls.sign_of(node.right, receiver)
+        if (rc[2] and rc[4] > 0.0 and ls in _NONNEG_SIGNS) or (lc[2] and lc[4] > 0.0 and rs in _NONNEG_SIGNS):
+            return '>0'
+        return '>=0' if ls in _NONNEG_SIGNS and rs in _NONNEG_SIGNS else ''
+
+    @handles(ast.Mult)
+    @classmethod
+    def _on_mult(cls, _op: ast.Mult, node: ast.BinOp, receiver: str) -> str:
+        return '>=0' if cls.sign_of(node.left, receiver) in _NONNEG_SIGNS and cls.sign_of(node.right, receiver) in _NONNEG_SIGNS else ''
+
+    @handles(ast.Sub)
+    @staticmethod
+    def _on_sub(_op: ast.Sub, node: ast.BinOp, _receiver: str) -> str:
+        lc, rc = _LiteralAndTokenProjection.const_expr(node.left), _LiteralAndTokenProjection.const_expr(node.right)
+        return '<0' if lc[2] and lc[4] == 0.0 and rc[2] and rc[4] > 0.0 else ''
+
+    @handles(ast.Pow)
+    @staticmethod
+    def _on_pow(_op: ast.Pow, node: ast.BinOp, _receiver: str) -> str:
+        ints = _LiteralAndTokenProjection.const_expr(node.right)[6]
+        return '>=0' if bool(ints) and ints[0] > 0 and ints[0] % 2 == 0 else ''
+
+    @handles(ast.operator)
+    @staticmethod
+    def _on_other_op(_op: ast.operator, _node: ast.BinOp, _receiver: str) -> str:
+        return ''
+
+    @handles(ast.Attribute)
+    @staticmethod
+    def _on_attr(node: ast.Attribute, receiver: str) -> str:
+        ch = ExpressionReference.decoded(node).attribute_chain
+        return '>=0' if receiver and ch and len(ch) >= 2 and ch[0] == receiver else ''
+
+    @handles(ast.Call)
+    @staticmethod
+    def _on_call(node: ast.Call, _receiver: str) -> str:
+        fn, args = _positional_builtin_call(node)
+        if fn in _NONNEG_UNARY_CALLS and len(args) == 1:
+            return '>=0'
+        if len(args) >= 2 and (spec := _CLAMP_CALL_SPECS.get(fn)):
+            strict_tag, direction, admits_zero = spec
+            arg_facts = tuple(_LiteralAndTokenProjection.const_expr(a) for a in args)
+            if any(ce[2] and ce[4] * direction > 0.0 for ce in arg_facts):
+                return strict_tag
+            return '>=0' if admits_zero and any(ce[2] and ce[4] >= 0.0 for ce in arg_facts) else ''
         return ''
 
     @handles(ast.BinOp)
-    def on_binop(self, node: ast.BinOp) -> object:
-        bk = _BinOpKindProbe()
-        bk.dispatch_sync(node.op)
-        if (tag := self._binop_interval_tag(bk, node)):
-            self.answers = (ConstantAnswer.interval(self.member, node, self.lineno, tag),)
-        return self.DISCARD
-
-    @handles(ast.Call)
-    def on_call(self, node: ast.Call) -> object:
-        fn, args = _positional_builtin_call(node)
-        if len(args) >= 2 and (spec := _CLAMP_INTERVAL_SPECS.get(fn)):
-            tag, direction = spec
-            if any(_ConstExprProbe.of(a).signed_direction == direction for a in args):
-                self.answers = (ConstantAnswer.interval(self.member, node, self.lineno, tag),)
-        return self.DISCARD
+    @classmethod
+    def _on_binop(cls, node: ast.BinOp, receiver: str) -> str:
+        return cast(str, cls.project(node.op, node, receiver))
 
     @handles(ast.UnaryOp)
-    def on_unary(self, node: ast.UnaryOp) -> object:
-        sp = _UnarySignProbe()
-        sp.dispatch_sync(node.op)
-        if sp.sign == -1:
-            inner = _IntervalReturnProbe.resolve(self.member, node.operand, self.lineno, self.receiver)
+    @classmethod
+    def _on_unary(cls, node: ast.UnaryOp, receiver: str) -> str:
+        sign, _ = _LiteralAndTokenProjection.unary_op(node.op)
+        if sign == -1:
+            inner = cls.resolve_answers('', node.operand, 0, receiver)
             if any(a.interval_tag == '>0' for a in inner):
-                self.answers = (ConstantAnswer.interval(self.member, node, self.lineno, '<0'),)
-        return self.DISCARD
+                return '<0'
+        return ''
+
+    @handles(ast.expr)
+    @staticmethod
+    def _on_other_expr(_node: ast.expr, _receiver: str) -> str:
+        return ''
+
+    @handles(ast.Return)
+    @classmethod
+    def _on_return(cls, node: ast.Return, member: str, lineno: int, receiver: str) -> tuple[ConstantAnswer, ...]:
+        for val in optional_values(node):
+            return cls.resolve_answers(member, val, lineno, receiver)
+        return ()
+
+    @handles(ast.stmt)
+    @staticmethod
+    def _on_other_stmt(_node: ast.stmt, _member: str, _lineno: int, _receiver: str) -> tuple[ConstantAnswer, ...]:
+        return ()
 @dataclass(frozen=True)
 class FoldDeclaration:
     member: str
@@ -534,7 +509,7 @@ class ClassBodyReading:
         for stmt in node.body: reading.read(stmt)
         return reading
     def read(self, statement: ast.stmt) -> None:
-        _ClassStmtReader(self).dispatch_sync(statement)
+        _ClassAnswerProjection.read_stmt(statement, self)
     def read_definition(self, name: str, statement: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         if (arities := absence_tuple_arities(statement)): self.arities.append(TupleArity(name, arities, statement.lineno))
         is_static = self.bindings.decorated_by(statement, (STATIC_METHOD_DECORATOR,))
@@ -549,10 +524,8 @@ class ClassBodyReading:
         if declares_abstract(statement, self.bindings): return
         after_doc = statements_after_docstring(statement.body)
         if len(after_doc) == 1 and _is_instance_constant_accessor(name, is_static, statement):
-            ret_probe = _SingleReturnReader(name, statement.lineno, receiver)
-            ret_probe.dispatch_sync(after_doc[0])
-            if ret_probe.answers:
-                self.answers.extend(ret_probe.answers)
+            if (ret_answers := _SignIntervalProjection.return_answers(after_doc[0], name, statement.lineno, receiver)):
+                self.answers.extend(ret_answers)
                 return
         match effective:
             case [ast.Return(value=ast.Call(func=ast.Name(id=called)))] if called in pnames and len(pnames) >= 2: self.folds.append(FoldDeclaration(name, called, statement.lineno))
@@ -564,60 +537,70 @@ def _is_instance_constant_accessor(name: str, is_static: bool, statement: ast.Fu
         return False
     return takes_only_receiver(statement)
 
-class _SingleReturnReader(MroDispatch):
-    def __init__(self, member: str, lineno: int, receiver: str) -> None:
-        self.member = member
-        self.lineno = lineno
-        self.receiver = receiver
-        self.answers: tuple[ConstantAnswer, ...] = ()
 
-    @handles(ast.Return)
-    def on_return(self, node: ast.Return) -> object:
-        for val in optional_values(node):
-            self.answers = _IntervalReturnProbe.resolve(self.member, val, self.lineno, self.receiver)
-        return self.DISCARD
+class _ClassAnswerProjection(MroDispatch):
+    @classmethod
+    def read_stmt(cls, statement: ast.stmt, reading: ClassBodyReading) -> None:
+        cls.project(statement, reading)
 
-class _ClassStmtReader(MroDispatch):
-    def __init__(self, reading: ClassBodyReading) -> None:
-        self.reading = reading
+    @classmethod
+    def field_default_answers(cls, expr: ast.expr, member: str, lineno: int) -> tuple[ConstantAnswer, ...]:
+        return cast(tuple[ConstantAnswer, ...], cls.project(expr, member, lineno))
 
     @handles(ast.FunctionDef, ast.AsyncFunctionDef)
-    def on_func(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> object:
-        self.reading.declared.add(node.name)
-        self.reading.read_definition(node.name, node)
-        return self.DISCARD
+    @staticmethod
+    def _on_func(node: ast.FunctionDef | ast.AsyncFunctionDef, reading: ClassBodyReading) -> None:
+        reading.declared.add(node.name)
+        reading.read_definition(node.name, node)
 
     @handles(ast.Assign)
-    def on_assign(self, node: ast.Assign) -> object:
+    @staticmethod
+    def _on_assign(node: ast.Assign, reading: ClassBodyReading) -> None:
         if len(node.targets) == 1 and (n := name_id(node.targets[0])):
-            self.reading.declared.add(n)
+            reading.declared.add(n)
             matched = () if n.startswith('__') else _literal_constant_answers(n, node.value, node.lineno)
             if matched:
-                self.reading.answers.extend(matched)
+                reading.answers.extend(matched)
             else:
-                self.reading.computed.add(n)
-        return self.DISCARD
+                reading.computed.add(n)
 
     @handles(ast.AnnAssign)
-    def on_ann_assign(self, node: ast.AnnAssign) -> object:
+    @classmethod
+    def _on_ann_assign(cls, node: ast.AnnAssign, reading: ClassBodyReading) -> None:
         if (n := name_id(node.target)):
-            self.reading.declared.add(n)
+            reading.declared.add(n)
             for val in optional_values(node):
                 if n.startswith('__'):
-                    self.reading.computed.add(n)
+                    reading.computed.add(n)
                 elif 'ClassVar' in ast.unparse(node.annotation):
                     if (matched := _literal_constant_answers(n, val, node.lineno)):
-                        self.reading.answers.extend(matched)
+                        reading.answers.extend(matched)
                     else:
-                        self.reading.computed.add(n)
+                        reading.computed.add(n)
+                elif (field_answers := cls.field_default_answers(val, n, node.lineno)):
+                    reading.answers.extend(field_answers)
                 else:
-                    fp = _FieldDefaultProbe(n, node.lineno)
-                    fp.dispatch_sync(val)
-                    if fp.answers:
-                        self.reading.answers.extend(fp.answers)
-                    else:
-                        self.reading.computed.add(n)
-        return self.DISCARD
+                    reading.computed.add(n)
+
+    @handles(ast.stmt)
+    @staticmethod
+    def _on_other_stmt(_node: ast.stmt, _reading: ClassBodyReading) -> None:
+        return None
+
+    @handles(ast.Call)
+    @staticmethod
+    def _on_field_call(node: ast.Call, member: str, lineno: int) -> tuple[ConstantAnswer, ...]:
+        if not node.args and ExpressionReference.decoded(node.func).terminal_name == 'field':
+            if any(kw.arg == 'init' and _LiteralAndTokenProjection.const_expr(kw.value)[3] for kw in node.keywords if kw.arg):
+                for kw in node.keywords:
+                    if kw.arg == 'default':
+                        return _literal_constant_answers(member, kw.value, lineno)
+        return ()
+
+    @handles(ast.expr)
+    @staticmethod
+    def _on_other_expr(_node: ast.expr, _member: str, _lineno: int) -> tuple[ConstantAnswer, ...]:
+        return ()
 
 @dataclass(frozen=True)
 class ClassShape:
@@ -642,23 +625,24 @@ def _class_shape_family_collect(parsed_module: ParsedModule) -> list[ClassShapes
 ClassShapeFamily = collected_family('ClassShapeFamily', _class_shape_family_collect, item_type=ClassShapesModule)
 
 @dataclass(frozen=True)
-class BranchRead(LinenoSymbolObservationMixin):
+class ConsumerMemberObservation(LinenoSymbolObservationMixin):
     file_path: str
     lineno: int
     symbol: str
     member: str
     receiver: ProbeOwner
+
+
+@dataclass(frozen=True)
+class BranchRead(ConsumerMemberObservation):
     called: bool
     body_sources: tuple[str, ...]
     pure_discriminator: bool = True
     zero_sign_test: bool = True
+
+
 @dataclass(frozen=True)
-class LambdaCall(LinenoSymbolObservationMixin):
-    file_path: str
-    lineno: int
-    symbol: str
-    member: str
-    receiver: ProbeOwner
+class LambdaCall(ConsumerMemberObservation):
     lambdas: int
 @dataclass(frozen=True)
 class ConsumerShapesModule:
@@ -678,212 +662,115 @@ def branch_tests(node: ast.AST) -> Iterator[ast.expr]:
         case ast.comprehension(ifs=ts): yield from ts
         case ast.match_case(guard=ast.expr() as g): yield g
 
-class _DirectMemberReadProbe(MroDispatch):
-    def __init__(self) -> None:
-        self.items: tuple[tuple[ast.expr, ast.Attribute, str, bool], ...] = ()
+DirectReadItem = tuple[ast.expr, ast.Attribute, str, bool]
+TestedReadItem = tuple[ast.expr, ast.Attribute, str, bool, bool]
+ExprTestSummary = tuple[tuple[DirectReadItem, ...], tuple[TestedReadItem, ...], tuple[bool, bool]]
+_EMPTY_TEST_SUMMARY: ExprTestSummary = ((), (), (False, False))
 
-    @classmethod
-    def of(cls, expr: ast.expr) -> tuple[tuple[ast.expr, ast.Attribute, str, bool], ...]:
-        p = cls()
-        p.dispatch_sync(expr)
-        return p.items
-
-    @handles(ast.Attribute)
-    def on_attr(self, node: ast.Attribute) -> object:
-        self.items = ((node, node, node.attr, False),)
-        return self.DISCARD
-
-    @handles(ast.Call)
-    def on_call(self, node: ast.Call) -> object:
-        if not node.args and not node.keywords:
-            inner = _DirectMemberReadProbe.of(node.func)
-            if inner:
-                _, attr_node, member, _ = inner[0]
-                self.items = ((node, attr_node, member, True),)
-        return self.DISCARD
-
-class _CollectionLiteralProbe(MroDispatch):
-    def __init__(self) -> None:
-        self.ok = False
-        self.all_zero = False
-
-    @classmethod
-    def of(cls, expr: ast.expr) -> tuple[bool, bool]:
-        p = cls()
-        p.dispatch_sync(expr)
-        return (p.ok, p.all_zero)
-
-    @handles(ast.Tuple, ast.List, ast.Set)
-    def on_seq(self, node: ast.Tuple | ast.List | ast.Set) -> object:
-        if node.elts:
-            probes = tuple(_ConstExprProbe.of(e) for e in node.elts)
-            self.ok = all(p.is_scalar for p in probes)
-            self.all_zero = self.ok and all(p.is_zero_number for p in probes)
-        return self.DISCARD
-
-    @handles(ast.Call)
-    def on_call(self, node: ast.Call) -> object:
-        fn, args = _positional_builtin_call(node)
-        if len(args) == 1 and fn in ('frozenset', 'set', 'tuple'):
-            self.ok, self.all_zero = _CollectionLiteralProbe.of(args[0])
-        return self.DISCARD
-
-class _CmpOpCategoryProbe(MroDispatch):
-    def __init__(self) -> None:
-        self.is_eq_or_id = False
-        self.is_value_eq = False
-        self.is_negated_eq = False
-        self.is_order = False
-        self.is_membership = False
-
-    @handles(ast.NotEq)
-    def on_not_eq(self, _op: ast.NotEq) -> object:
-        self.is_eq_or_id = True
-        self.is_value_eq = True
-        self.is_negated_eq = True
-        return self.DISCARD
-
-    @handles(ast.IsNot)
-    def on_is_not(self, _op: ast.IsNot) -> object:
-        self.is_eq_or_id = True
-        self.is_negated_eq = True
-        return self.DISCARD
-
-    @handles(ast.Eq)
-    def on_eq(self, _op: ast.Eq) -> object:
-        self.is_eq_or_id = True
-        self.is_value_eq = True
-        return self.DISCARD
-
-    @handles(ast.Is)
-    def on_is(self, _op: ast.Is) -> object:
-        self.is_eq_or_id = True
-        return self.DISCARD
-
-    @handles(ast.Lt, ast.LtE, ast.Gt, ast.GtE)
-    def on_order(self, _op: ast.cmpop) -> object:
-        self.is_order = True
-        return self.DISCARD
-
-    @handles(ast.In, ast.NotIn)
-    def on_member(self, _op: ast.cmpop) -> object:
-        self.is_membership = True
-        return self.DISCARD
 
 def is_negated_equality_op(op: ast.cmpop) -> bool:
-    p = _CmpOpCategoryProbe()
-    p.dispatch_sync(op)
-    return p.is_negated_eq
+    return _LiteralAndTokenProjection.cmpop_flags(op)[2]
+
 
 def is_equality_op(op: ast.cmpop) -> bool:
-    p = _CmpOpCategoryProbe()
-    p.dispatch_sync(op)
-    return p.is_value_eq
+    return _LiteralAndTokenProjection.cmpop_flags(op)[1]
+
 
 def is_equality_or_identity_op(op: ast.cmpop) -> bool:
-    p = _CmpOpCategoryProbe()
-    p.dispatch_sync(op)
-    return p.is_eq_or_id
+    return _LiteralAndTokenProjection.cmpop_flags(op)[0]
+
 
 def _static_comparator_flags(op: ast.cmpop, comparator: ast.expr, *, allow_membership: bool) -> tuple[bool, bool]:
-    cat = _CmpOpCategoryProbe()
-    cat.dispatch_sync(op)
-    if cat.is_eq_or_id:
-        ce = _ConstExprProbe.of(comparator)
-        return (ce.is_scalar, ce.is_zero_number)
-    if cat.is_order:
-        ce = _ConstExprProbe.of(comparator)
-        return (ce.is_numeric, ce.is_zero_number)
-    if cat.is_membership and allow_membership:
-        return _CollectionLiteralProbe.of(comparator)
+    is_eq_or_id, _is_val_eq, _is_neg, is_order, is_membership = _LiteralAndTokenProjection.cmpop_flags(op)
+    if is_eq_or_id:
+        ce = _LiteralAndTokenProjection.const_expr(comparator)
+        return (ce[0], ce[2] and ce[4] == 0.0)
+    if is_order:
+        ce = _LiteralAndTokenProjection.const_expr(comparator)
+        return (ce[2], ce[2] and ce[4] == 0.0)
+    if is_membership and allow_membership:
+        return _TestedReadProjection.collection_flags(comparator)
     return (False, False)
 
-class _TestedReadsCollector(MroDispatch):
-    def __init__(self) -> None:
-        self.found: list[tuple[ast.expr, ast.Attribute, str, bool, bool]] = []
+
+class _TestedReadProjection(MroDispatch):
+    @classmethod
+    def summary(cls, expr: ast.expr) -> ExprTestSummary:
+        return cast(ExprTestSummary, cls.project(expr))
 
     @classmethod
-    def collect(cls, test: ast.expr) -> tuple[tuple[ast.expr, ast.Attribute, str, bool, bool], ...]:
-        c = cls()
-        c.dispatch_sync(test)
-        return tuple(c.found)
+    def direct_reads(cls, expr: ast.expr) -> tuple[DirectReadItem, ...]:
+        return cls.summary(expr)[0]
 
-    @handles(ast.UnaryOp)
-    def on_unary(self, node: ast.UnaryOp) -> object:
-        sp = _UnarySignProbe()
-        sp.dispatch_sync(node.op)
-        if sp.is_not:
-            self.dispatch_sync(node.operand)
-        return self.DISCARD
+    @classmethod
+    def collect(cls, test: ast.expr) -> tuple[TestedReadItem, ...]:
+        return cls.summary(test)[1]
 
-    @handles(ast.BoolOp)
-    def on_boolop(self, node: ast.BoolOp) -> object:
-        for v in node.values:
-            self.dispatch_sync(v)
-        return self.DISCARD
+    @classmethod
+    def collection_flags(cls, expr: ast.expr) -> tuple[bool, bool]:
+        return cls.summary(expr)[2]
 
     @handles(ast.Attribute)
-    def on_attr(self, node: ast.Attribute) -> object:
-        self.found.append((node, node, node.attr, False, True))
-        return self.DISCARD
+    @staticmethod
+    def _on_attr(node: ast.Attribute) -> ExprTestSummary:
+        return (((node, node, node.attr, False),), ((node, node, node.attr, False, True),), (False, False))
 
     @handles(ast.Call)
-    def on_call(self, node: ast.Call) -> object:
-        for r, attr_node, m, called in _DirectMemberReadProbe.of(node):
-            self.found.append((r, attr_node, m, called, True))
-        return self.DISCARD
+    @classmethod
+    def _on_call(cls, node: ast.Call) -> ExprTestSummary:
+        if not node.args and not node.keywords:
+            if (inner := cls.direct_reads(node.func)):
+                _, attr_node, member, _ = inner[0]
+                return (((node, attr_node, member, True),), ((node, attr_node, member, True, True),), (False, False))
+            return _EMPTY_TEST_SUMMARY
+        fn, args = _positional_builtin_call(node)
+        if len(args) == 1 and fn in ('frozenset', 'set', 'tuple'):
+            return ((), (), cls.collection_flags(args[0]))
+        return _EMPTY_TEST_SUMMARY
+
+    @handles(ast.Tuple, ast.List, ast.Set)
+    @staticmethod
+    def _on_seq(node: ast.Tuple | ast.List | ast.Set) -> ExprTestSummary:
+        if node.elts:
+            facts = tuple(_LiteralAndTokenProjection.const_expr(e) for e in node.elts)
+            ok = all(f[0] for f in facts)
+            return ((), (), (ok, ok and all(f[2] and f[4] == 0.0 for f in facts)))
+        return _EMPTY_TEST_SUMMARY
+
+    @handles(ast.UnaryOp)
+    @classmethod
+    def _on_unary(cls, node: ast.UnaryOp) -> ExprTestSummary:
+        _, is_not = _LiteralAndTokenProjection.unary_op(node.op)
+        return ((), cls.collect(node.operand) if is_not else (), (False, False))
+
+    @handles(ast.BoolOp)
+    @classmethod
+    def _on_boolop(cls, node: ast.BoolOp) -> ExprTestSummary:
+        return ((), tuple(item for v in node.values for item in cls.collect(v)), (False, False))
 
     @handles(ast.Compare)
-    def on_compare(self, node: ast.Compare) -> object:
+    @classmethod
+    def _on_compare(cls, node: ast.Compare) -> ExprTestSummary:
         if len(node.ops) == 1 and len(node.comparators) == 1:
             op, right = node.ops[0], node.comparators[0]
-            if (left_reads := _DirectMemberReadProbe.of(node.left)):
+            if (left_reads := cls.direct_reads(node.left)):
                 ok, zero_sign = _static_comparator_flags(op, right, allow_membership=True)
                 if ok:
-                    for r, attr_node, m, called in left_reads:
-                        self.found.append((r, attr_node, m, called, zero_sign))
-            elif (right_reads := _DirectMemberReadProbe.of(right)):
+                    return ((), tuple((r, attr_node, m, called, zero_sign) for r, attr_node, m, called in left_reads), (False, False))
+            elif (right_reads := cls.direct_reads(right)):
                 ok, zero_sign = _static_comparator_flags(op, node.left, allow_membership=False)
                 if ok:
-                    for r, attr_node, m, called in right_reads:
-                        self.found.append((r, attr_node, m, called, zero_sign))
-        return self.DISCARD
+                    return ((), tuple((r, attr_node, m, called, zero_sign) for r, attr_node, m, called in right_reads), (False, False))
+        return _EMPTY_TEST_SUMMARY
 
-class _PatternConstantProbe(MroDispatch):
-    def __init__(self) -> None:
-        self.ok = False
-        self.zero_sign = False
+    @handles(ast.expr)
+    @staticmethod
+    def _on_other(_node: ast.expr) -> ExprTestSummary:
+        return _EMPTY_TEST_SUMMARY
 
-    @classmethod
-    def of(cls, pattern: ast.pattern) -> tuple[bool, bool]:
-        p = cls()
-        p.dispatch_sync(pattern)
-        return (p.ok, p.zero_sign)
-
-    @handles(ast.MatchSingleton)
-    def on_singleton(self, node: ast.MatchSingleton) -> object:
-        sv = _ScalarValueProbe()
-        sv.dispatch_sync(node.value)
-        self.ok = sv.is_symbolic
-        return self.DISCARD
-
-    @handles(ast.MatchValue)
-    def on_value(self, node: ast.MatchValue) -> object:
-        ce = _ConstExprProbe.of(node.value)
-        self.ok = ce.is_scalar
-        self.zero_sign = ce.is_zero_number
-        return self.DISCARD
-
-    @handles(ast.MatchOr)
-    def on_or(self, node: ast.MatchOr) -> object:
-        if node.patterns:
-            flags = tuple(_PatternConstantProbe.of(p) for p in node.patterns)
-            self.ok = all(f[0] for f in flags)
-            self.zero_sign = self.ok and all(f[1] for f in flags)
-        return self.DISCARD
 
 def tested_reads(test: ast.expr) -> Iterator[tuple[ast.expr, str, bool]]:
-    for r, _attr_node, m, called, _zero_sign in _TestedReadsCollector.collect(test):
+    for r, _attr_node, m, called, _zero_sign in _TestedReadProjection.collect(test):
         yield (r, m, called)
 
 def enclosing_symbols(parsed_module: ParsedModule) -> dict[int, str]:
@@ -930,13 +817,13 @@ def _consumer_shape_family_collect(parsed_module: ParsedModule) -> list[Consumer
             sym = index.lexical_symbol(ni)
             body_srcs = tuple(sorted({sources[n.id] for part in branch_bodies(node) for n in ast_within(ast.walk(part), ast.Name) if n.id in sources}))
             for test in tests:
-                for r, attr_node, m, called, zero_sign in _TestedReadsCollector.collect(test):
+                for r, attr_node, m, called, zero_sign in _TestedReadProjection.collect(test):
                     tested_attr_ids.add(id(attr_node))
                     raw_reads.append((r.lineno, sym, m, _consumer_shape_family_receiver(r, resolver), called, body_srcs, zero_sign))
     for ni, match_node in index.indexed_nodes_of_type(ast.Match):
-        if not (subj_reads := _DirectMemberReadProbe.of(match_node.subject)):
+        if not (subj_reads := _TestedReadProjection.direct_reads(match_node.subject)):
             continue
-        if not (case_flags := tuple(f for c in match_node.cases if (f := _PatternConstantProbe.of(c.pattern))[0])):
+        if not (case_flags := tuple(f for c in match_node.cases if (f := _LiteralAndTokenProjection.pattern_flags(c.pattern))[0])):
             continue
         sym = index.lexical_symbol(ni)
         body_srcs = tuple(sorted({sources[n.id] for part in branch_bodies(match_node) for n in ast_within(ast.walk(part), ast.Name) if n.id in sources}))

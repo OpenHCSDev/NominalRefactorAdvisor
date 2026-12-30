@@ -1,7 +1,7 @@
 from __future__ import annotations
 from nominal_refactor_advisor.case_root import SemanticRecord
 from nominal_refactor_advisor.amortization import IntrospectionAmortization
-from nominal_refactor_advisor.observation_shapes import TypeTestShape
+from nominal_refactor_advisor.observation_shapes import FamilySymbolObservationMixin, TypeTestShape
 from nominal_refactor_advisor.amortization import InheritanceAmortization, InheritanceAmortizationCache, IntrospectionSource, MethodCall, NoTrace, _inheritance_amortization_incremental, inheritance_amortization_for_calls
 from nominal_refactor_advisor.observation_families import TypeArgumentResolver, type_test_shapes
 import ast
@@ -114,7 +114,7 @@ def EnumOwner(kind, name, covered, method_names, definitions, simple_name: str) 
     return MemberOwner(kind=kind, name=name, covered=covered, method_names=method_names, definitions=definitions, _state=(simple_name,), _fn_called_by=lambda self, call: call.method_name in self.method_names and self._state[0] in call.receiver_chain)
 
 @dataclass(frozen=True)
-class MemberObservation:
+class MemberObservation(FamilySymbolObservationMixin):
     kind: CensusFamilyKind
     family: str
     file_path: str

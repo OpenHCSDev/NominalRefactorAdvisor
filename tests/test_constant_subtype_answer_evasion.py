@@ -205,3 +205,40 @@ def tier_badge(spec: TierSpec) -> str:
     rewritten = simulated.simulation.rewritten_source(str((tmp_path / "pkg/tiers.py").resolve()))
     assert "def tier_badge(self) -> str:" in rewritten
     assert "rank =" not in rewritten
+
+
+def test_stateless_mro_projection_squared_offset_and_unhandled_expr(
+    tmp_path: Path,
+) -> None:
+    modules = _write_tree(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/energy.py": """
+from dataclasses import dataclass
+
+@dataclass(frozen=True)
+class EnergyTerm:
+    scale: float = 0.0
+
+    @property
+    def penalty_floor(self) -> float:
+        return 0.0
+
+@dataclass(frozen=True)
+class ActiveEnergyTerm(EnergyTerm):
+    @property
+    def penalty_floor(self) -> float:
+        return (self.scale ** 2) + 0.25
+
+def evaluate_term(term: EnergyTerm) -> str:
+    if term.penalty_floor > 0.0:
+        return "active"
+    return "idle"
+""",
+        },
+    )
+    findings = ConstantSubtypeAnswerDetector().detect(modules, DetectorConfig())
+    assert len(findings) == 1
+    assert findings[0].pattern_id == PatternId.CONSTANT_SUBTYPE_ANSWER
+    assert {loc.symbol for loc in findings[0].metrics.consumer_locations} == {"evaluate_term"}
