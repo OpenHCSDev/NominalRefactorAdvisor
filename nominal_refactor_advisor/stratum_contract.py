@@ -1,7 +1,8 @@
 from __future__ import annotations
 from collections import deque
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import singledispatch
 from pathlib import Path
 from typing import Protocol
 
@@ -15,19 +16,55 @@ class ModulePrefixForbiddenEdge(Protocol):
 
 def module_matches_prefix(module_name: str, prefix: str) -> bool: return module_name == prefix or module_name.startswith(f'{prefix}.')
 
+@singledispatch
+def _toml_str_items(_raw: object) -> tuple[str, ...]: return ()
+
+@_toml_str_items.register(list)
+@_toml_str_items.register(tuple)
+def _(_raw: Sequence[object]) -> tuple[str, ...]:
+    return tuple((s for item in _raw if (s := str(item).strip())))
+
+def _toml_tuple(table: Mapping[str, object], key: str) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(_toml_str_items(table[key]))) if key in table else ()
+
+
+def _toml_frozenset(table: Mapping[str, object], key: str) -> frozenset[str]:
+    return frozenset(_toml_str_items(table[key])) if key in table else frozenset()
+
+
+def _toml_bool(table: Mapping[str, object], key: str) -> bool:
+    return table[key] is True if key in table else False
+
+
 @dataclass(frozen=True, slots=True)
 class StratumDeclaration:
     name: str
-    modules: tuple[str, ...]
+    modules: tuple[str, ...] = ()
     allows: tuple[str, ...] = ()
     forbid_external: frozenset[str] = frozenset()
+    zero_byte_init: bool = False
+    forbid_calls: frozenset[str] = frozenset()
+    forbid_syntax: frozenset[str] = frozenset()
+
+    @classmethod
+    def from_toml_entry(cls, name: str, raw_body: Mapping[str, object]) -> StratumDeclaration:
+        normalized = {str(k).strip().replace('-', '_'): v for k, v in raw_body.items()}
+        return cls(
+            name=name,
+            modules=_toml_tuple(normalized, 'modules'),
+            allows=_toml_tuple(normalized, 'allows'),
+            forbid_external=frozenset((s.split('.', 1)[0] for s in _toml_frozenset(normalized, 'forbid_external'))),
+            zero_byte_init=_toml_bool(normalized, 'zero_byte_init'),
+            forbid_calls=_toml_frozenset(normalized, 'forbid_calls'),
+            forbid_syntax=_toml_frozenset(normalized, 'forbid_syntax'),
+        )
 
 @dataclass(frozen=True)
 class StratumGraph:
     strata: tuple[StratumDeclaration, ...] = ()
-    by_name: Mapping[str, StratumDeclaration] = ()  # type: ignore[assignment]
-    allowed_closure: Mapping[str, frozenset[str]] = ()  # type: ignore[assignment]
-    rank_by_name: Mapping[str, int] = ()  # type: ignore[assignment]
+    by_name: Mapping[str, StratumDeclaration] = field(default_factory=dict)
+    allowed_closure: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    rank_by_name: Mapping[str, int] = field(default_factory=dict)
     forbidden_imports: tuple[ModulePrefixForbiddenEdge, ...] = ()
     @classmethod
     def empty(cls, *, forbidden_imports: Sequence[ModulePrefixForbiddenEdge]=()) -> StratumGraph: return cls(strata=(), by_name={}, allowed_closure={}, rank_by_name={}, forbidden_imports=tuple(forbidden_imports))
@@ -63,15 +100,12 @@ class StratumGraph:
             closure[name] = frozenset(allowed)
         return cls(strata=tuple((by_name[name] for name in ordered_names)), by_name=by_name, allowed_closure=closure, rank_by_name={name: idx for idx, name in enumerate(ordered_names)}, forbidden_imports=tuple(forbidden_imports))
     @classmethod
-    def from_toml_table(cls, pyproject: Path, strata_table: Mapping[str, Mapping[str, Sequence[str]]], *, forbidden_imports: Sequence[ModulePrefixForbiddenEdge]=()) -> StratumGraph:
+    def from_toml_table(cls, pyproject: Path, strata_table: Mapping[str, Mapping[str, object]], *, forbidden_imports: Sequence[ModulePrefixForbiddenEdge]=()) -> StratumGraph:
         if not strata_table: return cls.empty(forbidden_imports=forbidden_imports)
         decls: list[StratumDeclaration] = []
         for raw_name, raw_body in strata_table.items():
             if not (name := str(raw_name).strip()): raise ValueError(f'{pyproject}: empty stratum name in strata table')
-            raw_modules = raw_body.get('modules', ())
-            raw_allows = raw_body.get('allows', ())
-            raw_forbid = raw_body.get('forbid-external', ())
-            decls.append(StratumDeclaration(name=name, modules=tuple((str(m).strip() for m in raw_modules if str(m).strip())), allows=tuple(dict.fromkeys((str(a).strip() for a in raw_allows if str(a).strip()))), forbid_external=frozenset((str(e).strip().split('.', 1)[0] for e in raw_forbid if str(e).strip()))))
+            decls.append(StratumDeclaration.from_toml_entry(name, raw_body))
         return cls.build(decls, forbidden_imports=forbidden_imports)
     @property
     def is_empty(self) -> bool: return not self.strata and not self.forbidden_imports

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.semantic_match import as_ast
 from nominal_refactor_advisor.case_root import SemanticRecord
 from nominal_refactor_advisor.ast_tools import collected_family
 from nominal_refactor_advisor.cache_tokens import ReprCacheTokenMixin
@@ -2385,11 +2386,25 @@ class _ProjectionVisitor:
                 self.class_supplement_stack.pop()
                 self._class_supplements[frame.supplement_index] = SemanticClassSupplement.from_class_declaration(f'{self.parsed_module.module_name}.{frame.qualname}', node, constructed_type_names=frame.constructed_type_names)
 
+    def _forward_register_function_reads(self, node: ast.stmt, synths: Sequence[ast.ClassDef]) -> None:
+        fn_node = as_ast(node, ast.FunctionDef) or as_ast(node, ast.AsyncFunctionDef)
+        if not fn_node:
+            return
+        orig_reads = self.mapping_reads_by_function.get(fn_node)
+        if not orig_reads:
+            return
+        for synth in synths:
+            for item in synth.body:
+                fn_item = as_ast(item, ast.FunctionDef) or as_ast(item, ast.AsyncFunctionDef)
+                if fn_item and fn_item.args is fn_node.args:
+                    self.mapping_reads_by_function[fn_item] = orig_reads
+
     def _visit_top_level_dynamic_classes(self, node: ast.stmt) -> bool:
         if self.class_stack or self.function_stack:
             return False
         if not (synths := _synthetic_dynamic_class_defs(node)):
             return False
+        self._forward_register_function_reads(node, synths)
         for synth in synths:
             self.visit_ClassDef(synth)
         return True

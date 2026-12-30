@@ -1818,7 +1818,7 @@ class ScanAnalysisOutcome:
 class DeferredSourceSnapshotBuilder:
     scan_outcome: ScanAnalysisOutcome
     writable_roots: tuple[Path, ...]
-    read_only_paths: tuple[str, ...] = ()
+    read_only_paths: tuple[Path, ...] = ()
 
     def build_for_all(self) -> CodemodSourceSnapshot:
         return self.build_for_findings(self.scan_outcome.findings)
@@ -1996,7 +1996,7 @@ def _scan_main(invocation: CliCommand, selected_command_type: type[CliCommand] |
     elif codemod_requested:
         cold_outcome_method = ColdScanAnalysis.full
     writable_roots = AnalysisPathScope.writable_roots_for(invocation.requested_paths, tuple((ExecutionWorkingDirectory.resolve(path) for path in args.context_roots)), auto_context=True, mutate_siblings=bool(args.mutate_siblings))
-    read_only_paths = tuple(dict.fromkeys((str(ExecutionWorkingDirectory.resolve(Path(path)).resolve()) for path in getattr(args, 'read_only_paths', ()))))
+    read_only_paths = tuple(dict.fromkeys((ExecutionWorkingDirectory.resolve(Path(path)).resolve() for path in getattr(args, 'read_only_paths', ()))))
     fast_codemod_source_snapshot = None
     if codemod_execution_request.exact_recipe_execution and (not args.include_structural_overlap) and (args.import_lean_export is None) and (selected_command_type is None) and ((fast_codemod_source_snapshot := codemod_recipe_plan_fast_source_snapshot_optional_snapshot(codemod_execution_request.sequence, roots, ExecutionWorkingDirectory.current())) is not None) and (writable_roots or read_only_paths):
         fast_codemod_source_snapshot = fast_codemod_source_snapshot.with_writable_roots(writable_roots, read_only_paths=read_only_paths)
