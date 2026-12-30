@@ -42,7 +42,7 @@ from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod, c
 from nominal_refactor_advisor.refactors.class_overlap import is_typing_self_qualified_name, obsolete_import_edits
 from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, PrewarmTypeCheckerMixin
 from nominal_refactor_advisor.relocation_observations import CallParamChurchRole, ChurchDispatchRole, ChurchFamilySummary, NoOpChurchRole, ParametricReturnChurchRole, effective_method_statements
-from nominal_refactor_advisor.semantic_match import as_ast, constant_str, decorator_leaf_name, has_future_annotations as _has_future_annotations, is_ast, is_classvar_annotation, is_dataclass_class, is_docstring_stmt as _is_docstring_stmt, name_id, single_assign_target, single_item
+from nominal_refactor_advisor.semantic_match import as_ast, constant_str, decorator_leaf_name, has_future_annotations as _has_future_annotations, is_ast, is_classvar_annotation, is_dataclass_class, is_docstring_stmt as _is_docstring_stmt, is_load_context, name_id, single_assign_target, single_item
 _RECEIVER_PARAM_NAMES = frozenset(('self', 'cls'))
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
 from functools import partial
@@ -856,7 +856,7 @@ def _is_definitely_bound_before(function: FunctionNode, target_stmt: ast.AST, na
                     if (found := search(b, cur or _assign_targets_name((lt,), name))) is not None or (found := search(o, cur)) is not None:
                         return found
                 case ast.With(items=items, body=b) | ast.AsyncWith(items=items, body=b):
-                    if (found := search(b, cur or any(i.optional_vars is not None and _assign_targets_name((i.optional_vars,), name) for i in items))) is not None:
+                    if (found := search(b, cur or any(_assign_targets_name((opt_vars,), name) for i in items if (opt_vars := as_ast(i.optional_vars, ast.expr))))) is not None:
                         return found
                 case ast.Try(body=b, handlers=hs, orelse=o, finalbody=f):
                     if (found := search(b, cur)) is not None:
@@ -1552,7 +1552,7 @@ def _is_ssa_dispatch_probe_rhs(rhs_val: ast.expr) -> bool:
     return bool(_unpack_exact_class_members(rhs_val) or _unpack_tag_subject_and_attr(rhs_val))
 
 def _substitute_ssa_expr(node: ast.expr, ssa_exprs: Mapping[str, ast.expr]) -> ast.expr:
-    if (nm_node := as_ast(node, ast.Name)) and is_ast(nm_node.ctx, ast.Load):
+    if (nm_node := as_ast(node, ast.Name)) and is_load_context(nm_node.ctx):
         return ssa_exprs.get(nm_node.id, node)
     if (un := as_ast(node, ast.UnaryOp)):
         new_op = _substitute_ssa_expr(un.operand, ssa_exprs)
@@ -1627,7 +1627,7 @@ def _maybe_absorb_adjacent_dead_ssa_binding(function: FunctionNode, body: list[a
         cur = stack.pop()
         if id(cur) in replaced_ids:
             continue
-        if (nm_node := as_ast(cur, ast.Name)) and is_ast(nm_node.ctx, ast.Load):
+        if (nm_node := as_ast(cur, ast.Name)) and is_load_context(nm_node.ctx):
             if nm_node.id == dead_var:
                 return site
         stack.extend(ast.iter_child_nodes(cur))
@@ -2972,7 +2972,7 @@ def _unwrap_body_leading_subject_alias(body: tuple[ast.stmt, ...], subject: ast.
         return body
     def _replace_alias_load(n: ast.AST) -> ast.AST | None:
         nm_node = as_ast(n, ast.Name)
-        if not nm_node or not is_ast(nm_node.ctx, ast.Load):
+        if not nm_node or not is_load_context(nm_node.ctx):
             return None
         return copy.deepcopy(subject) if nm_node.id == alias_name else None
     return _transform_stmts(body[1:], _replace_alias_load)
