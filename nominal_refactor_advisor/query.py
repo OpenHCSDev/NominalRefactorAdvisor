@@ -23,7 +23,7 @@ from nominal_refactor_advisor.query_options import configure
 from nominal_refactor_advisor.query_verbs.base import QueryVerb
 from nominal_refactor_advisor.resident_store import ExecutionWorkingDirectory
 from nominal_refactor_advisor.source_identity import SourceRoot
-_VALUE_TAKING_GLOBAL_FLAGS: frozenset[str] = frozenset({'--root', '--cache-dir', '--with'})
+_VALUE_TAKING_GLOBAL_FLAGS: frozenset[str] = frozenset({'--root', '--cache-dir', '--with', '--read-only-path'})
 _VERB_NAME_PATTERN = re.compile('^\\s*verb_name(?:\\s*:[^=]+)?\\s*=\\s*["\\\']([^"\\\']+)["\\\']', re.MULTILINE)
 
 @lru_cache(maxsize=1)

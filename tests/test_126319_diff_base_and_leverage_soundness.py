@@ -207,8 +207,7 @@ def test_leverage_four_soundness_fixes(tmp_path: Path) -> None:
     assert "PolymorphicAdt" not in by_verb.get("collapse-field-subset-mixin", set())
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("--timing", action="store_true")
-    LeverageQueryVerb.configure_parser(parser)
+    LeverageQueryVerb.configure_example_parser(parser)
     args = parser.parse_args(["--fast-only", "--min-net-loc", "1", str(tmp_path)])
     res = LeverageQueryVerb._execute(idx, args)
     rendered = "\n".join(res.lines) if hasattr(res, "lines") else res.text

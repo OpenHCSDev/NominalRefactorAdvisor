@@ -1967,73 +1967,20 @@ class CodemodPlanSequence(CodemodPayloadRecord, CodemodPlanRoot):
             stage.preflight_report.require_clean()
             active_snapshot = stage.required_after_snapshot
             stage_reports.append(self._stage_report(stage, before_snapshot, active_snapshot))
-        return self._materialize_sequence_simulation(stage_reports=tuple(stage_reports), base_snapshot=snapshot, final_snapshot=active_snapshot, check_cycles=True, transactional_summary=None)
+        return self._materialize_sequence_simulation(stage_reports=tuple(stage_reports), base_snapshot=snapshot, final_snapshot=active_snapshot, check_cycles=True)
 
     @staticmethod
     def _stage_report(stage: CodemodPlanDocumentSimulation, before_snapshot: CodemodSourceSnapshot, after_snapshot: CodemodSourceSnapshot) -> CodemodPlanSequenceStageReport:
         return CodemodPlanSequenceStageReport(document_simulation=stage, before_source_index=before_snapshot.source_index, after_source_index=after_snapshot.source_index)
 
-    def _materialize_sequence_simulation(self, *, stage_reports: tuple[CodemodPlanSequenceStageReport, ...], base_snapshot: CodemodSourceSnapshot, final_snapshot: CodemodSourceSnapshot, check_cycles: bool, transactional_summary: TransactionalApplySummary | None) -> CodemodPlanSequenceSimulation:
+    def _materialize_sequence_simulation(self, *, stage_reports: tuple[CodemodPlanSequenceStageReport, ...], base_snapshot: CodemodSourceSnapshot, final_snapshot: CodemodSourceSnapshot, check_cycles: bool) -> CodemodPlanSequenceSimulation:
         materialized_sequence = replace(self, documents=tuple((stage.document_simulation.document for stage in stage_reports)))
         simulation = CodemodSimulationReport.from_sequential_reports(tuple((stage.document_simulation.simulation for stage in stage_reports)))
         if check_cycles:
             final_snapshot.module_import_graph.require_no_newly_introduced_cycles(base_snapshot.module_import_graph, changed_file_paths=simulation.rewritten_sources)
             if len(stage_reports) > 1 and (composed := composed_import_report(tuple(base_snapshot.parsed_modules), tuple(final_snapshot.parsed_modules), frozenset((*simulation.rewritten_sources, *simulation.deleted_file_paths)), tuple((recipe.recipe_id for document in materialized_sequence.documents for recipe in document.recipes)))) is not None:
                 CodemodPlanPreflightReport((composed,)).require_clean()
-        return CodemodPlanSequenceSimulation(sequence=materialized_sequence, preflight_report=CodemodPlanPreflightReport(tuple((report for stage in stage_reports for report in stage.document_simulation.preflight_report.reports))), stage_reports=stage_reports, final_snapshot=final_snapshot, simulation=simulation, architecture_guard_report=materialized_sequence.guard_suite.evaluate(final_snapshot.source_index, final_snapshot.sources_by_file_path), transactional_summary=transactional_summary)
-
-    @ScanCache.scope()
-    def simulate_transactional(self, snapshot: CodemodSourceSnapshot, *, backend: CodemodBackend | None=None) -> CodemodPlanSequenceSimulation:
-        all_recipes = tuple(((document, recipe) for document in self.documents for recipe in document.recipes))
-        total_recipes = len(all_recipes)
-        total_ops = sum((len(recipe.operations) for _, recipe in all_recipes))
-        try:
-            if (full := self.simulate(snapshot, backend=backend)).is_clean:
-                return replace(full, transactional_summary=TransactionalApplySummary.from_outcome(kept_ops=total_ops, total_ops=total_ops, kept_recipes=total_recipes, total_recipes=total_recipes, dropped=()))
-        except (CodemodOperationPreflightError, ValueError, SyntaxError) as error:
-            CodemodProgress.phase(f'transactional full-plan rejected ({type(error).__name__}); isolating recipes')
-        active_snapshot = snapshot
-        kept_stages: list[CodemodPlanSequenceStageReport] = []
-        dropped: list[DroppedCodemodRecipe] = []
-        kept_ops = 0
-        kept_recipes = 0
-
-        def _isolate_doc_slice(document: CodemodPlanDocument, chunk: tuple[RefactorRecipe, ...], offset: int) -> None:
-            nonlocal active_snapshot, kept_ops, kept_recipes
-            if not chunk:
-                return
-            if total_recipes > 1:
-                label = chunk[0].recipe_id if len(chunk) == 1 else f'{chunk[0].recipe_id}..{chunk[-1].recipe_id} ({len(chunk)})'
-                CodemodProgress.phase(f'transactional {offset + 1}..{offset + len(chunk)}/{total_recipes}: {label}')
-            before_snapshot = active_snapshot
-            try:
-                stage = replace(document, recipes=chunk).simulate(before_snapshot, backend=backend)
-                stage.preflight_report.require_clean()
-                if not stage.is_clean:
-                    violations = stage.architecture_guard_report.violations
-                    raise ValueError(str(violations[0]) if violations else 'architecture guard failed')
-                candidate_snapshot = stage.required_after_snapshot
-                candidate_snapshot.module_import_graph.require_no_newly_introduced_cycles(before_snapshot.module_import_graph, changed_file_paths=stage.simulation.rewritten_sources)
-                active_snapshot = candidate_snapshot
-                kept_stages.append(self._stage_report(stage, before_snapshot, active_snapshot))
-                kept_ops += sum((len(r.operations) for r in chunk))
-                kept_recipes += len(chunk)
-            except (CodemodOperationPreflightError, ValueError, SyntaxError) as error:
-                if len(chunk) == 1:
-                    recipe = chunk[0]
-                    if len((reason := ' '.join(str(error).split()))) > 220:
-                        reason = reason[:217] + '...'
-                    dropped.append(DroppedCodemodRecipe(recipe_id=recipe.recipe_id, operation_count=len(recipe.operations), reason=reason or 'failed verification'))
-                    return
-                mid = len(chunk) // 2
-                _isolate_doc_slice(document, chunk[:mid], offset)
-                _isolate_doc_slice(document, chunk[mid:], offset + mid)
-        doc_offset = 0
-        for document in self.documents:
-            if document.recipes:
-                _isolate_doc_slice(document, tuple(document.recipes), doc_offset)
-                doc_offset += len(document.recipes)
-        return self._materialize_sequence_simulation(stage_reports=tuple(kept_stages), base_snapshot=snapshot, final_snapshot=active_snapshot, check_cycles=False, transactional_summary=TransactionalApplySummary.from_outcome(kept_ops=kept_ops, total_ops=total_ops, kept_recipes=kept_recipes, total_recipes=total_recipes, dropped=tuple(dropped)))
+        return CodemodPlanSequenceSimulation(sequence=materialized_sequence, preflight_report=CodemodPlanPreflightReport(tuple((report for stage in stage_reports for report in stage.document_simulation.preflight_report.reports))), stage_reports=stage_reports, final_snapshot=final_snapshot, simulation=simulation, architecture_guard_report=materialized_sequence.guard_suite.evaluate(final_snapshot.source_index, final_snapshot.sources_by_file_path))
 
     def referenced_source_targets(self):
         return self.records_of_type(SourceRewriteTarget)
@@ -2238,39 +2185,10 @@ class CodemodPlanSequenceStageReport:
         return replace(self, document_simulation=self.document_simulation.without_retained_snapshot(anchor_snapshot=anchor_snapshot))
 
 @dataclass(frozen=True)
-class DroppedCodemodRecipe:
-    recipe_id: str
-    operation_count: int
-    reason: str
-
-@dataclass(frozen=True)
-class TransactionalApplySummary:
-    kept_ops: int
-    total_ops: int
-    kept_recipes: int
-    total_recipes: int
-    dropped: tuple[DroppedCodemodRecipe, ...] = ()
-
-    @classmethod
-    def from_outcome(cls, *, kept_ops: int, total_ops: int, kept_recipes: int, total_recipes: int, dropped: tuple[DroppedCodemodRecipe, ...]) -> TransactionalApplySummary:
-        return cls(kept_ops=kept_ops, total_ops=total_ops, kept_recipes=kept_recipes, total_recipes=total_recipes, dropped=dropped)
-
-    def summary_line(self) -> str:
-        return f'Transactional apply: Kept {self.kept_ops}/{self.total_ops} ops ({self.kept_recipes}/{self.total_recipes} recipes), dropped {self.total_ops - self.kept_ops}'
-
-    def format_detail_lines(self, *, max_items: int=10) -> list[str]:
-        lines = [self.summary_line()]
-        lines.extend((f'  - dropped `{item.recipe_id}` ({item.operation_count} op(s)): {item.reason}' for item in self.dropped[:max_items]))
-        if len(self.dropped) > max_items:
-            lines.append(f'  - ... and {len(self.dropped) - max_items} more dropped recipe(s)')
-        return lines
-
-@dataclass(frozen=True)
 class CodemodPlanSequenceSimulation(SourceRewriteSimulationResult):
     sequence: CodemodPlanSequence
     final_snapshot: CodemodSourceSnapshot = field()
     stage_reports: tuple[CodemodPlanSequenceStageReport, ...] = field(default=())
-    transactional_summary: TransactionalApplySummary | None = None
 
     def __post_init__(self) -> None:
         if self.architecture_guard_report.rules != self.sequence.guard_suite.rules:
@@ -2284,29 +2202,13 @@ class CodemodPlanSequenceSimulation(SourceRewriteSimulationResult):
     def execution_payload(self) -> PayloadObject:
         return {'sequence': native_payload_object(self.sequence), 'stage_count': len(self.stage_reports), 'stages': tuple((native_payload_object(stage.document_simulation) for stage in self.stage_reports)), **self.simulation_payload()}
 
-    def transactional_detail_lines(self) -> tuple[str, ...]:
-        return () if self.transactional_summary is None else tuple(self.transactional_summary.format_detail_lines())
-
-    def is_empty_transactional_drop(self) -> bool:
-        return self.transactional_summary is not None and self.transactional_summary.total_ops > 0 and (self.transactional_summary.kept_ops == 0)
-
     def project_finding_plan_document(self, plan: FindingRecipePlan) -> tuple[FindingRecipePlan, CodemodPlanDocumentSimulation]:
         planned_specs = tuple(((recipe.recipe_id, recipe.operations) for recipe in plan.document.recipes))
-        if self.transactional_summary is None:
-            if len(self.stage_reports) != 1:
-                raise ValueError('finding plan execution requires exactly one sequence stage')
-            if tuple(((recipe.recipe_id, recipe.operations) for recipe in self.stage_reports[0].document_simulation.document.recipes)) != planned_specs:
-                raise ValueError('sequence simulation does not execute the finding plan')
-            return (plan, self.stage_reports[0].document_simulation)
-        planned_set = frozenset(planned_specs)
-        simulated_docs = tuple((stage.document_simulation.document for stage in self.stage_reports))
-        for doc in simulated_docs:
-            for recipe in doc.recipes:
-                if (recipe.recipe_id, recipe.operations) not in planned_set:
-                    raise ValueError('sequence simulation does not execute the finding plan')
-        kept_document = CodemodPlanDocument.compose(simulated_docs) if simulated_docs else CodemodPlanDocument()
-        kept_plan = replace(plan, document=kept_document)
-        return (kept_plan, self.stage_reports[0].document_simulation) if len(self.stage_reports) == 1 else (kept_plan, CodemodPlanDocumentSimulation(document=kept_document, edit_batch=NominalEditBatch(self.final_snapshot, ()), preflight_report=self.preflight_report, simulation=self.simulation, architecture_guard_report=self.architecture_guard_report, after_snapshot_projection=CodemodAfterSnapshotProjection(base_snapshot=self.final_snapshot, source_overlay_by_file_path={})))
+        if len(self.stage_reports) != 1:
+            raise ValueError('finding plan execution requires exactly one sequence stage')
+        if tuple(((recipe.recipe_id, recipe.operations) for recipe in self.stage_reports[0].document_simulation.document.recipes)) != planned_specs:
+            raise ValueError('sequence simulation does not execute the finding plan')
+        return (plan, self.stage_reports[0].document_simulation)
 
 @dataclass(frozen=True)
 class CodemodPlanSequenceContinuationReport:

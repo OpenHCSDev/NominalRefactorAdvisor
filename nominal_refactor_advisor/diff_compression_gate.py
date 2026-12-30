@@ -162,7 +162,7 @@ def touched_file_collapse_commands(head_findings: Sequence[RefactorFinding], cha
             continue
         seen_keys.add(dedup_key)
         target_label = f'{symbol} ({rel}:{line})' if symbol else f'{rel}:{line}'
-        commands.append(f'`nra codemod collapse-mixin {rel} --class {symbol} --apply` (or `nra fix {rel} --detector {finding.detector_id} --apply --drop-failing`) for `{target_label}`' if finding.detector_id in _MIXIN_COLLAPSE_DETECTORS and symbol else f'`nra fix {rel} --detector {finding.detector_id} --apply --drop-failing` for `{target_label}`')
+        commands.append(f'`nra codemod collapse-mixin {rel} --class {symbol} --apply` (or `nra fix {rel} --detector {finding.detector_id} --apply`) for `{target_label}`' if finding.detector_id in _MIXIN_COLLAPSE_DETECTORS and symbol else f'`nra fix {rel} --detector {finding.detector_id} --apply` for `{target_label}`')
         if len(commands) >= limit:
             break
     return tuple(commands)
@@ -429,7 +429,7 @@ class AutoFixPlanCoverage:
         return 100.0 if self.total_autofix_count <= 0 else round(100.0 * self.gone_autofix_count / self.total_autofix_count, 1)
 
     def bulk_plan_command(self) -> str:
-        return f"nra fix {(' '.join(self.remaining_autofix_files) if 0 < len(self.remaining_autofix_files) <= 4 else '.')} --apply --drop-failing"
+        return f"nra fix {(' '.join(self.remaining_autofix_files) if 0 < len(self.remaining_autofix_files) <= 4 else '.')} --apply"
 
     def coverage_line(self) -> str:
         return f'Auto-fixable plan coverage: {self.gone_autofix_count} / {self.total_autofix_count} ({self.coverage_percent():.1f}%) — {self.remaining_autofix_count} 1-command ops remaining'

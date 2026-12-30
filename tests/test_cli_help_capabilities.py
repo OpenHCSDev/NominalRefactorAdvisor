@@ -39,7 +39,9 @@ def test_help_leads_with_high_leverage_workflows_without_hedging() -> None:
     top = _run_help("--help")
     assert "nra query leverage . --emit-chain" in top
     assert "nra query parallel-paths . --emit-chain" in top
-    assert "nra fix --frontier --apply --drop-failing" in top
+    assert "nra fix --frontier --apply ." in top
+    assert "--drop-failing" not in top
+    assert "--skip-unproved" not in top
     assert "nra codemod chain" in top
     assert "push-enum-switch" in top
     assert "collapse-converter-chain" in top

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.semantic_match import as_ast, constant_str, name_id
 from nominal_refactor_advisor.probe_owner import DeclaredPathProbeOwner
 from nominal_refactor_advisor.probe_owner import ProbeOwner
 from nominal_refactor_advisor.builtin_calls import BuiltinCall, BuiltinCallName
@@ -855,14 +856,25 @@ class ModuleReferenceFamily(ShapeFamily[ModuleReferenceFacts]):
         bound = cls.bound_modules(parsed_module)
         enumerated: set[PackageWalkRoot] = set()
         for _i, call in index.indexed_nodes_of_type(ast.Call):
-            if (recursive := cls.enumerator_recursive(call)) is None: continue
-            enumerated.update((PackageWalkRoot(bound[argument.value.id], recursive=recursive) for argument in call.args[:1] if isinstance(argument, ast.Attribute) and argument.attr == '__path__' and isinstance(argument.value, ast.Name) and (argument.value.id in bound)))
-            if isinstance((prefix_node := (call.args[1] if len(call.args) >= 2 else next((kw.value for kw in call.keywords if kw.arg == 'prefix'), None))), ast.Constant) and isinstance(prefix_node.value, str) and prefix_node.value.endswith('.') and (prefix_pkg := prefix_node.value.rstrip('.')):
-                enumerated.add(PackageWalkRoot(prefix_pkg, recursive=recursive))
+            enumerated.update(cls._call_walk_roots(call, bound, identity.package_name))
         for _i, class_node in index.indexed_nodes_of_type(ast.ClassDef):
             registry_config_walk_root(parsed_module, class_node).collect_walk_references(enumerated)
             if (header_walk := cls.class_keyword_walk_root(parsed_module, class_node)) is not None: enumerated.add(header_walk)
         return [ModuleReferenceFacts(module_name=parsed_module.module_name, file_path=parsed_module.file_path, runs_as_script=any((cls.is_main_guard(node) for node in parsed_module.module.body)), enumerates_modules=any((cls.is_enumerator(call) for _i, call in index.indexed_nodes_of_type(ast.Call))), imported=tuple(sorted(imported)), named=tuple(sorted(named)), referenced=tuple(sorted(referenced.items())), enumerated=tuple(sorted(enumerated, key=lambda walk: (walk.package, walk.recursive))), paths=tuple(sorted({text for text in texts if cls.is_path(text)} | cls._path_join_paths(index, string_constants))))]
+    @classmethod
+    def _call_walk_roots(cls, call: ast.Call, bound: dict[str, str], current_package: str) -> Iterator[PackageWalkRoot]:
+        if (recursive := cls.enumerator_recursive(call)) is None:
+            return
+        path_arg = call.args[0] if call.args else next((kw.value for kw in call.keywords if kw.arg == 'path'), None)
+        if (attr := as_ast(path_arg, ast.Attribute)) is not None and attr.attr == '__path__':
+            if (owner := name_id(attr.value)) is not None and owner in bound:
+                yield PackageWalkRoot(bound[owner], recursive=recursive)
+        elif name_id(path_arg) == '__path__' and current_package:
+            yield PackageWalkRoot(current_package, recursive=recursive)
+        prefix_node = call.args[1] if len(call.args) >= 2 else next((kw.value for kw in call.keywords if kw.arg == 'prefix'), None)
+        if (prefix_val := constant_str(prefix_node)) is not None and prefix_val.endswith('.'):
+            if (prefix_pkg := prefix_val.rstrip('.')):
+                yield PackageWalkRoot(prefix_pkg, recursive=recursive)
     @staticmethod
     def is_path(text: str) -> bool: return '://' not in text and (not any((character.isspace() for character in text))) and (text.endswith('.py') or '/' in text)
     @staticmethod

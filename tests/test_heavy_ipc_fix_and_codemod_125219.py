@@ -20,7 +20,7 @@ def test_nra_fix_bulk_and_frontier_select_codemod_fix_command_and_roundtrip_heav
     sample.write_text("class Example:\n    pass\n", encoding="utf-8")
 
     bulk_cmd = CliCommand.from_argv(
-        (str(sample), "--codemod-synthesize-plan", "--codemod-apply", "--drop-failing")
+        (str(sample), "--codemod-synthesize-plan", "--codemod-apply")
     )
     assert bulk_cmd.selected_command_type is CodemodFixCliCommand
     roundtrip = HeavyRequest.from_source(bulk_cmd.heavy_request.source())

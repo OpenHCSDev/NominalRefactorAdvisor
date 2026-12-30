@@ -4,6 +4,7 @@ from os.path import commonpath
 from nominal_refactor_advisor.ast_projection import visit_children
 import argparse
 import ast
+import json
 import unicodedata
 import difflib
 from contextlib import contextmanager, nullcontext
@@ -466,7 +467,7 @@ class _WaveBatchOutcome(BudgetedSnapshotOutcome):
     deleted_file_paths: frozenset[str]
 _WaveStepValueT = TypeVar('_WaveStepValueT')
 
-def _execute_disjoint_waves(items: Sequence[_WaveStepSpec], snapshot: CodemodSourceSnapshot, *, anchor_snapshot: CodemodSourceSnapshot | None=None, round_index: int=1, skipped_steps: list[SkippedCodemodStep], internal_errors: list[SkippedCodemodStep] | None=None, budget: _ChainTimeBudget=_ChainTimeBudget(), preflight_heartbeat_seconds: float=5.0) -> _WaveBatchOutcome:
+def _execute_disjoint_waves(items: Sequence[_WaveStepSpec], snapshot: CodemodSourceSnapshot, *, anchor_snapshot: CodemodSourceSnapshot | None=None, round_index: int=1, skipped_steps: list[SkippedCodemodStep] | None=None, internal_errors: list[SkippedCodemodStep] | None=None, budget: _ChainTimeBudget=_ChainTimeBudget(), preflight_heartbeat_seconds: float=5.0) -> _WaveBatchOutcome:
     active_snapshot = snapshot
     retained_anchor = snapshot if anchor_snapshot is None else anchor_snapshot
     proved_documents: list[CodemodPlanDocument] = []
@@ -482,6 +483,10 @@ def _execute_disjoint_waves(items: Sequence[_WaveStepSpec], snapshot: CodemodSou
 
     def _record_skip(item: _WaveStepSpec, exc: Exception) -> None:
         step_index, verb_name, _builder = item
+        if skipped_steps is None:
+            if isinstance(exc, CodemodLexicalScopeError) and (hint := _undefined_name_import_hints(active_snapshot, exc.undefined_names)):
+                raise CodemodLexicalScopeError(f'chain step {step_index} (`{verb_name}`): {exc}\n{hint}', issues=exc.issues) from exc
+            raise ValueError(f'chain step {step_index} (`{verb_name}`): {exc}') from exc
         skipped_steps.append(SkippedCodemodStep(step_index=step_index, verb_name=verb_name, error_type=type(exc).__name__, error=str(exc), needed_inputs=NeedsInput.needs_of(exc)))
 
     def _record_internal_error(item: _WaveStepSpec, exc: Exception) -> None:
@@ -522,7 +527,7 @@ def _execute_disjoint_waves(items: Sequence[_WaveStepSpec], snapshot: CodemodSou
         _ = active_snapshot.declared_receiver_typing
         wave_started = monotonic()
         last_heartbeat = wave_started
-        wave_skips_before = len(skipped_steps)
+        wave_skips_before = 0 if skipped_steps is None else len(skipped_steps)
         wave_proved_before = len(proved_operations)
         wave_entries: list[tuple[_WaveStepSpec, CodemodPlanDocumentPreflight]] = []
         wave_structural: set[str] = set()
@@ -537,7 +542,8 @@ def _execute_disjoint_waves(items: Sequence[_WaveStepSpec], snapshot: CodemodSou
                 deferred.extend(pending[idx - 1:])
                 break
             if (now := monotonic()) - last_heartbeat >= preflight_heartbeat_seconds:
-                CodemodProgress.phase(f'round {round_index} wave {wave_num + 1} preflight: {idx - 1}/{len(pending)} checked ({len(wave_entries)} ready, {len(skipped_steps) - wave_skips_before} skipped, {len(deferred)} deferred)')
+                cur_skips = 0 if skipped_steps is None else len(skipped_steps)
+                CodemodProgress.phase(f'round {round_index} wave {wave_num + 1} preflight: {idx - 1}/{len(pending)} checked ({len(wave_entries)} ready, {cur_skips - wave_skips_before} skipped, {len(deferred)} deferred)')
                 last_heartbeat = now
             _step_index, verb_name, build_documents = item
             built_ok, docs = _call_step_guarded(item, lambda: build_documents(active_snapshot))
@@ -585,6 +591,9 @@ def _execute_disjoint_waves(items: Sequence[_WaveStepSpec], snapshot: CodemodSou
             except _WAVE_SKIPPABLE_ERRORS as exc:
                 if not had_pfr:
                     active_snapshot.__dict__.pop('product_flow_repository', None)
+                if skipped_steps is None and wave_entries:
+                    deferred.append(item)
+                    continue
                 _record_skip(item, exc)
                 continue
             except Exception as exc:
@@ -688,7 +697,8 @@ def _execute_disjoint_waves(items: Sequence[_WaveStepSpec], snapshot: CodemodSou
             active_snapshot = candidate
         _commit_wave_group(wave_entries, active_snapshot)
         wave_elapsed = monotonic() - wave_started
-        CodemodProgress.phase(f'round {round_index} wave {wave_num}: +{len(proved_operations) - wave_proved_before} applied (total {len(proved_operations)}), {len(skipped_steps)} skipped, {len(deferred)} deferred ({wave_elapsed:.1f}s)')
+        total_skips = 0 if skipped_steps is None else len(skipped_steps)
+        CodemodProgress.phase(f'round {round_index} wave {wave_num}: +{len(proved_operations) - wave_proved_before} applied (total {len(proved_operations)}), {total_skips} skipped, {len(deferred)} deferred ({wave_elapsed:.1f}s)')
         if budget_exhausted or budget.is_exhausted():
             budget_exhausted = True
             remaining_step_count = len(deferred)
@@ -698,38 +708,22 @@ def _execute_disjoint_waves(items: Sequence[_WaveStepSpec], snapshot: CodemodSou
     return _WaveBatchOutcome(active_snapshot=active_snapshot, proved_documents=tuple(proved_documents), proved_operations=tuple(proved_operations), stage_reports=tuple(stage_reports), waves_executed=waves_executed, changed_file_paths=frozenset(changed_files), deleted_file_paths=frozenset(deleted_files), budget_exhausted=budget_exhausted, remaining_step_count=remaining_step_count)
 
 @ScanCache.scope()
-def run_codemod(plan_or_operations: CodemodPlanRoot | RefactorRecipeOperation | Iterable[RefactorRecipeOperation], paths: str | Path | Iterable[str | Path]='.', *, apply: bool=False, include_tests: bool=True, auto_context: bool=True, context_roots: Iterable[str | Path]=(), exclude_paths: Iterable[str | Path]=(), snapshot: CodemodSourceSnapshot | None=None, skip_unproved: bool=False, max_seconds: float | None=None, mutate_siblings: bool=False, read_only_paths: Iterable[str | Path]=()) -> CodemodExecutionResult:
-    budget: _ChainTimeBudget = _ChainTimeBudget() if max_seconds is None else _BoundedChainTimeBudget.of(max_seconds)
+def run_codemod(plan_or_operations: CodemodPlanRoot | RefactorRecipeOperation | Iterable[RefactorRecipeOperation], paths: str | Path | Iterable[str | Path]='.', *, apply: bool=False, include_tests: bool=True, auto_context: bool=True, context_roots: Iterable[str | Path]=(), exclude_paths: Iterable[str | Path]=(), snapshot: CodemodSourceSnapshot | None=None, max_seconds: float | None=None, mutate_siblings: bool=False, read_only_paths: Iterable[str | Path]=()) -> CodemodExecutionResult:
+    if max_seconds is not None:
+        _BoundedChainTimeBudget.of(max_seconds)
     sequence = _as_sequence(plan_or_operations)
     resolved_snapshot = snapshot if snapshot is not None else snapshot_from_paths(paths, include_tests=include_tests, auto_context=auto_context, context_roots=context_roots, exclude_paths=exclude_paths, mutate_siblings=mutate_siblings)
     inputs = PythonModuleInputs.current()
     resolved_snapshot = resolved_snapshot.with_writable_roots(resolved_snapshot.writable_roots, read_only_paths=tuple(dict.fromkeys((*resolved_snapshot.read_only_paths, *(inputs.normalized_path(Path(path)) for path in read_only_paths)))))
     first = next(iter(resolved_snapshot.parsed_modules), None)
-    skipped_steps: list[SkippedCodemodStep] = []
-    waves_executed = 0
-    budget_exhausted = False
-    remaining_step_count = 0
     try:
         with nullcontext() if first is None else InstalledModule.in_repo(first.path.resolve()):
-            if not skip_unproved:
-                simulation = sequence.simulate(resolved_snapshot)
-            else:
-                outcome = _execute_disjoint_waves(tuple(((idx, document.recipes[0].recipe_id if document.recipes else f'stage-{idx}', _static_step_builder(document)) for idx, document in enumerate(sequence.documents, start=1))), resolved_snapshot, round_index=1, skipped_steps=skipped_steps, budget=budget)
-                budget_exhausted = outcome.budget_exhausted
-                remaining_step_count = outcome.remaining_step_count
-                if not outcome.proved_documents:
-                    if budget_exhausted:
-                        raise ValueError(f'run_codemod(skip_unproved=True) stopped at wall-time budget ({budget.summary()}) with 0 proved stages ({len(skipped_steps)} skipped, {remaining_step_count} pending)')
-                    raise ValueError(f"run_codemod(skip_unproved=True) proved 0 of {len(sequence.documents)} stage(s): {'; '.join((f'stage {step.step_index} ({step.verb_name}): {step.error}' for step in skipped_steps))}")
-                waves_executed = outcome.waves_executed
-                sequence = CodemodPlanSequence(documents=outcome.proved_documents)
-                simulation = sequence._materialize_sequence_simulation(
-                    stage_reports=outcome.stage_reports, base_snapshot=resolved_snapshot, final_snapshot=outcome.active_snapshot, check_cycles=True, transactional_summary=None)
+            simulation = sequence.simulate(resolved_snapshot)
     except CodemodLexicalScopeError as error:
         if (hint := _undefined_name_import_hints(resolved_snapshot, error.undefined_names)):
             raise CodemodLexicalScopeError(f'{error}\n{hint}', issues=error.issues) from error
         raise
-    return _execution_result(resolved_snapshot, sequence, simulation, apply=apply, skipped_steps=tuple(skipped_steps), waves_executed=waves_executed, rounds_executed=1, budget_exhausted=budget_exhausted, remaining_step_count=remaining_step_count)
+    return _execution_result(resolved_snapshot, sequence, simulation, apply=apply, rounds_executed=1)
 
 def extract_symbol_closure_operation(source_path: str | Path, destination_path: str | Path, roots: Sequence[str] | Iterable[str], *, stop_at: Iterable[str]=(), max_symbols: int=DEFAULT_CLOSURE_MAX_SYMBOLS, preserve_exports: bool=False, prune_source_exports: bool=True, destination_docstring: str | None=None, wire_package_init: bool=False, import_destination_from_source: bool=False, existing_destination_owner: bool=False, extract_base_below_subclasses: bool=False, registration_wiring: type[DestinationRegistrationWiring] | None=None, registration_anchors: Iterable[str | Path]=(), allow_source_module_observers: Iterable[str | Path]=(), rationale: str='') -> DependencyClosureModuleSymbolSelectionOperationABC:
     if not (root_names := tuple(dict.fromkeys(roots))):
@@ -1687,7 +1681,7 @@ def _registered_codemod_verbs() -> dict[str, type[CodemodCliVerb]]:
     return {verb.verb_name: verb for verb in sorted(CodemodCliVerb.concrete_members(), key=lambda item: item.verb_name)}
 
 def _build_codemod_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog=' '.join(CodemodCliVerb.command_prefix), formatter_class=argparse.RawDescriptionHelpFormatter, description="Change every site of a structure at once. Each verb proves the whole change\nfirst (binding, MRO, typed receivers, reflective lookups) and refuses with\nfile:line and what it needs when it can't; it writes nothing without --apply,\nand leaves no compatibility shims.\n\n" + render_sections((CHANGE,)) + "\n\nRun multiple steps atomically over one parse (parallel disjoint waves):\n  nra codemod chain --plan plan.py --apply --skip-unproved\n  nra codemod chain --step 'extract-mixin ...' --step 'delete-dead-module ...' --apply\n  nra codemod chain --fixpoint --apply --skip-unproved")
+    parser = argparse.ArgumentParser(prog=' '.join(CodemodCliVerb.command_prefix), formatter_class=argparse.RawDescriptionHelpFormatter, description="Change every site of a structure at once. Each verb proves the whole change\nfirst (binding, MRO, typed receivers, reflective lookups) and refuses with\nfile:line and what it needs when it can't; it writes nothing without --apply,\nand leaves no compatibility shims.\n\n" + render_sections((CHANGE,)) + "\n\nRun multiple steps atomically over one parse (parallel disjoint waves):\n  nra codemod chain --plan plan.py --apply\n  nra codemod chain --step 'extract-mixin ...' --step 'delete-dead-module ...' --apply\n  nra codemod chain --fixpoint --apply")
     add_shared_codemod_flags(parser, suppress_defaults=False)
     subparsers = parser.add_subparsers(dest='verb', metavar='VERB')
     for verb_name, verb_cls in _registered_codemod_verbs().items():
@@ -1809,10 +1803,17 @@ def _extract_raw_plan_steps(loaded: object) -> Iterable[object]:
     except TypeError as exc:
         raise ValueError('chain --plan JSON must be a list of steps or {"steps": [...]}') from exc
 
+def _parse_plan_document_text(raw_text: str) -> object:
+    try:
+        return ast.literal_eval(raw_text)
+    except (ValueError, SyntaxError):
+        return json.loads(raw_text)
+
 def _load_chain_step_tokens(args: argparse.Namespace) -> list[list[str]]:
     step_tokens: list[list[str]] = []
     if args.plan is not None:
-        step_tokens.extend((_normalize_plan_entry(entry, idx) for idx, entry in enumerate(_extract_raw_plan_steps(ast.literal_eval(sys.stdin.read() if args.plan == '-' else Path(args.plan).read_text(encoding='utf-8'))), start=1)))
+        raw_plan_text = sys.stdin.read() if args.plan == '-' else Path(args.plan).read_text(encoding='utf-8')
+        step_tokens.extend((_normalize_plan_entry(entry, idx) for idx, entry in enumerate(_extract_raw_plan_steps(_parse_plan_document_text(raw_plan_text)), start=1)))
     for idx, raw_step in enumerate(args.step, start=len(step_tokens) + 1):
         step_tokens.append(_normalize_plan_entry(raw_step, idx))
     if not step_tokens:
@@ -1865,7 +1866,6 @@ class ChainCodemodVerb(CodemodCliVerb):
         parser.add_argument('--step', action='append', default=[], help="Codemod step to execute in order, e.g. --step 'collapse-mixin pkg/a.py Mixin'")
         parser.add_argument('--plan', default=None, help="Path to JSON file (or '-' for stdin) containing a list of step strings/arg arrays")
         parser.add_argument('--verify-net-negative', '--require-compression', dest='verify_net_negative', action='store_true', help='Refuse to apply unless the combined transaction diff is strictly net-negative LOC')
-        parser.add_argument('--skip-unproved', action='store_true', help='Skip chain steps that fail preflight or lexical scope on the current state and apply all remaining proved steps in simultaneous disjoint waves')
         parser.add_argument('--rounds', type=int, default=None, help='Maximum sequential collapse rounds with in-memory leverage re-discovery between rounds (default: 1, or 5 with --fixpoint)')
         parser.add_argument('--fixpoint', action='store_true', help='Re-discover cascading net-negative collapse targets in-memory after each round (up to 5 rounds unless --rounds N is given) before writing once to disk')
         parser.add_argument('--min-net-loc', type=int, default=0, help='Minimum estimated LOC reduction for auto-discovered fixpoint rounds (default: 0)')
@@ -1925,8 +1925,10 @@ class ChainCodemodVerb(CodemodCliVerb):
         if (max_rounds := (int(args.rounds) if args.rounds is not None else 5 if args.fixpoint else 1)) < 1:
             raise ValueError('--rounds must be >= 1')
         budget = _InterruptibleChainBudget(_ChainTimeBudget() if args.max_seconds is None else _BoundedChainTimeBudget.of(args.max_seconds))
-        if not any((args.skip_unproved, (fixpoint_mode := (bool(args.fixpoint) or max_rounds > 1)), args.max_seconds is not None)):
+        fixpoint_mode = bool(args.fixpoint) or max_rounds > 1
+        if not (fixpoint_mode or args.max_seconds is not None):
             return super().execute_on_snapshot(args, snapshot, apply=apply)
+        has_explicit_steps = args.plan is not None or bool(args.step)
         verbs_by_name = {verb.verb_name: verb for verb in CodemodCliVerb.concrete_members() if verb.verb_name != cls.verb_name}
         primary_root = Path(args.root[0]).resolve() if args.root else Path.cwd().resolve()
         round_limit: ResultLimit = FirstRows(int(args.limit)) if int(args.limit) > 0 else AllRows()
@@ -1967,6 +1969,8 @@ class ChainCodemodVerb(CodemodCliVerb):
                 resolved = cand if cand.is_absolute() else cand.resolve()
                 if resolved.suffix == '.py' and resolved.is_relative_to(index_root):
                     if not resolved.is_relative_to(primary_root):
+                        return False
+                    if snapshot.read_only_paths and any(resolved == ro or resolved.is_relative_to(ro) for ro in snapshot.read_only_paths):
                         return False
                     if not target_allows_tests and (not prod_policy.allows_file_path(resolved)):
                         return False
@@ -2013,7 +2017,7 @@ class ChainCodemodVerb(CodemodCliVerb):
             elif fixpoint_mode:
                 CodemodProgress.phase(f'fixpoint round 1/{max_rounds}: discovering net-negative targets')
                 round_index = _load_current_query_index()
-                plan = LeverageQueryVerb.collect_chain_plan(round_index, subtrees=effective_subtrees, min_net_loc=min_net_loc, limit=round_limit, verbs=chain_verbs, parsed_modules=active_snapshot.parsed_modules, indirection_module_cache=indirection_module_cache)
+                plan = LeverageQueryVerb.collect_chain_plan(round_index, subtrees=effective_subtrees, min_net_loc=min_net_loc, limit=round_limit, verbs=chain_verbs, read_only_paths=snapshot.read_only_paths, parsed_modules=active_snapshot.parsed_modules, indirection_module_cache=indirection_module_cache)
                 initial_tokens = [list(step) for step in plan.steps if _allows_chain_step_targets(step)]
                 del plan
                 if not initial_tokens:
@@ -2029,7 +2033,7 @@ class ChainCodemodVerb(CodemodCliVerb):
                         break
                     CodemodProgress.phase(f'fixpoint round {round_idx}/{max_rounds}: re-discovering cascading targets')
                     round_index = _load_current_query_index()
-                    plan = LeverageQueryVerb.collect_chain_plan(round_index, subtrees=effective_subtrees, min_net_loc=min_net_loc, limit=round_limit, exclude_step_keys=frozenset(attempted_step_keys), verbs=chain_verbs, parsed_modules=active_snapshot.parsed_modules, indirection_module_cache=indirection_module_cache)
+                    plan = LeverageQueryVerb.collect_chain_plan(round_index, subtrees=effective_subtrees, min_net_loc=min_net_loc, limit=round_limit, exclude_step_keys=frozenset(attempted_step_keys), verbs=chain_verbs, read_only_paths=snapshot.read_only_paths, parsed_modules=active_snapshot.parsed_modules, indirection_module_cache=indirection_module_cache)
                     discovered_steps = tuple((step for step in plan.steps if _allows_chain_step_targets(step)))
                     del plan
                     release_process_heap_pages()
@@ -2056,14 +2060,15 @@ class ChainCodemodVerb(CodemodCliVerb):
                 if has_indirection:
                     round_index = _load_current_query_index()
                 indirection_ctx = bind_indirection_solver_index(round_index) if has_indirection else nullcontext()
+                fail_closed_round = round_idx == 1 and has_explicit_steps
                 with indirection_ctx:
-                    outcome = _execute_disjoint_waves(items, active_snapshot, anchor_snapshot=snapshot, round_index=round_idx, skipped_steps=skipped_steps, internal_errors=internal_errors, budget=budget)
+                    outcome = _execute_disjoint_waves(items, active_snapshot, anchor_snapshot=snapshot, round_index=round_idx, skipped_steps=None if fail_closed_round else skipped_steps, internal_errors=None if fail_closed_round else internal_errors, budget=budget)
                 if not outcome.proved_operations:
                     if round_idx == 1:
                         if outcome.budget_exhausted:
                             raise ValueError(f'chain stopped at wall-time budget ({budget.summary()}) with 0 proved steps ({len(skipped_steps)} skipped, {outcome.remaining_step_count} pending)')
                         details_parts = [f'step {s.step_index} ({s.verb_name}) [INTERNAL {s.error_type}]: {s.error}' for s in internal_errors] + [f'step {s.step_index} ({s.verb_name}): {s.error}' for s in skipped_steps]
-                        raise ValueError(f"chain --skip-unproved proved 0 of {len(items)} step(s): {'; '.join(details_parts)}")
+                        raise ValueError(f"chain --fixpoint proved 0 of {len(items)} step(s): {'; '.join(details_parts)}")
                     if outcome.budget_exhausted:
                         budget_exhausted = True
                         remaining_step_count = outcome.remaining_step_count
@@ -2110,7 +2115,7 @@ class ChainCodemodVerb(CodemodCliVerb):
                 waves_executed += cleanup_waves
             combined_sequence = _as_sequence(proved_operations)
             combined_sim = combined_sequence._materialize_sequence_simulation(
-                stage_reports=tuple(stage_reports), base_snapshot=snapshot, final_snapshot=active_snapshot, check_cycles=True, transactional_summary=None)
+                stage_reports=tuple(stage_reports), base_snapshot=snapshot, final_snapshot=active_snapshot, check_cycles=True)
             if cls.enforce_net_negative(args) and (net_delta := _diff_net_loc_delta(combined_sim.unified_diff(snapshot.sources_by_file_path))) >= 0:
                 raise ValueError(f'transaction net LOC delta is {net_delta:+d} (requires < 0 under --verify-net-negative)')
             if flush_per_round:

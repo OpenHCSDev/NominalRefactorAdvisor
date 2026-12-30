@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.query_options import filter_read_only_plan_steps, resolve_read_only_paths
 import argparse
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
@@ -62,7 +63,7 @@ def _format_plan_lines(plan: BoundaryPlan, *, limit: int, dest_dir_label: str='<
         lines.append(f'  TRUE SEMANTIC CYCLES ({len(plan.semantic_cycles)}):')
         lines.extend((f'     - {cyc.summary_line()}' for cyc in plan.semantic_cycles[:limit]))
     if plan.pure_hoists or plan.mixed_file_splits:
-        lines.append(f'  -> 1-command split: nra boundary --lower {plan.lower_label} --upper {plan.upper_label} --dest-dir {dest_dir_label} --execute-plan [--apply] [--drop-failing]')
+        lines.append(f'  -> 1-command split: nra boundary --lower {plan.lower_label} --upper {plan.upper_label} --dest-dir {dest_dir_label} --execute-plan [--apply]')
     return lines
 
 def _format_stratum_bounds_lines(bounds: Sequence[SymbolStratumBounds], *, limit: int) -> list[str]:
@@ -81,72 +82,41 @@ def _format_stratum_bounds_lines(bounds: Sequence[SymbolStratumBounds], *, limit
         if len(misplaced) > limit: lines.append(f'    ... (+{len(misplaced) - limit} more)')
     return lines
 @dataclass(frozen=True)
-class BoundaryStepFailure:
-    step: tuple[str, ...]
-    reason: str
-
-@dataclass(frozen=True)
 class BoundaryPlanExecutionResult:
     applied: bool
     executed_steps: tuple[tuple[str, ...], ...] = ()
-    dropped_steps: tuple[BoundaryStepFailure, ...] = ()
     created_files: tuple[str, ...] = ()
     modified_files: tuple[str, ...] = ()
     deleted_files: tuple[str, ...] = ()
     @classmethod
-    def from_codemod(cls, result: CodemodExecutionResult, *, applied: bool, executed_steps: Sequence[tuple[str, ...]]=(), dropped_steps: Sequence[BoundaryStepFailure]=()) -> BoundaryPlanExecutionResult:
+    def from_codemod(cls, result: CodemodExecutionResult, *, applied: bool, executed_steps: Sequence[tuple[str, ...]]=()) -> BoundaryPlanExecutionResult:
         created = tuple(result.created_file_paths)
         created_set = set(created)
-        return cls(applied=applied, executed_steps=tuple(executed_steps), dropped_steps=tuple(dropped_steps), created_files=created, modified_files=tuple((path for path in result.changed_file_paths if path not in created_set)), deleted_files=tuple(result.deleted_file_paths))
+        return cls(applied=applied, executed_steps=tuple(executed_steps), created_files=created, modified_files=tuple((path for path in result.changed_file_paths if path not in created_set)), deleted_files=tuple(result.deleted_file_paths))
     def to_dict(self) -> dict[str, object]: return asdict(self)
     def format_lines(self) -> list[str]:
-        lines = [f"BOUNDARY SPLIT {('APPLIED' if self.applied else 'DRY-RUN')}: {len(self.executed_steps)} step(s) executed | {len(self.dropped_steps)} dropped | {len(self.created_files)} created, {len(self.modified_files)} modified, {len(self.deleted_files)} deleted"]
+        lines = [f"BOUNDARY SPLIT {('APPLIED' if self.applied else 'DRY-RUN')}: {len(self.executed_steps)} step(s) executed | {len(self.created_files)} created, {len(self.modified_files)} modified, {len(self.deleted_files)} deleted"]
         lines.extend((f'  + {path}' for path in self.created_files))
         lines.extend((f'  ~ {path}' for path in self.modified_files))
         lines.extend((f'  - {path}' for path in self.deleted_files))
-        lines.extend((f"  ! DROPPED {' '.join(failure.step)}: {failure.reason}" for failure in self.dropped_steps))
-        if not self.applied and self.executed_steps: lines.append('  (dry-run preview — re-run with --apply to write changes to disk)')
+        if not self.applied and self.executed_steps: lines.append('  (dry-run preview; re-run with --apply to write changes to disk)')
         return lines
-_BOUNDARY_PREFLIGHT_ERRORS = (CodemodOperationPreflightError, CodemodPlanPreflightError, FileNotFoundError, ValueError)
 
-def _record_step_failure(dropped: list[BoundaryStepFailure], step: tuple[str, ...], exc: Exception, *, drop_failing: bool) -> None:
-    if not drop_failing: raise exc
-    dropped.append(BoundaryStepFailure(step=step, reason=str(exc)))
-
-def execute_boundary_plan_steps(steps: Sequence[Sequence[str]], *, root: Path, apply: bool, drop_failing: bool) -> BoundaryPlanExecutionResult:
+def execute_boundary_plan_steps(steps: Sequence[Sequence[str]], *, root: Path, apply: bool, read_only_paths: Sequence[str | Path]=()) -> BoundaryPlanExecutionResult:
     if not steps: return BoundaryPlanExecutionResult(applied=apply)
-    snapshot = snapshot_from_paths((str(root.resolve()),), include_tests=True, auto_context=True)
+    snapshot = snapshot_from_paths((str(root.resolve()),), include_tests=True, auto_context=True, read_only_paths=read_only_paths)
     verbs_by_name = {verb.verb_name: verb for verb in CodemodCliVerb.concrete_members()}
     parsed_steps: list[tuple[tuple[str, ...], tuple[RefactorRecipeOperation, ...]]] = []
-    dropped: list[BoundaryStepFailure] = []
     for idx, raw_step in enumerate(steps, start=1):
         step_tuple = tuple(raw_step)
         verb_name, *verb_args = step_tuple
         if (step_verb := verbs_by_name.get(verb_name)) is None:
-            _record_step_failure(dropped, step_tuple, ValueError(f'boundary step {idx} references unknown codemod verb `{verb_name}`'), drop_failing=drop_failing)
-            continue
-        try: ops = tuple(step_verb.build_operations(_parse_chain_step_args(step_verb, verb_args, idx), snapshot))
-        except _BOUNDARY_PREFLIGHT_ERRORS as exc:
-            _record_step_failure(dropped, step_tuple, exc, drop_failing=drop_failing)
-            continue
+            raise ValueError(f'boundary step {idx} references unknown codemod verb `{verb_name}`')
+        ops = tuple(step_verb.build_operations(_parse_chain_step_args(step_verb, verb_args, idx), snapshot))
         parsed_steps.append((step_tuple, ops))
-    selected_steps = parsed_steps
-    result: CodemodExecutionResult | None = None
-    if selected_steps:
-        combined_ops = tuple((op for _, ops in selected_steps for op in ops))
-        try: result = run_codemod(combined_ops, apply=apply, snapshot=snapshot)
-        except _BOUNDARY_PREFLIGHT_ERRORS:
-            if not drop_failing: raise
-            valid_steps: list[tuple[tuple[str, ...], tuple[RefactorRecipeOperation, ...]]] = []
-            for step_tuple, ops in selected_steps:
-                try: run_codemod(ops, apply=False, snapshot=snapshot)
-                except _BOUNDARY_PREFLIGHT_ERRORS as exc:
-                    _record_step_failure(dropped, step_tuple, exc, drop_failing=True)
-                    continue
-                valid_steps.append((step_tuple, ops))
-            if (selected_steps := valid_steps): result = run_codemod(tuple((op for _, ops in selected_steps for op in ops)), apply=apply, snapshot=snapshot)
-    executed = tuple((step for step, _ in selected_steps))
-    return BoundaryPlanExecutionResult(applied=apply, executed_steps=executed, dropped_steps=tuple(dropped)) if result is None else BoundaryPlanExecutionResult.from_codemod(result, applied=apply, executed_steps=executed, dropped_steps=dropped)
+    combined_ops = tuple((op for _, ops in parsed_steps for op in ops))
+    result = run_codemod(combined_ops, apply=apply, snapshot=snapshot, read_only_paths=read_only_paths)
+    return BoundaryPlanExecutionResult.from_codemod(result, applied=apply, executed_steps=tuple((step for step, _ in parsed_steps)))
 
 class BoundaryQueryVerb(UnscopedQueryVerb):
     verb_name = 'boundary'
@@ -164,7 +134,6 @@ class BoundaryQueryVerb(UnscopedQueryVerb):
         parser.add_argument('--dest-dir', default=None, help='Destination package directory for hoisted/extracted modules when --emit-plan or --execute-plan is set')
         parser.add_argument('--execute-plan', action='store_true', help="Execute planned pure hoists and mixed-file splits directly via NRA's codemod engine (dry-run preview unless --apply is set; requires --dest-dir)")
         parser.add_argument('--apply', action='store_true', help='Write planned boundary split changes to disk (implies --execute-plan; requires --dest-dir)')
-        parser.add_argument('--drop-failing', action='store_true', help='When used with --execute-plan/--apply, skip steps whose preflight fails and apply remaining valid steps')
     @classmethod
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
         stratum_graph = DeclaredRoot.stratum_graph_for(index.root)
@@ -240,10 +209,11 @@ class BoundaryQueryVerb(UnscopedQueryVerb):
                     step = ['extract', str(src_path), str(dst_path), '--roots', roots]
                     if _mod.bridge_symbols: step.extend(['--stop', ','.join((sym.rsplit('.', 1)[-1] for sym in _mod.bridge_symbols))])
                     steps.append(step)
-            steps = steps
-            return QueryResult.from_lines((outcome := execute_boundary_plan_steps(steps, root=index.root, apply=bool(args.apply), drop_failing=bool(args.drop_failing))).format_lines(), outcome.to_dict()) if should_execute else QueryResult.from_lines([repr((plan_payload := {'steps': steps}))], plan_payload)
+            raw_ro = tuple(args.read_only_paths)
+            steps = [list(s) for s in filter_read_only_plan_steps(index, steps, raw_ro)]
+            return QueryResult.from_lines((outcome := execute_boundary_plan_steps(steps, root=index.root, apply=bool(args.apply), read_only_paths=resolve_read_only_paths(index.root, raw_ro))).format_lines(), outcome.to_dict()) if should_execute else QueryResult.from_lines([repr((plan_payload := {'steps': steps}))], plan_payload)
         return QueryResult.from_lines(lines, {'plans': [p.to_dict() for p in plans], 'stratum_audit': bounds_payload})
 
     @classmethod
     def suppresses_read_footer(cls, args): return bool(args.emit_plan)
-__all__ = ('BoundaryPlanExecutionResult', 'BoundaryQueryVerb', 'BoundaryStepFailure', 'execute_boundary_plan_steps')
+__all__ = ('BoundaryPlanExecutionResult', 'BoundaryQueryVerb', 'execute_boundary_plan_steps')
