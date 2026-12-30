@@ -2,6 +2,8 @@ from __future__ import annotations
 from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.class_index import PER_CLASS_NAMES, ClassBodyModuleScope, CompactClassFamilyIndex, CompactModuleClassProjection, reads_class_cell_or_private_name
 import ast
+import copy
+from nominal_refactor_advisor.semantic_match import is_load_context
 from nominal_refactor_advisor.semantic_match import as_ast, is_ast, name_id
 import keyword as keyword_module
 import textwrap
@@ -10,7 +12,7 @@ from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line, declared_annotations, kwarg_parameters, optional_values, variadic_parameters
-from nominal_refactor_advisor.ast_projection import LOOP_CONTROL_BOUNDARY_NODES, LOOP_CONTROL_NODES, YIELD_EXPRESSION_NODES, CallKeywords
+from nominal_refactor_advisor.ast_projection import LOOP_CONTROL_BOUNDARY_NODES, LOOP_CONTROL_NODES, EXIT_STATEMENT_NODES, YIELD_EXPRESSION_NODES, CallKeywords
 from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.class_method_facets import CompactClassMethod
@@ -681,6 +683,7 @@ class SiblingHookBody(ABC):
     preserve_return_annotation = False
     _state: tuple[object, ...] = ()
     _fn_render_body: object = None
+    required_runtime_imports: tuple[tuple[str, str], ...] = ()
     def render_header(self, method, hook_name, source_lines, *, extra_params): return _method_header_signature(method, hook_name, source_lines, extra_params=extra_params, preserve_return_annotation=self.preserve_return_annotation)
     def render_body(self, source, source_lines, inner_indent): return self._fn_render_body(self, source, source_lines, inner_indent)
 
@@ -808,6 +811,232 @@ def _multislotreturncalltemplate_render_template_call(self, hoist_source: str, h
 
 def MultiSlotReturnCallTemplate(import_checked_stmt: ast.stmt, template_call: ast.Call, is_return: bool, is_await: bool, pos_vars: Mapping[int, str], kw_vars: Mapping[int, str], slot_vars: tuple[str, ...]) -> SiblingBodyTemplate:
     return SiblingBodyTemplate(_state=(template_call, is_return, is_await, dict(pos_vars), dict(kw_vars), slot_vars, import_checked_stmt), _fn_import_checked_statements=lambda self: (self._state[6],), _fn_render_template_call=_multislotreturncalltemplate_render_template_call)
+
+def _render_partial_hook_item(
+    source: str, func_expr: ast.expr, extra_kws: tuple[ast.keyword, ...]
+) -> str:
+    func_text = _render_safe_expr(source, func_expr)
+    kw_parts = [f"{kw.arg}={_render_safe_expr(source, kw.value)}" for kw in extra_kws if kw.arg]
+    return f"partial({func_text}, {', '.join(kw_parts)})"
+
+
+def _trailingchainhookbody_render_body(self, source, source_lines, inner_indent):
+    prep, item_renderers = self._state[:2]
+    pieces = [_statement_source_block(source_lines, stmt, inner_indent) for stmt in prep]
+    rendered = [fn(source) for fn in item_renderers]
+    if not rendered:
+        ret_val = "()"
+    elif len(rendered) == 1:
+        ret_val = f"({rendered[0]},)"
+    else:
+        ret_val = f"({', '.join(rendered)})"
+    pieces.append(f"{inner_indent}return {ret_val}\n")
+    return pieces
+
+
+def TrailingChainHookBody(
+    prep: tuple[ast.stmt, ...],
+    item_renderers: tuple[Callable[[str], str], ...],
+    needs_partial: bool,
+) -> SiblingHookBody:
+    req = (("partial", "from functools import partial\n"),) if needs_partial else ()
+    return SiblingHookBody(
+        _state=(prep, item_renderers),
+        _fn_render_body=_trailingchainhookbody_render_body,
+        required_runtime_imports=req,
+    )
+
+
+def _render_parameterized_call(
+    hoist_source: str,
+    template_call: ast.Call,
+    func_override: str,
+    pos_vars: Mapping[int, str],
+    kw_vars: Mapping[int, str],
+    allowed_kw_names: frozenset[str],
+) -> str:
+    func_src = func_override if func_override else _render_expr_source(hoist_source, template_call.func)
+    rendered_args: list[str] = [
+        pos_vars[idx] if idx in pos_vars else _render_safe_expr(hoist_source, arg)
+        for idx, arg in enumerate(template_call.args)
+    ]
+    for idx, kw in enumerate(template_call.keywords):
+        if not kw.arg or kw.arg not in allowed_kw_names:
+            continue
+        val_text = kw_vars[idx] if idx in kw_vars else _render_safe_expr(hoist_source, kw.value)
+        rendered_args.append(f"{kw.arg}={val_text}")
+    return f"{func_src}({', '.join(rendered_args)})"
+
+
+def _trailingcallchaintemplate_render_template_call(
+    self,
+    hoist_source,
+    hoist_source_lines,
+    hook_call,
+    inner_indent,
+):
+    (
+        slot_vars,
+        commuted_stmt,
+        builder_var,
+        builder_call,
+        factory_var,
+        common_kw_names,
+        b_pos_vars,
+        b_kw_vars,
+        final_call,
+        is_return,
+        f_pos_vars,
+        f_kw_vars,
+        _checked,
+    ) = self._state
+    lhs = f"{slot_vars[0]}," if len(slot_vars) == 1 else ", ".join(slot_vars)
+    pieces: list[str] = [f"{inner_indent}{lhs} = {hook_call}\n"]
+    if commuted_stmt:
+        pieces.append(_statement_source_block(hoist_source_lines, commuted_stmt, inner_indent))
+    b_text = _render_parameterized_call(
+        hoist_source,
+        builder_call,
+        factory_var,
+        b_pos_vars,
+        b_kw_vars,
+        frozenset(common_kw_names),
+    )
+    pieces.append(f"{inner_indent}{builder_var} = {b_text}\n")
+    f_text = _render_parameterized_call(
+        hoist_source,
+        final_call,
+        "",
+        f_pos_vars,
+        f_kw_vars,
+        frozenset(kw.arg for kw in final_call.keywords if kw.arg),
+    )
+    f_stmt = f"return {f_text}" if is_return else f_text
+    pieces.append(f"{inner_indent}{f_stmt}\n")
+    return "".join(pieces)
+
+
+def TrailingCallChainTemplate(
+    *,
+    slot_vars: tuple[str, ...],
+    commuted_stmt: ast.stmt | None,
+    builder_var: str,
+    builder_call: ast.Call,
+    factory_var: str,
+    common_kw_names: tuple[str, ...],
+    b_pos_vars: Mapping[int, str],
+    b_kw_vars: Mapping[int, str],
+    final_call: ast.Call,
+    is_return: bool,
+    f_pos_vars: Mapping[int, str],
+    f_kw_vars: Mapping[int, str],
+    import_checked_stmts: tuple[ast.stmt, ...],
+) -> SiblingBodyTemplate:
+    return SiblingBodyTemplate(
+        _state=(
+            slot_vars,
+            commuted_stmt,
+            builder_var,
+            builder_call,
+            factory_var,
+            common_kw_names,
+            dict(b_pos_vars),
+            dict(b_kw_vars),
+            final_call,
+            is_return,
+            dict(f_pos_vars),
+            dict(f_kw_vars),
+            import_checked_stmts,
+        ),
+        _fn_import_checked_statements=lambda self: self._state[12],
+        _fn_render_template_call=_trailingcallchaintemplate_render_template_call,
+    )
+
+
+_UNSAFE_CLOSURE_EXPR_NODES = (ast.Lambda, *YIELD_EXPRESSION_NODES)
+
+
+def _block_always_exits(statements: Sequence[ast.stmt]) -> bool:
+    return bool(statements) and (is_ast(statements[-1], ast.Return) or is_ast(statements[-1], ast.Raise))
+
+
+def _definite_prep_bound_names(statements: Sequence[ast.stmt]) -> tuple[str, ...]:
+    names: list[str] = []
+
+    def _add(nm: str) -> None:
+        if nm and nm not in names:
+            names.append(nm)
+
+    for stmt in statements:
+        if assign_node := as_ast(stmt, ast.Assign):
+            for tgt in assign_node.targets:
+                for nm in _ordered_target_names(tgt) or ():
+                    _add(nm)
+        elif (ann_node := as_ast(stmt, ast.AnnAssign)) and as_ast(ann_node.value, ast.expr):
+            _add(name_id(ann_node.target) or "")
+        elif aug_node := as_ast(stmt, ast.AugAssign):
+            _add(name_id(aug_node.target) or "")
+        elif (if_node := as_ast(stmt, ast.If)) and if_node.orelse:
+            if_exits = _block_always_exits(if_node.body)
+            else_exits = _block_always_exits(if_node.orelse)
+            if if_exits and not else_exits:
+                for nm in _definite_prep_bound_names(if_node.orelse):
+                    _add(nm)
+            elif else_exits and not if_exits:
+                for nm in _definite_prep_bound_names(if_node.body):
+                    _add(nm)
+            elif not (if_exits or else_exits):
+                else_set = set(_definite_prep_bound_names(if_node.orelse))
+                for nm in _definite_prep_bound_names(if_node.body):
+                    if nm in else_set:
+                        _add(nm)
+    return tuple(names)
+
+
+def _extract_builder_assign(stmt: ast.stmt) -> tuple[str, ast.Call] | None:
+    if (assign_node := as_ast(stmt, ast.Assign)) and len(assign_node.targets) == 1:
+        var_nm = name_id(assign_node.targets[0])
+        call_node = as_ast(assign_node.value, ast.Call)
+        return (var_nm, call_node) if (var_nm and call_node) else None
+    if ann_node := as_ast(stmt, ast.AnnAssign):
+        var_nm = name_id(ann_node.target)
+        call_node = as_ast(ann_node.value, ast.Call)
+        return (var_nm, call_node) if (var_nm and call_node) else None
+    return None
+
+
+def _call_has_splats(call_node: ast.Call) -> bool:
+    if CallKeywords.of(call_node.keywords).splats:
+        return True
+    return any(is_ast(arg, ast.Starred) for arg in call_node.args)
+
+
+def _assigned_call_node(stmt: ast.stmt) -> ast.Call | None:
+    if assign_node := as_ast(stmt, ast.Assign):
+        return as_ast(assign_node.value, ast.Call)
+    if ann_node := as_ast(stmt, ast.AnnAssign):
+        return as_ast(ann_node.value, ast.Call)
+    return None
+
+
+def _trailing_stmt_call_node(stmt: ast.stmt) -> tuple[bool, ast.Call] | None:
+    if (ret_node := as_ast(stmt, ast.Return)) and (ret_call := as_ast(ret_node.value, ast.Call)):
+        return (True, ret_call)
+    if (expr_node := as_ast(stmt, ast.Expr)) and (expr_call := as_ast(expr_node.value, ast.Call)):
+        return (False, expr_call)
+    return None
+
+
+def _sanitize_template_locals(stmt: ast.stmt, local_names: frozenset[str], *, mask_call_func: bool = False) -> ast.stmt:
+    cloned = copy.deepcopy(stmt)
+    if mask_call_func and (c := _assigned_call_node(cloned)):
+        c.func = ast.copy_location(ast.Constant(value=None), c.func)
+    for node in ast.walk(cloned):
+        if (name_node := as_ast(node, ast.Name)) and is_load_context(name_node.ctx):
+            if name_node.id in local_names:
+                name_node.id = "object"
+    return cloned
+
 @dataclass(frozen=True)
 class BoolOpTemplate(SiblingBodyTemplate):
     op: ast.boolop
@@ -891,6 +1120,7 @@ class SiblingRewrite(ABC):
     method: FunctionNode
     _state: tuple[object, ...] = ()
     _fn_edits: object = None
+    required_runtime_imports: tuple[tuple[str, str], ...] = ()
     def edits(self, snapshot: CodemodSourceSnapshot, declaring_file_path: str, rationale: str) -> tuple[NominalSourceEdit, ...]: return self._fn_edits(self, snapshot, declaring_file_path, rationale)
 
 def _deleteemptysiblingoverride_edits(self, snapshot: CodemodSourceSnapshot, declaring_file_path: str, rationale: str) -> tuple[NominalSourceEdit, ...]:
@@ -914,7 +1144,7 @@ def _rewritesiblingtohook_edits(self, snapshot: CodemodSourceSnapshot, declaring
     result: list[NominalSourceEdit] = list(body.geometry.physical_edits(file_path=self.child.file_path, replacements=(replacement,), rationale=rationale))
     if self.child.file_path != declaring_file_path and self._state[1]: result.extend(obsolete_import_edits(snapshot, self.child.file_path, self._state[1], rationale))
     return tuple(result)
-def RewriteSiblingToHook(child: OverlapClass, method: FunctionNode, hook_body: SiblingHookBody, dropped: tuple[ast.stmt, ...], hook_name: str, method_kind: MethodKind, extra_params: ExtraHookParams = ExtraHookParams()) -> SiblingRewrite: return SiblingRewrite(child=child, method=method, _state=(hook_body, dropped, hook_name, method_kind, extra_params), _fn_edits=_rewritesiblingtohook_edits)
+def RewriteSiblingToHook(child: OverlapClass, method: FunctionNode, hook_body: SiblingHookBody, dropped: tuple[ast.stmt, ...], hook_name: str, method_kind: MethodKind, extra_params: ExtraHookParams = ExtraHookParams()) -> SiblingRewrite: return SiblingRewrite(child=child, method=method, _state=(hook_body, dropped, hook_name, method_kind, extra_params), _fn_edits=_rewritesiblingtohook_edits, required_runtime_imports=hook_body.required_runtime_imports)
 @dataclass(frozen=True)
 class _SiblingMethod:
     owner: OverlapClass
@@ -1266,7 +1496,7 @@ class SiblingOverrideStepHoist:
         return None if (var_name := next((cand for cand in (raw_base, f'{raw_base}_value', f'_{raw_base}', f'_{raw_base}_value') if cand.isidentifier() and (not keyword_module.iskeyword(cand)) and (cand not in forbidden)), None)) is None else (HoistedStepExpression(var_name=var_name, expr=first_expr), tuple(matches))
     @classmethod
     def _detect_trailing_call_template_only(cls, siblings: tuple[_SiblingMethod, ...], raw_middles: tuple[tuple[ast.stmt, ...], ...], prefix_locals: frozenset[str], receiver_name: str, restated_calls: frozenset[str]) -> tuple[SiblingBodyTemplate, tuple[SiblingHookBody, ...]] | None:
-        for detector in (cls._detect_return_call_template, cls._detect_multi_slot_return_call_template, cls._detect_variadic_return_call_template):
+        for detector in (cls._detect_trailing_call_chain_template, cls._detect_return_call_template, cls._detect_multi_slot_return_call_template, cls._detect_variadic_return_call_template):
             if (matched := detector(siblings, raw_middles, prefix_locals, receiver_name, restated_calls)): return matched
         return None
     @classmethod
@@ -1388,6 +1618,359 @@ class SiblingOverrideStepHoist:
         if not all((_read_names((ast.Expr(value=pe),)).isdisjoint(pb) for pe, pb in zip(peer_exprs, prep_bounds, strict=True))):
             return False
         return all((cls._statements_semantically_equal(first, sib, ast.Expr(value=expr0), ast.Expr(value=pe), prefix_locals) for sib, pe in zip(siblings[1:], peer_exprs[1:], strict=True)))
+    @classmethod
+    def _try_extract_commuted_step(
+        cls,
+        preps_list: list[list[ast.stmt]],
+        prefix_locals: frozenset[str],
+        builder_var: str,
+        receiver_name: str,
+        restated_calls: frozenset[str],
+    ) -> tuple[ast.stmt | None, frozenset[str]]:
+        if any(not p for p in preps_list):
+            return (None, frozenset())
+        forbidden_targets = prefix_locals | frozenset({builder_var})
+        found_indices: list[int] = []
+        first_stmt: ast.stmt | None = None
+        step_vars: tuple[str, ...] = ()
+        for s_idx, p in enumerate(preps_list):
+            match_at = -1
+            for idx in range(len(p) - 1, -1, -1):
+                st = p[idx]
+                assign_st = as_ast(st, ast.Assign)
+                if not assign_st or len(assign_st.targets) != 1:
+                    continue
+                call_st = as_ast(assign_st.value, ast.Call)
+                if not call_st:
+                    continue
+                if _receiver_call_path(call_st.func, receiver_name) not in restated_calls:
+                    continue
+                t_names = _ordered_target_names(assign_st.targets[0])
+                if not t_names or (set(t_names) & forbidden_targets):
+                    continue
+                tail = p[idx + 1 :]
+                tail_bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(tail)
+                tail_touched = tail_bound | _read_names(tail)
+                if tail_touched & set(t_names):
+                    continue
+                if tail_bound & _read_names((st,)):
+                    continue
+                if not all(_is_pure_prep_stmt(ts) for ts in tail):
+                    continue
+                if s_idx == 0:
+                    first_stmt = st
+                    step_vars = t_names
+                    match_at = idx
+                    break
+                if first_stmt and t_names == step_vars:
+                    if ast.dump(st, include_attributes=False) == ast.dump(first_stmt, include_attributes=False):
+                        match_at = idx
+                        break
+            if match_at < 0:
+                return (None, frozenset())
+            found_indices.append(match_at)
+        for p, idx in zip(preps_list, found_indices, strict=True):
+            p.pop(idx)
+        return (first_stmt, frozenset(step_vars))
+
+    @classmethod
+    def _detect_trailing_call_chain_template(
+        cls,
+        siblings: tuple[_SiblingMethod, ...],
+        raw_middles: tuple[tuple[ast.stmt, ...], ...],
+        prefix_locals: frozenset[str],
+        receiver_name: str,
+        restated_calls: frozenset[str],
+    ) -> tuple[SiblingBodyTemplate, tuple[SiblingHookBody, ...]] | None:
+        if any(len(m) < 2 for m in raw_middles):
+            return None
+        final_calls: list[ast.Call] = []
+        builder_calls: list[ast.Call] = []
+        is_returns: list[bool] = []
+        builder_var = ""
+        for idx, m in enumerate(raw_middles):
+            t_pair = _trailing_stmt_call_node(m[-1])
+            if not t_pair:
+                return None
+            t_is_ret, f_call = t_pair
+            is_returns.append(t_is_ret)
+            if _call_has_splats(f_call):
+                return None
+            b_pair = _extract_builder_assign(m[-2])
+            if not b_pair:
+                return None
+            b_var, b_call = b_pair
+            if _call_has_splats(b_call):
+                return None
+            if idx == 0:
+                builder_var = b_var
+            elif b_var != builder_var:
+                return None
+            builder_calls.append(b_call)
+            final_calls.append(f_call)
+        if len(set(is_returns)) != 1:
+            return None
+        is_return = is_returns[0]
+        first_final = final_calls[0]
+        first_builder = builder_calls[0]
+        if builder_var in prefix_locals:
+            return None
+        if builder_var not in _read_names((ast.Expr(value=first_final),)):
+            return None
+        if _receiver_call_path(first_final.func, receiver_name) not in restated_calls:
+            return None
+        if _contains_node_type((ast.Expr(value=first_final.func),), _UNSAFE_CLOSURE_EXPR_NODES):
+            return None
+        first = siblings[0]
+        f_kw_names = tuple(kw.arg for kw in first_final.keywords)
+        for sib, fc, bc in zip(siblings[1:], final_calls[1:], builder_calls[1:], strict=True):
+            if len(fc.args) != len(first_final.args) or tuple(kw.arg for kw in fc.keywords) != f_kw_names:
+                return None
+            if len(bc.args) != len(first_builder.args):
+                return None
+            if not cls._statements_semantically_equal(first, sib, ast.Expr(value=first_final.func), ast.Expr(value=fc.func), prefix_locals):
+                return None
+
+        preps_mut = [list(m[:-2]) for m in raw_middles]
+        for p in preps_mut:
+            if builder_var in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(p):
+                return None
+            if _contains_node_type(p, (ast.Return, *YIELD_EXPRESSION_NODES)):
+                return None
+        commuted_stmt, commuted_vars = cls._try_extract_commuted_step(
+            preps_mut, prefix_locals, builder_var, receiver_name, restated_calls
+        )
+        preps = tuple(tuple(p) for p in preps_mut)
+        def_lists = [_definite_prep_bound_names(p) for p in preps]
+        def_sets = [set(dl) for dl in def_lists]
+        excluded_def = prefix_locals | frozenset({builder_var}) | commuted_vars
+        common_def = [
+            nm
+            for nm in def_lists[0]
+            if nm not in excluded_def and all(nm in ds for ds in def_sets[1:])
+        ]
+        cand_locals = prefix_locals | frozenset(common_def) | commuted_vars
+        if commuted_stmt:
+            if not all(cls._statements_semantically_equal(first, sib, commuted_stmt, commuted_stmt, cand_locals) for sib in siblings[1:]):
+                return None
+
+        common_kw_names = tuple(
+            kw.arg
+            for kw in first_builder.keywords
+            if kw.arg and all(any(k2.arg == kw.arg for k2 in bc.keywords) for bc in builder_calls[1:])
+        )
+        if len(first_builder.args) + len(common_kw_names) < 2:
+            return None
+
+        def _expr_fixed(exprs: Sequence[ast.expr], loc: frozenset[str]) -> bool:
+            e0 = exprs[0]
+            if _contains_node_type((ast.Expr(value=e0),), _UNSAFE_CLOSURE_EXPR_NODES):
+                return False
+            for idx_s, (sib, ei) in enumerate(zip(siblings, exprs, strict=True)):
+                p_bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(preps[idx_s]) - loc
+                if _read_names((ast.Expr(value=ei),)) & p_bound:
+                    return False
+                if idx_s > 0 and not cls._statements_semantically_equal(first, sib, ast.Expr(value=e0), ast.Expr(value=ei), loc):
+                    return False
+            return True
+
+        tentative_fixed: list[ast.expr] = []
+        for idx in range(len(first_builder.args)):
+            if _expr_fixed([bc.args[idx] for bc in builder_calls], cand_locals):
+                tentative_fixed.append(first_builder.args[idx])
+        for kw_nm in common_kw_names:
+            kw_vals = [next(k.value for k in bc.keywords if k.arg == kw_nm) for bc in builder_calls]
+            if _expr_fixed(kw_vals, cand_locals):
+                tentative_fixed.append(kw_vals[0])
+        final_cand_locals = cand_locals | frozenset({builder_var})
+        for idx in range(len(first_final.args)):
+            if _expr_fixed([fc.args[idx] for fc in final_calls], final_cand_locals):
+                tentative_fixed.append(first_final.args[idx])
+        for idx in range(len(first_final.keywords)):
+            if _expr_fixed([fc.keywords[idx].value for fc in final_calls], final_cand_locals):
+                tentative_fixed.append(first_final.keywords[idx].value)
+
+        extra_stmts = (commuted_stmt,) if commuted_stmt else ()
+        read_in_fixed = _read_names(tuple(ast.Expr(value=e) for e in tentative_fixed) + extra_stmts)
+        exported_vars = [nm for nm in common_def if nm in read_in_fixed]
+        base_locals = prefix_locals | frozenset(exported_vars) | commuted_vars
+        final_locals = base_locals | frozenset({builder_var})
+
+        b_varying_pos: list[int] = []
+        b_fixed_count = 0
+        fixed_exprs_all: list[ast.expr] = [first_final.func]
+        for idx in range(len(first_builder.args)):
+            if _expr_fixed([bc.args[idx] for bc in builder_calls], base_locals):
+                b_fixed_count += 1
+                fixed_exprs_all.append(first_builder.args[idx])
+            else:
+                b_varying_pos.append(idx)
+        b_varying_kw: list[int] = []
+        for idx, kw0 in enumerate(first_builder.keywords):
+            if not kw0.arg or kw0.arg not in common_kw_names:
+                continue
+            kw_vals = [next(k.value for k in bc.keywords if k.arg == kw0.arg) for bc in builder_calls]
+            if _expr_fixed(kw_vals, base_locals):
+                b_fixed_count += 1
+                fixed_exprs_all.append(kw0.value)
+            else:
+                b_varying_kw.append(idx)
+        if b_fixed_count < 2:
+            return None
+
+        same_b_func = _expr_fixed([bc.func for bc in builder_calls], base_locals)
+        has_extra_kws = any(len(bc.keywords) != len(common_kw_names) for bc in builder_calls)
+        needs_factory_slot = (not same_b_func) or has_extra_kws
+        if not needs_factory_slot:
+            fixed_exprs_all.append(first_builder.func)
+
+        f_varying_pos: list[int] = []
+        for idx in range(len(first_final.args)):
+            if _expr_fixed([fc.args[idx] for fc in final_calls], final_locals):
+                fixed_exprs_all.append(first_final.args[idx])
+            else:
+                f_varying_pos.append(idx)
+        f_varying_kw: list[int] = []
+        for idx in range(len(first_final.keywords)):
+            if _expr_fixed([fc.keywords[idx].value for fc in final_calls], final_locals):
+                fixed_exprs_all.append(first_final.keywords[idx].value)
+            else:
+                f_varying_kw.append(idx)
+
+        forbidden: set[str] = (
+            set(prefix_locals)
+            | set(exported_vars)
+            | set(commuted_vars)
+            | {builder_var}
+            | set(_read_names(tuple(ast.Expr(value=e) for e in fixed_exprs_all)))
+        )
+        slot_vars: list[str] = list(exported_vars)
+        factory_var = ""
+        if needs_factory_slot:
+            pref_f = f"{builder_var}_factory"
+            if cls._is_usable_slot_identifier(pref_f, forbidden):
+                factory_var = pref_f
+            else:
+                factory_var = next((c for c in ("_step_factory", "_builder_fn") if c not in forbidden), "")
+                if not factory_var:
+                    return None
+            forbidden.add(factory_var)
+            slot_vars.append(factory_var)
+
+        def _alloc_slot(preferred_name: str) -> str:
+            if cls._is_usable_slot_identifier(preferred_name, forbidden):
+                chosen_nm = preferred_name
+            elif preferred_name and cls._is_usable_slot_identifier(f"_{preferred_name}", forbidden):
+                chosen_nm = f"_{preferred_name}"
+            else:
+                seq_n = len(slot_vars) + 1
+                chosen_nm = next((c for c in (f"_step_slot_{seq_n}", f"_hook_slot_{seq_n}") if c not in forbidden), "")
+            if chosen_nm:
+                forbidden.add(chosen_nm)
+                slot_vars.append(chosen_nm)
+            return chosen_nm
+
+        b_pos_vars: dict[int, str] = {}
+        for idx in b_varying_pos:
+            nm = _alloc_slot(name_id(first_builder.args[idx]) or "")
+            if not nm:
+                return None
+            b_pos_vars[idx] = nm
+        b_kw_vars: dict[int, str] = {}
+        for idx in b_varying_kw:
+            nm = _alloc_slot(first_builder.keywords[idx].arg or "")
+            if not nm:
+                return None
+            b_kw_vars[idx] = nm
+        f_pos_vars: dict[int, str] = {}
+        for idx in f_varying_pos:
+            nm = _alloc_slot(name_id(first_final.args[idx]) or "")
+            if not nm:
+                return None
+            f_pos_vars[idx] = nm
+        f_kw_vars: dict[int, str] = {}
+        for idx in f_varying_kw:
+            nm = _alloc_slot(first_final.keywords[idx].arg or "")
+            if not nm:
+                return None
+            f_kw_vars[idx] = nm
+
+        if not slot_vars or len(slot_vars) > 6:
+            return None
+
+        common_kw_set = frozenset(common_kw_names)
+        def _var_renderer(nm: str) -> Callable[[str], str]:
+            return lambda _src: nm
+
+        def _expr_renderer(expr_node: ast.expr) -> Callable[[str], str]:
+            return lambda src: _render_safe_expr(src, expr_node)
+
+        def _partial_renderer(f_expr: ast.expr, kws: tuple[ast.keyword, ...]) -> Callable[[str], str]:
+            return lambda src: _render_partial_hook_item(src, f_expr, kws)
+
+        hook_bodies: list[SiblingHookBody] = []
+        for prep, bc, fc in zip(preps, builder_calls, final_calls, strict=True):
+            renderers: list[Callable[[str], str]] = [_var_renderer(nm) for nm in exported_vars]
+            extra_kws = tuple(kw for kw in bc.keywords if kw.arg and kw.arg not in common_kw_set)
+            needs_partial = False
+            if needs_factory_slot:
+                if extra_kws:
+                    renderers.append(_partial_renderer(bc.func, extra_kws))
+                    needs_partial = True
+                else:
+                    renderers.append(_expr_renderer(bc.func))
+            for idx in b_varying_pos:
+                renderers.append(_expr_renderer(bc.args[idx]))
+            for idx in b_varying_kw:
+                b_kw_arg = first_builder.keywords[idx].arg
+                renderers.append(_expr_renderer(next(k.value for k in bc.keywords if k.arg == b_kw_arg)))
+            for idx in f_varying_pos:
+                renderers.append(_expr_renderer(fc.args[idx]))
+            for idx in f_varying_kw:
+                renderers.append(_expr_renderer(fc.keywords[idx].value))
+            hook_bodies.append(
+                TrailingChainHookBody(prep=prep, item_renderers=tuple(renderers), needs_partial=needs_partial)
+            )
+
+        masked_names = frozenset(slot_vars) | {builder_var} | commuted_vars
+        b_clone = copy.deepcopy(raw_middles[0][-2])
+        if c := _assigned_call_node(b_clone):
+            c.keywords = [kw for kw in c.keywords if kw.arg in common_kw_set]
+            for idx, vn in b_pos_vars.items():
+                c.args[idx] = ast.copy_location(ast.Name(id=vn, ctx=ast.Load()), c.args[idx])
+            for kw in c.keywords:
+                for idx, vn in b_kw_vars.items():
+                    if kw.arg == first_builder.keywords[idx].arg:
+                        kw.value = ast.copy_location(ast.Name(id=vn, ctx=ast.Load()), kw.value)
+        f_clone = copy.deepcopy(raw_middles[0][-1])
+        if f_pair := _trailing_stmt_call_node(f_clone):
+            _f_ret, fc_c = f_pair
+            for idx, vn in f_pos_vars.items():
+                fc_c.args[idx] = ast.copy_location(ast.Name(id=vn, ctx=ast.Load()), fc_c.args[idx])
+            for idx, vn in f_kw_vars.items():
+                fc_c.keywords[idx].value = ast.copy_location(ast.Name(id=vn, ctx=ast.Load()), fc_c.keywords[idx].value)
+        checked_list: list[ast.stmt] = []
+        if commuted_stmt:
+            checked_list.append(_sanitize_template_locals(commuted_stmt, masked_names))
+        checked_list.append(_sanitize_template_locals(b_clone, masked_names, mask_call_func=needs_factory_slot))
+        checked_list.append(_sanitize_template_locals(f_clone, masked_names))
+        tpl = TrailingCallChainTemplate(
+            slot_vars=tuple(slot_vars),
+            commuted_stmt=commuted_stmt,
+            builder_var=builder_var,
+            builder_call=first_builder,
+            factory_var=factory_var,
+            common_kw_names=common_kw_names,
+            b_pos_vars=b_pos_vars,
+            b_kw_vars=b_kw_vars,
+            final_call=first_final,
+            is_return=is_return,
+            f_pos_vars=f_pos_vars,
+            f_kw_vars=f_kw_vars,
+            import_checked_stmts=tuple(checked_list),
+        )
+        return (tpl, tuple(hook_bodies))
+
     @classmethod
     def _detect_multi_slot_return_call_template(cls, siblings: tuple[_SiblingMethod, ...], raw_middles: tuple[tuple[ast.stmt, ...], ...], prefix_locals: frozenset[str], receiver_name: str, restated_calls: frozenset[str]) -> tuple[SiblingBodyTemplate, tuple[SiblingHookBody, ...]] | None:
         if not (extracted := cls._extract_uniform_call_middles(raw_middles)): return None
@@ -1657,7 +2240,25 @@ class SiblingOverrideStepHoist:
                     all_edits.append(ModuleImportMutation.from_source(file_path=declaring.file_path, import_source='from abc import abstractmethod\n', scope=ModuleImportScope.RUNTIME, rationale=rationale))
         self.method_kind.append_template_imports(all_edits, snapshot, declaring, self.declaring_method, rationale)
         if replaces_existing and (dropped_abstract := self.hook_declaration.obsolete_declaring_decorators(self.declaring_method)): all_edits.extend(obsolete_import_edits(snapshot, declaring.file_path, dropped_abstract, rationale))
-        for rewrite in self.rewrites: all_edits.extend(rewrite.edits(snapshot, declaring.file_path, rationale))
+        seen_hook_imports: set[tuple[str, str]] = set()
+        for rewrite in self.rewrites:
+            all_edits.extend(rewrite.edits(snapshot, declaring.file_path, rationale))
+            for sym_name, imp_src in rewrite.required_runtime_imports:
+                key = (rewrite.child.file_path, sym_name)
+                if key in seen_hook_imports:
+                    continue
+                seen_hook_imports.add(key)
+                c_parsed = snapshot.parsed_module_for_source_path(rewrite.child.file_path)
+                c_scope = ClassBodyModuleScope.for_lines(c_parsed, (rewrite.child.node.lineno,))[rewrite.child.node.lineno]
+                if not c_scope.witness_for(sym_name):
+                    all_edits.append(
+                        ModuleImportMutation.from_source(
+                            file_path=rewrite.child.file_path,
+                            import_source=imp_src,
+                            scope=ModuleImportScope.RUNTIME,
+                            rationale=rationale,
+                        )
+                    )
         return tuple(all_edits)
     def _net_line_delta(self, snapshot: CodemodSourceSnapshot) -> int:
         delta = 0

@@ -915,6 +915,9 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
     read_only_paths: tuple[Path, ...] = field(default=(), repr=False, compare=False)
     'Files or directory trees that remain readable but cannot be changed by any stage.'
 
+    def to_payload(self) -> PayloadObject:
+        return PayloadObject({'file_count': len(self.sources_by_file_path)})
+
     def read_only_violation_paths(self, file_paths: Iterable[str]) -> tuple[str, ...]:
         return () if not self.writable_roots and (not self.read_only_paths) else tuple(sorted({file_path for file_path in file_paths if not path_within_writable_roots(file_path, self.writable_roots) or (self.read_only_paths and path_within_writable_roots(file_path, self.read_only_paths))}))
 
@@ -2578,7 +2581,7 @@ class FindingRecipeSynthesisReport:
 @dataclass(frozen=True, kw_only=True)
 class FindingRecipeEvaluation(ABC):
     status: ClassVar[FindingRecipeSynthesisStatus] = FindingRecipeSynthesisStatus.NO_EVALUATOR
-    rejection_reason: str = ''
+    rejection_reason = ConstantProperty[str]('')
     recipe_id = ConstantProperty[str]('')
     recipe = ConstantProperty[RefactorRecipe | None](None)
     proposal = ConstantProperty[RefactorRecipe | None](None)
@@ -2675,9 +2678,7 @@ class RejectedRecipeProposalEvaluation(FindingRecipeEvaluation):
     proposal = AliasProperty[RefactorRecipe]('proposed_recipe')
     proposal_preflight = AliasProperty[CodemodPlanPreflightReport]('preflight')
 
-    @property
-    def rejection_reason(self) -> str:
-        return next((report.message for report in self.preflight.reports if report.status.is_failed))
+    rejection_reason = AliasProperty[str]('preflight.first_failed_message')
 
     @property
     def needs(self) -> tuple[NeededInput, ...]:

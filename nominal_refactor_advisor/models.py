@@ -234,6 +234,10 @@ class FindingMetrics(SemanticRecord):
     def has_fewer_consumer_locations_than(self, head_count):
         return False
 
+    def handle_evaluate_recipe_for_finding(self):
+        """Dispatch behavior for evaluate_recipe_for_finding."""
+        return ()
+
 def _focused_addition_evidence(head_finding: RefactorFinding, changed_files: frozenset[str]) -> tuple[SourceLocation, ...]:
     return () if not changed_files else tuple((loc for loc in head_finding.evidence if loc.file_path in changed_files))
 
@@ -688,6 +692,9 @@ class OwnTypeTestMetrics(DeclaredBasePickMetrics):
 
     def base_pick_owner_name(self, authority_evidence):
         return self.consumer_symbol
+
+    def handle_evaluate_recipe_for_finding(self):
+        return self.tested_symbols
 
 @dataclass(frozen=True)
 class SilentExceptionFallbackMetrics(FindingMetrics):

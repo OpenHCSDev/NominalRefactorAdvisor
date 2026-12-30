@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeActionKey
 from nominal_refactor_advisor.refactors.finding_recipes import StandaloneRecipeSynthesizer
 import ast
 from collections.abc import Sequence
@@ -13,7 +14,7 @@ from nominal_refactor_advisor.refactors.class_base import CollapseIntermediateCl
 from nominal_refactor_advisor.refactors.class_member_authority import PromoteClassMembersToAncestorOperation, PromoteExactLeafMethodsToAncestorOperation
 from nominal_refactor_advisor.refactors.collapse_shadow_enum import CollapseShadowEnumStrategyOperation
 from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, ParallelMirroredLeafFamilyFindingRecipeSynthesizer, PrimaryEvidenceActionKeysMixin
-from nominal_refactor_advisor.refactors.frontier_cleanup import DeleteOrphanedNoOpHookOperation, DeleteShadowedClassDeclarationOperation, RemoveFirstPartyDefensiveGuardOperation
+from nominal_refactor_advisor.refactors.frontier_cleanup import DeleteOrphanedNoOpHookOperation, DeleteShadowedClassDeclarationOperation, EnforceAbstractMethodOperation, RemoveFirstPartyDefensiveGuardOperation
 from nominal_refactor_advisor.refactors.module_collapse import DeleteDeadModuleOperation
 from nominal_refactor_advisor.refactors.rebase_class import ReorderShadowedBasesOperation
 from nominal_refactor_advisor.refactors.restated_fact_recipes import AttributeAliasMethodFindingRecipeSynthesizer
@@ -216,3 +217,48 @@ def _first_party_defensive_shim_standalone_synthesizer_synthesize_recipe_for_fin
         reason = f'Remove first-party defensive guard at `{primary.file_path}:{primary.line}`.'
     return self.prove_operations_for_finding(finding, context, (operation,), reason, recipe_id=recipe_id)
 FirstPartyDefensiveShimStandaloneSynthesizer = StandaloneRecipeSynthesizer(detector_ids=('first_party_defensive_shim',), synthesize_fn=_first_party_defensive_shim_standalone_synthesizer_synthesize_recipe_for_finding, concept_types=(ClassFamilyAuthorityConcept,), action_keys_fn=PrimaryEvidenceActionKeysMixin().action_keys_for_finding, requires_evidence=True)
+
+
+def _pseudo_abstract_owner_qualname(finding: RefactorFinding) -> tuple[str, str] | None:
+    if not finding.evidence:
+        return None
+    primary = finding.evidence[0]
+    owner_qual, sep, _method_name = primary.symbol.rpartition(".")
+    return (primary.file_path, owner_qual) if sep and owner_qual else None
+
+
+def _pseudo_abstract_action_keys(finding: RefactorFinding) -> tuple[FindingRecipeActionKey, ...]:
+    if (resolved := _pseudo_abstract_owner_qualname(finding)) is None:
+        return ()
+    return FindingRecipeActionKey.from_finding_file_subjects(finding, (resolved,))
+
+
+def _pseudo_abstract_method_standalone_synthesizer_synthesize_recipe_for_finding(
+    self, finding: RefactorFinding, context: CodemodSelectorContext
+) -> FindingRecipeEvaluation:
+    if (resolved := _pseudo_abstract_owner_qualname(finding)) is None:
+        return self.rejected_evaluation(
+            "pseudo-abstract method evidence does not name `Class.method`",
+            (NeededInput.PROOF,),
+        )
+    file_path, owner_qual = resolved
+    operation = EnforceAbstractMethodOperation(
+        target=SourceRewriteTarget(file_path=file_path, qualname=owner_qual),
+        rationale=f"Enforce `ABC` + `@abstractmethod` on `{owner_qual}`.",
+    )
+    return self.prove_operations_for_finding(
+        finding,
+        context,
+        (operation,),
+        f"Enforce `ABC` + `@abstractmethod` on `{owner_qual}`.",
+        recipe_id=f"{finding.stable_id}-enforce-abstract-method",
+    )
+
+
+PseudoAbstractMethodStandaloneSynthesizer = StandaloneRecipeSynthesizer(
+    detector_ids=("pseudo_abstract_method",),
+    synthesize_fn=_pseudo_abstract_method_standalone_synthesizer_synthesize_recipe_for_finding,
+    concept_types=(ClassFamilyAuthorityConcept,),
+    action_keys_fn=_pseudo_abstract_action_keys,
+    requires_evidence=True,
+)
