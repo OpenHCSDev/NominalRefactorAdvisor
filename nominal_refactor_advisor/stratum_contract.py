@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from functools import singledispatch
 from pathlib import Path
 from typing import Protocol
+from nominal_refactor_advisor.descriptor_algebra import MappingOptionProperty, decode_toml_bool, normalize_toml_options
 
 class ModulePrefixForbiddenEdge(Protocol):
     @property
@@ -24,40 +25,33 @@ def _toml_str_items(_raw: object) -> tuple[str, ...]: return ()
 def _(_raw: Sequence[object]) -> tuple[str, ...]:
     return tuple((s for item in _raw if (s := str(item).strip())))
 
-def _toml_tuple(table: Mapping[str, object], key: str) -> tuple[str, ...]:
-    return tuple(dict.fromkeys(_toml_str_items(table[key]))) if key in table else ()
+
+def _decode_toml_tuple(raw: object) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(_toml_str_items(raw)))
 
 
-def _toml_frozenset(table: Mapping[str, object], key: str) -> frozenset[str]:
-    return frozenset(_toml_str_items(table[key])) if key in table else frozenset()
+def _decode_toml_frozenset(raw: object) -> frozenset[str]:
+    return frozenset(_toml_str_items(raw))
 
 
-def _toml_bool(table: Mapping[str, object], key: str) -> bool:
-    return table[key] is True if key in table else False
+def _decode_toml_external_roots(raw: object) -> frozenset[str]:
+    return frozenset((s.split('.', 1)[0] for s in _toml_str_items(raw)))
 
 
 @dataclass(frozen=True, slots=True)
 class StratumDeclaration:
     name: str
-    modules: tuple[str, ...] = ()
-    allows: tuple[str, ...] = ()
-    forbid_external: frozenset[str] = frozenset()
-    zero_byte_init: bool = False
-    forbid_calls: frozenset[str] = frozenset()
-    forbid_syntax: frozenset[str] = frozenset()
+    raw_options: Mapping[str, object] = field(default_factory=dict, repr=False)
+    modules = MappingOptionProperty[tuple[str, ...]](_decode_toml_tuple, ())
+    allows = MappingOptionProperty[tuple[str, ...]](_decode_toml_tuple, ())
+    forbid_external = MappingOptionProperty[frozenset[str]](_decode_toml_external_roots, frozenset())
+    zero_byte_init = MappingOptionProperty[bool](decode_toml_bool, False)
+    forbid_calls = MappingOptionProperty[frozenset[str]](_decode_toml_frozenset, frozenset())
+    forbid_syntax = MappingOptionProperty[frozenset[str]](_decode_toml_frozenset, frozenset())
 
     @classmethod
     def from_toml_entry(cls, name: str, raw_body: Mapping[str, object]) -> StratumDeclaration:
-        normalized = {str(k).strip().replace('-', '_'): v for k, v in raw_body.items()}
-        return cls(
-            name=name,
-            modules=_toml_tuple(normalized, 'modules'),
-            allows=_toml_tuple(normalized, 'allows'),
-            forbid_external=frozenset((s.split('.', 1)[0] for s in _toml_frozenset(normalized, 'forbid_external'))),
-            zero_byte_init=_toml_bool(normalized, 'zero_byte_init'),
-            forbid_calls=_toml_frozenset(normalized, 'forbid_calls'),
-            forbid_syntax=_toml_frozenset(normalized, 'forbid_syntax'),
-        )
+        return cls(name=name, raw_options=normalize_toml_options(raw_body))
 
 @dataclass(frozen=True)
 class StratumGraph:

@@ -64,7 +64,7 @@ _HELPER_IMPORT_LINES: tuple[tuple[str, str], ...] = (
     ('TYPE_CHECKING', 'from typing import TYPE_CHECKING\n'),
 )
 
-_DOC_KEYWORD_NAMES: frozenset[str] = frozenset({'_doc', 'doc'})
+_DOC_KEYWORD_NAMES: frozenset[str] = frozenset({'_doc'})
 _METHOD_DEC_HELPERS: frozenset[str] = frozenset({'abstractmethod', 'cached_property'})
 _UNRESOLVED_DEFAULT_TYPES: frozenset[str] = frozenset({'None', 'tuple[()]'})
 _BOOL_LITERAL_BY_TEXT: dict[str, bool] = {'True': True, 'False': False}
@@ -521,7 +521,10 @@ def _infer_default_expr_type(expr: ast.expr) -> str:
             return 'tuple[()]'
         elem_ts = [_infer_default_expr_type(e) for e in tup.elts]
         if all(et and et not in _UNRESOLVED_DEFAULT_TYPES for et in elem_ts):
-            uniq = sorted(set(elem_ts))
+            uniq = list(dict.fromkeys(elem_ts))
+            has_nested_tuple = any(et.startswith('tuple[') for et in elem_ts)
+            if (len(elem_ts) <= 4 and not has_nested_tuple) or (len(uniq) > 1 and len(elem_ts) <= 8):
+                return f"tuple[{', '.join(elem_ts)}]"
             if len(uniq) == 1:
                 return f'tuple[{uniq[0]}, ...]'
     return ''
@@ -658,14 +661,47 @@ def _member_decl_type_str(rec: CompactIndexedClass, attr: str) -> tuple[str, boo
     return ('', False)
 
 
+def _parse_tuple_type_elements(type_str: str) -> tuple[bool, tuple[str, ...], bool]:
+    cleaned = type_str.strip()
+    if cleaned == 'tuple[()]':
+        return (True, (), False)
+    if not (cleaned.startswith('tuple[') and cleaned.endswith(']')):
+        return (False, (), False)
+    try:
+        sub = as_ast(ast.parse(cleaned, mode='eval').body, ast.Subscript)
+    except SyntaxError:
+        return (False, (), False)
+    if not sub:
+        return (False, (), False)
+    tup_slice = as_ast(sub.slice, ast.Tuple)
+    raw_elts = list(tup_slice.elts) if tup_slice else [sub.slice]
+    if len(raw_elts) == 2 and ast.unparse(raw_elts[1]) == '...':
+        return (True, (ast.unparse(raw_elts[0]),), True)
+    return (True, tuple(ast.unparse(e) for e in raw_elts), False)
+
+
 def _join_member_types(base_t: str, donor_ts: Sequence[str]) -> str:
     concrete = [dt for dt in donor_ts if dt and dt not in _UNRESOLVED_DEFAULT_TYPES]
     has_none = base_t == 'None' or 'None' in donor_ts
-    if base_t == 'tuple[()]':
-        tup_donors = [dt for dt in concrete if dt.startswith('tuple[') and dt.endswith(', ...]')]
-        if len(set(tup_donors)) == 1:
-            return tup_donors[0]
-        return 'tuple[object, ...]'
+    all_tuple_candidates = [*([base_t] if base_t and base_t != 'None' else []), *concrete]
+    parsed_tuples = [_parse_tuple_type_elements(t_cand) for t_cand in all_tuple_candidates]
+    if all_tuple_candidates and all(pt[0] for pt in parsed_tuples):
+        non_empty_pts = [pt for pt in parsed_tuples if pt[1]]
+        if not non_empty_pts:
+            return 'tuple[object, ...] | None' if has_none else ('tuple[object, ...]' if base_t == 'tuple[()]' else '')
+        distinct_shapes = {(pt[1], pt[2]) for pt in parsed_tuples}
+        if len(distinct_shapes) == 1 and base_t != 'tuple[()]':
+            only_t = all_tuple_candidates[0]
+            return f'{only_t} | None' if has_none else only_t
+        elem_union: list[str] = []
+        for _, elems, _ in non_empty_pts:
+            for e_str in elems:
+                if e_str not in elem_union:
+                    elem_union.append(e_str)
+        variadic = f"tuple[{' | '.join(elem_union)}, ...]" if elem_union else 'tuple[object, ...]'
+        return f'{variadic} | None' if has_none else variadic
+    if base_t == 'tuple[()]' and not concrete:
+        return 'tuple[object, ...] | None' if has_none else 'tuple[object, ...]'
     all_non_none = [*([base_t] if base_t and base_t not in _UNRESOLVED_DEFAULT_TYPES else []), *concrete]
     uniq: list[str] = []
     for t_item in all_non_none:
@@ -707,7 +743,7 @@ def _family_attr_variance(
     has_cv_or_dc_assign = is_self_dc or (attr in classmethod_reads)
     for rec in family_recs:
         rec_dc = _rec_is_dataclass(rec)
-        if any((f.name == attr for f in rec.dataclass_declaration.fields)):
+        if attr in (rec.own_dataclass_field_names or ()):
             has_inst_field = True
         for m in rec.direct_member_declarations:
             if m.name != attr:
@@ -740,6 +776,10 @@ def _collect_classmethod_receiver_reads(body: Sequence[ast.stmt], class_rec: Com
     return frozenset(reads)
 
 
+def _rec_declares_attr(rec: CompactIndexedClass, attr: str) -> bool:
+    return attr in rec.body_declaration_names or any((m.name == attr for m in rec.direct_member_declarations))
+
+
 def _enrich_lowered_class_contracts(
     syn: ast.ClassDef,
     class_index: CompactClassFamilyIndex,
@@ -760,10 +800,18 @@ def _enrich_lowered_class_contracts(
             lhs = as_ast(asgn_st.targets[0], ast.Name)
             if lhs:
                 attr = lhs.id
+                if any((_rec_declares_attr(a_rec, attr) for a_rec in anc_recs)):
+                    new_body.append(st)
+                    continue
                 base_t = _infer_default_expr_type(asgn_st.value)
-                donor_pairs = [_member_decl_type_str(d_rec, attr) for d_rec in desc_recs]
-                donor_ts = [dt for dt, _ in donor_pairs if dt and _type_identifiers_are_bound(dt, allowed_names)]
-                joined_t = _join_member_types(base_t, donor_ts)
+                raw_donor_ts = [dt for dt, _ in (_member_decl_type_str(d_rec, attr) for d_rec in desc_recs) if dt]
+                if not raw_donor_ts and base_t in _UNRESOLVED_DEFAULT_TYPES:
+                    raw_donor_ts = [dt for dt, _ in (_member_decl_type_str(i_rec, attr) for i_rec in inhab_recs) if dt]
+                concrete_donors = [dt for dt in raw_donor_ts if dt not in _UNRESOLVED_DEFAULT_TYPES]
+                if any((not _type_identifiers_are_bound(dt, allowed_names) for dt in concrete_donors)):
+                    new_body.append(st)
+                    continue
+                joined_t = _join_member_types(base_t, raw_donor_ts)
                 if not joined_t or not _type_identifiers_are_bound(joined_t, allowed_names):
                     new_body.append(st)
                     continue
@@ -773,7 +821,7 @@ def _enrich_lowered_class_contracts(
                 elif has_cv and (not has_inst):
                     final_t = f'ClassVar[{joined_t}]'
                 else:
-                    widen = base_t in _UNRESOLVED_DEFAULT_TYPES or base_t.startswith('tuple[') or bool(donor_ts)
+                    widen = base_t in _UNRESOLVED_DEFAULT_TYPES or bool(raw_donor_ts)
                     final_t = joined_t if widen else ''
                 if final_t:
                     new_body.append(

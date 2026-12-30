@@ -166,6 +166,8 @@ def _dict_literal_assigns(node: ast.expr, template: ast.stmt) -> list[ast.stmt]:
     return stmts
 
 def _parse_annotation_expr(ann: ast.expr) -> ast.expr:
+    if (attr_ann := as_ast(ann, ast.Attribute)) and attr_ann.attr == '__name__':
+        return attr_ann.value
     match ann:
         case ast.Constant(value=str() as raw_ann):
             try:
@@ -229,12 +231,11 @@ _REGISTER_KIND_MAP: dict[str, tuple[str, ...]] = {
     'abstractclassmethod': ('classmethod', 'abstractmethod'),
     'abstractproperty': ('property', 'abstractmethod'),
 }
-_DIRECT_CLASS_KW_NAMES: frozenset[str] = frozenset({'declared_name', 'affix', 'registry_key', 'registry_config'})
 _DATACLASS_OPT_ORDER: tuple[str, ...] = ('frozen', 'kw_only', 'slots', 'eq', 'order')
-_DYNAMIC_META_KEYS: frozenset[str] = frozenset({
-    '_bases', 'bases', 'fields', '_fields', '_kwds', '_class_kw', '_ann', '_annotations',
-    'frozen', '_frozen', 'slots', '_slots', 'kw_only', '_kw_only', 'eq', '_eq', 'order', '_order',
-    '_kind', '_wrap', '_doc', 'doc',
+_DECLARE_META_KEYS: frozenset[str] = frozenset({
+    '_bases', '_fields', '_namespace', '_module', '_kwds', '_class_kw', '_ann', '_annotations',
+    '_frozen', '_slots', '_kw_only', '_eq', '_order', '_repr', '_init', '_match_args',
+    '_unsafe_hash', '_weakref_slot', '_kind', '_wrap', '_doc', '_declared_name', '_affix', '_abstract',
 })
 
 
@@ -246,55 +247,97 @@ def _pair_value(pairs: Sequence[tuple[str, ast.expr]], target_keys: frozenset[st
     return next((v for k, v in pairs if k in target_keys), None)
 
 
-def _append_ann_mapping_stmts(body: list[ast.stmt], ann_node: ast.expr | None, template: ast.stmt) -> None:
+def _emit_declare_body_pairs(
+    body: list[ast.stmt],
+    pairs: Sequence[tuple[str, ast.expr]],
+    template: ast.stmt,
+) -> None:
+    ann_map: dict[str, ast.expr] = {}
+    ann_node = _pair_value(pairs, _ANN_KW_KEYS)
     if isinstance(ann_node, ast.Dict):
         for ak, av in zip(ann_node.keys, ann_node.values):
             ak_nm = _const_ident(ak)
             if ak_nm and av:
-                body.append(ast.copy_location(ast.AnnAssign(target=ast.Name(id=ak_nm, ctx=ast.Store()), annotation=_parse_annotation_expr(av), value=None, simple=1), template))
+                ann_map[ak_nm] = _parse_annotation_expr(av)
+    already_declared = {
+        t_nm.id
+        for st in body
+        if (aa := as_ast(st, ast.AnnAssign)) and (t_nm := as_ast(aa.target, ast.Name))
+    }
+    attr_pairs = [(mk, mv) for mk, mv in pairs if mk not in _DECLARE_META_KEYS and mk.isidentifier()]
+    assigned_value_names = {
+        mk for mk, mv in attr_pairs if not _lambda_to_method_def(mk, mv, template)
+    }
+    for ak_nm, parsed_ann in ann_map.items():
+        if ak_nm not in assigned_value_names and ak_nm not in already_declared:
+            body.append(
+                ast.copy_location(
+                    ast.AnnAssign(
+                        target=ast.Name(id=ak_nm, ctx=ast.Store()),
+                        annotation=parsed_ann,
+                        value=None,
+                        simple=1,
+                    ),
+                    template,
+                )
+            )
+    for mk, mv in attr_pairs:
+        mdef = _lambda_to_method_def(mk, mv, template)
+        if mdef:
+            body.append(mdef)
+        elif mk in already_declared:
+            for idx_st, prev_st in enumerate(body):
+                if (aa_prev := as_ast(prev_st, ast.AnnAssign)):
+                    if (t_prev := as_ast(aa_prev.target, ast.Name)) and t_prev.id == mk:
+                        body[idx_st] = ast.copy_location(
+                            ast.AnnAssign(target=aa_prev.target, annotation=aa_prev.annotation, value=mv, simple=1),
+                            template,
+                        )
+                        break
+        elif mk in ann_map:
+            body.append(
+                ast.copy_location(
+                    ast.AnnAssign(
+                        target=ast.Name(id=mk, ctx=ast.Store()),
+                        annotation=ann_map[mk],
+                        value=mv,
+                        simple=1,
+                    ),
+                    template,
+                )
+            )
+        else:
+            body.append(
+                ast.copy_location(
+                    ast.Assign(targets=[ast.Name(id=mk, ctx=ast.Store())], value=mv),
+                    template,
+                )
+            )
 
 
 def _extract_class_keywords(pairs: Sequence[tuple[str, ast.expr]], template: ast.stmt) -> list[ast.keyword]:
     kws: list[ast.keyword] = []
     seen: set[str] = set()
-    class_kw_node = _pair_value(pairs, frozenset({'_class_kw'}))
-    if isinstance(class_kw_node, ast.Dict):
+    if (class_kw_node := as_ast(_pair_value(pairs, frozenset({'_class_kw'})), ast.Dict)):
         for k_n, v_n in zip(class_kw_node.keys, class_kw_node.values):
             k_nm = _const_ident(k_n)
-            if k_nm and v_n:
+            if k_nm and k_nm not in seen:
                 seen.add(k_nm)
                 kws.append(ast.copy_location(ast.keyword(arg=k_nm, value=v_n), template))
-    for dk, dv in pairs:
-        if dk in _DIRECT_CLASS_KW_NAMES and dk not in seen:
-            seen.add(dk)
-            kws.append(ast.copy_location(ast.keyword(arg=dk, value=dv), template))
     return kws
 
 
 def _build_dataclass_decorator_from_pairs(pairs: Sequence[tuple[str, ast.expr]], template: ast.stmt) -> ast.expr:
     found: dict[str, ast.expr] = {}
     for k, v in pairs:
-        clean = k[1:] if k.startswith('_') else k
-        if clean in _DATACLASS_OPT_ORDER and clean not in found:
-            found[clean] = v
+        if k.startswith('_'):
+            clean = k[1:]
+            if clean in _DATACLASS_OPT_ORDER and clean not in found:
+                found[clean] = v
     if 'frozen' not in found:
         found['frozen'] = ast.Constant(value=True)
     dc_kws = [ast.copy_location(ast.keyword(arg=opt, value=found[opt]), template) for opt in _DATACLASS_OPT_ORDER if opt in found]
     return ast.copy_location(ast.Call(func=ast.Name(id='dataclass', ctx=ast.Load()), args=[], keywords=dc_kws), template)
-
-
-def _apply_declare_metadata(
-    synth: SyntheticClassDef,
-    callee: str,
-    keywords: Sequence[ast.keyword],
-    statement: ast.stmt,
-) -> SyntheticClassDef:
-    if callee.startswith('declare_'):
-        kw_pairs = _keyword_pairs(keywords)
-        synth.keywords = _extract_class_keywords(kw_pairs, statement)
-        if 'record' in callee or 'dataclass' in callee:
-            synth.decorator_list = [_build_dataclass_decorator_from_pairs(kw_pairs, statement)]
-    return synth
 
 
 def _synthetic_dynamic_class_def(statement: ast.stmt) -> ast.ClassDef | None:
@@ -349,7 +392,8 @@ def _synthetic_dynamic_class_def(statement: ast.stmt) -> ast.ClassDef | None:
         bases = _expr_tuple(call.args[1])
         body.extend(_dict_literal_assigns(call.args[2], statement))
     elif callee.startswith('declare_'):
-        arg_name: str | None = None
+        kw_pairs = _keyword_pairs(call.keywords)
+        arg_name = ''
         name_arg_idx = -1
         first_base: ast.expr | None = None
         if len(call.args) >= 2:
@@ -359,39 +403,32 @@ def _synthetic_dynamic_class_def(statement: ast.stmt) -> ast.ClassDef | None:
                 case [ast.Constant(value=str() as s), _] if s.isidentifier():
                     arg_name, name_arg_idx = (s, 0)
         elif len(call.args) == 1:
-            match call.args[0]:
-                case ast.Constant(value=str() as s) if s.isidentifier():
-                    arg_name, name_arg_idx = (s, 0)
-        if not (cls_name := (cls_name or arg_name)): return None
-        if '_bases' in kw_by_name: bases = _expr_tuple(kw_by_name['_bases'])
-        elif 'bases' in kw_by_name: bases = _expr_tuple(kw_by_name['bases'])
-        elif first_base is not None: bases = _expr_tuple(first_base)
-        elif 'member' in callee and len(call.args) >= 2 and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str): bases = _expr_tuple(call.args[1])
-        elif 'record' not in callee and 'dataclass' not in callee: return None
-        if (fields_expr := (kw_by_name.get('fields') or kw_by_name.get('_fields'))) is None and ('record' in callee or 'dataclass' in callee):
+            arg_name = _const_ident(call.args[0])
+            name_arg_idx = 0 if arg_name else -1
+        if not (cls_name := (cls_name or arg_name)):
+            return None
+        default_bases: list[ast.expr] = []
+        is_dc_decl = 'record' in callee or 'dataclass' in callee
+        if first_base:
+            default_bases = _expr_tuple(first_base)
+        elif 'member' in callee and len(call.args) >= 2:
+            if _const_ident(call.args[0]):
+                default_bases = _expr_tuple(call.args[1])
+        elif not is_dc_decl and not _pair_value(kw_pairs, frozenset({'_bases'})):
+            return None
+        fields_expr = _pair_value(kw_pairs, frozenset({'_fields'}))
+        if not fields_expr and is_dc_decl:
             scan_start = name_arg_idx + 1 if name_arg_idx >= 0 else 1
-            for cand_arg in call.args[scan_start:]:
-                if isinstance(cand_arg, (ast.Tuple, ast.List)):
-                    fields_expr = cand_arg
-                    break
-        if fields_expr is not None: body.extend(_make_dataclass_field_stmts(fields_expr, statement))
-        if 'namespace' in kw_by_name: body.extend(_dict_literal_assigns(kw_by_name['namespace'], statement))
-        _append_ann_mapping_stmts(body, _pair_value(_keyword_pairs(call.keywords), _ANN_KW_KEYS), statement)
-        skip_kw = frozenset({'_bases', 'bases', 'fields', '_fields', 'namespace', '_namespace', 'module', '_module', '_kwds', '_class_kw', '_annotations', '_ann', 'frozen', '_frozen', 'slots', '_slots', 'kw_only', '_kw_only', 'eq', '_eq', 'order', '_order', 'repr', '_repr', 'init', '_init', 'match_args', '_match_args', 'unsafe_hash', '_unsafe_hash', 'weakref_slot', '_weakref_slot', 'doc', '_doc', 'declared_name', '_declared_name', 'affix', '_affix', 'abstract', '_abstract'})
-        for kw in call.keywords:
-            if kw.arg is not None and kw.arg not in skip_kw and kw.arg.isidentifier():
-                if (mdef := _lambda_to_method_def(kw.arg, kw.value, statement)) is not None: body.append(mdef)
-                else: body.append(ast.copy_location(ast.Assign(targets=[ast.Name(id=kw.arg, ctx=ast.Store())], value=kw.value), statement))
-        if 'record' in callee or 'dataclass' in callee:
-            dc_kws = [ast.keyword(arg=opt, value=val) for opt in ('kw_only', 'frozen', 'slots') if (val := (kw_by_name.get(opt) or kw_by_name.get(f'_{opt}'))) is not None]
-            decorators = [ast.copy_location(ast.Call(func=ast.Name(id='dataclass', ctx=ast.Load()), args=[], keywords=dc_kws) if dc_kws else ast.Name(id='dataclass', ctx=ast.Load()), statement)]
+            fields_expr = next((ca for ca in call.args[scan_start:] if as_ast(ca, ast.Tuple) or as_ast(ca, ast.List)), None)
+        f_stmts = _make_dataclass_field_stmts(fields_expr, statement) if fields_expr else ()
+        return _synthetic_from_dict_pairs(cls_name, kw_pairs, default_bases, f_stmts, is_dc_decl, statement)
     elif callee in ('StrEnum', 'IntEnum', 'Enum') and len(call.args) >= 2 and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str) and call.args[0].value.isidentifier():
         cls_name = cls_name or call.args[0].value
         bases = [ast.copy_location(ast.Name(id=callee, ctx=ast.Load()), statement)]
         if isinstance(call.args[1], ast.Dict): body.extend(_dict_literal_assigns(call.args[1], statement))
     else: return None
     if not body: body = [ast.copy_location(ast.Pass(), statement)]
-    return _apply_declare_metadata(ast.copy_location(SyntheticClassDef(name=cls_name, bases=bases, keywords=[], body=body, decorator_list=decorators), statement), callee, call.keywords, statement)
+    return ast.copy_location(SyntheticClassDef(name=cls_name, bases=bases, keywords=[], body=body, decorator_list=decorators), statement)
 
 def _synthetic_from_dict_pairs(
     cls_nm: str,
@@ -401,14 +438,12 @@ def _synthetic_from_dict_pairs(
     is_dc: bool,
     template: ast.stmt,
 ) -> ast.ClassDef:
-    bases_expr = _pair_value(pairs, frozenset({'_bases', 'bases'}))
+    bases_expr = _pair_value(pairs, frozenset({'_bases'}))
     bases = _expr_tuple(bases_expr) if bases_expr else list(default_bases)
     body: list[ast.stmt] = list(field_stmts)
-    _append_ann_mapping_stmts(body, _pair_value(pairs, _ANN_KW_KEYS), template)
-    for mk, mv in pairs:
-        if mk not in _DYNAMIC_META_KEYS and mk.isidentifier():
-            mdef = _lambda_to_method_def(mk, mv, template)
-            body.append(mdef if mdef else ast.copy_location(ast.Assign(targets=[ast.Name(id=mk, ctx=ast.Store())], value=mv), template))
+    if (ns_expr := _pair_value(pairs, frozenset({'_namespace'}))):  
+        body.extend(_dict_literal_assigns(ns_expr, template))
+    _emit_declare_body_pairs(body, pairs, template)
     if not body:
         body = [ast.copy_location(ast.Pass(), template)]
     decs = [_build_dataclass_decorator_from_pairs(pairs, template)] if is_dc else []
@@ -432,7 +467,7 @@ def _synthetic_register_decorator_classes(statement: ast.FunctionDef | ast.Async
         if not cls_nm:
             continue
         pairs = _keyword_pairs(dec.keywords)
-        fields_node = dec.args[1] if is_reg_rec else _pair_value(pairs, frozenset({'fields', '_fields'}))
+        fields_node = dec.args[1] if is_reg_rec else _pair_value(pairs, frozenset({'_fields'}))
         f_stmts = _make_dataclass_field_stmts(fields_node, statement) if fields_node else ()
         syn_cls = _synthetic_from_dict_pairs(
             cls_nm,
@@ -543,7 +578,7 @@ def _synthetic_dynamic_class_defs(statement: ast.stmt) -> tuple[ast.ClassDef, ..
                     continue
                 if isinstance(v_n, ast.Dict):
                     pairs = [(sk_s, sv) for sk, sv in zip(v_n.keys, v_n.values) if (sk_s := _const_ident(sk)) and sv]
-                    f_expr_m = _pair_value(pairs, frozenset({'fields', '_fields'}))
+                    f_expr_m = _pair_value(pairs, frozenset({'_fields'}))
                     f_stmts_m = _make_dataclass_field_stmts(f_expr_m, statement) if f_expr_m is not None else ()
                     multi.append(_synthetic_from_dict_pairs(k_nm, pairs, default_base, f_stmts_m, is_dc_multi, statement))
                 elif 'record' in callee:

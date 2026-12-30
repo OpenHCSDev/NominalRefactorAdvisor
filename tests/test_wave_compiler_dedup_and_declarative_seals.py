@@ -426,3 +426,109 @@ def test_lowering_preserves_dataclass_fields_invariance_and_unbounded_unions(tmp
     assert [f.name for f in dataclasses.fields(leaf_cls)] == ["channel_id", "extra"]
     inst = leaf_cls("ch0")
     assert getattr(inst, "channel_id") == "ch0" and getattr(inst, "extra") == 7
+
+
+def test_declare_unprefixed_attrs_ann_merge_dunder_name_fixed_tuples_and_override_soundness(tmp_path: Path) -> None:
+    mod = tmp_path / "forensic_lowering.py"
+    mod.write_text(
+        "from __future__ import annotations\n"
+        "from typing import ClassVar\n"
+        "class ProvenanceId(str):\n"
+        "    pass\n"
+        "class SourceVariant:\n"
+        "    declared_name: ClassVar[str | None]\n"
+        "class BabyDrill:\n"
+        "    pass\n"
+        "class FeelsTime:\n"
+        "    feels_time: bool = False\n"
+        "WholeSource = declare_member(SourceVariant, 'WholeSource', __name__, declared_name=None)\n"
+        "MadeUpDrill, = declare_members(\n"
+        "    BabyDrill,\n"
+        "    __name__,\n"
+        "    {'MadeUpDrill': {'_class_kw': {'declared_name': 'made_up'}, 'bases': (2, 3, 4, 5), 'order': 1}},\n"
+        ")\n"
+        "HudSpec = declare_member(\n"
+        "    object,\n"
+        "    'HudSpec',\n"
+        "    __name__,\n"
+        "    _ann={'default_turns': 'ClassVar[int]', 'span_note': 'ClassVar[str]', 'label': 'ClassVar[str]'},\n"
+        "    default_turns=12,\n"
+        "    span_note='',\n"
+        ")\n"
+        "ObsSpan = declare_record(\n"
+        "    'ObsSpan',\n"
+        "    __name__,\n"
+        "    (('provenance_id', ProvenanceId.__name__, 'p0'),),\n"
+        "    _bases=(FeelsTime,),\n"
+        "    feels_time=True,\n"
+        "    containers=(('jar', 'green', 'yellow'), ('box', 'red', 'blue')),\n"
+        "    module=lambda self: self.provenance_id,\n"
+        ")\n"
+        "@register_record('RuntimeState', (('policy', 'str'),), 'summary', slots=('a', 'b'), order=10)\n"
+        "def RuntimeState(self) -> str:\n"
+        "    return self.policy\n",
+        encoding="utf-8",
+    )
+    snap = snapshot_from_paths(tmp_path, auto_context=False)
+    pm = next(p for p in snap.parsed_modules if p.file_path.endswith("forensic_lowering.py"))
+    lowered_src, names = lower_dynamic_classes_in_source(
+        pm.source,
+        pm.file_path,
+        lower_all=True,
+        class_index=snap.overlap_class_index,
+        module_name=pm.module_name,
+    )
+    assert set(names) == {"WholeSource", "MadeUpDrill", "HudSpec", "ObsSpan", "RuntimeState"}
+    assert "class WholeSource(SourceVariant):" in lowered_src
+    assert "    declared_name = None" in lowered_src
+    assert "class MadeUpDrill(BabyDrill, declared_name='made_up'):" in lowered_src
+    assert "bases: tuple[int, int, int, int] = (2, 3, 4, 5)" not in lowered_src
+    assert "bases = (2, 3, 4, 5)" in lowered_src
+    assert lowered_src.count("default_turns") == 1
+    assert "default_turns: ClassVar[int] = 12" in lowered_src
+    assert lowered_src.count("span_note") == 1
+    assert "span_note: ClassVar[str] = ''" in lowered_src
+    assert "provenance_id: ProvenanceId = 'p0'" in lowered_src
+    assert "feels_time = True" in lowered_src
+    assert "feels_time: ClassVar" not in lowered_src
+    assert "containers: ClassVar[tuple[tuple[str, str, str], ...]]" in lowered_src
+    assert "def module(self):" in lowered_src
+    assert "class RuntimeState:" in lowered_src
+    assert "slots: ClassVar[tuple[str, str]] = ('a', 'b')" in lowered_src
+    assert "order: ClassVar[int] = 10" in lowered_src
+
+
+def test_static_dataclass_classvar_descendant_and_spec_ann_overlap_dedup(tmp_path: Path) -> None:
+    mod = tmp_path / "classvar_and_ann_overlap.py"
+    mod.write_text(
+        "from __future__ import annotations\n"
+        "from dataclasses import dataclass\n"
+        "from typing import ClassVar\n"
+        "StageIdentity = declare_member(object, 'StageIdentity', __name__, stage_key='', stage_order=50)\n"
+        "@dataclass(frozen=True)\n"
+        "class ConcreteStageReceipt(StageIdentity):\n"
+        "    stage_key: ClassVar[str] = 's3'\n"
+        "    stage_order: ClassVar[int] = 10\n"
+        "    loss: float = 0.0\n"
+        "CacheRec = declare_record(\n"
+        "    'CacheRec',\n"
+        "    __name__,\n"
+        "    (('states', 'list[int]'), ('max_passes', 'int', 4)),\n"
+        "    _ann={'states': 'list[int]', 'max_passes': 'int'},\n"
+        ")\n",
+        encoding="utf-8",
+    )
+    snap = snapshot_from_paths(tmp_path, auto_context=False)
+    pm = next(p for p in snap.parsed_modules if p.file_path.endswith("classvar_and_ann_overlap.py"))
+    lowered_src, names = lower_dynamic_classes_in_source(
+        pm.source,
+        pm.file_path,
+        lower_all=True,
+        class_index=snap.overlap_class_index,
+        module_name=pm.module_name,
+    )
+    assert set(names) == {"StageIdentity", "CacheRec"}
+    assert "stage_key: ClassVar[str] = ''" in lowered_src
+    assert "stage_order: ClassVar[int] = 50" in lowered_src
+    assert lowered_src.count("states: list[int]") == 1
+    assert lowered_src.count("max_passes: int") == 1

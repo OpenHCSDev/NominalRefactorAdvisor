@@ -4,7 +4,8 @@ from collections import Counter
 import subprocess
 import tomllib
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from nominal_refactor_advisor.descriptor_algebra import MappingOptionProperty, decode_toml_bool, normalize_toml_options
 from pathlib import Path
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.cache_checkout import relative_posix_path
@@ -358,15 +359,27 @@ def evaluate_compression_gate(size_delta: ChangedCodeSizeDelta, *, min_net_reduc
 def is_low_leverage_micro_finding(finding: RefactorFinding) -> bool:
     return finding.pattern_id.is_micro_split or finding.metrics.is_micro_split_candidate()
 
+def _parse_nonneg_int_setting(raw: object) -> int:
+    return 0 if raw in (True, False) or not raw else max(int(str(raw)), 0)
+
+
 @dataclass(frozen=True)
 class RepoCompressionDefaults:
-    require_compression: bool = False
-    min_net_reduction: int = 0
-    min_gone: int = 0
-    drain_plan: bool = False
-    fail_on_new: bool = False
-    fail_on_partial_sweep: bool = False
-    allow_partial_sweep: bool = False
+    raw_options: Mapping[str, object] = field(default_factory=dict, repr=False)
+    require_compression = MappingOptionProperty[bool](decode_toml_bool, False)
+    min_net_reduction = MappingOptionProperty[int](_parse_nonneg_int_setting, 0)
+    min_gone = MappingOptionProperty[int](_parse_nonneg_int_setting, 0)
+    drain_plan = MappingOptionProperty[bool](decode_toml_bool, False)
+    fail_on_new = MappingOptionProperty[bool](decode_toml_bool, False)
+    fail_on_partial_sweep = MappingOptionProperty[bool](decode_toml_bool, False)
+    allow_partial_sweep = MappingOptionProperty[bool](decode_toml_bool, False)
+
+    @classmethod
+    def from_toml_table(cls, raw_body: Mapping[str, object]) -> RepoCompressionDefaults:
+        return cls(raw_options=normalize_toml_options(raw_body))
+
+    def with_overrides(self, **overrides: object) -> RepoCompressionDefaults:
+        return RepoCompressionDefaults(raw_options={**self.raw_options, **overrides})
 
     @property
     def optional_min_net_reduction(self) -> int | None:
@@ -376,8 +389,6 @@ class RepoCompressionDefaults:
     def optional_min_gone(self) -> int | None:
         return self.min_gone if self.min_gone > 0 else None
 
-def _parse_nonneg_int_setting(raw: object) -> int:
-    return 0 if raw in (True, False) or raw is None else max(int(str(raw)), 0)
 
 def load_repo_compression_defaults(start_path: Path) -> RepoCompressionDefaults:
     if (current := start_path.resolve()).is_file():
@@ -387,26 +398,25 @@ def load_repo_compression_defaults(start_path: Path) -> RepoCompressionDefaults:
             continue
         try:
             nra_cfg = tomllib.loads(pyproject.read_text(encoding='utf-8'))['tool']['nominal-refactor-advisor']
-            require_compression = nra_cfg.get('require-compression', False) is True
-            min_net_reduction = _parse_nonneg_int_setting(nra_cfg.get('min-net-reduction', 0))
-            min_gone = _parse_nonneg_int_setting(nra_cfg.get('min-gone', 0))
-            drain_plan = nra_cfg.get('drain-plan', False) is True
-            fail_on_new = nra_cfg.get('fail-on-new', False) is True
-            fail_on_partial_sweep = nra_cfg.get('fail-on-partial-sweep', False) is True
+            return RepoCompressionDefaults.from_toml_table(nra_cfg)
         except (OSError, tomllib.TOMLDecodeError, AttributeError, KeyError, TypeError, ValueError):
             return RepoCompressionDefaults()
-        return RepoCompressionDefaults(require_compression=require_compression, min_net_reduction=min_net_reduction, min_gone=min_gone, drain_plan=drain_plan, fail_on_new=fail_on_new, fail_on_partial_sweep=fail_on_partial_sweep)
     return RepoCompressionDefaults()
+
 
 def resolve_diff_base_policy(*, start_path: Path, require_compression: bool, min_net_reduction: int=0, allow_zero_compression: bool=False, min_gone: int=0, drain_plan: bool=False, fail_on_new: bool=False, fail_on_partial_sweep: bool=False, allow_partial_sweep: bool=False) -> RepoCompressionDefaults:
     defaults = load_repo_compression_defaults(start_path)
-    if allow_zero_compression:
-        effective_require = False
-        effective_min_net = 0
-    else:
-        effective_require = require_compression or defaults.require_compression
-        effective_min_net = max(min_net_reduction, 0) or defaults.min_net_reduction
-    return replace(defaults, require_compression=effective_require, min_net_reduction=effective_min_net, min_gone=max(min_gone, 0) or defaults.min_gone, drain_plan=drain_plan or defaults.drain_plan, fail_on_new=fail_on_new or defaults.fail_on_new, fail_on_partial_sweep=False if allow_partial_sweep else fail_on_partial_sweep or defaults.fail_on_partial_sweep, allow_partial_sweep=allow_partial_sweep)
+    effective_require = False if allow_zero_compression else (require_compression or defaults.require_compression)
+    effective_min_net = 0 if allow_zero_compression else (max(min_net_reduction, 0) or defaults.min_net_reduction)
+    return defaults.with_overrides(
+        require_compression=effective_require,
+        min_net_reduction=effective_min_net,
+        min_gone=max(min_gone, 0) or defaults.min_gone,
+        drain_plan=drain_plan or defaults.drain_plan,
+        fail_on_new=fail_on_new or defaults.fail_on_new,
+        fail_on_partial_sweep=False if allow_partial_sweep else (fail_on_partial_sweep or defaults.fail_on_partial_sweep),
+        allow_partial_sweep=allow_partial_sweep,
+    )
 
 @dataclass(frozen=True)
 class AutoFixPlanCoverage:
