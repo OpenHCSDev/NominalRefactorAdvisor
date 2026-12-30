@@ -89,6 +89,95 @@ class ModulePositions(DeclaredPositions):
     @handles(ast.Tuple, ast.List)
     def interpreter_module(self, node: ast.Tuple | ast.List) -> None: self.found.extend((argument for option, argument in itertools.pairwise(node.elts) if ast.dump(option) == self.run_module))
 
+class MembershipOperator(MroDispatch):
+    def __init__(self) -> None:
+        self.found = False
+
+    @handles(ast.In, ast.NotIn)
+    def membership(self, node: ast.cmpop) -> None:
+        self.found = True
+
+    @classmethod
+    def matches(cls, node: ast.cmpop) -> bool:
+        probe = cls()
+        probe.dispatch_sync(node)
+        return probe.found
+
+
+class NamespaceDict(MroDispatch):
+    def __init__(self) -> None:
+        self.receivers: list[str] = []
+
+    @handles(ast.Attribute)
+    def attribute(self, node: ast.Attribute) -> None:
+        if node.attr == '__dict__':
+            self.receivers.append(ast.unparse(node.value))
+
+    @handles(ast.Call)
+    def call(self, node: ast.Call) -> None:
+        if ast.unparse(node.func) == vars.__name__ and len(node.args) == 1 and not node.keywords:
+            self.receivers.append(ast.unparse(node.args[0]))
+
+    @classmethod
+    def receiver_names(cls, node: ast.AST) -> list[str]:
+        probe = cls()
+        probe.dispatch_sync(node)
+        return probe.receivers
+
+    @classmethod
+    def matches(cls, node: ast.AST) -> bool:
+        return bool(cls.receiver_names(node))
+
+
+class NamespaceCallee(MroDispatch):
+    def __init__(self, methods: frozenset[str]) -> None:
+        self.methods = methods
+        self.receivers: list[str] = []
+
+    @handles(ast.Attribute)
+    def attribute(self, node: ast.Attribute) -> None:
+        if node.attr in self.methods:
+            self.receivers.extend(NamespaceDict.receiver_names(node.value))
+
+    @classmethod
+    def receiver_names(cls, func: ast.expr, methods: frozenset[str]) -> list[str]:
+        probe = cls(methods)
+        probe.dispatch_sync(func)
+        return probe.receivers
+
+
+class NamespaceAccessPositions(MroDispatch):
+    lookups: typing.ClassVar[frozenset[str]] = frozenset({'get', 'pop', 'setdefault'})
+
+    def __init__(self) -> None:
+        self.found: list[ast.expr] = []
+
+    @handles(ast.Call)
+    def dict_method(self, node: ast.Call) -> None:
+        if NamespaceCallee.receiver_names(node.func, self.lookups):
+            self.found.extend(node.args[:1])
+
+    @handles(ast.Subscript)
+    def dict_entry(self, node: ast.Subscript) -> None:
+        if NamespaceDict.matches(node.value):
+            self.found.append(node.slice)
+
+    @handles(ast.Compare)
+    def dict_membership(self, node: ast.Compare) -> None:
+        left = node.left
+        for operator, right in zip(node.ops, node.comparators, strict=True):
+            if MembershipOperator.matches(operator) and NamespaceDict.matches(right):
+                self.found.append(left)
+            left = right
+
+    @classmethod
+    def keys(cls, tree: ast.AST) -> list[ast.expr]:
+        positions = cls()
+        for node in ast.walk(tree):
+            positions.dispatch_sync(node)
+        return positions.found
+
+
 @dataclass(frozen=True)
 class DeclaredSpellings:
     names: dict[str, str]
@@ -164,19 +253,12 @@ class DeclaredSpellings:
             if isinstance(literal, ast.Constant) and isinstance(literal.value, str) and (id(literal) not in exempt): found.setdefault(id(literal), IdentitySite(literal.lineno, literal.value, reading, target))
         for node in ast.walk(tree):
             match node:
-                case ast.Call(func=func, args=arguments):
-                    match func:
-                        case ast.Name(id=call) | ast.Attribute(attr=call):
-                            if call in self.named_calls:
-                                position = int(call not in {__import__.__name__, importlib.import_module.__name__})
-                                for argument in arguments[position:position + 1]: record(argument, IdentityReading.NAMED_ACCESS, f'{call} by name')
-                            if call in selecting_calls:
-                                for argument in arguments: record(argument, IdentityReading.NAMED_ACCESS, f'family member selected by {call}')
-                    match func:
-                        case ast.Attribute(value=namespace, attr='get' | 'pop' | 'setdefault') if self.namespace_dict(namespace):
-                            for argument in arguments[:1]: record(argument, IdentityReading.NAMED_ACCESS, 'namespace dict by name')
-                case ast.Subscript(value=namespace, slice=key) if self.namespace_dict(namespace):
-                    record(key, IdentityReading.NAMED_ACCESS, 'namespace dict by name')
+                case ast.Call(func=ast.Name(id=call) | ast.Attribute(attr=call), args=arguments):
+                    if call in self.named_calls:
+                        position = int(call not in {__import__.__name__, importlib.import_module.__name__})
+                        for argument in arguments[position:position + 1]: record(argument, IdentityReading.NAMED_ACCESS, f'{call} by name')
+                    if call in selecting_calls:
+                        for argument in arguments: record(argument, IdentityReading.NAMED_ACCESS, f'family member selected by {call}')
                 case ast.Compare(left=left, ops=operators, comparators=comparators):
                     for operator, right in zip(operators, comparators, strict=True):
                         match (operator, right):
@@ -185,20 +267,14 @@ class DeclaredSpellings:
                                     if self.kind(side): record(side, IdentityReading.COMPARED_KIND, 'kind compared by spelling')
                             case [ast.In() | ast.NotIn(), ast.Set(elts=items) | ast.Tuple(elts=items) | ast.List(elts=items)]:
                                 for item in filter(self.kind, items): record(item, IdentityReading.COMPARED_KIND, 'kind compared by spelling')
-                            case [ast.In() | ast.NotIn(), namespace] if self.namespace_dict(namespace):
-                                record(left, IdentityReading.NAMED_ACCESS, 'namespace dict by name')
                         left = right
                 case ast.MatchValue(value=value) if self.kind(value): record(value, IdentityReading.COMPARED_KIND, 'kind matched by spelling')
+        for key in NamespaceAccessPositions.keys(tree):
+            record(key, IdentityReading.NAMED_ACCESS, 'namespace dict by name')
         for spellings, nodes in ((self.unmistakable, ast.walk(tree)), (self.names, TypePositions.literals(tree)), (self.modules, ModulePositions.literals(tree))):
             for node in nodes:
                 if isinstance(node, ast.Constant) and isinstance(node.value, str) and (node.value in spellings): record(node, IdentityReading.NAMED_DECLARATION, spellings[node.value])
         return sorted(found.values(), key=lambda site: site.line)
-    @staticmethod
-    def namespace_dict(node: ast.AST) -> bool:
-        match node:
-            case ast.Attribute(attr='__dict__') | ast.Call(func=ast.Name(id='vars'), args=[_], keywords=[]):
-                return True
-        return False
     def kind(self, node: ast.AST) -> bool: return isinstance(node, ast.Constant) and isinstance(node.value, str) and (self.kind_spelling.fullmatch(node.value) is not None)
 
 class ProductionInventoryMeasure(InventoryMeasure[ModuleDeclarations]):
