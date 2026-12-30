@@ -2,6 +2,7 @@ from __future__ import annotations
 from nominal_refactor_advisor.restated_fact_observations import site_family
 from nominal_refactor_advisor.ast_tools import collected_family
 import ast
+from functools import singledispatch
 import re
 from abc import abstractmethod
 from collections import defaultdict, deque
@@ -17,7 +18,7 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.finding_recipes import SourceDesignLeadRecipeSynthesizer
 from nominal_refactor_advisor.refactors.type_test_dispatch import DispatchKind
 from nominal_refactor_advisor.restated_fact_observations import COMPREHENSION_NODES, RestatingSiteModule
-from nominal_refactor_advisor.semantic_match import base_simple_name as _base_simple_name
+from nominal_refactor_advisor.semantic_match import as_ast, base_simple_name as _base_simple_name, constant_str
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_graph import FastSlottedState
 
@@ -57,12 +58,32 @@ class NominalMemberLookupRecord(FamilyLookupSiteRecord):
     param_type_name: str
     attr_names: tuple[str, ...]
 @dataclass(frozen=True, slots=True)
+class ValueRegistryAxisRecord(FastSlottedState):
+    axis_name: str
+    location: SourceLocation
+    choice_names: tuple[str, ...]
+    exact_strings: tuple[str, ...] = ()
+    embedded_class_tokens: tuple[str, ...] = ()
+    bool_flag_stems: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ValueRegistryBuilderTableRecord(FastSlottedState):
+    table_name: str
+    location: SourceLocation
+    key_names: tuple[str, ...]
+    constructed_class_names: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class ShadowDeclaredFamilyModuleProjection(FastSlottedState):
     file_path: str
     module_name: str
     members: tuple[DeclaredFamilyMemberRecord, ...]
     lookups: tuple[NominalMemberLookupRecord, ...]
     lookup_sites: tuple[FamilyLookupSiteRecord, ...]
+    value_axes: tuple[ValueRegistryAxisRecord, ...] = ()
+    value_builder_tables: tuple[ValueRegistryBuilderTableRecord, ...] = ()
 @dataclass(frozen=True, slots=True)
 class NarrowShadowOverlap:
     foreign_family: CompactIndexedClass
@@ -133,8 +154,244 @@ def _collect_function_lookups(func: ast.FunctionDef | ast.AsyncFunctionDef, *, f
             if aname not in attrs_by_param[pname]: attrs_by_param[pname].append(aname)
         lookups.extend((NominalMemberLookupRecord(location=loc, enclosing_class_symbol=enclosing_class_symbol, function_name=func.name, target_family_name=tname, target_is_cls=is_cls, method_name=node.func.attr, param_name=pname, param_type_name=params[pname], attr_names=tuple(attrs)) for pname, attrs in attrs_by_param.items()))
     return (lookups, lookup_sites)
+@singledispatch
+def _ast_ident(node: ast.AST) -> str:
+    del node
+    return ""
+
+
+@_ast_ident.register(ast.Name)
+def _(node: ast.Name) -> str:
+    return node.id
+
+
+@_ast_ident.register(ast.Attribute)
+def _(node: ast.Attribute) -> str:
+    return node.attr
+
+
+@singledispatch
+def _ast_callee_target(node: ast.AST) -> tuple[str, str]:
+    del node
+    return ("", "")
+
+
+@_ast_callee_target.register(ast.Name)
+def _(node: ast.Name) -> tuple[str, str]:
+    return ("", node.id)
+
+
+@_ast_callee_target.register(ast.Attribute)
+def _(node: ast.Attribute) -> tuple[str, str]:
+    return (_ast_ident(node.value), node.attr)
+
+
+@singledispatch
+def _ast_call_parts(node: ast.AST) -> tuple[str, str, tuple[ast.expr, ...]]:
+    del node
+    return ("", "", ())
+
+
+@_ast_call_parts.register(ast.Call)
+def _(node: ast.Call) -> tuple[str, str, tuple[ast.expr, ...]]:
+    recv_name, method_name = _ast_callee_target(node.func)
+    return (recv_name, method_name, tuple(node.args))
+
+
+@_ast_call_parts.register(ast.Subscript)
+def _(node: ast.Subscript) -> tuple[str, str, tuple[ast.expr, ...]]:
+    del node
+    return ("", "", ())
+
+
+def _ast_dict_entries(node: ast.AST) -> tuple[tuple[ast.expr, ast.expr], ...]:
+    d = as_ast(node, ast.Dict)
+    return tuple((k, v) for k, v in zip(d.keys, d.values) if k and v) if d else ()
+
+
+def _called_ctor_names(expr: ast.AST) -> list[str]:
+    found: list[str] = []
+    for sub in ast.walk(expr):
+        _, fn_name, _ = _ast_call_parts(sub)
+        if fn_name and fn_name[0].isupper():
+            found.append(fn_name)
+    return found
+
+
+def _ast_str_constant(node: ast.AST) -> str:
+    return constant_str(node) or ''
+
+def _bool_discriminator_stem(field_name: str, annotation_name: str) -> str:
+    if annotation_name != "bool":
+        return ""
+    for prefix in ("implies_", "is_"):
+        if field_name.startswith(prefix):
+            return field_name[len(prefix):]
+    return ""
+
+
+class _ValueRegistryAstCollector(ast.NodeVisitor):
+    """Collect runtime ``.register(...)`` choice axes and dict builder tables without AST type-switches."""
+
+    def __init__(self, file_path: str, *, scan_regs: bool, scan_dicts: bool) -> None:
+        self.file_path = file_path
+        self.scan_regs = scan_regs
+        self.scan_dicts = scan_dicts
+        self.axis_locs: dict[str, SourceLocation] = {}
+        self.choices_by_axis: dict[str, list[str]] = defaultdict(list)
+        self.exact_strings_by_axis: dict[str, list[str]] = defaultdict(list)
+        self.class_tokens_by_axis: dict[str, list[str]] = defaultdict(list)
+        self.bool_stems_by_axis: dict[str, list[str]] = defaultdict(list)
+        self.tables: list[ValueRegistryBuilderTableRecord] = []
+        self._scope: str = ""
+        self._current_class: str = ""
+        self._pending_class_stems: list[str] = []
+
+    def scan_module(
+        self,
+        module: ast.Module,
+    ) -> tuple[tuple[ValueRegistryAxisRecord, ...], tuple[ValueRegistryBuilderTableRecord, ...]]:
+        for stmt in module.body:
+            self.visit(stmt)
+        axes = tuple(
+            ValueRegistryAxisRecord(
+                ax_name,
+                self.axis_locs.get(ax_name, SourceLocation(self.file_path, 1, ax_name)),
+                tuple(dict.fromkeys(ch_names)),
+                tuple(dict.fromkeys(self.exact_strings_by_axis.get(ax_name, ()))),
+                tuple(dict.fromkeys(self.class_tokens_by_axis.get(ax_name, ()))),
+                tuple(dict.fromkeys(self.bool_stems_by_axis.get(ax_name, ()))),
+            )
+            for ax_name, ch_names in self.choices_by_axis.items()
+            if len(ch_names) >= 2
+        )
+        return axes, tuple(self.tables)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        if not self.scan_regs:
+            return
+        self._current_class = node.name
+        self._pending_class_stems = []
+        for stmt in node.body:
+            self.visit(stmt)
+        if len(self._pending_class_stems) >= 2:
+            self.bool_stems_by_axis[node.name].extend(self._pending_class_stems)
+        self._current_class = ""
+        self._pending_class_stems = []
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._enter_function(node.name, node.body)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._enter_function(node.name, node.body)
+
+    def _enter_function(self, name: str, body: Sequence[ast.stmt]) -> None:
+        if not self.scan_dicts:
+            return
+        prev = self._scope
+        self._scope = f"{prev}.{name}" if prev else name
+        for stmt in body:
+            self.visit(stmt)
+        self._scope = prev
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        for target in node.targets:
+            self._handle_binding(target, node.value, node.lineno)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        if self._current_class:
+            stem = _bool_discriminator_stem(_ast_ident(node.target), _ast_ident(node.annotation))
+            if stem:
+                self._pending_class_stems.append(stem)
+            return
+        if node.value:
+            self._handle_binding(node.target, node.value, node.lineno)
+
+    @staticmethod
+    def _is_class_identifier(name: str) -> bool:
+        return bool(name) and name[0].isupper()
+
+    @classmethod
+    def _registration_axis_name(cls, value: ast.expr) -> str:
+        recv_name, method_name, call_args = _ast_call_parts(value)
+        if method_name == "register" and cls._is_class_identifier(recv_name):
+            return recv_name
+        if len(call_args) >= 2:
+            first_arg = _ast_ident(call_args[0])
+            if cls._is_class_identifier(first_arg):
+                return first_arg
+        return ""
+
+    def _record_registration(self, target_name: str, value: ast.expr, lineno: int) -> None:
+        axis_name = self._registration_axis_name(value)
+        if not axis_name:
+            return
+        self.axis_locs.setdefault(axis_name, SourceLocation(self.file_path, lineno, axis_name))
+        self.choices_by_axis[axis_name].append(target_name)
+        for sub in ast.walk(value):
+            sval = _ast_str_constant(sub)
+            if sval and sval != target_name:
+                self.exact_strings_by_axis[axis_name].append(sval)
+                for tok in re.findall(r"\b[A-Z][A-Za-z0-9_]{3,}\b", sval):
+                    if tok not in (target_name, axis_name):
+                        self.class_tokens_by_axis[axis_name].append(tok)
+
+    def _record_builder_dict(self, target_name: str, value: ast.expr, lineno: int) -> None:
+        entries = _ast_dict_entries(value)
+        if len(entries) < 2:
+            return
+        k_names = [kn for k, _ in entries if (kn := _ast_ident(k))]
+        ctors = [c for _, v in entries for c in _called_ctor_names(v)]
+        uniq_ctors = tuple(dict.fromkeys(ctors))
+        if len(k_names) >= 2 and len(uniq_ctors) >= 2:
+            sym = f"{self._scope}.{target_name}" if self._scope else target_name
+            self.tables.append(
+                ValueRegistryBuilderTableRecord(
+                    target_name,
+                    SourceLocation(self.file_path, lineno, sym),
+                    tuple(dict.fromkeys(k_names)),
+                    uniq_ctors,
+                )
+            )
+
+    def _handle_binding(self, target: ast.AST, value: ast.expr, lineno: int) -> None:
+        target_name = _ast_ident(target)
+        if not target_name:
+            return
+        if self.scan_regs and not self._scope:
+            self._record_registration(target_name, value, lineno)
+        if self.scan_dicts:
+            self._record_builder_dict(target_name, value, lineno)
+
+def _member_matches_value_axis(
+    rec: DeclaredFamilyMemberRecord,
+    exact_set: frozenset[str],
+    ctok_set: frozenset[str],
+    stems: tuple[str, ...],
+) -> bool:
+    if rec.simple_name in ctok_set:
+        return True
+    dname = rec.declared_name
+    if not dname:
+        return False
+    if dname in exact_set:
+        return True
+    return len(stems) >= 2 and any(dname == s or dname.startswith(f"{s}_") for s in stems)
+
+
+def _table_in_scope(ax: ValueRegistryAxisRecord, tb: ValueRegistryBuilderTableRecord, in_scope_paths: frozenset[str]) -> bool:
+    if not in_scope_paths:
+        return True
+    return ax.location.file_path in in_scope_paths or tb.location.file_path in in_scope_paths
+
+
 def _shadow_declared_family_module_family_collect(parsed_module: ParsedModule) -> list[ShadowDeclaredFamilyModuleProjection]:
-    if is_test_module_path(parsed_module.file_path) or not any((t in parsed_module.source for t in _SOURCE_PREFILTER_TOKENS)):
+    if is_test_module_path(parsed_module.file_path):
+        return []
+    has_df_tok = any((t in parsed_module.source for t in _SOURCE_PREFILTER_TOKENS))
+    has_reg_tok = '.register(' in parsed_module.source
+    has_dict_tok = '{' in parsed_module.source and ':' in parsed_module.source
+    if not (has_df_tok or has_reg_tok or has_dict_tok):
         return []
     members: list[DeclaredFamilyMemberRecord] = []
     lookups: list[NominalMemberLookupRecord] = []
@@ -160,8 +417,17 @@ def _shadow_declared_family_module_family_collect(parsed_module: ParsedModule) -
                 fl, fs = _collect_function_lookups(stmt, file_path=parsed_module.file_path, enclosing_class_symbol=enclosing)
                 lookups.extend(fl)
                 lookup_sites.extend(fs)
-    _visit(parsed_module.module.body, ())
-    return [] if not (members or lookups or lookup_sites) else [ShadowDeclaredFamilyModuleProjection(file_path=parsed_module.file_path, module_name=parsed_module.module_name, members=tuple(members), lookups=tuple(lookups), lookup_sites=tuple(lookup_sites))]
+    if has_df_tok:
+        _visit(parsed_module.module.body, ())
+    value_axes: tuple[ValueRegistryAxisRecord, ...] = ()
+    value_builder_tables: tuple[ValueRegistryBuilderTableRecord, ...] = ()
+    if has_reg_tok or has_dict_tok:
+        value_axes, value_builder_tables = _ValueRegistryAstCollector(
+            parsed_module.file_path,
+            scan_regs=has_reg_tok,
+            scan_dicts=has_dict_tok,
+        ).scan_module(parsed_module.module)
+    return [] if not (members or lookups or lookup_sites or value_axes or value_builder_tables) else [ShadowDeclaredFamilyModuleProjection(file_path=parsed_module.file_path, module_name=parsed_module.module_name, members=tuple(members), lookups=tuple(lookups), lookup_sites=tuple(lookup_sites), value_axes=tuple(value_axes), value_builder_tables=tuple(value_builder_tables))]
 ShadowDeclaredFamilyModuleFamily = collected_family('ShadowDeclaredFamilyModuleFamily', _shadow_declared_family_module_family_collect, item_type=ShadowDeclaredFamilyModuleProjection, focused_report_local_only=False)
 def _analyze_declared_families(class_index: CompactClassFamilyIndex, projections: Sequence[ShadowDeclaredFamilyModuleProjection]) -> tuple[DeclaredFamilyMetaAnalysis, ...]:
     family_roots: dict[str, CompactIndexedClass] = {}
@@ -221,10 +487,15 @@ class _DeclaredFamilyMetaInvariantDetector(SingleProjectionSpecDetector[ShadowDe
     primary_projection_family = ShadowDeclaredFamilyModuleFamily
     @abstractmethod
     def _match_analysis(self, analysis: DeclaredFamilyMetaAnalysis) -> tuple[str, tuple[SourceLocation, ...]] | None: raise NotImplementedError
+    def _extra_projection_matches(self, class_index: CompactClassFamilyIndex, projections: Sequence[ShadowDeclaredFamilyModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
+        del class_index, projections, in_scope_paths
+        return []
     def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[ShadowDeclaredFamilyModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
         analyses = _analyze_declared_families(class_index, projections)
         if in_scope_paths: analyses = tuple((a for a in analyses if a.touches_scope(in_scope_paths)))
-        return [m for a in analyses if (m := self._match_analysis(a)) is not None]
+        matches = [m for a in analyses if (m := self._match_analysis(a)) is not None]
+        matches.extend(self._extra_projection_matches(class_index, projections, in_scope_paths))
+        return matches
 class ShadowDeclaredFamilyDetector(_DeclaredFamilyMetaInvariantDetector):
     detector_id = 'shadow_declared_family_side_table'
     source_change_reason = 'delete the parallel `DeclaredFamily` side-table and lift the capability as a mixin or method onto the existing higher-blast-radius parent class / nominal hierarchy'
@@ -235,6 +506,73 @@ class ShadowDeclaredFamilyDetector(_DeclaredFamilyMetaInvariantDetector):
         locs = (SourceLocation(r.file_path, r.line, r.qualname), *(SourceLocation(lk.location.file_path, lk.location.line, f'{r.simple_name}.{lk.function_name}') for lk, _ in analysis.nominal_redecodes))
         parts = '; '.join((f"`{lk.function_name}` re-decodes `{lk.param_name}: {pc.simple_name}` via {', '.join((f'`.{a}`' for a in lk.attr_names))}" for lk, pc in analysis.nominal_redecodes))
         return (f"`{r.simple_name}` is a parallel shadow `DeclaredFamily` side-table ({parts}): delete this shadow lookup table and lift the capability as a shared mixin or method onto the existing higher-blast-radius parent hierarchy.", locs)
+
+    def _extra_projection_matches(self, class_index: CompactClassFamilyIndex, projections: Sequence[ShadowDeclaredFamilyModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
+        axes = [ax for p in projections for ax in p.value_axes]
+        if not axes:
+            return []
+        tables = [tb for p in projections for tb in p.value_builder_tables]
+        all_df_members = [m for p in projections for m in p.members]
+        matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
+        matched_axis_keys: set[tuple[str, int, str]] = set()
+        classes_by_simple: dict[str, list[CompactIndexedClass]] = defaultdict(list)
+        for cls in class_index.classes_by_symbol.values():
+            classes_by_simple[cls.simple_name].append(cls)
+        for ax in axes:
+            choice_set = frozenset(ax.choice_names)
+            for tb in tables:
+                shared_choices = tuple(k for k in tb.key_names if k in choice_set)
+                if len(shared_choices) < 2 or not _table_in_scope(ax, tb, in_scope_paths):
+                    continue
+                anc_counts: dict[str, tuple[CompactIndexedClass, list[str]]] = {}
+                for cname in tb.constructed_class_names:
+                    for cand in classes_by_simple.get(cname, ()):
+                        for anc_cls in class_index.ancestor_classes(cand.symbol):
+                            if anc_cls.symbol == cand.symbol:
+                                continue
+                            _, subs = anc_counts.setdefault(anc_cls.symbol, (anc_cls, []))
+                            if cname not in subs:
+                                subs.append(cname)
+                qualifying = [
+                    (len(subs), anc_cls, subs)
+                    for anc_cls, subs in anc_counts.values()
+                    if len(subs) >= 2
+                ]
+                if qualifying:
+                    _, anc_cls, subs = max(qualifying, key=lambda item: item[0])
+                    sub_list = ', '.join(f'`{s}`' for s in subs[:4])
+                    matches.append((
+                        f"`{ax.axis_name}` + `{tb.table_name}` form a runtime value-registry shadow side-table mirroring nominal hierarchy `{anc_cls.simple_name}` ({sub_list}): delete the parallel choice registry and edit/dispatch on `{anc_cls.simple_name}` subclasses directly.",
+                        (ax.location, tb.location),
+                    ))
+                    matched_axis_keys.add((ax.location.file_path, ax.location.line, ax.axis_name))
+            ax_key = (ax.location.file_path, ax.location.line, ax.axis_name)
+            if ax_key in matched_axis_keys or (in_scope_paths and ax.location.file_path not in in_scope_paths):
+                continue
+            exact_set = frozenset(ax.exact_strings)
+            ctok_set = frozenset(ax.embedded_class_tokens)
+            stems = ax.bool_flag_stems
+            df_member_symbols = frozenset(m.class_symbol for m in all_df_members)
+            df_anc_counts: dict[str, tuple[CompactIndexedClass, list[str]]] = {}
+            for rec in all_df_members:
+                if rec.simple_name == ax.axis_name:
+                    continue
+                if not _member_matches_value_axis(rec, exact_set, ctok_set, stems):
+                    continue
+                for anc_cls in class_index.ancestor_classes(rec.class_symbol):
+                    if anc_cls.symbol != rec.class_symbol and anc_cls.symbol in df_member_symbols:
+                        _, subs = df_anc_counts.setdefault(anc_cls.symbol, (anc_cls, []))
+                        if rec.simple_name not in subs:
+                            subs.append(rec.simple_name)
+            df_qual = [(len(subs), anc_cls, subs) for anc_cls, subs in df_anc_counts.values() if len(subs) >= 2]
+            if df_qual:
+                _, anc_cls, subs = max(df_qual, key=lambda item: item[0])
+                sub_list = ", ".join(f"`{s}`" for s in subs[:4])
+                matches.append((
+                    f"`{ax.axis_name}` forms a runtime value-registry choice menu shadowing nominal `DeclaredFamily` `{anc_cls.simple_name}` ({sub_list}): delete the parallel `ValueFamily` choice menu and compose/edit `{anc_cls.simple_name}` subclasses directly.",
+                    (ax.location, SourceLocation(anc_cls.file_path, anc_cls.line, anc_cls.qualname)),
+                ))
+        return matches
 class LowCardinalityDeclaredFamilyDetector(_DeclaredFamilyMetaInvariantDetector):
     detector_id = 'low_cardinality_declared_family'
     source_change_reason = 'reject low-blast-radius 1-leaf or narrow shadow `DeclaredFamily` wrappers and fold the behavior into a capability mixin or default method on the parent class'

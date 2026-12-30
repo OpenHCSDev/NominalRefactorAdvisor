@@ -661,6 +661,7 @@ def _class_is_unregistered_df_intermediate(index: RepositoryQueryIndex, cls_rec:
 def _class_has_non_collapsible_ancestor(index: RepositoryQueryIndex, cls_rec: QueryClassRecord, *, allow_protocol: bool = False, allow_unreg_df: bool = False, allow_exception: bool = False) -> bool:
     df_names = frozenset({DeclaredFamily.__name__, 'FamilyMember'})
     is_unreg_df = allow_unreg_df and _class_is_unregistered_df_intermediate(index, cls_rec)
+    if cls_rec.has_subclass_kwargs and _class_has_unresolved_external_base(index, cls_rec): return True
     if (cls_rec.is_nominal_family and not is_unreg_df) or (any(m[0] in _REGISTRATION_AUTHORITY_MEMBERS for m in cls_rec.members) and not _is_non_enumerating_init_subclass_rec(index, cls_rec)): return True
     mro_anc = index.c3_mro(cls_rec.fqn)[1:]
     base_names = [*cls_rec.resolved_bases, *cls_rec.raw_bases, *mro_anc]
@@ -995,6 +996,22 @@ def _find_sole_subclass_collapses(ctx: _LeverageContext, subtrees: Sequence[str]
     return rows
 
 
+def _class_has_unresolved_external_base(index: RepositoryQueryIndex, cls_rec: QueryClassRecord) -> bool:
+    ancestors = index.c3_mro(cls_rec.fqn)[1:]
+    if any(af not in index.classes_by_fqn for af in ancestors):
+        return True
+    known_tails = {af.rsplit('.', 1)[-1] for af in ancestors if af in index.classes_by_fqn}
+    return any(bool(rb) and _base_tail(rb) not in known_tails for rb in cls_rec.raw_bases)
+
+
+def _class_has_dead_class_authority(index: RepositoryQueryIndex, cls_rec: QueryClassRecord) -> bool:
+    if _class_has_non_collapsible_ancestor(index, cls_rec, allow_unreg_df=True, allow_protocol=True, allow_exception=True):
+        return True
+    if cls_rec.subclass_hook_computes or any(m[0] == '__init_subclass__' for m in cls_rec.members):
+        return True
+    return any(d.rsplit('.', 1)[-1] not in _DEAD_CLASS_SAFE_DECORATORS for d in cls_rec.decorator_names)
+
+
 def _find_dead_classes(ctx: _LeverageContext, subtrees: Sequence[str], *, dead_module_names: frozenset[str], excluded_specs: frozenset[str]) -> list[NetNegativeCollapseItem]:
     index = ctx.index
     sd_fqns: set[str] = set()
@@ -1028,13 +1045,50 @@ def _find_dead_classes(ctx: _LeverageContext, subtrees: Sequence[str], *, dead_m
             ref_fqns.add(target); ref_outside.setdefault(target.rsplit('.', 1)[-1], set()).add(mod.import_name)
     for c in index.classes_by_fqn.values():
         for rb in c.raw_bases: raw_base_owners.setdefault(_base_tail(rb), set()).add(c.fqn)
+    read_attr_names: set[str] = {
+        attr
+        for accesses in index.field_accesses_by_path.values()
+        for attr, _, _, mode, *_ in accesses
+        if mode == 'read' and attr
+    }
+    unread_write_lines_by_mod: dict[str, set[int]] = {}
+    for path, accesses in index.field_accesses_by_path.items():
+        mn = ctx.mod_name_by_path.get(str(path), '')
+        writes_by_line: dict[int, list[str]] = {}
+        for attr, line, _, mode, *_ in accesses:
+            if mode == 'write' and attr:
+                writes_by_line.setdefault(line, []).append(attr)
+        dead_lines = {
+            ln for ln, attrs in writes_by_line.items()
+            if all(a not in read_attr_names for a in attrs)
+        }
+        if dead_lines:
+            unread_write_lines_by_mod[mn] = dead_lines
+    live_called_leaves: set[str] = set()
     for path, calls in index.call_sites_by_path.items():
         mn = ctx.mod_name_by_path.get(str(path), '')
-        for leaf, dotted, _, sc, _, _ in calls:
+        dead_lines = unread_write_lines_by_mod.get(mn, set())
+        for leaf, dotted, line, sc, _, _ in calls:
+            if line not in dead_lines and leaf:
+                live_called_leaves.add(leaf)
             if leaf: same_scopes.setdefault(f'{mn}.{leaf}', set()).add(sc)
             if '.' in dotted and (h := dotted.split('.', 1)[0]): same_scopes.setdefault(f'{mn}.{h}', set()).add(sc)
-    for refs in index.references_by_path.values():
-        for sfqn, _, sc, _, _ in refs:
+    dead_sink_helper_scopes: set[str] = set()
+    for mod in index.modules:
+        if entry_points.protects(mod.import_name):
+            continue
+        for sym in mod.symbols:
+            if sym.decl_kind == 'function' and sym.local_qualname and '.' not in sym.local_qualname and not (sym.local_qualname.startswith('__') and sym.local_qualname.endswith('__')) and not sym.decorator_names:
+                if sym.local_qualname not in live_called_leaves:
+                    dead_sink_helper_scopes.add(sym.fqn)
+    for path, refs in index.references_by_path.items():
+        mn = ctx.mod_name_by_path.get(str(path), '')
+        dead_lines = unread_write_lines_by_mod.get(mn, set())
+        for sfqn, line, sc, role, _ in refs:
+            if role == 'reference' and line in dead_lines:
+                continue
+            if role == 'reference' and sc in dead_sink_helper_scopes:
+                continue
             same_scopes.setdefault(sfqn, set()).add(sc)
             if '.' in sfqn: same_scopes.setdefault(sfqn.rsplit('.', 1)[0], set()).add(sc)
     dyn_reads: set[str] = set()
@@ -1054,7 +1108,7 @@ def _find_dead_classes(ctx: _LeverageContext, subtrees: Sequence[str], *, dead_m
         rel = index.relpath(abs_path)
         if subtrees and not matches_subtrees(rel, subtrees) or index.all_subclasses(cls_rec.fqn) or cls_rec.fqn in ctx.sib_fqns or cls_rec.short_name in ctx.sib_names or cls_rec.fqn in ref_fqns or cls_rec.short_name in dyn_reads or any(o != cls_rec.fqn for o in raw_base_owners.get(cls_rec.short_name, ())) or any(m != cls_rec.owner_module for m in ref_outside.get(cls_rec.short_name, ())): continue
         if any(sc != cls_rec.fqn and not sc.startswith(f'{cls_rec.fqn}.') for sc in same_scopes.get(cls_rec.fqn, ())) or any(a in sd_fqns or a.rsplit('.', 1)[-1] in sd_names for a in (*index.c3_mro(cls_rec.fqn)[1:], *cls_rec.resolved_bases, *cls_rec.raw_bases)): continue
-        if _class_has_non_collapsible_ancestor(index, cls_rec, allow_unreg_df=True, allow_protocol=True, allow_exception=True) or cls_rec.subclass_hook_computes or any(m[0] == '__init_subclass__' for m in cls_rec.members) or any(d.rsplit('.', 1)[-1] not in _DEAD_CLASS_SAFE_DECORATORS for d in cls_rec.decorator_names): continue
+        if _class_has_dead_class_authority(index, cls_rec): continue
         if any(((anc := index.classes_by_fqn.get(af)) is not None and (anc.subclass_hook_computes or (any(m[0] == '__init_subclass__' for m in anc.members) and not _is_non_enumerating_init_subclass_rec(index, anc)))) or (anc is None and any(ext.subclass_hook_computes or any(m[0] == '__init_subclass__' for m in ext.members) for ext, _ in index.external_mro(af))) for af in index.c3_mro(cls_rec.fqn)[1:]): continue
         if entry_points.protects(cls_rec.owner_module):
             if abs_path not in all_exports:
