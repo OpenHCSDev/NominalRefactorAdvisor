@@ -2623,9 +2623,7 @@ class FindingRecipeEvaluation(ABC):
         raise TypeError('Finding recipe evaluation has no executable declaration')
 @dataclass(frozen=True, kw_only=True)
 class MissingRecipeEvaluatorEvaluation(FindingRecipeEvaluation):
-    @property
-    def rejection_reason(self) -> str:  # type: ignore[override]
-        return self.status.default_reason
+    rejection_reason: str = FindingRecipeSynthesisStatus.NO_EVALUATOR.default_reason
 
 
 @dataclass(frozen=True, kw_only=True)
