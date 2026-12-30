@@ -232,7 +232,7 @@ def _anti_cheat_seals_module_family_collect(parsed_module: ParsedModule) -> list
     attr_branches: list[AttrBranchSiteRecord] = []
     dyn_factories: list[DynamicClassFactorySiteRecord] = []
     _STDLIB_ENUM_FACTORIES = frozenset({'Enum', 'IntEnum', 'StrEnum'})
-    _NESTED_DYN_FACTORIES = frozenset({'new_class', 'make_dataclass', 'declare_record', 'declare_records', 'declare_member', 'declare_members', 'declare_dataclass_member'})
+    _NESTED_DYN_FACTORIES = frozenset({'__build_class__', 'new_class', 'make_dataclass', 'declare_record', 'declare_records', 'declare_member', 'declare_members', 'declare_dataclass_member'})
     seen_dyn_lines: set[int] = set()
     for stmt in parsed_module.module.body:
         if (synths := _synthetic_dynamic_class_defs(stmt)):
@@ -247,7 +247,7 @@ def _anti_cheat_seals_module_family_collect(parsed_module: ParsedModule) -> list
             callee = _annotation_simple_name(node.func)
             if (callee == 'type' and len(node.args) == 3 and not node.keywords) or callee in _NESTED_DYN_FACTORIES:
                 seen_dyn_lines.add(node.lineno)
-                synth_name = node.args[0].value if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str) else callee
+                synth_name = arg.value if len(node.args) > (idx := int(callee == '__build_class__')) and isinstance((arg := node.args[idx]), ast.Constant) and isinstance(arg.value, str) else (callee or 'dynamic_factory')
                 dyn_factories.append(DynamicClassFactorySiteRecord(callee, synth_name, SourceLocation(file_path, node.lineno, synth_name)))
         if isinstance(node, ast.Compare) and isinstance(node.left, ast.Attribute) and ((attr_name := node.left.attr) not in _METADATA_CLASSVAR_NAMES) and (not (attr_name.startswith('__') and attr_name.endswith('__'))) and any((isinstance(op, (ast.Eq, ast.NotEq, ast.In, ast.NotIn)) for op in node.ops)):
             cmp_vals: list[str] = []
