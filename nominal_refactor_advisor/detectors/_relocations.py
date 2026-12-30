@@ -199,6 +199,27 @@ class RelocationDetector(JoinedRestatedFactDetector[RelocationIndex, RestatingSi
         return [self.build_finding(f'{self.describe(ordered, context)} {self.restated.fact} Owner: {self.owner(ordered, context)} Factoring: {self.restated.factoring} {self.restated.recipe_status}', self.evidence(ordered, context), metrics=self.metrics_for(ordered, context)) for _k, group in sorted(groups.items()) if self.admits((ordered := sorted(group, key=attrgetter('file_path', 'lineno'))), context)]
 
 
+def _site_is_numeric(site: RestatingSite) -> bool: return len(site.detail) > 2 and bool(site.detail[2])
+def _site_interval_tag(site: RestatingSite) -> str: return site.detail[3] if len(site.detail) > 3 else ''
+def _site_answer_label(site: RestatingSite) -> str:
+    cls_name = site.detail[0].rsplit('.', 1)[-1]
+    tag = _site_interval_tag(site)
+    return f'{cls_name}={site.detail[1]} ({tag})' if tag else f'{cls_name}={site.detail[1]}'
+
+def _is_disjoint_sign_partition(tags: set[str], lits: Sequence[float]) -> bool:
+    if tags == {'>0'}: return bool(lits) and all(v <= 0.0 for v in lits)
+    if tags == {'<0'}: return bool(lits) and all(v >= 0.0 for v in lits)
+    return tags == {'<0', '>0'} and not lits
+
+def _family_answer_requirements(sites: Sequence[RestatingSite]) -> tuple[bool, bool, bool]:
+    if all(not _site_is_numeric(s) for s in sites): return (True, False, False)
+    tags = {_site_interval_tag(s) for s in sites if _site_interval_tag(s)}
+    if not tags:
+        return (len({ast.literal_eval(s.detail[1]) for s in sites}) >= 2, True, False)
+    if not all(_site_is_numeric(s) for s in sites): return (False, True, True)
+    lits = [float(ast.literal_eval(s.detail[1])) for s in sites if not _site_interval_tag(s)]
+    return (_is_disjoint_sign_partition(tags, lits), True, True)
+
 class ConstantSubtypeAnswerDetector(RelocationDetector, ConstantSubtypeAnswerFindingRecipeSynthesizer):
     module_projection_families = (ConstantAnswerSiteFamily, CompactModuleClassProjectionFamily, ClassShapeFamily, ConsumerShapeFamily, HiddenImportModuleFamily)
     supports_focused_report_scope = True
@@ -206,19 +227,23 @@ class ConstantSubtypeAnswerDetector(RelocationDetector, ConstantSubtypeAnswerFin
     focused_min_sites_per_member = 2
     focused_needs_imported_modules = True
     restated = RestatedFact(fact='Each constant answer restates which member of the family the object is, a second copy of the subtype identity the class already is; a consumer that branches on it re-derives the subtype.', owner='The owner is the family: the work each consumer selects with the answer belongs on the members as an override.', factoring="Replace each consumer's `if x.answer:` with a call of a method named for that consumer's work, declared abstract on the family base and overridden per member with the branch body; then delete the answer.", operations=(PushConstantSubtypeAnswerOperation, DeleteConstantSubtypeAnswerOperation))
-    finding_spec = restated.spec(PatternId.CONSTANT_SUBTYPE_ANSWER, "A family's members answer which member they are", "a method per consumer's work, overridden on each member, instead of a constant answer the consumer branches on", 'a zero-argument method or property returning one bool or str constant, a bool class attribute, or a bool or str ClassVar, declared by two or more members of one class family, computed by none, and read by name in a branch test', (CapabilityTag.CLOSED_FAMILY_DISPATCH,), (ObservationTag.CLASS_FAMILY, ObservationTag.BRANCH_DISPATCH))
+    finding_spec = restated.spec(PatternId.CONSTANT_SUBTYPE_ANSWER, "A family's members answer which member they are", "a method per consumer's work, overridden on each member, instead of a constant answer the consumer branches on", 'a zero-argument method, property, class attribute, or ClassVar returning literal constants or disjoint sign/zero numeric intervals across two or more members of one class family, computed by none, and tested in a branch or pattern match', (CapabilityTag.CLOSED_FAMILY_DISPATCH,), (ObservationTag.CLASS_FAMILY, ObservationTag.BRANCH_DISPATCH))
     def metrics_for(self, sites: Sequence[RestatingSite], context: RelocationIndex) -> FindingMetrics:
         member = sites[0].group
         family = context.family(sites[0].detail[0], member)
         consumer_locs = tuple((SourceLocation(u.file_path, u.lineno, u.symbol) for u in self.consumers(sites, context).counted))
         return ConstantSubtypeAnswerMetrics(member_name=member, declaring_family=family, consumer_symbol=consumer_locs[0].symbol if len(consumer_locs) == 1 else family.rsplit('.', 1)[-1], consumer_locations=consumer_locs)
     def admits(self, sites: Sequence[RestatingSite], context: RelocationIndex) -> bool:
-        return len(sites) >= 2 and not context.computed_in_family(context.family(sites[0].detail[0], sites[0].group), sites[0].group) and bool(self.consumers(sites, context).counted)
+        admitted, _, _ = _family_answer_requirements(sites)
+        return len(sites) >= 2 and admitted and not context.computed_in_family(context.family(sites[0].detail[0], sites[0].group), sites[0].group) and bool(self.consumers(sites, context).counted)
     def consumers(self, sites: Sequence[RestatingSite], context: RelocationIndex) -> ReachingUses[BranchRead]:
-        reaching = context.reaching(context.branch_reads.get(sites[0].group, ()), sites)
+        admitted, req_pure, req_zero = _family_answer_requirements(sites)
+        if not admitted: return ReachingUses((), ())
+        candidates = (r for r in context.branch_reads.get(sites[0].group, ()) if (not req_pure or r.pure_discriminator) and (not req_zero or r.zero_sign_test))
+        reaching = context.reaching(candidates, sites)
         return ReachingUses(tuple((r for r in reaching.counted if context.movable(r, sites))), reaching.uncounted)
     def describe(self, sites: Sequence[RestatingSite], context: RelocationIndex) -> str:
-        return f"""`{sites[0].group}` is answered by a constant in {len(sites)} members of one family ({_listed((f"{s.detail[0].rsplit('.', 1)[-1]}={s.detail[1]}" for s in sites))}); {self.consumers(sites, context).text('branch test(s) read the name')}"""
+        return f"""`{sites[0].group}` is answered by a constant in {len(sites)} members of one family ({_listed((_site_answer_label(s) for s in sites))}); {self.consumers(sites, context).text('branch test(s) read the name')}"""
     def evidence(self, sites: Sequence[RestatingSite], context: RelocationIndex) -> tuple[SourceLocation, ...]: return (*super().evidence(sites, context), *self.consumers(sites, context).locations())
 
     def group_of(self, site, context): return (context.family(site.detail[0], site.group), site.group, '')

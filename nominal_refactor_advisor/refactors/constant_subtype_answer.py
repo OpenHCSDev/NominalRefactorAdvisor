@@ -29,11 +29,12 @@ from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceAc
 from nominal_refactor_advisor.refactors.foreign_absence_branch import PushForeignAbsenceBranchOperation, _fresh_comp_item_name, _is_pure_subscript
 from nominal_refactor_advisor.refactors.restated_overrides import NamespaceReaders
 from nominal_refactor_advisor.refactors.type_test_dispatch import CapturedArgument, ClassDispatchKind, ComprehensionFlatteningRenderMixin, ConsumerBranchProofBase, DispatchKind, DispatchSite, ElifDispatchSite, FunctionEnclosure, GeneratorComprehensionRenderMixin, InstanceDispatchKind, OrElseGuardedStatementDispatchSite, OuterReceiverAlias, ParsedTypeTest, ResolvedMethodAnnotations, TypeTestArm, TypeTestDispatchProof, _GuardedNoTautologicalUnwrap, _analyze_arm_bodies, _body_without_docstring, _class_append_edits, _cross_module_imports_for_body, _expr_occurs_in_nodes, _extract_boolean_expr_site, _extract_if_site, _extract_ternary_site, _forward_unimportable_consumer_globals, _is_dispatchable_match_subject, _is_pure_subject, _outer_receiver_aliases, _render_method, _rewrite_subject_to_receiver, _statement_list_children, _strip_cyclic_local_annotations, _upgrade_dispatch_site_to_assigning, require_non_trampoline_dispatch
-from nominal_refactor_advisor.relocation_observations import ClassBodyReading, declares_abstract
+from metaclass_registry.mro_dispatch import MroDispatch, handles
+from nominal_refactor_advisor.relocation_observations import ClassBodyReading, declares_abstract, int_equality_constants, is_equality_op, is_equality_or_identity_op, is_negated_equality_op
 
 _SEQUENCE_COMPREHENSION_NODES: Final = (ast.GeneratorExp, ast.ListComp, ast.SetComp)
 _KNOWN_STDLIB_BASES: frozenset[str] = frozenset({'object', 'ABC', 'Generic', 'Protocol', 'NamedTuple'})
-ConstantValue = bool | str
+ConstantValue = bool | int | float | str
 ComprehensionNode = ast.GeneratorExp | ast.ListComp | ast.SetComp
 
 @dataclass(frozen=True)
@@ -69,15 +70,66 @@ def _extract_answer_read(expr: ast.expr, member_name: str) -> ast.expr | None:
         case ast.Call(func=ast.Attribute(value=subj, attr=a), args=[], keywords=[]) if a == member_name and _is_dispatchable_match_subject(subj): return subj
     return None
 
+class _SymbolicEqConstProbe(MroDispatch):
+    def __init__(self) -> None:
+        self.values: tuple[bool | str, ...] = ()
+
+    @handles(bool)
+    def on_bool(self, v: bool) -> object:
+        self.values = (v,)
+        return self.DISCARD
+
+    @handles(str)
+    def on_str(self, v: str) -> object:
+        self.values = (v,)
+        return self.DISCARD
+
+class _CompareConstSideProbe(MroDispatch):
+    def __init__(self, op: ast.cmpop) -> None:
+        self.op = op
+        self.values: tuple[ConstantValue, ...] = ()
+
+    @classmethod
+    def of(cls, op: ast.cmpop, node: ast.expr) -> tuple[ConstantValue, ...]:
+        p = cls(op)
+        p.dispatch_sync(node)
+        if not p.values and is_equality_op(op):
+            p.values = int_equality_constants(node)
+        return p.values
+
+    @handles(ast.Constant)
+    def on_const(self, node: ast.Constant) -> object:
+        sp = _SymbolicEqConstProbe()
+        sp.dispatch_sync(node.value)
+        self.values = sp.values
+        return self.DISCARD
+
+class _AnswerCompareProbe(MroDispatch):
+    def __init__(self, member_name: str, negated: bool, outer_expr: ast.expr) -> None:
+        self.member_name = member_name
+        self.negated = negated
+        self.outer_expr = outer_expr
+        self.parsed: tuple[ParsedAnswerTest, ...] = ()
+
+    @handles(ast.Compare)
+    def on_compare(self, node: ast.Compare) -> object:
+        if len(node.ops) == 1 and len(node.comparators) == 1:
+            op, right = node.ops[0], node.comparators[0]
+            if is_equality_or_identity_op(op):
+                neg = self.negated ^ is_negated_equality_op(op)
+                for side_read, side_const in ((node.left, right), (right, node.left)):
+                    consts = _CompareConstSideProbe.of(op, side_const)
+                    if consts and (subj := _extract_answer_read(side_read, self.member_name)) is not None:
+                        self.parsed = (ParsedAnswerTest(subj, consts[0], neg, self.outer_expr),)
+                        break
+        return self.DISCARD
+
 def _parse_answer_test(expr: ast.expr, member_name: str) -> ParsedAnswerTest | None:
     negated, inner = (True, expr.operand) if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.Not) else (False, expr)
     if (subj := _extract_answer_read(inner, member_name)) is not None: return ParsedAnswerTest(subj, True, negated, expr)
-    match inner:
-        case ast.Compare(left=left, ops=[ast.Is() | ast.IsNot() | ast.Eq() | ast.NotEq() as op], comparators=[ast.Constant(value=bool() | str() as const)]):
-            return None if (subj := _extract_answer_read(left, member_name)) is None else ParsedAnswerTest(subj, const, negated ^ isinstance(op, (ast.IsNot, ast.NotEq)), expr)
-        case ast.Compare(left=ast.Constant(value=bool() | str() as const), ops=[ast.Is() | ast.IsNot() | ast.Eq() | ast.NotEq() as op], comparators=[right]):
-            return None if (subj := _extract_answer_read(right, member_name)) is None else ParsedAnswerTest(subj, const, negated ^ isinstance(op, (ast.IsNot, ast.NotEq)), expr)
-    return None
+    cp = _AnswerCompareProbe(member_name, negated, expr)
+    cp.dispatch_sync(inner)
+    return cp.parsed[0] if cp.parsed else None
 
 def _match_comp_and_filter(if_expr: ast.expr, test_line: int, member_name: str) -> tuple[ParsedAnswerTest, ast.expr | None, ast.expr | None] | None:
     if (direct := _parse_answer_test(if_expr, member_name)) is not None and ast_node_covers_line(if_expr, test_line): return (direct, None, None)
@@ -175,7 +227,10 @@ class ConstantAnswerFamily:
             reading = ClassBodyReading.of(target.node, bindings)
             NeedsInput.fail_if(member_name in reading.computed, f'`{indexed.qualname}.{member_name}` is computed, not a constant answer', NeededInput.PROOF)
             for ans in reading.answers:
-                if ans.member == member_name: declared[sym] = ast.literal_eval(ans.value); break
+                if ans.member == member_name:
+                    NeedsInput.fail_if(bool(ans.interval_tag), f'`{indexed.qualname}.{member_name}` answers via interval expression `{ans.value}`, requiring manual polymorphic method factoring', NeededInput.SOURCE_CHANGE)
+                    declared[sym] = ast.literal_eval(ans.value)
+                    break
             for st in target.node.body:
                 match st:
                     case ast.FunctionDef(name=n) | ast.AsyncFunctionDef(name=n) if n == member_name:
@@ -370,6 +425,10 @@ class ConstantAnswerPushProof(AnswerBranchPushProofABC):
             if in_place and sym == owner_symbol: continue
             tc = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=classes[sym].file_path, qualname=classes[sym].qualname))
             NeedsInput.fail_if(method_name in tc.bound_names, f'`{tc.qualname}` already binds `{method_name}`', NeededInput.OWNER_PICK if not in_place else NeededInput.SOURCE_CHANGE)
+        has_non_bool_num = any(v is not True and v is not False and not (v == str(v)) for v in resolved_family.resolved_answers.values())
+        has_bool_arm = any(av is True or av is False for av in branch_site.arm_values)
+        NeedsInput.fail_if(has_non_bool_num and has_bool_arm, f'truthiness branch on numeric answer `{member_name}` at {source_path}:{test_line} requires manual polymorphic method factoring', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(has_non_bool_num and any(v is True or v is False for v in resolved_family.resolved_answers.values()), f'mixed bool and numeric answers for `{member_name}` require manual polymorphic method factoring', NeededInput.SOURCE_CHANGE)
         body_by_val = {val: arm.body for val, arm in zip(branch_site.arm_values, site.arms, strict=True)}
         def raw_body_for(val: ConstantValue) -> tuple[ast.stmt, ...]: return body_by_val.get(val, site.default_body)
         if owner_symbol in resolved_family.resolved_answers: base_value = resolved_family.resolved_answers[owner_symbol]
