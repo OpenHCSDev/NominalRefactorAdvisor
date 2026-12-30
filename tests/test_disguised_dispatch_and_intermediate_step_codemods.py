@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import textwrap
 from collections.abc import Callable
 from pathlib import Path
+import textwrap
 from typing import cast
 
 from nominal_refactor_advisor.analysis import (
@@ -11,16 +11,22 @@ from nominal_refactor_advisor.analysis import (
     parse_python_module_roots,
 )
 from nominal_refactor_advisor.codemod_cli import run_codemod_argv
+
+def _run_codemod_in_process(argv: list[str]) -> int:
+    with HeavyRun.entered():
+        return run_codemod_argv(argv)
 from nominal_refactor_advisor.detectors._sibling_steps import SiblingOverrideStepDetector
 from nominal_refactor_advisor.heavy_run_client import HeavyRun
 
 
-def _write(path: Path, text: str) -> None:
+def _write(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(textwrap.dedent(text).lstrip("\n"), encoding="utf-8")
+    path.write_text(textwrap.dedent(content).lstrip("\n"), encoding="utf-8")
 
 
-def test_hoist_sibling_step_intermediate_base_and_multislot_return_call(tmp_path: Path) -> None:
+def test_intermediate_base_hoist_sibling_step_compresses_and_rejects_negative_mdl_bloat(
+    tmp_path: Path,
+) -> None:
     _write(tmp_path / "pkg" / "__init__.py", "")
     mod = tmp_path / "pkg" / "compilers.py"
     _write(
@@ -45,15 +51,12 @@ def test_hoist_sibling_step_intermediate_base_and_multislot_return_call(tmp_path
             @classmethod
             def _finalize_group(
                 cls,
-                req: dict[str, list[str]],
+                tag: str,
                 xs: list[str],
                 descs: list[str],
-                block: str,
-                *,
-                vocab: tuple[str, ...],
-                count: int,
+                payload: object,
             ) -> tuple[object, ...]:
-                return (req["name"][0], len(xs), len(descs), block, vocab, count)
+                return (tag, len(xs), len(descs), payload)
 
 
         class _AltImageMixin(_ImageGroupBase):
@@ -66,10 +69,16 @@ def test_hoist_sibling_step_intermediate_base_and_multislot_return_call(tmp_path
         class FirstImageCompiler(_ImageGroupBase):
             @classmethod
             def compile_pair(cls, req: dict[str, list[str]]) -> tuple[object, ...]:
+                if "name" not in req or not req["name"]:
+                    raise ValueError("missing name")
+                tag = req["name"][0].strip()
                 xs, descs = cls._extract_inputs(req)
+                if not xs:
+                    raise ValueError("empty items")
                 vocab = tuple(sorted(set(xs)))
-                block = f"cat:{len(vocab)}"
-                return cls._finalize_group(req, xs, descs, block, vocab=vocab, count=len(vocab))
+                payload: object = ("cat", vocab, len(vocab))
+                out = cls._finalize_group(tag, xs, descs, payload)
+                return out
 
 
         class AltFirstImageCompiler(_AltImageMixin, FirstImageCompiler):
@@ -79,9 +88,47 @@ def test_hoist_sibling_step_intermediate_base_and_multislot_return_call(tmp_path
         class SecondImageCompiler(_ImageGroupBase):
             @classmethod
             def compile_pair(cls, req: dict[str, list[str]]) -> tuple[object, ...]:
+                if "name" not in req or not req["name"]:
+                    raise ValueError("missing name")
+                tag = req["name"][0].strip()
                 xs, descs = cls._extract_inputs(req)
-                block = f"reg:{len(xs)}"
-                return cls._finalize_group(req, xs, descs, block, vocab=(), count=1)
+                if not xs:
+                    raise ValueError("empty items")
+                payload: object = ("reg", len(xs))
+                out = cls._finalize_group(tag, xs, descs, payload)
+                return out
+
+
+        class ThirdImageCompiler(_ImageGroupBase):
+            @classmethod
+            def compile_pair(cls, req: dict[str, list[str]]) -> tuple[object, ...]:
+                if "name" not in req or not req["name"]:
+                    raise ValueError("missing name")
+                tag = req["name"][0].strip()
+                xs, descs = cls._extract_inputs(req)
+                if not xs:
+                    raise ValueError("empty items")
+                payload: object = ("multi", tuple(descs))
+                out = cls._finalize_group(tag, xs, descs, payload)
+                return out
+
+
+        class _TinyIntermediateBase(PairCompiler):
+            @classmethod
+            def _wrap(cls, tag: str, mode: str) -> tuple[object, ...]:
+                return (tag, mode)
+
+
+        class TinyA(_TinyIntermediateBase):
+            @classmethod
+            def compile_pair(cls, req: dict[str, list[str]]) -> tuple[object, ...]:
+                return cls._wrap(req["name"][0], mode="a")
+
+
+        class TinyB(_TinyIntermediateBase):
+            @classmethod
+            def compile_pair(cls, req: dict[str, list[str]]) -> tuple[object, ...]:
+                return cls._wrap(req["name"][0], mode="b")
 
 
         class UnrelatedTextCompiler(PairCompiler):
@@ -91,17 +138,31 @@ def test_hoist_sibling_step_intermediate_base_and_multislot_return_call(tmp_path
         """,
     )
 
+    before_lines = len(mod.read_text(encoding="utf-8").splitlines())
     modules = parse_python_module_roots((tmp_path,))
     findings = analyze_detector_types(
         modules,
         DetectorConfig(),
         detector_types=(SiblingOverrideStepDetector,),
     )
-    assert len(findings) == 1
-    assert "_ImageGroupBase.compile_pair" in findings[0].summary
+    summaries = [f.summary for f in findings]
+    assert any("_ImageGroupBase.compile_pair" in s for s in summaries)
+    assert not any("_TinyIntermediateBase.compile_pair" in s for s in summaries)
 
     with HeavyRun.entered():
-        rc = run_codemod_argv(
+        rc_tiny = _run_codemod_in_process(
+            [
+                "hoist-sibling-step",
+                "--root",
+                str(tmp_path),
+                "--apply",
+                str(mod),
+                "_TinyIntermediateBase",
+                "compile_pair",
+            ]
+        )
+        assert rc_tiny != 0
+        rc = _run_codemod_in_process(
             [
                 "hoist-sibling-step",
                 "--root",
@@ -114,9 +175,8 @@ def test_hoist_sibling_step_intermediate_base_and_multislot_return_call(tmp_path
         )
     assert rc == 0
     rewritten = mod.read_text(encoding="utf-8")
-    assert "def compile_pair(cls, req: dict[str, list[str]]) -> tuple[object, ...]:" in rewritten
-    assert "block, vocab, count = cls._compile_pair_step(req, xs, descs)" in rewritten
-    assert "return cls._finalize_group(req, xs, descs, block, vocab=vocab, count=count)" in rewritten
+    after_lines = len(rewritten.splitlines())
+    assert after_lines < before_lines, f"expected strict LOC reduction, got {before_lines} -> {after_lines}"
     ns: dict[str, object] = {}
     exec(compile(rewritten, str(mod), "exec"), ns)
     req = {"name": ["demo"], "items": ["b", "a", "b"]}
@@ -132,9 +192,14 @@ def test_hoist_sibling_step_intermediate_base_and_multislot_return_call(tmp_path
         Callable[[dict[str, list[str]]], tuple[object, ...]],
         getattr(ns["SecondImageCompiler"], "compile_pair"),
     )
-    assert first_fn(req) == ("demo", 3, 3, "cat:2", ("a", "b"), 2)
-    assert alt_fn(req) == ("demo", 3, 3, "cat:2", ("a", "b"), 2)
-    assert second_fn(req) == ("demo", 3, 3, "reg:3", (), 1)
+    third_fn = cast(
+        Callable[[dict[str, list[str]]], tuple[object, ...]],
+        getattr(ns["ThirdImageCompiler"], "compile_pair"),
+    )
+    assert first_fn(req) == ("demo", 3, 3, ("cat", ("a", "b"), 2))
+    assert alt_fn(req) == ("demo", 3, 3, ("cat", ("a", "b"), 2))
+    assert second_fn(req) == ("demo", 3, 3, ("reg", 3))
+    assert third_fn(req) == ("demo", 3, 3, ("multi", ("d:b", "d:a", "d:b")))
 
 
 def test_push_type_switch_handles_dunder_class_and_declared_name_tag_cover_and_narrowing_alias(
@@ -205,7 +270,7 @@ def test_push_type_switch_handles_dunder_class_and_declared_name_tag_cover_and_n
         if 'if kind in ("grid_sup", "table_sup"):' in ln
     )
     with HeavyRun.entered():
-        rc1 = run_codemod_argv(
+        rc1 = _run_codemod_in_process(
             [
                 "push-type-switch",
                 "--root",
@@ -229,7 +294,7 @@ def test_push_type_switch_handles_dunder_class_and_declared_name_tag_cover_and_n
     lines = rewritten1.splitlines()
     cls_if_line = next(i for i, ln in enumerate(lines, 1) if "if cls in (GridBlock, TableBlock):" in ln)
     with HeavyRun.entered():
-        rc2 = run_codemod_argv(
+        rc2 = _run_codemod_in_process(
             [
                 "push-type-switch",
                 "--root",
@@ -260,3 +325,81 @@ def test_push_type_switch_handles_dunder_class_and_declared_name_tag_cover_and_n
     assert compile_fn(p, 16, "llama") == "ok:seq:llama"
     assert describe_fn(g) == "direct"
     assert describe_fn(p) == "pretrained"
+
+
+def test_hoist_sibling_step_admits_two_sibling_multiline_intermediate_base_when_mdl_compresses(tmp_path: Path) -> None:
+    mod = tmp_path / "multiline_two_sibling.py"
+    source = """from abc import ABC, abstractmethod
+
+
+class PairCompiler(ABC):
+    @abstractmethod
+    def compile_pair(self, rows: list[int]) -> dict[str, object]:
+        raise NotImplementedError
+
+
+class _MultilineIntermediateCompiler(PairCompiler):
+    def _finalize_bundle(
+        self,
+        payload: object,
+        *,
+        rows: list[int],
+        batch_size: int,
+        shuffle: bool,
+        drop_last: bool,
+        num_workers: int,
+        pin_memory: bool,
+    ) -> dict[str, object]:
+        return {
+            "payload": payload,
+            "rows": rows,
+            "bs": batch_size,
+            "shuffle": shuffle,
+            "drop_last": drop_last,
+            "workers": num_workers,
+            "pin": pin_memory,
+        }
+
+
+class AlphaCompiler(_MultilineIntermediateCompiler):
+    def compile_pair(self, rows: list[int]) -> dict[str, object]:
+        payload = ("alpha", len(rows))
+        return self._finalize_bundle(
+            payload,
+            rows=rows,
+            batch_size=32,
+            shuffle=True,
+            drop_last=False,
+            num_workers=4,
+            pin_memory=True,
+        )
+
+
+class BetaCompiler(_MultilineIntermediateCompiler):
+    def compile_pair(self, rows: list[int]) -> dict[str, object]:
+        payload = ("beta", sum(rows))
+        return self._finalize_bundle(
+            payload,
+            rows=rows,
+            batch_size=32,
+            shuffle=True,
+            drop_last=False,
+            num_workers=4,
+            pin_memory=True,
+        )
+"""
+    mod.write_text(source, encoding="utf-8")
+    before_lines = len(source.splitlines())
+    rc = _run_codemod_in_process(
+        ["hoist-sibling-step", "--root", str(tmp_path), "--apply", str(mod), "_MultilineIntermediateCompiler", "compile_pair"]
+    )
+    assert rc == 0
+    rewritten = mod.read_text(encoding="utf-8")
+    after_lines = len(rewritten.splitlines())
+    assert after_lines < before_lines
+    ns: dict[str, object] = {}
+    exec(compile(rewritten, str(mod), "exec"), ns)
+    alpha = ns["AlphaCompiler"]()  # type: ignore[operator]
+    beta = ns["BetaCompiler"]()  # type: ignore[operator]
+    assert alpha.compile_pair([1, 2, 3])["payload"] == ("alpha", 3)
+    assert beta.compile_pair([1, 2, 3])["payload"] == ("beta", 6)

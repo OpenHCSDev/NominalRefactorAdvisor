@@ -89,6 +89,17 @@ def _symbol_step_overrides(verdicts: ClassOverlapVerdicts, methods: dict[str, di
                 pairs.append((ancestor, name))
     return tuple(pairs)
 
+def _intermediate_hoist_can_reduce_lines(
+    methods: dict[str, dict[str, CompactClassMethod]],
+    independent: list[str],
+    name: str,
+    omitted: tuple[OmittedStep, ...],
+) -> bool:
+    kept_overrides = len(independent) - (1 if omitted else 0)
+    min_rendered_lines = 6 + 2 * kept_overrides
+    return sum(methods[symbol][name].line_count for symbol in independent) > min_rendered_lines
+
+
 def _step_candidates_for_declaring(verdicts: ClassOverlapVerdicts, methods: dict[str, dict[str, CompactClassMethod]], declared: frozenset[str], read: dict[str, frozenset[str]], declaring: str, by_name: dict[str, list[str]]) -> tuple[tuple[tuple[str, frozenset[str]], SiblingOverrideStepCandidate], ...]:
     index, bodies = (verdicts.class_index, verdicts.bodies)
     declaring_class = index.classes_by_symbol[declaring]
@@ -113,6 +124,8 @@ def _step_candidates_for_declaring(verdicts: ClassOverlapVerdicts, methods: dict
         omitted = tuple((OmittedStep(call, index.classes_by_symbol[symbol]) for symbol in sorted(independent) for call in sorted(frozenset.intersection(*[calls for other, calls in steps.items() if other != symbol]) - steps[symbol]) if '.' in call and call.rsplit('.', 1)[1] in declared and ((member := call.split('.', 1)[0]) not in {made.split('.', 1)[0] for made in steps[symbol]}) and (member in _members_read(index, methods, symbol, read)))) if restated or len(independent) >= 3 else ()
         if not restated and (not omitted): continue
         if method_owner_class.symbol != declaring:
+            if not _intermediate_hoist_can_reduce_lines(methods, independent, name, omitted):
+                continue
             if not declaring_mro:
                 try: declaring_mro = verdicts.linearized(declaring)
                 except ValueError: declaring_mro = (declaring, *index.ancestor_symbols(declaring))
@@ -1152,7 +1165,11 @@ class SiblingOverrideStepHoist:
             else:
                 hook_body: SiblingHookBody = matched_hook_bodies[idx] if matched_body_template is not None else DirectMiddleHookBody(middle=middle, leading_expr_replacement=leading_replacements[idx])
                 rewrites_list.append(RewriteSiblingToHook(sibling.owner, sibling.method, hook_body, (*sibling.statements[:prefix_len], *(sibling.statements[len(sibling.statements) - suffix_len:] if suffix_len else ()), *extra_dropped[idx]), hook_name, method_kind, extra_params=extra_params))
-        return cls(candidate=candidate, declaring=declaring, declaring_method=declaring_method, method_kind=method_kind, hook_name=hook_name, hook_declaration=hook_declaration, prefix=prefix, suffix=suffix, hoist_source_owner=hoist_source_owner, rewrites=tuple(rewrites_list), body_template=body_template, extra_params=extra_params, hoisted_step_expr=hoisted_step_expr, method_owner=method_owner)
+        hoist = cls(candidate=candidate, declaring=declaring, declaring_method=declaring_method, method_kind=method_kind, hook_name=hook_name, hook_declaration=hook_declaration, prefix=prefix, suffix=suffix, hoist_source_owner=hoist_source_owner, rewrites=tuple(rewrites_list), body_template=body_template, extra_params=extra_params, hoisted_step_expr=hoisted_step_expr, method_owner=method_owner)
+        if candidate.inherits_declaration:
+            net_lines = hoist._net_line_delta(snapshot)
+            NeedsInput.fail_if(net_lines >= 0, f'hoisting `{member_name}` onto intermediate base `{declaring.qualname}` does not compress source ({net_lines:+d} LOC; negative MDL)', NeededInput.SOURCE_CHANGE)
+        return hoist
     @staticmethod
     def _require_single_method(owner: OverlapClass, member_name: str, *, allow_abstract: bool) -> tuple[FunctionNode, MethodKind]:
         if len((statements := [statement for statement in owner.node.body if member_name in declared_names(statement)])) != 1 or not isinstance(statements[0], ast.FunctionDef | ast.AsyncFunctionDef):
@@ -1642,6 +1659,16 @@ class SiblingOverrideStepHoist:
         if replaces_existing and (dropped_abstract := self.hook_declaration.obsolete_declaring_decorators(self.declaring_method)): all_edits.extend(obsolete_import_edits(snapshot, declaring.file_path, dropped_abstract, rationale))
         for rewrite in self.rewrites: all_edits.extend(rewrite.edits(snapshot, declaring.file_path, rationale))
         return tuple(all_edits)
+    def _net_line_delta(self, snapshot: CodemodSourceSnapshot) -> int:
+        delta = 0
+        for edit in self.edits(snapshot, ''):
+            for window in edit.resolved_windows(snapshot):
+                phys = window.physical_edit
+                src = snapshot.sources_by_file_path[phys.file_path]
+                span = window.original_span(SourceTextGeometry(src))
+                rep_nl = sum((line.count('\n') for line in phys.replacement_lines))
+                delta += rep_nl - src[span.start_offset:span.end_offset].count('\n')
+        return delta
     def rationale(self) -> str: return f"Hoists shared step(s) of `{self.candidate.name}` into template method `{self.declaring.qualname}.{self.candidate.name}` calling `{self.hook_name}` across {', '.join((f'`{rewrite.child.qualname}`' for rewrite in self.rewrites))}."
 
 def _require_identifier(value: str, label: str) -> None:
