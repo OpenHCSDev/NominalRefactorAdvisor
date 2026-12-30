@@ -1,11 +1,15 @@
 from __future__ import annotations
 import ast
+import re
 import textwrap
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from nominal_refactor_advisor.ast_projection import ExpressionReference
+from nominal_refactor_advisor.ast_tools import is_docstring_statement
+from nominal_refactor_advisor.codemod_imports import ModuleImportMutation, ModuleImportScope
+from nominal_refactor_advisor.class_index import PER_CLASS_NAMES, ClassBodyModuleScope, CompactClassFamilyIndex, CompactModuleClassProjection, reads_class_cell_or_private_name
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -14,7 +18,7 @@ from nominal_refactor_advisor.codemod_source_edits import Include, NominalSource
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.import_pruning import prune_unused_imports_for_removed_nodes
 from nominal_refactor_advisor.refactors.severed_cooperative_super import _classify_method_body_default, _find_method_on_class, _is_abstract_method
-from nominal_refactor_advisor.semantic_match import iter_ast_nodes
+from nominal_refactor_advisor.semantic_match import as_ast, iter_ast_nodes, single_ast
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
 
 _IMPORT_ERROR_NAMES: frozenset[str] = frozenset({'ImportError', 'ModuleNotFoundError'})
@@ -235,4 +239,136 @@ class RemoveFirstPartyDefensiveGuardOperation(RepositorySourceReprovedOperation)
                 return (*main_edits, *(prune_unused_imports_for_removed_nodes(snapshot, removed_root_names_by_file={source_path: removed_names}, removed_node_ids_by_file={source_path: {id(m) for m in removed_nodes}}, rationale_for_name=lambda name: self.rationale_text(f'Prune unused import `{name}` after removing dead `isinstance` arm.')) if removed_names else ()))
         raise NeedsInput(f'No mechanically removable first-party ImportError guard or dead isinstance union found at {source_path}:{self.line}.', NeededInput.OPERATION)
 
-__all__ = ('DeleteOrphanedNoOpHookOperation', 'DeleteShadowedClassDeclarationOperation', 'RemoveFirstPartyDefensiveGuardOperation')
+
+
+_ABC_CONTRACT_BASE_NAMES: frozenset[str] = frozenset({"ABC", "ABCMeta", "Protocol"})
+_CONCRETE_ONLY_BASE_NAMES: frozenset[str] = frozenset({"object"})
+
+
+def _callee_terminal_name(expr: ast.expr) -> str:
+    return ExpressionReference.decoded(expr).callee.terminal_name or ""
+
+
+def _raises_not_implemented_only(body: Sequence[ast.stmt]) -> bool:
+    effective = [item for item in body if not is_docstring_statement(item)]
+    if (raise_node := single_ast(effective, ast.Raise)) and (exc_expr := as_ast(raise_node.exc, ast.expr)):
+        return _callee_terminal_name(exc_expr) == "NotImplementedError"
+    return False
+
+
+def _class_needs_abc_base(cls_node: ast.ClassDef) -> bool:
+    has_abc = any(_callee_terminal_name(base) in _ABC_CONTRACT_BASE_NAMES for base in cls_node.bases) or any(
+        kw.arg == "metaclass" and _callee_terminal_name(kw.value) == "ABCMeta" for kw in cls_node.keywords
+    )
+    if has_abc:
+        return False
+    return not cls_node.bases or all(
+        _callee_terminal_name(base) in _CONCRETE_ONLY_BASE_NAMES for base in cls_node.bases
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class EnforceAbstractMethodOperation(RepositorySourceReprovedOperation):
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
+        target_class = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
+        source_path = target_class.file_path
+        source = snapshot.sources_by_file_path[source_path]
+        geometry = SourceTextGeometry(source)
+        cls_node = target_class.node
+        parsed = snapshot.parsed_module_for_source_path(source_path)
+        scope = ClassBodyModuleScope.for_lines(parsed, (cls_node.lineno,))[cls_node.lineno]
+
+        replacements: list[SourceTextSpanReplacement] = []
+        added_abstractmethod = False
+        has_any_abstractmethod = False
+        lines = source.splitlines(keepends=True)
+        line_starts: list[int] = [0]
+        for ln in lines:
+            line_starts.append(line_starts[-1] + len(ln))
+
+        for item in cls_node.body:
+            method_node = as_ast(item, ast.FunctionDef) or as_ast(item, ast.AsyncFunctionDef)
+            if not (method_node and _raises_not_implemented_only(method_node.body)):
+                continue
+            dec_names = {_callee_terminal_name(dec) for dec in method_node.decorator_list}
+            if "abstractmethod" in dec_names:
+                has_any_abstractmethod = True
+                continue
+            def_line_text = lines[method_node.lineno - 1]
+            indent = def_line_text[: len(def_line_text) - len(def_line_text.lstrip())]
+            def_offset = line_starts[method_node.lineno - 1]
+            replacements.append(
+                SourceTextSpanReplacement.from_offsets(
+                    start_offset=def_offset,
+                    end_offset=def_offset,
+                    replacement_source=f"{indent}@abstractmethod\n",
+                )
+            )
+            added_abstractmethod = True
+            has_any_abstractmethod = True
+
+        added_abc = False
+        if has_any_abstractmethod and _class_needs_abc_base(cls_node):
+            if cls_node.bases:
+                b_start, b_end = geometry.required_node_offsets(cls_node.bases[0])
+                replacements.append(
+                    SourceTextSpanReplacement.from_offsets(
+                        start_offset=b_start,
+                        end_offset=b_end,
+                        replacement_source="ABC",
+                    )
+                )
+                added_abc = True
+            elif not cls_node.keywords:
+                cls_line_offset = line_starts[cls_node.lineno - 1]
+                cls_line_text = lines[cls_node.lineno - 1]
+                header_match = re.match(
+                    r"^(\s*class\s+" + re.escape(cls_node.name) + r"(?:\[[^\]]*\])?)(\s*:)",
+                    cls_line_text,
+                )
+                NeedsInput.fail_if(
+                    header_match is None,
+                    f"Cannot locate class header colon on `{target_class.qualname}`.",
+                    NeededInput.SOURCE_CHANGE,
+                )
+                assert header_match is not None
+                insert_at = cls_line_offset + header_match.end(1)
+                replacements.append(
+                    SourceTextSpanReplacement.from_offsets(
+                        start_offset=insert_at,
+                        end_offset=insert_at,
+                        replacement_source="(ABC)",
+                    )
+                )
+                added_abc = True
+
+        NeedsInput.fail_if(
+            not replacements,
+            f"`{target_class.qualname}` already enforces `ABC` + `@abstractmethod`.",
+            NeededInput.SOURCE_CHANGE,
+        )
+        rationale_text = self.rationale_text(
+            f"Enforce `ABC` + `@abstractmethod` contract on `{target_class.qualname}`."
+        )
+        edits: list[NominalSourceEdit] = list(
+            geometry.physical_edits(
+                file_path=source_path,
+                replacements=tuple(replacements),
+                rationale=rationale_text,
+            )
+        )
+        needed_abc_names: list[str] = []
+        if added_abc and not scope.witness_for("ABC"):
+            needed_abc_names.append("ABC")
+        if added_abstractmethod and not scope.witness_for("abstractmethod"):
+            needed_abc_names.append("abstractmethod")
+        if needed_abc_names:
+            edits.append(
+                ModuleImportMutation.from_source(
+                    file_path=source_path,
+                    import_source=f"from abc import {', '.join(needed_abc_names)}\n",
+                    scope=ModuleImportScope.RUNTIME,
+                    rationale=rationale_text,
+                )
+            )
+        return tuple(edits)

@@ -6,7 +6,7 @@ import re
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from nominal_refactor_advisor.ast_field_decoders import optional_values
-from nominal_refactor_advisor.ast_projection import ExpressionReference, visit_children
+from nominal_refactor_advisor.ast_projection import LOOP_STATEMENT_NODES, ExpressionReference, visit_children
 from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, PythonSourcePathPolicy, collect_family_items, suspend_cyclic_gc
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactIndexedClass, CompactModuleClassProjection, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.class_references import ClassReferenceRole
@@ -262,7 +262,7 @@ def _scan_hot_loops(root: ast.AST, parsed_module: ParsedModule) -> list[Restatin
                 case _: visit_children(node, _walk)
         for item in stmts: _walk(item)
     def _visit(node: ast.AST) -> None:
-        if isinstance(node, (ast.For, ast.AsyncFor, ast.While)): _scan_body(node.body, _has_backward_call(node.body))
+        if isinstance(node, LOOP_STATEMENT_NODES): _scan_body(node.body, _has_backward_call(node.body))
         visit_children(node, _visit)
     _visit(root)
     return sites

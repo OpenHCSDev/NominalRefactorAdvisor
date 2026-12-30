@@ -403,3 +403,246 @@ class BetaCompiler(_MultilineIntermediateCompiler):
     beta = ns["BetaCompiler"]()  # type: ignore[operator]
     assert alpha.compile_pair([1, 2, 3])["payload"] == ("alpha", 3)
     assert beta.compile_pair([1, 2, 3])["payload"] == ("beta", 6)
+
+
+def test_trailing_call_chain_hoist_with_branch_prep_commuted_step_and_partial(
+    tmp_path: Path,
+) -> None:
+    _write(tmp_path / "pkg" / "__init__.py", "")
+    mod = tmp_path / "pkg" / "chain_compilers.py"
+    source = """
+from abc import ABC, abstractmethod
+
+
+def build_csv_block(
+    rows: list[str],
+    *,
+    cat_cols: tuple[str, ...],
+    cont_cols: tuple[str, ...],
+    y_col: str,
+    normalize: bool,
+    delimiter: str = ",",
+) -> dict[str, object]:
+    return {
+        "kind": "csv",
+        "rows": rows,
+        "cat_cols": cat_cols,
+        "cont_cols": cont_cols,
+        "y_col": y_col,
+        "normalize": normalize,
+        "delimiter": delimiter,
+    }
+
+
+def build_frame_block(
+    rows: list[str],
+    *,
+    cat_cols: tuple[str, ...],
+    cont_cols: tuple[str, ...],
+    y_col: str,
+    normalize: bool,
+) -> dict[str, object]:
+    return {
+        "kind": "frame",
+        "rows": rows,
+        "cat_cols": cat_cols,
+        "cont_cols": cont_cols,
+        "y_col": y_col,
+        "normalize": normalize,
+    }
+
+
+class PairCompiler(ABC):
+    @classmethod
+    @abstractmethod
+    def compile_pair(cls, raw_rows: list[str], *, y_col: str) -> dict[str, object]:
+        raise NotImplementedError
+
+
+class _TabularPairBase(PairCompiler):
+    @classmethod
+    def _resolve_columns(cls, rows: list[str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        return (("cat_a",), ("cont_x",))
+
+    @classmethod
+    def _finalize_bundle(
+        cls,
+        block: dict[str, object],
+        *,
+        rows: list[str],
+        batch_size: int,
+        shuffle: bool,
+        num_workers: int,
+    ) -> dict[str, object]:
+        return {
+            "block": block,
+            "count": len(rows),
+            "batch_size": batch_size,
+            "shuffle": shuffle,
+            "num_workers": num_workers,
+        }
+
+
+class CsvTabularCompiler(_TabularPairBase):
+    @classmethod
+    def compile_pair(cls, raw_rows: list[str], *, y_col: str) -> dict[str, object]:
+        if not raw_rows:
+            raise ValueError("empty")
+        else:
+            rows = [r.strip() for r in raw_rows]
+        cat_cols, cont_cols = cls._resolve_columns(rows)
+        delim = ";"
+        block = build_csv_block(
+            rows,
+            cat_cols=cat_cols,
+            cont_cols=cont_cols,
+            y_col=y_col,
+            normalize=True,
+            delimiter=delim,
+        )
+        return cls._finalize_bundle(
+            block,
+            rows=rows,
+            batch_size=32,
+            shuffle=True,
+            num_workers=2,
+        )
+
+
+class FrameTabularCompiler(_TabularPairBase):
+    @classmethod
+    def compile_pair(cls, raw_rows: list[str], *, y_col: str) -> dict[str, object]:
+        if not raw_rows:
+            rows = ["fallback"]
+        else:
+            rows = list(raw_rows)
+        cat_cols, cont_cols = cls._resolve_columns(rows)
+        block = build_frame_block(
+            rows,
+            cat_cols=cat_cols,
+            cont_cols=cont_cols,
+            y_col=y_col,
+            normalize=True,
+        )
+        return cls._finalize_bundle(
+            block,
+            rows=rows,
+            batch_size=32,
+            shuffle=True,
+            num_workers=2,
+        )
+"""
+    _write(mod, source)
+    before_lines = len(mod.read_text(encoding="utf-8").splitlines())
+    rc = _run_codemod_in_process(
+        ["hoist-sibling-step", "--root", str(tmp_path), "--apply", str(mod), "_TabularPairBase", "compile_pair"]
+    )
+    assert rc == 0
+    rewritten = mod.read_text(encoding="utf-8")
+    after_lines = len(rewritten.splitlines())
+    assert after_lines < before_lines
+    assert "from functools import partial" in rewritten
+    ns: dict[str, object] = {}
+    exec(compile(rewritten, str(mod), "exec"), ns)
+    csv_cls = ns["CsvTabularCompiler"]
+    frame_cls = ns["FrameTabularCompiler"]
+    csv_out = csv_cls.compile_pair([" a ", " b "], y_col="target")  # type: ignore[attr-defined]
+    frame_out = frame_cls.compile_pair([], y_col="target")  # type: ignore[attr-defined]
+    assert csv_out["block"]["delimiter"] == ";"  # type: ignore[index]
+    assert csv_out["block"]["rows"] == ["a", "b"]  # type: ignore[index]
+    assert frame_out["block"]["rows"] == ["fallback"]  # type: ignore[index]
+
+
+def test_pseudo_abstract_method_synthesizer_enforces_abc_and_preserves_outer_decorators(
+    tmp_path: Path,
+) -> None:
+    from nominal_refactor_advisor.cli import run_fix_argv
+
+    _write(tmp_path / "pkg" / "__init__.py", "")
+    mod = tmp_path / "pkg" / "contracts.py"
+    _write(
+        mod,
+        """
+        class LearnerAdapter:
+            def fit(self, epochs: int) -> None:
+                'Run fit loop.'
+                raise NotImplementedError("override fit")
+
+            @classmethod
+            def default_name(cls) -> str:
+                raise NotImplementedError
+
+            @property
+            def metric_key(self) -> str:
+                raise NotImplementedError()
+        """,
+    )
+    with HeavyRun.entered():
+        rc = run_fix_argv(("--frontier", "--apply", str(tmp_path)))
+    assert rc == 0
+    rewritten = mod.read_text(encoding="utf-8")
+    assert "from abc import ABC, abstractmethod" in rewritten
+    assert "class LearnerAdapter(ABC):" in rewritten
+    assert "@classmethod\n    @abstractmethod\n    def default_name" in rewritten
+    assert "@property\n    @abstractmethod\n    def metric_key" in rewritten
+    ns: dict[str, object] = {}
+    exec(compile(rewritten, str(mod), "exec"), ns)
+    adapter_cls = ns["LearnerAdapter"]
+    try:
+        adapter_cls()  # type: ignore[operator]
+        raised = False
+    except TypeError:
+        raised = True
+    assert raised
+
+
+def test_literal_dispatch_over_existing_classvar_family_synthesizes_zero_pick_push(
+    tmp_path: Path,
+) -> None:
+    from nominal_refactor_advisor.analysis import DetectorConfig, analyze_modules
+    from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluator
+
+    _write(tmp_path / "pkg" / "__init__.py", "")
+    mod = tmp_path / "pkg" / "modes.py"
+    _write(
+        mod,
+        """
+        from typing import ClassVar
+
+
+        class SensorMode:
+            kind: ClassVar[str] = ""
+
+
+        class RgbSensorMode(SensorMode):
+            kind: ClassVar[str] = "rgb"
+
+
+        class MonoSensorMode(SensorMode):
+            kind: ClassVar[str] = "mono"
+
+
+        class DepthSensorMode(SensorMode):
+            kind: ClassVar[str] = "depth"
+
+
+        def describe_mode(mode: SensorMode) -> int:
+            if mode.kind == "rgb":
+                return 3
+            if mode.kind == "mono":
+                return 1
+            if mode.kind == "depth":
+                return 4
+            return 0
+        """,
+    )
+    with HeavyRun.entered():
+        modules = parse_python_module_roots((tmp_path,))
+        snapshot = CodemodSourceSnapshot.from_modules(modules)
+        report = analyze_modules(modules, DetectorConfig())
+        lit_findings = [f for f in report if f.detector_id == "string_kind_dispatch"]
+        assert lit_findings
+        evaluator = FindingRecipeEvaluator.for_finding(lit_findings[0])
+        assert evaluator is not None
+        evaluation = evaluator.evaluate_recipe_for_finding(lit_findings[0], snapshot)
+        assert evaluation.candidate_recipes, f"Expected zero-pick candidate, got {evaluation.rejection_reason}"

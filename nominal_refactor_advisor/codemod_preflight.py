@@ -65,6 +65,10 @@ class CodemodPlanPreflightReport:
     def failed_reports(self) -> tuple[CodemodOperationPreflightReport, ...]:
         return tuple((report for report in self.reports if report.status.is_failed))
 
+    @property
+    def first_failed_message(self) -> str:
+        return self.failed_reports[0].message
+
     def require_clean(self) -> None:
         if self.failed_reports:
             raise CodemodPlanPreflightError(self)

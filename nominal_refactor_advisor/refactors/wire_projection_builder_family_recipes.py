@@ -11,6 +11,9 @@ from nominal_refactor_advisor.refactors.repeated_builder import RepeatedBuilderC
 from nominal_refactor_advisor.refactors.repeated_literal_roster import RepeatedLiteralRosterFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.repeated_module_expression import RepeatedModuleExpressionFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.silent_exception_fallback import SilentExceptionFallbackFindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.type_test_dispatch import OwnTypeTestFindingRecipeSynthesizer
+
+
 class WireBoundaryCodecStandaloneSynthesizer(ErasedDecodeRecordFindingRecipeSynthesizer):
     target_detector_names = ('inline_wire_hand_map', 'stringly_typed_wire_read', 'family_member_flattened_to_builtin', 'dropped_carrier_field', 'misplaced_carrier_field', 'literal_sentinel_coercion', 'bare_primitive_unit_scope_conflation', 'format_then_parse')
 
@@ -40,5 +43,13 @@ class ExceptionAndPolicySafetyStandaloneSynthesizer(SilentExceptionFallbackFindi
     target_detector_names = ('silent_except_fallback_swallow', 'non_exception_except_handler', 'partial_policy_bypass', 'borrowed_context_manager_entry')
 class NominalIdentityAndImportStandaloneSynthesizer(DeclarationReferenceFindingRecipeSynthesizer):
     target_detector_names = ('import_only_for_module_name', 'nominal_reflection_escape', 'nominal_instance_explicit_ordering', 'dynamic_self_field_selection', 'empty_literal_target_call', 'subclass_import_suitcase')
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
+        initial = super().evaluate_recipe_for_finding(finding, context)
+        if initial.candidate_recipes or finding.detector_id != 'nominal_reflection_escape':
+            return initial
+        if context is None or not finding.evidence:
+            return initial
+        pushed = OwnTypeTestFindingRecipeSynthesizer().evaluate_recipe_for_finding(finding, context)
+        return pushed if pushed.candidate_recipes else initial
 class FamilyAuthorityResidualStandaloneSynthesizer(PartialSiblingCapabilityFindingRecipeSynthesizer):
     target_detector_names = ('fragmented_family_authority', 'implicit_self_contract_mixin', 'catalog_installing_mixin_family', 'single_site_family', 'numbered_sibling', 'structural_confusability', 'dataclass_field_shadowed_by_descriptor', 'stratum_boundary_violation')

@@ -8,8 +8,8 @@ from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
 from typing import ClassVar, TypeAlias
-from nominal_refactor_advisor.ast_field_decoders import match_guards
-from nominal_refactor_advisor.ast_projection import EFFECTFUL_EXPRESSION_NODES, EXIT_STATEMENT_NODES, LOOP_CONTROL_NODES, SCOPE_DECLARATION_NODES, YIELD_EXPRESSION_NODES
+from nominal_refactor_advisor.ast_field_decoders import capture_names, match_guards, optional_values
+from nominal_refactor_advisor.ast_projection import EFFECTFUL_EXPRESSION_NODES, EXIT_STATEMENT_NODES, LOOP_CONTROL_NODES, LOOP_STATEMENT_NODES, SCOPE_DECLARATION_NODES, YIELD_EXPRESSION_NODES
 from nominal_refactor_advisor.ast_tools import statements_without_docstring, walk_function_body_nodes
 from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGuardRule, ArchitectureGuardTargetScope, ForbiddenDispatchArchitectureGuardConstraint
 from nominal_refactor_advisor.codemod_declaration_source import NamedDeclarationSourceAuthority
@@ -30,6 +30,7 @@ from nominal_refactor_advisor.quoted_reference import DeclaredInterpreter, Modul
 from nominal_refactor_advisor.refactor_concepts import AutoRegisterConcept
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.source_insertion import EnsureImportOperation
+from nominal_refactor_advisor.refactors.type_test_dispatch import OwnTypeTestFindingRecipeSynthesizer
 from nominal_refactor_advisor.semantic_descent import AuthorityClaim, SemanticAuthorityKind
 from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNode, AstTargetNodeKind
 
@@ -160,7 +161,7 @@ def _analyze_arm_control_flow(statements: Iterable[ast.stmt], *, allow_tail_retu
 def _rewrite_loop_exits(statements: tuple[ast.stmt, ...], *, continue_return: ast.Return, break_return: ast.Return) -> tuple[ast.stmt, ...]:
     def _walk(node: ast.AST, depth: int) -> ast.AST:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)): return node
-        if isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+        if isinstance(node, LOOP_STATEMENT_NODES):
             node.body = [_walk(s, depth + 1) for s in node.body]  # type: ignore[misc]
             node.orelse = [_walk(s, depth) for s in node.orelse]  # type: ignore[misc]
             return node
@@ -448,7 +449,9 @@ class _DispatchExtractor:
         default_body: tuple[ast.stmt, ...] = ()
         for idx, case in enumerate(match_node.cases):
             if match_guards(case): return None
-            if isinstance(case.pattern, ast.MatchAs) and case.pattern.name is None:
+            if isinstance(case.pattern, ast.MatchAs) and not capture_names(
+                case.pattern
+            ):
                 if idx != len(match_node.cases) - 1 or forbid_default_with_tail: return None
                 default_body = tuple(case.body)
                 continue
@@ -538,7 +541,7 @@ class _DispatchExtractor:
     @classmethod
     def _normalized_generator_arm(cls, statements: Sequence[ast.stmt], *, allow_return_empty: bool=False, allow_continue_empty: bool=False) -> tuple[ast.stmt, ...] | None:
         if not statements: return None
-        if allow_return_empty and len(statements) == 1 and isinstance(statements[0], ast.Return) and statements[0].value is None: return cls._empty_generator_arm_statements()
+        if allow_return_empty and len(statements) == 1 and isinstance(statements[0], ast.Return) and not optional_values(statements[0]): return cls._empty_generator_arm_statements()
         if allow_continue_empty and len(statements) == 1 and isinstance(statements[0], ast.Continue): return cls._empty_generator_arm_statements()
         return tuple(statements) if cls._is_valid_generator_arm(statements, allow_bare_return=allow_return_empty) else None
     @staticmethod
@@ -547,7 +550,7 @@ class _DispatchExtractor:
         has_yield = False
         for node in walk_function_body_nodes(list(statements)):
             if isinstance(node, YIELD_EXPRESSION_NODES): has_yield = True
-            elif isinstance(node, LOOP_CONTROL_NODES) or (isinstance(node, ast.Return) and (not allow_bare_return or node.value is not None)): return False
+            elif isinstance(node, LOOP_CONTROL_NODES) or (isinstance(node, ast.Return) and (not allow_bare_return or optional_values(node))): return False
         return True if has_yield else isinstance(statements[-1], ast.Raise)
     def _valid_yield_fallback(self, fallback: tuple[ast.stmt, ...], prefix_def: frozenset[str], prefix_all: frozenset[str]) -> bool:
         return not fallback or (not self.selects_axis_within(fallback) and self.preserves_bindings(fallback, prefix_def, prefix_all))
@@ -830,9 +833,18 @@ class DispatchToPolymorphismOperation(SourceReprovedOperation):
 class LiteralDispatchFindingRecipeSynthesizer(FindingRecipeSynthesizer, AutoRegisterConcept):
     non_convertible_needs: ClassVar[NeededInput] = NeededInput.OPERATION
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        return self.rejected_evaluation('literal dispatch synthesis requires a source selector context', (NeededInput.PROOF,)) if context is None else self.rejected_evaluation("synthesizing a new module-local AutoRegisterMeta dispatch family for a single dispatch site would immediately violate `single_site_family`; place the behavior on the value's owning class family or share the family across multiple sites", (NeededInput.OWNER_PICK,))
+        if context is None:
+            return self.rejected_evaluation('literal dispatch synthesis requires a source selector context', (NeededInput.PROOF,))
+        if finding.evidence:
+            if (pushed := OwnTypeTestFindingRecipeSynthesizer().evaluate_recipe_for_finding(finding, context)).candidate_recipes:
+                return pushed
+        return self.rejected_evaluation("synthesizing a new module-local AutoRegisterMeta dispatch family for a single dispatch site would immediately violate `single_site_family`; place the behavior on the value's owning class family or share the family across multiple sites", (NeededInput.OWNER_PICK,))
     def action_keys_for_finding(self, finding: RefactorFinding) -> tuple[FindingRecipeActionKey, ...]:
-        return () if (ev := finding.primary_evidence) is None or not finding.metrics.plan_dispatch_axis or not finding.metrics.plan_literal_cases else FindingRecipeActionKey.from_finding_file_subjects(finding, ((ev.file_path, ev.subject_symbol),))
+        if (ev := finding.primary_evidence) is None:
+            return ()
+        if finding.metrics.plan_dispatch_axis and finding.metrics.plan_literal_cases:
+            return FindingRecipeActionKey.from_finding_file_subjects(finding, ((ev.file_path, ev.subject_symbol),))
+        return OwnTypeTestFindingRecipeSynthesizer().action_keys_for_finding(finding)
 
 
 def _require_support_imports_preserve_dependency_boundary(context: CodemodSelectorContext, file_path: str, support_import_sources: Iterable[str]) -> None:

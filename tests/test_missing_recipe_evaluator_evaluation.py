@@ -58,3 +58,69 @@ def test_missing_recipe_evaluator_evaluation_preserves_no_evaluator_status() -> 
         assert record.evaluation.rejection_reason == FindingRecipeSynthesisStatus.NO_EVALUATOR.default_reason
         assert record.evaluation.needs == FindingRecipeSynthesisStatus.NO_EVALUATOR.default_needs
         assert "INTERNAL SYNTHESIS ERROR" not in record.evaluation.rejection_reason
+
+
+def test_descriptor_and_field_recipe_evaluation_subclasses_expose_rejection_reason() -> None:
+    from nominal_refactor_advisor.codemod_preflight import (
+        CodemodOperationPreflightReport,
+        CodemodPlanPreflightReport,
+        CodemodPreflightStatus,
+    )
+    from nominal_refactor_advisor.codemod_runtime import (
+        CoveredRecipeEvaluation,
+        ExecutableRecipeEvaluation,
+        FindingRecipeSynthesisStatus,
+        IneffectiveRecipeEvaluation,
+        MissingActionKeysRecipeEvaluation,
+        MissingRecipeEvaluatorEvaluation,
+        RefactorRecipe,
+        RejectedRecipeEvaluation,
+        RejectedRecipeProposalEvaluation,
+        UnprovedRecipePlanEvaluation,
+    )
+    from nominal_refactor_advisor.needed_input import NeededInput
+
+    recipe = object.__new__(RefactorRecipe)
+    preflight = CodemodPlanPreflightReport(
+        (
+            CodemodOperationPreflightReport(
+                operation="op",
+                status=CodemodPreflightStatus.FAILED,
+                message="preflight blocked",
+                detail=None,
+                needs=(NeededInput.OPERATION,),
+            ),
+        )
+    )
+
+    missing = MissingRecipeEvaluatorEvaluation()
+    assert missing.rejection_reason == FindingRecipeSynthesisStatus.NO_EVALUATOR.default_reason
+
+    rejected = RejectedRecipeEvaluation(evaluation_declaration_type=object, reason="safety check failed", needs=())
+    assert rejected.rejection_reason == "safety check failed"
+
+    covered = CoveredRecipeEvaluation(evaluation_declaration_type=object, rejection_reason="covered by primary")
+    assert covered.rejection_reason == "covered by primary"
+
+    rejected_proposal = RejectedRecipeProposalEvaluation(
+        evaluation_declaration_type=object,
+        proposed_recipe=recipe,
+        preflight=preflight,
+    )
+    assert rejected_proposal.rejection_reason == "preflight blocked"
+
+    executable = ExecutableRecipeEvaluation(executable_recipe=recipe, evaluation_declaration_type=object)
+    assert executable.rejection_reason == ""
+
+    unproved = UnprovedRecipePlanEvaluation(
+        executable_recipe=recipe,
+        evaluation_declaration_type=object,
+        reason="pair incompatible",
+    )
+    assert unproved.rejection_reason == "pair incompatible"
+
+    no_keys = MissingActionKeysRecipeEvaluation(executable_recipe=recipe, evaluation_declaration_type=object)
+    assert no_keys.rejection_reason == ""
+
+    ineffective = IneffectiveRecipeEvaluation(executable_recipe=recipe, evaluation_declaration_type=object)
+    assert ineffective.rejection_reason == ""

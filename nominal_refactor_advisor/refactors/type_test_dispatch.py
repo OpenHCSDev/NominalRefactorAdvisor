@@ -11,7 +11,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import cast
-from nominal_refactor_advisor.ast_field_decoders import TYPE_PARAMETERS, declared_annotations, kwarg_parameters, match_guards, match_patterns, optional_values, vararg_parameters, variadic_parameters
+from nominal_refactor_advisor.ast_field_decoders import TYPE_PARAMETERS, capture_names, declared_annotations, end_line_numbers, kwarg_parameters, match_guards, match_patterns, optional_values, vararg_parameters, variadic_parameters
 from nominal_refactor_advisor.ast_projection import CONDITIONAL_BRANCH_NODES, LOOP_CONTROL_BOUNDARY_NODES, LOOP_CONTROL_NODES, RECEIVER_EXPRESSION_NODES, SCOPE_DECLARATION_NODES, YIELD_EXPRESSION_NODES, ExpressionReference, ast_node_covers_line
 from nominal_refactor_advisor.ast_tools import AstParentIndex, ParsedModule, PythonSourcePathPolicy
 from nominal_refactor_advisor.class_index import CompactIndexedClass, ModuleNominalBindingWitness
@@ -33,7 +33,7 @@ from nominal_refactor_advisor.foreign_family import FunctionDefinition, NestedSc
 from nominal_refactor_advisor.fresh_names import has_numbered_declaration_suffix, require_fresh_declaration_name
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.local_dataflow import FunctionNode, body_bound_names, escaping_local_stores, live_in_names, names_loaded_in, names_loaded_in_source, names_stored_in
-from nominal_refactor_advisor.models import OwnTypeTestMetrics, RefactorFinding
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.probe_owner import InferredReceiverType, ProbeOwnerResolver
@@ -456,11 +456,11 @@ class NodeOffsetsMixin:
 class PrefixGuardedTernarySiteMixin:
     guard_expr: ast.expr
     short_circuit_expr: ast.expr
-class PrefixGuardedAndTernaryRenderMixin:
+class PrefixGuardedAndTernaryRenderMixin(PrefixGuardedTernarySiteMixin):
     guard_expr: ast.expr
     short_circuit_expr: ast.expr
     def render_call_replacement(self, call_expr, line_indent=''): return f'{call_expr} if {ast.unparse(self.guard_expr)} else {ast.unparse(self.short_circuit_expr)}'
-class PrefixGuardedOrTernaryRenderMixin:
+class PrefixGuardedOrTernaryRenderMixin(PrefixGuardedTernarySiteMixin):
     guard_expr: ast.expr
     short_circuit_expr: ast.expr
     def render_call_replacement(self, call_expr, line_indent=''): return f'{ast.unparse(self.short_circuit_expr)} if {ast.unparse(self.guard_expr)} else {call_expr}'
@@ -542,15 +542,22 @@ class TernaryDispatchSite(NodeOffsetsMixin, DispatchSite):
         return None if SourceTextSpan(start, end).contains_comment(geometry.source) else (start, end, seg, (self.node,))
 
     def render_in_place_default(self, default_body: tuple[ast.stmt, ...], line_indent: str='') -> str | None:
-        return ast.unparse(ast.fix_missing_locations(default_body[0].value)) if len(default_body) == 1 and isinstance(
-            default_body[0],
-            ast.Return,
-        ) and (default_body[0].value is not None) else None
+        return next(
+            (
+                ast.unparse(ast.fix_missing_locations(optional_value))
+                for optional_value in (
+                    optional_values(default_body[0])
+                    if len(default_body) == 1
+                    and isinstance(default_body[0], ast.Return)
+                    else ()
+                )
+            ),
+            None,
+        )
 
 @dataclass(frozen=True)
 class PrefixGuardedAndTernaryDispatchSite(
     PrefixGuardedAndTernaryRenderMixin,
-    PrefixGuardedTernarySiteMixin,
     _GuardedNoTautologicalUnwrap,
     TernaryDispatchSite,
 ):
@@ -558,7 +565,6 @@ class PrefixGuardedAndTernaryDispatchSite(
 @dataclass(frozen=True)
 class PrefixGuardedOrTernaryDispatchSite(
     PrefixGuardedOrTernaryRenderMixin,
-    PrefixGuardedTernarySiteMixin,
     _GuardedNoTautologicalUnwrap,
     TernaryDispatchSite,
 ):
@@ -594,12 +600,14 @@ class BooleanPredicateDispatchSite(DispatchSite):
     def returns_constant_bool(self) -> bool:
         return all(len(b) == 1 and isinstance(b[0], ast.Return) and isinstance(b[0].value, ast.Constant) and isinstance(b[0].value.value, bool) for b in (*(a.body for a in self.arms), self.default_body))
     def tautological_unwrap_edit(self, geometry: SourceTextGeometry) -> tuple[int, int, str, tuple[ast.AST, ...]] | None:
-        if len(self.arms) != 1 or len((arm_body := self.arms[0].body)) != 1 or not isinstance(arm_body[0], ast.Return) or arm_body[0].value is None:
+        if len(self.arms) != 1 or len((arm_body := self.arms[0].body)) != 1:
+            return None
+        if not isinstance(arm_body[0], ast.Return) or not (opt_vals := optional_values(arm_body[0])):
             return None
         start, end = self.replaced_offsets(geometry)
         if SourceTextSpan(start, end).contains_comment(geometry.source):
             return None
-        match (value := arm_body[0].value):
+        match (value := opt_vals[0]):
             case ast.Constant(value=bool() as flag):
                 return (start, end, repr(flag), self.constant_tautological_obsolete_nodes)
             case ast.BoolOp(values=[first_val, *_, last_val]):
@@ -608,10 +616,18 @@ class BooleanPredicateDispatchSite(DispatchSite):
                 return None if (seg := geometry.segment_for_node(value)) is None else (start, end, seg, self.test_nodes)
 
     def render_in_place_default(self, default_body: tuple[ast.stmt, ...], line_indent: str='') -> str | None:
-        return ast.unparse(ast.fix_missing_locations(default_body[0].value)) if len(default_body) == 1 and isinstance(
-            default_body[0],
-            ast.Return,
-        ) and (default_body[0].value is not None) else None
+        return next(
+            (
+                ast.unparse(ast.fix_missing_locations(optional_value))
+                for optional_value in (
+                    optional_values(default_body[0])
+                    if len(default_body) == 1
+                    and isinstance(default_body[0], ast.Return)
+                    else ()
+                )
+            ),
+            None,
+        )
 
 @dataclass(frozen=True)
 class BoolOpSuffixDispatchSite(BooleanPredicateDispatchSite):
@@ -946,7 +962,7 @@ def _rewrite_bare_returns_for_assigning_targets(statements: Sequence[ast.stmt], 
     def _tr(n: ast.AST) -> ast.AST | None:
         nonlocal saw_value
         if isinstance(n, ast.Return):
-            if n.value is None:
+            if not optional_values(n):
                 return ast.copy_location(ast.Return(value=copy.deepcopy(ret_val)), n)
             saw_value = True
         return None
@@ -1372,7 +1388,9 @@ def _extract_match_site(container: list[ast.stmt], index: int, stmt: ast.Match, 
     raw_arms: list[tuple[tuple[tuple[ast.expr, ...], str | None, tuple[str, ...], tuple[ast.pattern, ...]], ast.expr | None, tuple[ast.stmt, ...]]] = []
     explicit_default: tuple[ast.stmt, ...] | None = None
     for case_idx, case in enumerate(stmt.cases):
-        if isinstance(case.pattern, ast.MatchAs) and case.pattern.pattern is None and case.pattern.name is None and not match_guards(case):
+        if isinstance(case.pattern, ast.MatchAs) and not match_patterns(
+            case.pattern
+        ) and not capture_names(case.pattern) and not match_guards(case):
             if case_idx != len(stmt.cases) - 1:
                 return None
             explicit_default = tuple(case.body)
@@ -1791,8 +1809,8 @@ def _iter_arm_scope_nodes(body: Sequence[ast.stmt]) -> list[tuple[ast.AST, bool]
         match node:
             case ast.FunctionDef() | ast.AsyncFunctionDef():
                 stack.extend((c, in_loop) for c in (*node.decorator_list, *node.args.defaults, *(d for d in node.args.kw_defaults if d is not None)))
-                if node.returns is not None:
-                    stack.append((node.returns, in_loop))
+                for declared_annotation in declared_annotations(node):
+                    stack.append((declared_annotation, in_loop))
             case ast.ClassDef():
                 stack.extend((c, in_loop) for c in (*node.decorator_list, *node.bases, *(kw.value for kw in node.keywords)))
             case ast.Lambda():
@@ -2123,8 +2141,10 @@ def _strip_cyclic_local_annotations(body: tuple[ast.stmt, ...], cyclic_names: fr
     if not cyclic_names:
         return body
     def _strip(node: ast.AST) -> ast.AST | None:
-        if isinstance(node, ast.AnnAssign) and node.value is not None and names_loaded_in((node.annotation,)) & cyclic_names:
-            return ast.copy_location(ast.Assign(targets=[node.target], value=cast(ast.expr, _transform_ast(node.value, _strip, stop_types=(ast.ClassDef,)))), node)
+        if isinstance(node, ast.AnnAssign):
+            for optional_value in optional_values(node):
+                if names_loaded_in((node.annotation,)) & cyclic_names:
+                    return ast.copy_location(ast.Assign(targets=[node.target], value=cast(ast.expr, _transform_ast(optional_value, _strip, stop_types=(ast.ClassDef,)))), node)
         return None
     return _transform_stmts(body, _strip, stop_types=(ast.ClassDef,))
 
@@ -2179,7 +2199,7 @@ def _cross_module_imports_for_body(snapshot: CodemodSourceSnapshot, source_modul
     scanned_module_names = frozenset(import_graph.source_files_by_module_name)
     dest_module = snapshot.parsed_module_for_source_path(destination.file_path)
     excluded = local_exclusions | body_bound_names(body)
-    dest_end_line = max((s.end_lineno if s.end_lineno is not None else s.lineno for s in dest_module.module.body), default=destination.node.lineno) + 1
+    dest_end_line = max((next(iter(end_line_numbers(s)), s.lineno) for s in dest_module.module.body), default=destination.node.lineno) + 1
     dest_mod_name = import_graph.module_name_for_file_path(destination.file_path)
     imports: list[ModuleImportMutation] = []
     for name in sorted(names_loaded_in(body) - excluded):
@@ -2768,7 +2788,12 @@ def _church_body_role(statements: tuple[ast.stmt, ...], param_names: frozenset[s
     if isinstance(stmt, ast.Pass):
         return (NoOpChurchRole, '')
     if isinstance(stmt, ast.Return):
-        if stmt.value is None or _is_none_const_expr(stmt.value):
+        if all(
+            (
+                _is_none_const_expr(optional_value)
+                for optional_value in optional_values(stmt)
+            )
+        ):
             return (NoOpChurchRole, '')
         if (sel := name_id(stmt.value)) is not None and sel in param_names:
             return (ParametricReturnChurchRole, sel)
@@ -3081,7 +3106,7 @@ class TypeTestDispatchProof(MethodTargetProofABC):
         if site.checks_local_store_escapes and not folds_onto_base and (escaping := escaping_local_stores(function, site.replaced_ast_nodes(), (*(a.body for a in site.arms), site.default_body))) and (upgraded := _upgrade_dispatch_site_to_assigning(function, site, escaping)):
             site = upgraded
         all_site_bodies = (*(a.body for a in site.arms), site.default_body)
-        if not folds_onto_base and not isinstance(function, ast.AsyncFunctionDef) and any(_has_top_level_yield(b) for b in all_site_bodies) and not any(isinstance(n, ast.Return) and n.value is not None for b in all_site_bodies for n, _ in _iter_arm_scope_nodes(b)) and (upgraded_y := site.with_yielding_arms(tuple(replace(a, body=_ensure_generator_body(a.body)) for a in site.arms), _ensure_generator_body(site.default_body))) is not None:
+        if not folds_onto_base and not isinstance(function, ast.AsyncFunctionDef) and any(_has_top_level_yield(b) for b in all_site_bodies) and not any(isinstance(n, ast.Return) and optional_values(n) for b in all_site_bodies for n, _ in _iter_arm_scope_nodes(b)) and (upgraded_y := site.with_yielding_arms(tuple(replace(a, body=_ensure_generator_body(a.body)) for a in site.arms), _ensure_generator_body(site.default_body))) is not None:
             site = upgraded_y
         checked_arms = () if folds_onto_base else site.arms
         checked_arm_symbols: list[tuple[str, ...]] = [] if folds_onto_base else resolved_arm_symbols
@@ -3508,7 +3533,7 @@ class OwnTypeTestFindingRecipeSynthesizer(FindingEvidenceActionKeysMixin, Findin
             _, _, function = TypeTestDispatchProof.locate_function(snapshot, target, test_line=primary.line)
         except ValueError as error:
             return self.stopped_evaluation(error)
-        req_syms = finding.metrics.tested_symbols if isinstance(finding.metrics, OwnTypeTestMetrics) else ()
+        req_syms = finding.metrics.handle_evaluate_recipe_for_finding()
         pref_names = frozenset(s.rsplit('.', 1)[-1] for s in req_syms)
         cand_lines = tuple(dict.fromkeys(ev.line for ev in finding.evidence))
         line_req_syms = req_syms if len(cand_lines) == 1 else ()
