@@ -164,12 +164,19 @@ class DeclaredSpellings:
             if isinstance(literal, ast.Constant) and isinstance(literal.value, str) and (id(literal) not in exempt): found.setdefault(id(literal), IdentitySite(literal.lineno, literal.value, reading, target))
         for node in ast.walk(tree):
             match node:
-                case ast.Call(func=ast.Name(id=call) | ast.Attribute(attr=call), args=arguments):
-                    if call in self.named_calls:
-                        position = int(call not in {__import__.__name__, importlib.import_module.__name__})
-                        for argument in arguments[position:position + 1]: record(argument, IdentityReading.NAMED_ACCESS, f'{call} by name')
-                    if call in selecting_calls:
-                        for argument in arguments: record(argument, IdentityReading.NAMED_ACCESS, f'family member selected by {call}')
+                case ast.Call(func=func, args=arguments):
+                    match func:
+                        case ast.Name(id=call) | ast.Attribute(attr=call):
+                            if call in self.named_calls:
+                                position = int(call not in {__import__.__name__, importlib.import_module.__name__})
+                                for argument in arguments[position:position + 1]: record(argument, IdentityReading.NAMED_ACCESS, f'{call} by name')
+                            if call in selecting_calls:
+                                for argument in arguments: record(argument, IdentityReading.NAMED_ACCESS, f'family member selected by {call}')
+                    match func:
+                        case ast.Attribute(value=namespace, attr='get' | 'pop' | 'setdefault') if self.namespace_dict(namespace):
+                            for argument in arguments[:1]: record(argument, IdentityReading.NAMED_ACCESS, 'namespace dict by name')
+                case ast.Subscript(value=namespace, slice=key) if self.namespace_dict(namespace):
+                    record(key, IdentityReading.NAMED_ACCESS, 'namespace dict by name')
                 case ast.Compare(left=left, ops=operators, comparators=comparators):
                     for operator, right in zip(operators, comparators, strict=True):
                         match (operator, right):
@@ -178,12 +185,20 @@ class DeclaredSpellings:
                                     if self.kind(side): record(side, IdentityReading.COMPARED_KIND, 'kind compared by spelling')
                             case [ast.In() | ast.NotIn(), ast.Set(elts=items) | ast.Tuple(elts=items) | ast.List(elts=items)]:
                                 for item in filter(self.kind, items): record(item, IdentityReading.COMPARED_KIND, 'kind compared by spelling')
+                            case [ast.In() | ast.NotIn(), namespace] if self.namespace_dict(namespace):
+                                record(left, IdentityReading.NAMED_ACCESS, 'namespace dict by name')
                         left = right
                 case ast.MatchValue(value=value) if self.kind(value): record(value, IdentityReading.COMPARED_KIND, 'kind matched by spelling')
         for spellings, nodes in ((self.unmistakable, ast.walk(tree)), (self.names, TypePositions.literals(tree)), (self.modules, ModulePositions.literals(tree))):
             for node in nodes:
                 if isinstance(node, ast.Constant) and isinstance(node.value, str) and (node.value in spellings): record(node, IdentityReading.NAMED_DECLARATION, spellings[node.value])
         return sorted(found.values(), key=lambda site: site.line)
+    @staticmethod
+    def namespace_dict(node: ast.AST) -> bool:
+        match node:
+            case ast.Attribute(attr='__dict__') | ast.Call(func=ast.Name(id='vars'), args=[_], keywords=[]):
+                return True
+        return False
     def kind(self, node: ast.AST) -> bool: return isinstance(node, ast.Constant) and isinstance(node.value, str) and (self.kind_spelling.fullmatch(node.value) is not None)
 
 class ProductionInventoryMeasure(InventoryMeasure[ModuleDeclarations]):

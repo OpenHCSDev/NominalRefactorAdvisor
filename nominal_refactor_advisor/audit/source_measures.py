@@ -68,19 +68,48 @@ class PlainStrIdAnnotation(PerFileOccurrenceMeasure):
     def occurrences(node):
         return 1
 
+def _namespace_dict_receivers(node: ast.AST) -> tuple[ast.expr, ...]:
+    match node:
+        case ast.Attribute(value=receiver, attr='__dict__') | ast.Call(
+            func=ast.Name(id='vars'), args=[receiver], keywords=[]
+        ):
+            return (receiver,)
+    return ()
+
+
+def _frozen_write_receivers(node: ast.AST) -> tuple[ast.expr, ...]:
+    match node:
+        case ast.Call(
+            func=ast.Attribute(value=ast.Name(id='object'), attr='__setattr__'),
+            args=[receiver, *_],
+        ):
+            return (receiver,)
+        case ast.Call(
+            func=ast.Attribute(
+                value=namespace,
+                attr='update' | 'pop' | 'popitem' | 'clear' | 'setdefault',
+            )
+        ):
+            return _namespace_dict_receivers(namespace)
+        case ast.Subscript(value=namespace, ctx=ast.Store() | ast.Del()):
+            return _namespace_dict_receivers(namespace)
+    return ()
+
+
 def _own_instance_writes(_roots, instance: str):
     _s_found = []
     def _visit(_node):
         match _node:
-            case ast.FunctionDef() | ast.AsyncFunctionDef() as node: pass
-            case ast.Lambda() as node: pass
-            case ast.ClassDef() as node: pass
-            case ast.Call() as node:
-                if FrozenFieldWrite.occurrences(node) and [*map(ast.unparse, node.args[:1])] == [instance]: _s_found.append(node)
-                visit_children(node, _visit)
-            case _: visit_children(_node, _visit)
-    for _item in _roots: _visit(_item)
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.Lambda() | ast.ClassDef():
+                pass
+            case _:
+                if [*map(ast.unparse, _frozen_write_receivers(_node))] == [instance]:
+                    _s_found.append(_node)
+                visit_children(_node, _visit)
+    for _item in _roots:
+        _visit(_item)
     return _s_found
+
 
 class FrozenFieldWrite(CleanChangedLines, PerFileOccurrenceMeasure):
     construction: typing.ClassVar[str] = '__post_init__'
@@ -89,7 +118,7 @@ class FrozenFieldWrite(CleanChangedLines, PerFileOccurrenceMeasure):
         constructing = {id(write) for node in ast.walk(module.tree) for write in cls.constructing(node)}
         return (node for node in ast.walk(module.tree) if id(node) not in constructing)
     @classmethod
-    def constructing(cls, node: ast.AST) -> Iterator[ast.Call]:
+    def constructing(cls, node: ast.AST) -> Iterator[ast.AST]:
         match node:
             case ast.ClassDef(body=members):
                 for member in members:
@@ -99,8 +128,9 @@ class FrozenFieldWrite(CleanChangedLines, PerFileOccurrenceMeasure):
     @staticmethod
     def occurrences(node: ast.AST) -> int:
         match node:
-            case ast.Call(func=ast.Attribute(value=ast.Name(id='object'), attr='__setattr__')): return 1
-        return 0
+            case ast.Call(func=ast.Attribute(value=ast.Name(id='object'), attr='__setattr__')):
+                return 1
+        return len(_frozen_write_receivers(node))
 
 class BannedVocabulary(CleanChangedLines, PerFileOccurrenceMeasure):
     words: typing.ClassVar[tuple[str, ...]] = ('admission', 'admit', 'custody', 'receipt')
