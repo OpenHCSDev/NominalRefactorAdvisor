@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.semantic_match import as_ast
 from typing import Any
 import logging
 from functools import cached_property
@@ -40,6 +41,8 @@ from types import MappingProxyType, ModuleType
 from typing import TYPE_CHECKING, ClassVar, TypeVar, cast
 from uuid import uuid4
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout, open_wal_sqlite
+from nominal_refactor_advisor.declared_root import DeclaredRoot
+from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.codemod_progress import CodemodProgress
 from nominal_refactor_advisor.ast_annotation_types import AstAnnotationResolver, build_ast_resolver_for_files, is_unresolved_any_type
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations, statement_start_line
@@ -658,6 +661,39 @@ class CompilerNamespaceSources:
         build = importlib.import_module('mypy.build')
         modulefinder = importlib.import_module('mypy.modulefinder')
         mtime = cache_policy.seed_filesystem(filesystem, importlib.import_module('mypy.util').hash_digest, canonical, mtime)
+        if canonical:
+            enclosing_repo = DeclaredRoot.enclosing_repo_root(Path(canonical[0][0]))
+            if enclosing_repo:
+                scanned_tops = frozenset((src.module.split('.', 1)[0] for _p, src in canonical))
+                ext_tops: set[str] = set()
+                excluded_roots = scanned_tops | sys.stdlib_module_names
+                for src_path, src in canonical:
+                    raw_src: str | bytes = src.text if src.text else filesystem.read(src_path)
+                    try:
+                        mod_tree = ast.parse(raw_src)
+                    except SyntaxError:
+                        continue
+                    for ast_node in ast.walk(mod_tree):
+                        imp_node = as_ast(ast_node, ast.Import)
+                        if imp_node:
+                            for alias in imp_node.names:
+                                top_nm = alias.name.split('.', 1)[0]
+                                if top_nm and top_nm not in excluded_roots:
+                                    ext_tops.add(top_nm)
+                            continue
+                        imp_from = as_ast(ast_node, ast.ImportFrom)
+                        if imp_from and imp_from.level == 0:
+                            if imp_from.module:
+                                top_from = imp_from.module.split('.', 1)[0]
+                                if top_from and top_from not in excluded_roots:
+                                    ext_tops.add(top_from)
+                stub_view, resolved_tops = InstalledModule.imported_pure_python_stub_root(enclosing_repo, frozenset(ext_tops))
+                if stub_view and stub_view not in options.mypy_path:
+                    options.mypy_path = [*options.mypy_path, stub_view]
+                    ext_opts = {'ignore_errors': True, 'follow_imports': 'silent'}
+                    for r_top in resolved_tops:
+                        options.per_module_options.setdefault(r_top, dict(ext_opts))
+                        options.per_module_options.setdefault(f'{r_top}.*', dict(ext_opts))
         search = modulefinder.compute_search_paths(list(entries), options, build.default_data_dir())
         finder = modulefinder.FindModuleCache(search, filesystem, options, source_set=build.BuildSourceSet(list(entries)))
         roots = frozenset((Path(path) for group in (search.python_path, search.mypy_path, search.package_path, search.typeshed_path) for path in group))

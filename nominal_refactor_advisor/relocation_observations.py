@@ -16,7 +16,7 @@ from nominal_refactor_advisor.ast_field_decoders import TYPE_PARAMETERS, declare
 from nominal_refactor_advisor.ast_projection import AstNameFamily, ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import ABSTRACT_METHOD_DECORATOR, CLASS_METHOD_DECORATOR, OVERLOAD_DECORATOR, PROPERTY_DECORATORS, STATIC_METHOD_DECORATOR, ModuleNominalBindingAuthority, ModuleNominalBindingSnapshot, module_import_aliases
-from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
+from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority, _synthetic_dynamic_class_defs
 from nominal_refactor_advisor.foreign_family import ConditionalBlock, FunctionDefinition, ast_within
 from nominal_refactor_advisor.hidden_imports import top_level_imported_modules
 from nominal_refactor_advisor.observation_families import TypeArgumentResolver
@@ -49,6 +49,10 @@ def scoped_definitions(parsed_module: ParsedModule) -> Iterator[ScopedDefinition
     children = parsed_module.syntax_index.named_scope_children
     for prefix, scope in walk_scopes(parsed_module):
         for nested in ast_within(children[scope], FunctionDefinition): yield ScopedDefinition(f'{prefix}{nested.name}', cast(ast.FunctionDef | ast.AsyncFunctionDef, nested), scope)
+    for stmt in parsed_module.module.body:
+        for syn in _synthetic_dynamic_class_defs(stmt):
+            for member in ast_within(syn.body, FunctionDefinition):
+                yield ScopedDefinition(f'{syn.name}.{member.name}', cast(ast.FunctionDef | ast.AsyncFunctionDef, member), syn)
 
 def scoped_classes(parsed_module: ParsedModule) -> Iterator[tuple[str, ast.ClassDef]]:
     children = parsed_module.syntax_index.named_scope_children

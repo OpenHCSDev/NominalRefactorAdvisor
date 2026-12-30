@@ -1,6 +1,9 @@
 from __future__ import annotations
 from typing import ClassVar
 import ast
+import io
+import re
+import tokenize
 import gc
 import hashlib
 import os
@@ -14,6 +17,7 @@ from abc import ABC, abstractmethod
 from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from metaclass_registry.mro_dispatch import MroDispatch, handles
 from importlib.metadata import PackageNotFoundError, version as package_version
 from nominal_refactor_advisor.analysis import DetectorConfig, ModuleSnapshotAnalysisCacheIdentity, analyze_detector_types, analyze_modules_with_cache, default_detector_types_for_analysis, parse_python_module_roots, sort
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope
@@ -24,9 +28,12 @@ from nominal_refactor_advisor.cache_checkout import checkout_relative_path, rela
 from nominal_refactor_advisor.cache_paths import ParseCacheDirectory, advisor_cache_layout
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjectionFamily, CompactRepositoryPublicExposureIndex
 from nominal_refactor_advisor.class_overlap import top_subpackage
+from nominal_refactor_advisor.class_symbols import _synthetic_dynamic_class_defs
+from nominal_refactor_advisor.semantic_match import as_ast, is_load_context
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.declared_root import DeclaredRoot
+from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 from nominal_refactor_advisor.detectors._near_duplicate_sibling_template import NearDuplicateTemplateModuleFamily, TemplateBlockRecord
 from nominal_refactor_advisor.detectors._orphaned_noop_hook import _no_op
@@ -64,7 +71,6 @@ from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.new_type_errors import start_type_errors_written
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.semantic_match import as_ast
 from nominal_refactor_advisor.planner import build_refactor_plans
 from nominal_refactor_advisor.query_ast_probes import _bare_name_id, _constant_str_values
 from nominal_refactor_advisor.query_index import QueryIndexIdentity, QueryRetentionPolicy, RepositoryQueryIndex
@@ -178,6 +184,103 @@ def unresolved_names_written(repo_root: Path, changed_files: Sequence[str], base
             written.append(UnresolvedNameWritten(diagnostic))
     return tuple(written)
 _ERASED_TYPE_ATOMS: frozenset[str] = frozenset({'Any', 'object', 'typing.Any', 'builtins.object'})
+_EXPLICIT_ANY_ATOMS: frozenset[str] = frozenset({'Any', 'typing.Any'})
+_BINARY_TYPE_PROBES: frozenset[str] = frozenset((probe.__name__ for probe in (isinstance, issubclass)))
+_TYPE_IGNORE_COMMENT_RE = re.compile(r'#\s*type:\s*ignore\b')
+
+
+def _contains_explicit_any_annotation(text: str) -> bool:
+    cleaned = text.strip().strip('\'"')
+    if cleaned in _EXPLICIT_ANY_ATOMS:
+        return True
+    try:
+        parsed = ast.parse(cleaned, mode='eval').body
+    except SyntaxError:
+        return False
+    for sub in ast.walk(parsed):
+        nm = as_ast(sub, ast.Name)
+        if nm and nm.id == 'Any':
+            return True
+        at = as_ast(sub, ast.Attribute)
+        if at and at.attr == 'Any':
+            return True
+    return False
+
+
+def _type_ignore_comment_lines(source: str) -> tuple[int, ...]:
+    if 'type:' not in source:
+        return ()
+    lines: list[int] = []
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+            if tok.type == tokenize.COMMENT and _TYPE_IGNORE_COMMENT_RE.search(tok.string):
+                lines.append(tok.start[0])
+    except (tokenize.TokenError, IndentationError):
+        return tuple(lines)
+    return tuple(lines)
+
+
+def _is_none_constant_expr(expr: ast.expr) -> bool:
+    c_node = as_ast(expr, ast.Constant)
+    return bool(c_node and ast.unparse(c_node) == 'None')
+
+
+def _is_type_none_expr(expr: ast.expr) -> bool:
+    nm = as_ast(expr, ast.Name)
+    if nm and nm.id == 'NoneType':
+        return True
+    call = as_ast(expr, ast.Call)
+    if not call or call.keywords:
+        return False
+    if len(call.args) != 1:
+        return False
+    fn_nm = as_ast(call.func, ast.Name)
+    return bool(fn_nm and fn_nm.id == type.__name__) and _is_none_constant_expr(call.args[0])
+
+
+def _expr_mentions_type_none(expr: ast.expr) -> bool:
+    if _is_type_none_expr(expr):
+        return True
+    tup = as_ast(expr, ast.Tuple)
+    if tup:
+        return any((_expr_mentions_type_none(e) for e in tup.elts))
+    bop = as_ast(expr, ast.BinOp)
+    if bop and as_ast(bop.op, ast.BitOr):
+        return _expr_mentions_type_none(bop.left) or _expr_mentions_type_none(bop.right)
+    return False
+
+
+def _count_none_checks_in_compare(cmp_node: ast.Compare) -> int:
+    hits = 0
+    left: ast.expr = cmp_node.left
+    for op, comp in zip(cmp_node.ops, cmp_node.comparators, strict=True):
+        is_ident = bool(as_ast(op, ast.Is) or as_ast(op, ast.IsNot))
+        left_none = _is_none_constant_expr(left) or _is_type_none_expr(left)
+        comp_none = _is_none_constant_expr(comp) or _is_type_none_expr(comp)
+        if is_ident and (left_none or comp_none):
+            hits += 1
+        left = comp
+    return hits
+
+
+def _ast_stmt_or_expr_lineno(node: ast.AST) -> int:
+    cmp_n = as_ast(node, ast.Compare)
+    if cmp_n:
+        return cmp_n.lineno
+    call_n = as_ast(node, ast.Call)
+    return call_n.lineno if call_n else 0
+
+
+def _is_none_probe_ast_node(node: ast.AST) -> bool:
+    cmp_node = as_ast(node, ast.Compare)
+    if cmp_node and _count_none_checks_in_compare(cmp_node) > 0:
+        return True
+    call_node = as_ast(node, ast.Call)
+    if call_node and len(call_node.args) == 2:
+        fn_nm = as_ast(call_node.func, ast.Name)
+        if fn_nm and fn_nm.id in _BINARY_TYPE_PROBES:
+            return _expr_mentions_type_none(call_node.args[1])
+    return False
 
 def is_erased_type_text(text: str) -> bool:
     return True if (cleaned := text.strip().strip('\'"')) in _ERASED_TYPE_ATOMS else bool((non_none := [p for p in [p.strip() for p in cleaned.split('|')] if p != 'None'])) and all((p in _ERASED_TYPE_ATOMS for p in non_none)) if '|' in cleaned else next((cleaned[len(prefix):-1].strip() in _ERASED_TYPE_ATOMS for prefix in ('Optional[', 'typing.Optional[') if cleaned.startswith(prefix) and cleaned.endswith(']')), False)
@@ -232,20 +335,32 @@ def collect_type_widening_records(*, repo_root: Path, head_modules: Sequence[Par
     base_by_name = {m.module_name: m for m in base_modules if m.module_name in head_changed}
     records: list[TypeWideningRecord] = []
     for mod_name, head_mod in sorted(head_changed.items()):
-        if (base_mod := base_by_name.get(mod_name)) is None:
-            continue
-        base_slots = _collect_annotation_map(base_mod.module, mod_name)
-        head_slots = _collect_annotation_map(head_mod.module, mod_name)
         rel_path = relative_posix_path(head_mod.resolved_file_path, repo_root)
-        for key, (head_ann, head_line) in sorted(head_slots.items()):
-            if (base_entry := base_slots.get(key)) is None:
-                continue
-            base_ann, _base_line = base_entry
-            if base_ann == head_ann:
-                continue
-            if not is_erased_type_text(base_ann) and is_erased_type_text(head_ann):
-                sym_key, slot_label = key
-                records.append(TypeWideningRecord(rel_path=rel_path, line=head_line, symbol_key=sym_key, slot_label=slot_label, before_type=base_ann, after_type=head_ann))
+        is_test = is_test_module_path(rel_path)
+        head_slots = _collect_annotation_map(head_mod.module, mod_name)
+        base_mod = base_by_name.get(mod_name)
+        if base_mod:
+            base_slots = _collect_annotation_map(base_mod.module, mod_name)
+            for key, (head_ann, head_line) in sorted(head_slots.items()):
+                if key not in base_slots:
+                    continue
+                base_ann, _base_line = base_slots[key]
+                if base_ann == head_ann or is_erased_type_text(base_ann):
+                    continue
+                if is_erased_type_text(head_ann):
+                    sym_key, slot_label = key
+                    records.append(TypeWideningRecord(rel_path=rel_path, line=head_line, symbol_key=sym_key, slot_label=slot_label, before_type=base_ann, after_type=head_ann))
+        elif not is_test:
+            for (sym_key, slot_label), (head_ann, head_line) in sorted(head_slots.items()):
+                if _contains_explicit_any_annotation(head_ann):
+                    records.append(TypeWideningRecord(rel_path=rel_path, line=head_line, symbol_key=sym_key, slot_label=slot_label, before_type='<new file declaration>', after_type=head_ann))
+        if not is_test:
+            head_ignores = _type_ignore_comment_lines(head_mod.source)
+            base_ignores = _type_ignore_comment_lines(base_mod.source) if base_mod else ()
+            if len(head_ignores) > len(base_ignores):
+                excess = len(head_ignores) - len(base_ignores)
+                for ig_line in head_ignores[-excess:]:
+                    records.append(TypeWideningRecord(rel_path=rel_path, line=ig_line, symbol_key=mod_name, slot_label='# type: ignore suppression', before_type='<type-checked>', after_type='# type: ignore'))
     if not records:
         return ()
     reader_index = member_reader_index_from_modules(head_modules)
@@ -306,20 +421,39 @@ def _ast_node_digest(node: ast.AST) -> str:
     return hashlib.blake2s(ast.dump(node, include_attributes=False).encode('utf-8'), digest_size=16).hexdigest()
 type _MethodAst = ast.FunctionDef | ast.AsyncFunctionDef
 
+def _as_method_ast(node: ast.AST) -> _MethodAst | None:
+    fn = as_ast(node, ast.FunctionDef)
+    return fn if fn else as_ast(node, ast.AsyncFunctionDef)
+
+def _collect_dynamic_register_origins(module: ParsedModule) -> dict[tuple[str, str], str]:
+    origins: dict[tuple[str, str], str] = {}
+    for stmt in module.module.body:
+        fn_stmt = _as_method_ast(stmt)
+        if not fn_stmt or not fn_stmt.decorator_list:
+            continue
+        for syn in _synthetic_dynamic_class_defs(fn_stmt):
+            for item in syn.body:
+                m_item = _as_method_ast(item)
+                if m_item and m_item.args is fn_stmt.args:
+                    origins[syn.name, m_item.name] = fn_stmt.name
+    return origins
+
 def _collect_top_level_decls(module: ParsedModule) -> tuple[dict[str, tuple[ast.ClassDef, dict[str, _MethodAst]]], dict[str, _MethodAst]]:
     classes: dict[str, tuple[ast.ClassDef, dict[str, _MethodAst]]] = {}
     functions: dict[str, _MethodAst] = {}
 
     def walk(node: ast.AST) -> None:
         if isinstance(node, ast.ClassDef):
-            classes[node.name] = (node, {s.name: s for s in node.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))})
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            functions[node.name] = node
+            classes[node.name] = (node, {m.name: m for s in node.body if (m := _as_method_ast(s))})
+        elif (fn_n := _as_method_ast(node)):
+            functions[fn_n.name] = fn_n
         else:
             for child in ast.iter_child_nodes(node):
                 walk(child)
     for stmt in module.module.body:
         walk(stmt)
+        for syn in _synthetic_dynamic_class_defs(stmt):
+            classes.setdefault(syn.name, (syn, {m.name: m for s in syn.body if (m := _as_method_ast(s))}))
     return (classes, functions)
 
 @dataclass(frozen=True)
@@ -331,10 +465,11 @@ class _RelocatedSymbols:
     verbatim_base_header_classes: frozenset[str]
     contributor_rel_paths_by_head_rel: Mapping[str, frozenset[str]]
     contributor_modules_by_head_module: Mapping[str, frozenset[str]]
+    local_symbol_rewrites_by_rel: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
 
     @classmethod
     def empty(cls) -> _RelocatedSymbols:
-        return cls(head_to_base_fqns={}, relocated_classes=frozenset(), verbatim_classes=frozenset(), verbatim_methods=frozenset(), verbatim_base_header_classes=frozenset(), contributor_rel_paths_by_head_rel={}, contributor_modules_by_head_module={})
+        return cls(head_to_base_fqns={}, relocated_classes=frozenset(), verbatim_classes=frozenset(), verbatim_methods=frozenset(), verbatim_base_header_classes=frozenset(), contributor_rel_paths_by_head_rel={}, contributor_modules_by_head_module={}, local_symbol_rewrites_by_rel={})
 
     @classmethod
     def from_modules(cls, head_modules: ParsedModuleSet, base_modules: ParsedModuleSet, *, repo_root: Path, changed_files: frozenset[str]) -> _RelocatedSymbols:
@@ -342,11 +477,14 @@ class _RelocatedSymbols:
             return cls.empty()
         base_classes_by_mod: dict[str, tuple[str, dict[str, tuple[ast.ClassDef, dict[str, _MethodAst]]]]] = {}
         base_funcs_by_mod: dict[str, tuple[str, dict[str, _MethodAst]]] = {}
+        base_reg_origins_by_mod: dict[str, dict[tuple[str, str], str]] = {}
         for mod in base_modules:
             if (rel := relative_posix_path(mod.resolved_file_path, repo_root)) in changed_files:
                 classes, funcs = _collect_top_level_decls(mod)
                 base_classes_by_mod[mod.module_name] = (rel, classes)
                 base_funcs_by_mod[mod.module_name] = (rel, funcs)
+                if (reg_origins := _collect_dynamic_register_origins(mod)):
+                    base_reg_origins_by_mod[mod.module_name] = reg_origins
         head_classes_by_mod: dict[str, tuple[str, dict[str, tuple[ast.ClassDef, dict[str, _MethodAst]]]]] = {}
         head_funcs_by_mod: dict[str, tuple[str, dict[str, _MethodAst]]] = {}
         for mod in head_modules:
@@ -448,13 +586,40 @@ class _RelocatedSymbols:
                 head_to_base_fqns[f'{head_mod}.{name}'] = f'{base_mod}.{name}'
                 contrib_rel[head_rel].add(base_rel)
                 contrib_mod[head_mod].add(base_mod)
-        return cls(head_to_base_fqns=head_to_base_fqns, relocated_classes=frozenset(relocated_classes), verbatim_classes=frozenset(verbatim_classes), verbatim_methods=frozenset(verbatim_methods), verbatim_base_header_classes=frozenset(verbatim_base_header_classes), contributor_rel_paths_by_head_rel={k: frozenset(v) for k, v in contrib_rel.items()}, contributor_modules_by_head_module={k: frozenset(v) for k, v in contrib_mod.items()})
+        local_rewrites: dict[str, dict[str, str]] = defaultdict(dict)
+        for head_mod, reg_origins in base_reg_origins_by_mod.items():
+            head_rel, head_cls_map = head_classes_by_mod.get(head_mod, ('', {}))
+            for (cls_name, meth_name), orig_fn in reg_origins.items():
+                if cls_name in head_cls_map and meth_name in head_cls_map[cls_name][1]:
+                    head_to_base_fqns[f'{head_mod}.{cls_name}.{meth_name}'] = f'{head_mod}.{orig_fn}'
+                    if head_rel:
+                        local_rewrites[head_rel][f'{cls_name}.{meth_name}'] = orig_fn
+                        local_rewrites[head_rel][f'{meth_name}:'] = f'{orig_fn}:'
+        return cls(head_to_base_fqns=head_to_base_fqns, relocated_classes=frozenset(relocated_classes), verbatim_classes=frozenset(verbatim_classes), verbatim_methods=frozenset(verbatim_methods), verbatim_base_header_classes=frozenset(verbatim_base_header_classes), contributor_rel_paths_by_head_rel={k: frozenset(v) for k, v in contrib_rel.items()}, contributor_modules_by_head_module={k: frozenset(v) for k, v in contrib_mod.items()}, local_symbol_rewrites_by_rel={k: dict(v) for k, v in local_rewrites.items()})
+
+    def _rewrite_local_symbol(self, file_path: str, text: str) -> str:
+        updated = self._rewrite_fqns(text)
+        for new_tok, old_tok in sorted(self.local_symbol_rewrites_by_rel.get(file_path, {}).items(), key=lambda item: len(item[0]), reverse=True):
+            if new_tok.endswith(':') and updated.startswith(new_tok):
+                updated = f'{old_tok}{updated[len(new_tok):]}'
+            elif updated == new_tok:
+                updated = old_tok
+        return updated
+
+    def _rewritten_local_delta_key(self, file_path: str, head_key: tuple[str, ...]) -> tuple[str, ...] | None:
+        if not file_path or not self.local_symbol_rewrites_by_rel.get(file_path):
+            return None
+        rewritten = tuple((self._rewrite_local_symbol(file_path, part) for part in head_key))
+        return rewritten if rewritten != head_key else None
 
     def candidate_base_delta_keys(self, finding: RefactorFinding, head_key: tuple[str, ...]) -> tuple[tuple[str, ...], ...]:
         candidates: list[tuple[str, ...]] = []
+        primary = finding.primary_evidence
         if self.head_to_base_fqns and (rewritten_fqn := tuple((self._rewrite_fqns(part) for part in head_key))) != head_key:
             candidates.append(rewritten_fqn)
-        if (primary := finding.primary_evidence) is not None and (contrib_rels := self.contributor_rel_paths_by_head_rel.get(primary.file_path)):
+        if primary and (rewritten_loc := self._rewritten_local_delta_key(primary.file_path, head_key)):
+            candidates.append(rewritten_loc)
+        if primary is not None and (contrib_rels := self.contributor_rel_paths_by_head_rel.get(primary.file_path)):
             head_mod = next((part for part in head_key if part in self.contributor_modules_by_head_module), '')
             contrib_mods = self.contributor_modules_by_head_module.get(head_mod, frozenset()) if head_mod else frozenset()
             for base_rel in sorted(contrib_rels):
@@ -472,7 +637,7 @@ class _RelocatedSymbols:
 
     def candidate_evidence_keys(self, file_path: str, symbol: str) -> tuple[tuple[str, str], ...]:
         candidates: list[tuple[str, str]] = [(file_path, symbol)]
-        if (rewritten_sym := self._rewrite_fqns(symbol)) != symbol:
+        if (rewritten_sym := self._rewrite_local_symbol(file_path, symbol)) != symbol:
             candidates.append((file_path, rewritten_sym))
         for base_rel in sorted(self.contributor_rel_paths_by_head_rel.get(file_path, frozenset())):
             candidates.append((base_rel, symbol))
@@ -689,43 +854,83 @@ def _edges_absent_from_untouched_subpackages(candidate_edges: frozenset[str], mo
             return ()
     return tuple(sorted(remaining))
 
+class _ModuleCouplingProbe(MroDispatch):
+    _EXACT_TYPE_PROBE: ClassVar[str] = type.__name__
+    _SUBCLASSES_ATTR: ClassVar[str] = type.__subclasses__.__name__
+    _CLASS_ATTR: ClassVar[str] = '__class__'
+
+    def __init__(self) -> None:
+        self.class_defs = 0
+        self.none_checks = 0
+        self.type_checks = 0
+        self.edges: set[str] = set()
+        self.module_name = ''
+
+    @handles(ast.ClassDef)
+    def record_class(self, _node: ast.ClassDef) -> None:
+        self.class_defs += 1
+
+    @handles(ast.Compare)
+    def record_compare(self, node: ast.Compare) -> None:
+        self.none_checks += _count_none_checks_in_compare(node)
+
+    @handles(ast.Call)
+    def record_call(self, node: ast.Call) -> None:
+        match node.func:
+            case ast.Name(id=fn_id) if fn_id in _BINARY_TYPE_PROBES and len(node.args) == 2:
+                self.type_checks += 1
+                if _expr_mentions_type_none(node.args[1]):
+                    self.none_checks += 1
+            case ast.Name(id=fn_id) if fn_id == self._EXACT_TYPE_PROBE and len(node.args) == 1 and (not node.keywords):
+                if not _is_none_constant_expr(node.args[0]):
+                    self.type_checks += 1
+            case ast.Attribute(attr=attr_name) if attr_name == self._SUBCLASSES_ATTR:
+                self.type_checks += 1
+
+    @handles(ast.Attribute)
+    def record_attribute(self, node: ast.Attribute) -> None:
+        if node.attr == self._CLASS_ATTR and is_load_context(node.ctx):
+            self.type_checks += 1
+
+    @handles(ast.Import)
+    def record_import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            if (edge := _cross_subpackage_edge(self.module_name, alias.name)):
+                self.edges.add(edge)
+
+    @handles(ast.ImportFrom)
+    def record_import_from(self, node: ast.ImportFrom) -> None:
+        if node.level == 0 and (edge := _cross_subpackage_edge(self.module_name, node.module or '')):
+            self.edges.add(edge)
+
+
 def _measure_changed_modules(modules: ParsedModuleSet, target_paths: frozenset[str]) -> tuple[int, int, int, frozenset[str]]:
     from nominal_refactor_advisor.class_symbols import _synthetic_dynamic_class_defs
-    class_defs = none_checks = type_checks = 0
-    edges: set[str] = set()
+    probe = _ModuleCouplingProbe()
     for module in modules:
         if module.resolved_file_path not in target_paths:
             continue
-        mod_name = module.module_name
+        probe.module_name = module.module_name
         seen_top_cls: set[str] = set()
         for stmt in module.module.body:
-            if isinstance(stmt, ast.ClassDef):
-                seen_top_cls.add(stmt.name)
+            if (cls_stmt := as_ast(stmt, ast.ClassDef)):
+                seen_top_cls.add(cls_stmt.name)
             else:
                 for syn in _synthetic_dynamic_class_defs(stmt):
                     if syn.name not in seen_top_cls:
                         seen_top_cls.add(syn.name)
-                        class_defs += 1
+                        probe.class_defs += 1
         for node in ast.walk(module.module):
-            if isinstance(node, ast.ClassDef):
-                class_defs += 1
-            elif isinstance(node, ast.Compare):
-                left: ast.expr = node.left
-                for op, comp in zip(node.ops, node.comparators, strict=True):
-                    if isinstance(op, (ast.Is, ast.IsNot)) and (isinstance(left, ast.Constant) and left.value is None or (isinstance(comp, ast.Constant) and comp.value is None)):
-                        none_checks += 1
-                    left = comp
-            elif isinstance(node, ast.Call):
-                if isinstance(node.func, ast.Name) and node.func.id in {'isinstance', 'issubclass', 'type'}:
-                    type_checks += 1
-            elif isinstance(node, ast.Import):
-                for alias in node.names:
-                    if (edge := _cross_subpackage_edge(mod_name, alias.name)) is not None:
-                        edges.add(edge)
-            elif isinstance(node, ast.ImportFrom) and node.level == 0:
-                if (edge := _cross_subpackage_edge(mod_name, node.module or '')) is not None:
-                    edges.add(edge)
-    return (class_defs, none_checks, type_checks, frozenset(edges))
+            probe.dispatch_sync(node)
+    return (probe.class_defs, probe.none_checks, probe.type_checks, frozenset(probe.edges))
+
+
+def _count_changed_type_ignores(modules: ParsedModuleSet, target_paths: frozenset[str]) -> int:
+    total = 0
+    for module in modules:
+        if module.resolved_file_path in target_paths:
+            total += len(_type_ignore_comment_lines(module.source))
+    return total
 
 @dataclass(frozen=True)
 class StructuralCouplingDelta:
@@ -734,6 +939,7 @@ class StructuralCouplingDelta:
     ast_node_delta: int = 0
     none_check_delta: int = 0
     type_check_delta: int = 0
+    type_ignore_delta: int = 0
     new_cross_package_edges: tuple[str, ...] = ()
     removed_cross_package_edges: tuple[str, ...] = ()
 
@@ -743,10 +949,12 @@ class StructuralCouplingDelta:
         target_paths = frozenset((str((resolved_root / rel_path).resolve()) for rel_path in changed_files))
         head_classes, head_none, head_type, head_edges = _measure_changed_modules(head_modules, target_paths)
         base_classes, base_none, base_type, base_edges = _measure_changed_modules(base_modules, target_paths)
+        head_ignores = _count_changed_type_ignores(head_modules, target_paths)
+        base_ignores = _count_changed_type_ignores(base_modules, target_paths)
         new_edges = _edges_absent_from_untouched_subpackages(head_edges - base_edges, base_modules, target_paths)
         removed_edges = _edges_absent_from_untouched_subpackages(base_edges - head_edges, head_modules, target_paths)
-        effective_size_delta = size_delta if size_delta is not None else compute_changed_code_size_delta(repo_root=repo_root, head_modules=head_modules, base_modules=base_modules, changed_files=changed_files)
-        return cls(class_delta=head_classes - base_classes, loc_delta=effective_size_delta.loc_delta, ast_node_delta=effective_size_delta.ast_node_delta, none_check_delta=head_none - base_none, type_check_delta=head_type - base_type, new_cross_package_edges=new_edges, removed_cross_package_edges=removed_edges)
+        effective_size_delta = size_delta if size_delta else compute_changed_code_size_delta(repo_root=repo_root, head_modules=head_modules, base_modules=base_modules, changed_files=changed_files)
+        return cls(class_delta=head_classes - base_classes, loc_delta=effective_size_delta.loc_delta, ast_node_delta=effective_size_delta.ast_node_delta, none_check_delta=head_none - base_none, type_check_delta=head_type - base_type, type_ignore_delta=head_ignores - base_ignores, new_cross_package_edges=new_edges, removed_cross_package_edges=removed_edges)
 
     def shows_class_inflation(self, *, gone_count: int) -> bool:
         return self.class_delta >= 3 and self.none_check_delta > 0 or (gone_count > 0 and self.class_delta >= 3 and (self.none_check_delta >= 0) and (self.type_check_delta >= 0))
@@ -1948,7 +2156,7 @@ def _top_none_check_growth_location(head_modules: ParsedModuleSet, base_modules:
         if (diff := (h_none - b_none)) > best_delta:
             best_delta = diff
             best_rel = rel
-            best_line = next((n.lineno for n in ast.walk(head_mod.module) if isinstance(n, ast.Compare) and any((isinstance(op, (ast.Is, ast.IsNot)) for op in n.ops)) and any((isinstance(v, ast.Constant) and v.value is None for v in (n.left, *n.comparators)))), 1)
+            best_line = next((ln for n in ast.walk(head_mod.module) if _is_none_probe_ast_node(n) and (ln := _ast_stmt_or_expr_lineno(n))), 1)
     return SourceLocation(best_rel, best_line, best_rel)
 
 @dataclass(frozen=True)

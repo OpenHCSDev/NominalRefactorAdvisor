@@ -10,10 +10,42 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.extract_predicate import narrowing_loss_sites
 from nominal_refactor_advisor.refactors.sibling_predicate import class_body_collector_visit, _has_skipped_decorator, _is_bool_literal, _is_dunder, _is_none_literal, _iter_method_predicates, _name_only, _terminal_name
 from nominal_refactor_advisor.relocation_observations import ScopedDefinition, function_nodes, optional_annotation, scoped_definitions
+from nominal_refactor_advisor.semantic_match import as_ast
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 _MIN_OPTIONAL_PARAMS = 2
 _MIN_SIBLING_PREDICATE_METHODS = 3
 _RECEIVER_NAMES = frozenset({'self', 'cls'})
+
+def _paired_has_presence_sentinels(cls_node: ast.ClassDef) -> list[tuple[str, str, int]]:
+    if any((_terminal_name(b) == 'Protocol' for b in cls_node.bases)):
+        return []
+    has_flags: list[tuple[str, str, int]] = []
+    defaulted_slots: list[str] = []
+    for stmt in cls_node.body:
+        ann = as_ast(stmt, ast.AnnAssign)
+        if not ann or not ann.value:
+            continue
+        tgt = as_ast(ann.target, ast.Name)
+        if not tgt:
+            continue
+        fname = tgt.id
+        if fname.startswith('has_') and len(fname) > 4:
+            if _terminal_name(ann.annotation) == 'bool' and ast.unparse(ann.value) == 'False':
+                has_flags.append((fname, fname[4:], ann.lineno))
+                continue
+        defaulted_slots.append(fname)
+    if len(has_flags) < 2 or not defaulted_slots:
+        return []
+    pairs: list[tuple[str, str, int]] = []
+    for flag_nm, stem, ln in has_flags:
+        companion = next(
+            (slot for slot in defaulted_slots if slot == stem or slot.startswith(f'{stem}_') or slot.endswith(f'_{stem}')),
+            '',
+        )
+        if companion:
+            pairs.append((flag_nm, companion, ln))
+    return pairs
+
 
 def _mode_bag_signature(defn: ScopedDefinition) -> tuple[ScopedDefinition, frozenset[str], frozenset[str]] | None:
     fn = defn.node
@@ -255,7 +287,7 @@ class ManufacturedAbsenceDetector(PerModuleIssueDetector):
         (ObservationTag.ATTRIBUTE_PROBE, ObservationTag.BRANCH_DISPATCH),
     )
     def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
-        if is_test_module_path(module.file_path) or 'None' not in module.source:
+        if is_test_module_path(module.file_path) or ('None' not in module.source and 'has_' not in module.source):
             return []
         findings: list[RefactorFinding] = []
         class_map_attrs: dict[int, dict[str, str]] = {}
@@ -403,4 +435,19 @@ class ManufacturedAbsenceDetector(PerModuleIssueDetector):
                         f'split into nominal state subtypes or initialize the required collaborator up front.',
                         tuple(ev),
                     ))
+        if 'has_' in module.source:
+            for node_c in ast.walk(module.module):
+                cls_c = as_ast(node_c, ast.ClassDef)
+                if not cls_c:
+                    continue
+                sentinel_pairs = _paired_has_presence_sentinels(cls_c)
+                if len(sentinel_pairs) < 2:
+                    continue
+                cls_sym_c = f'{module.module_name}.{cls_c.name}'
+                pair_desc = ', '.join((f'`{fl}`/`{sl}`' for fl, sl, _ln in sentinel_pairs[:4]))
+                ev_c = tuple((SourceLocation(file_path=module.file_path, line=ln, symbol=f'{cls_sym_c}.{fl}') for fl, _sl, ln in sentinel_pairs[:4]))
+                findings.append(self.build_finding(
+                    f'`{cls_sym_c}` encodes manufactured absence via {len(sentinel_pairs)} paired `has_*` boolean presence flags and dummy-default value slots ({pair_desc}) to dodge `None` (Paper1 Thm 4.6; IDEN-3): split into distinct nominal value subtypes instead of a multi-flag tagged-union carrier.',
+                    ev_c,
+                ))
         return findings

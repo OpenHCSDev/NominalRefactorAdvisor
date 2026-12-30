@@ -10,6 +10,7 @@ from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
 from nominal_refactor_advisor.module_node_index import ScopedImportBindings
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
+from nominal_refactor_advisor.semantic_match import as_ast
 
 @dataclass(frozen=True)
 class _InnerScopeBoundNameSuperset(ParsedModuleFact):
@@ -99,6 +100,8 @@ def _const_ident(node: ast.expr | None) -> str:
     return ''
 
 _LAMBDA_METHOD_DECORATORS: frozenset[str] = frozenset({'property', 'cached_property', 'classmethod', 'staticmethod', 'abstractmethod'})
+_PLACEHOLDER_EXPR_TEXTS: frozenset[str] = frozenset({'None', '...'})
+_ANN_KW_KEYS: frozenset[str] = frozenset({'_ann', '_annotations'})
 
 def _unwrap_single_lambda_decorator(expr: ast.expr) -> tuple[str, ast.expr] | None:
     match expr:
@@ -108,6 +111,36 @@ def _unwrap_single_lambda_decorator(expr: ast.expr) -> tuple[str, ast.expr] | No
                 return (dec_name, inner)
     return None
 
+def _final_tuple_subscript_elts(lam_body: ast.expr) -> list[ast.expr]:
+    sub = as_ast(lam_body, ast.Subscript)
+    if not sub:
+        return []
+    tup = as_ast(sub.value, ast.Tuple)
+    if not tup or len(tup.elts) < 2:
+        return []
+    try:
+        raw_idx = ast.literal_eval(sub.slice)
+    except (ValueError, SyntaxError):
+        return []
+    if raw_idx is True or raw_idx is False:
+        return []
+    n_elts = len(tup.elts)
+    if raw_idx not in range(-n_elts, n_elts):
+        return []
+    sel_idx = raw_idx if raw_idx >= 0 else n_elts + raw_idx
+    return list(tup.elts) if sel_idx == n_elts - 1 else []
+
+def _unpack_lambda_body_stmts(lam_body: ast.expr, is_abs_stub: bool, template: ast.stmt) -> list[ast.stmt]:
+    if is_abs_stub:
+        return [ast.copy_location(ast.Expr(value=ast.Constant(value=Ellipsis)), template)]
+    seq_elts = _final_tuple_subscript_elts(lam_body)
+    if not seq_elts:
+        return [ast.copy_location(ast.Return(value=lam_body), template)]
+    stmts: list[ast.stmt] = [ast.copy_location(ast.Expr(value=e), template) for e in seq_elts[:-1]]
+    if ast.unparse(seq_elts[-1]) != 'None':
+        stmts.append(ast.copy_location(ast.Return(value=seq_elts[-1]), template))
+    return stmts
+
 def _lambda_to_method_def(name: str, val: ast.expr, template: ast.stmt) -> ast.FunctionDef | None:
     dec_names: list[str] = []
     cur: ast.expr = val
@@ -116,10 +149,10 @@ def _lambda_to_method_def(name: str, val: ast.expr, template: ast.stmt) -> ast.F
         cur = unwrapped[1]
     match cur:
         case ast.Lambda(args=lam_args, body=lam_body):
-            is_abs_stub = 'abstractmethod' in dec_names and ast.unparse(lam_body) in ('None', '...')
-            body_stmt: ast.stmt = ast.Expr(value=ast.Constant(value=Ellipsis)) if is_abs_stub else ast.Return(value=lam_body)
+            is_abs_stub = 'abstractmethod' in dec_names and ast.unparse(lam_body) in _PLACEHOLDER_EXPR_TEXTS
+            body_stmts = _unpack_lambda_body_stmts(lam_body, is_abs_stub, template)
             decs: list[ast.expr] = [ast.copy_location(ast.Name(id=d, ctx=ast.Load()), template) for d in dec_names]
-            return ast.copy_location(ast.FunctionDef(name=name, args=lam_args, body=[ast.copy_location(body_stmt, template)], decorator_list=decs, returns=None, type_params=[]), template)
+            return ast.copy_location(ast.FunctionDef(name=name, args=lam_args, body=body_stmts, decorator_list=decs, returns=None, type_params=[]), template)
     return None
 
 def _dict_literal_assigns(node: ast.expr, template: ast.stmt) -> list[ast.stmt]:
@@ -343,8 +376,7 @@ def _synthetic_dynamic_class_def(statement: ast.stmt) -> ast.ClassDef | None:
                     break
         if fields_expr is not None: body.extend(_make_dataclass_field_stmts(fields_expr, statement))
         if 'namespace' in kw_by_name: body.extend(_dict_literal_assigns(kw_by_name['namespace'], statement))
-        if '_annotations' in kw_by_name and isinstance(kw_by_name['_annotations'], ast.Dict):
-            body.extend((ast.copy_location(ast.AnnAssign(target=ast.Name(id=k.value, ctx=ast.Store()), annotation=v, value=None, simple=1), statement) for k, v in zip(kw_by_name['_annotations'].keys, kw_by_name['_annotations'].values) if isinstance(k, ast.Constant) and isinstance(k.value, str) and k.value.isidentifier() and (v is not None)))
+        _append_ann_mapping_stmts(body, _pair_value(_keyword_pairs(call.keywords), _ANN_KW_KEYS), statement)
         skip_kw = frozenset({'_bases', 'bases', 'fields', '_fields', 'namespace', '_namespace', 'module', '_module', '_kwds', '_class_kw', '_annotations', '_ann', 'frozen', '_frozen', 'slots', '_slots', 'kw_only', '_kw_only', 'eq', '_eq', 'order', '_order', 'repr', '_repr', 'init', '_init', 'match_args', '_match_args', 'unsafe_hash', '_unsafe_hash', 'weakref_slot', '_weakref_slot', 'doc', '_doc', 'declared_name', '_declared_name', 'affix', '_affix', 'abstract', '_abstract'})
         for kw in call.keywords:
             if kw.arg is not None and kw.arg not in skip_kw and kw.arg.isidentifier():
@@ -372,7 +404,7 @@ def _synthetic_from_dict_pairs(
     bases_expr = _pair_value(pairs, frozenset({'_bases', 'bases'}))
     bases = _expr_tuple(bases_expr) if bases_expr else list(default_bases)
     body: list[ast.stmt] = list(field_stmts)
-    _append_ann_mapping_stmts(body, _pair_value(pairs, frozenset({'_ann', '_annotations'})), template)
+    _append_ann_mapping_stmts(body, _pair_value(pairs, _ANN_KW_KEYS), template)
     for mk, mv in pairs:
         if mk not in _DYNAMIC_META_KEYS and mk.isidentifier():
             mdef = _lambda_to_method_def(mk, mv, template)
@@ -421,11 +453,68 @@ def _synthetic_register_decorator_classes(statement: ast.FunctionDef | ast.Async
                     for dn in _REGISTER_KIND_MAP[kind_name]:
                         m_decs.append(ast.copy_location(ast.Name(id=dn, ctx=ast.Load()), statement))
                 fn_cls = ast.AsyncFunctionDef if isinstance(statement, ast.AsyncFunctionDef) else ast.FunctionDef
-                real_body = [b for b in syn_cls.body if not isinstance(b, ast.Pass)]
-                real_body.append(ast.copy_location(fn_cls(name=meth_nm, args=statement.args, body=list(statement.body), decorator_list=m_decs, returns=statement.returns, type_params=list(statement.type_params)), statement))
+                real_body = [b for b in syn_cls.body if not as_ast(b, ast.Pass)]
+                m_body = _normalize_abstract_method_body(statement.body, m_decs, statement)
+                real_body.append(ast.copy_location(fn_cls(name=meth_nm, args=statement.args, body=m_body, decorator_list=m_decs, returns=statement.returns, type_params=list(statement.type_params)), statement))
                 syn_cls.body = real_body
         out.append(syn_cls)
     return tuple(out)
+
+
+def _is_placeholder_stmt(st: ast.stmt) -> bool:
+    if as_ast(st, ast.Pass):
+        return True
+    if (ret := as_ast(st, ast.Return)):
+        return not ret.value or ast.unparse(ret.value) in _PLACEHOLDER_EXPR_TEXTS
+    if (ex := as_ast(st, ast.Expr)):
+        return ast.unparse(ex.value) in _PLACEHOLDER_EXPR_TEXTS
+    return False
+
+
+def _normalize_abstract_method_body(
+    raw_body: Sequence[ast.stmt],
+    decs: Sequence[ast.expr],
+    template: ast.stmt,
+) -> list[ast.stmt]:
+    if not any(ast.unparse(d) == 'abstractmethod' for d in decs):
+        return list(raw_body)
+    body_list = list(raw_body)
+    doc_prefix: list[ast.stmt] = []
+    if body_list and (ex0 := as_ast(body_list[0], ast.Expr)):
+        c0 = as_ast(ex0.value, ast.Constant)
+        if c0 and _const_ident(c0) != '' or (c0 and ast.unparse(c0).startswith(("'", '"'))):
+            doc_prefix = [body_list[0]]
+            body_list = body_list[1:]
+    if not body_list or (len(body_list) == 1 and _is_placeholder_stmt(body_list[0])):
+        return [*doc_prefix, ast.copy_location(ast.Expr(value=ast.Constant(value=Ellipsis)), template)]
+    return list(raw_body)
+
+
+def _plural_name_list_elts(node: ast.expr) -> Sequence[ast.expr]:
+    if (tup := as_ast(node, ast.Tuple)):
+        return tup.elts
+    if (lst := as_ast(node, ast.List)):
+        return lst.elts
+    return ()
+
+
+def _synthetic_plural_marker_classes(
+    call: ast.Call,
+    callee: str,
+    statement: ast.stmt,
+) -> tuple[ast.ClassDef, ...]:
+    if 'marker' not in callee or len(call.args) < 2:
+        return ()
+    elts = _plural_name_list_elts(call.args[1])
+    if not elts:
+        return ()
+    pairs = _keyword_pairs(call.keywords)
+    built = [
+        _synthetic_from_dict_pairs(nm, pairs, (), (), False, statement)
+        for e in elts
+        if (nm := _const_ident(e))
+    ]
+    return tuple(built)
 
 
 def _synthetic_dynamic_class_defs(statement: ast.stmt) -> tuple[ast.ClassDef, ...]:
@@ -484,6 +573,9 @@ def _synthetic_dynamic_class_defs(statement: ast.stmt) -> tuple[ast.ClassDef, ..
                     multi_rec.append(_synthetic_from_dict_pairs(k_nm, pairs, (), _make_dataclass_field_stmts(f_expr, statement), True, statement))
                 if multi_rec:
                     return tuple(multi_rec)
+        marker_out = _synthetic_plural_marker_classes(call, callee, statement)
+        if marker_out:
+            return marker_out
     synth = _synthetic_dynamic_class_def(statement)
     return (synth,) if synth else ()
 

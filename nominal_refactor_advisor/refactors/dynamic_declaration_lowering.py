@@ -10,11 +10,18 @@ import difflib
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import singledispatch
 from typing import ClassVar
 
 from nominal_refactor_advisor.ast_tools import ParsedModule, rewrite_ast
+from nominal_refactor_advisor.class_index import (
+    CompactClassFamilyIndex,
+    CompactIndexedClass,
+)
 from nominal_refactor_advisor.class_symbols import (
     _factory_callee_name,
+    _is_placeholder_stmt,
+    _lambda_to_method_def,
     _synthetic_dynamic_class_defs,
 )
 from nominal_refactor_advisor.codemod_paths import SourcePathCandidateSet, SourcePathResolutionAuthority
@@ -36,6 +43,7 @@ _FACTORY_IMPORT_NAMES: frozenset[str] = frozenset({
     'declare_member',
     'declare_members',
     'declare_record',
+    'declare_markers',
     'declare_records',
     'declare_dataclass_member',
     'declare_dataclass_members',
@@ -52,9 +60,14 @@ _HELPER_IMPORT_LINES: tuple[tuple[str, str], ...] = (
     ('abstractmethod', 'from abc import abstractmethod\n'),
     ('cached_property', 'from functools import cached_property\n'),
     ('Self', 'from typing import Self\n'),
+    ('Callable', 'from collections.abc import Callable\n'),
+    ('TYPE_CHECKING', 'from typing import TYPE_CHECKING\n'),
 )
 
 _DOC_KEYWORD_NAMES: frozenset[str] = frozenset({'_doc', 'doc'})
+_METHOD_DEC_HELPERS: frozenset[str] = frozenset({'abstractmethod', 'cached_property'})
+_UNRESOLVED_DEFAULT_TYPES: frozenset[str] = frozenset({'None', 'tuple[()]'})
+_BOOL_LITERAL_BY_TEXT: dict[str, bool] = {'True': True, 'False': False}
 
 
 def _as_any_func(node: ast.stmt) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
@@ -199,6 +212,15 @@ def _render_decorated_register_method(
     src_lines: Sequence[str],
 ) -> list[str]:
     out: list[str] = [f'    @{ast.unparse(dec)}\n' for dec in synth_fn.decorator_list]
+    is_abs = any(ast.unparse(d) == 'abstractmethod' for d in synth_fn.decorator_list)
+    if is_abs and len(synth_fn.body) <= 2:
+        last_ex = as_ast(synth_fn.body[-1], ast.Expr) if synth_fn.body else None
+        if last_ex and ast.unparse(last_ex.value) == '...':
+            unp_abs = ast.unparse(synth_fn).splitlines()
+            compact_abs = _compact_one_line_method_lines(unp_abs)
+            if compact_abs is not None:
+                return compact_abs
+            return [f'    {ln}\n' for ln in unp_abs]
     def_line_idx = orig_fn.lineno - 1
     end_line_idx = orig_fn.end_lineno or orig_fn.lineno
     raw_fn_lines = list(src_lines[def_line_idx:end_line_idx])
@@ -278,7 +300,7 @@ def _render_synthetic_class_lines(
             if s_fn.args is orig_reg_fn.args:
                 for dec in s_fn.decorator_list:
                     ds = ast.unparse(dec)
-                    if ds in ('abstractmethod', 'cached_property'):
+                    if ds in _METHOD_DEC_HELPERS:
                         needed_helpers.add(ds)
                 if any((nm := as_ast(sub, ast.Name)) and nm.id == 'Self' for sub in ast.walk(s_fn)):
                     needed_helpers.add('Self')
@@ -288,6 +310,8 @@ def _render_synthetic_class_lines(
         unp = ast.unparse(render_st)
         if 'ClassVar[' in unp:
             needed_helpers.add('ClassVar')
+        if 'Callable[' in unp:
+            needed_helpers.add('Callable')
         if '@abstractmethod' in unp:
             needed_helpers.add('abstractmethod')
         if '@cached_property' in unp:
@@ -323,6 +347,24 @@ def _slice_multi_factory_statement(
     call = _stmt_call(stmt)
     if not call:
         return [f'{ast.unparse(stmt)}\n']
+    callee = _factory_callee_name(call.func) or ''
+    if 'marker' in callee and len(call.args) >= 2:
+        seq_node = as_ast(call.args[1], ast.Tuple) or as_ast(call.args[1], ast.List)
+        if seq_node:
+            kept_elts: list[ast.expr] = []
+            kept_m_order: list[str] = []
+            for elt in seq_node.elts:
+                nm = _string_constant(elt) or ''
+                if nm in kept_names:
+                    kept_elts.append(elt)
+                    kept_m_order.append(nm)
+            new_m_args = list(call.args)
+            new_m_args[1] = ast.Tuple(elts=kept_elts, ctx=ast.Load())
+            new_m_call = ast.Call(func=call.func, args=new_m_args, keywords=list(call.keywords))
+            if as_ast(stmt, ast.Assign):
+                m_lhs = f'{kept_m_order[0]},' if len(kept_m_order) == 1 else ', '.join(kept_m_order)
+                return [f'{m_lhs} = {ast.unparse(new_m_call)}\n']
+            return [f'{ast.unparse(new_m_call)}\n']
     dict_idx = _find_multi_factory_dict_idx(call)
     if dict_idx < 0:
         return [f'{ast.unparse(stmt)}\n']
@@ -385,6 +427,445 @@ def prune_unused_factory_imports(source: str, file_path: str) -> str:
     return ''.join(lines)
 
 
+
+
+@singledispatch
+def _literal_scalar_type(_val: object) -> str:
+    return ''
+
+
+@_literal_scalar_type.register(bool)
+def _(_val: bool) -> str:
+    return 'bool'
+
+
+@_literal_scalar_type.register(int)
+def _(_val: int) -> str:
+    return 'int'
+
+
+@_literal_scalar_type.register(float)
+def _(_val: float) -> str:
+    return 'float'
+
+
+@_literal_scalar_type.register(str)
+def _(_val: str) -> str:
+    return 'str'
+
+
+@_literal_scalar_type.register(bytes)
+def _(_val: bytes) -> str:
+    return 'bytes'
+
+
+def _module_static_bool_constants(tree: ast.Module) -> dict[str, bool]:
+    consts: dict[str, bool] = {}
+    for st in tree.body:
+        asgn = as_ast(st, ast.Assign)
+        if asgn and len(asgn.targets) == 1:
+            t_nm = as_ast(asgn.targets[0], ast.Name)
+            c_val = as_ast(asgn.value, ast.Constant)
+            if t_nm and c_val:
+                c_txt = ast.unparse(c_val)
+                if c_txt in _BOOL_LITERAL_BY_TEXT:
+                    consts[t_nm.id] = _BOOL_LITERAL_BY_TEXT[c_txt]
+        ann = as_ast(st, ast.AnnAssign)
+        if ann and ann.value:
+            t_nm2 = as_ast(ann.target, ast.Name)
+            c_val2 = as_ast(ann.value, ast.Constant)
+            if t_nm2 and c_val2:
+                c_txt2 = ast.unparse(c_val2)
+                if c_txt2 in _BOOL_LITERAL_BY_TEXT:
+                    consts[t_nm2.id] = _BOOL_LITERAL_BY_TEXT[c_txt2]
+    return consts
+
+
+def _normalize_pep681_dataclass_decorators(syn: ast.ClassDef, bool_consts: Mapping[str, bool]) -> bool:
+    for dec in syn.decorator_list:
+        d_call = as_ast(dec, ast.Call)
+        if not d_call:
+            continue
+        if ast.unparse(d_call.func) != 'dataclass':
+            continue
+        for kw in d_call.keywords:
+            c_node = as_ast(kw.value, ast.Constant)
+            if c_node:
+                if ast.unparse(c_node) not in _BOOL_LITERAL_BY_TEXT:
+                    return False
+                continue
+            nm_node = as_ast(kw.value, ast.Name)
+            if nm_node and nm_node.id in bool_consts:
+                kw.value = ast.copy_location(ast.Constant(value=bool_consts[nm_node.id]), kw.value)
+                continue
+            return False
+    return True
+
+
+def _infer_default_expr_type(expr: ast.expr) -> str:
+    c_node = as_ast(expr, ast.Constant)
+    if c_node:
+        if ast.unparse(c_node) == 'None':
+            return 'None'
+        return _literal_scalar_type(c_node.value)
+    u_op = as_ast(expr, ast.UnaryOp)
+    if u_op and as_ast(u_op.op, ast.USub):
+        inner_c = as_ast(u_op.operand, ast.Constant)
+        if inner_c:
+            st = _literal_scalar_type(inner_c.value)
+            if st in ('int', 'float'):
+                return st
+    tup = as_ast(expr, ast.Tuple)
+    if tup:
+        if not tup.elts:
+            return 'tuple[()]'
+        elem_ts = [_infer_default_expr_type(e) for e in tup.elts]
+        if all(et and et not in _UNRESOLVED_DEFAULT_TYPES for et in elem_ts):
+            uniq = sorted(set(elem_ts))
+            if len(uniq) == 1:
+                return f'tuple[{uniq[0]}, ...]'
+    return ''
+
+
+def _strip_classvar_wrapper(type_str: str) -> str:
+    cleaned = type_str.strip()
+    if cleaned.startswith('ClassVar[') and cleaned.endswith(']'):
+        return cleaned[len('ClassVar['):-1].strip()
+    return cleaned
+
+
+def _type_identifiers_are_bound(type_str: str, allowed_names: frozenset[str]) -> bool:
+    if not type_str:
+        return False
+    try:
+        parsed = ast.parse(type_str, mode='eval').body
+    except SyntaxError:
+        return False
+    for sub in ast.walk(parsed):
+        nm = as_ast(sub, ast.Name)
+        if nm and nm.id not in allowed_names:
+            return False
+    return True
+
+
+def _is_dataclass_synth(syn: ast.ClassDef) -> bool:
+    for dec in syn.decorator_list:
+        ds = ast.unparse(dec)
+        if ds == 'dataclass' or ds.startswith('dataclass('):
+            return True
+    return False
+
+
+_REVERSE_CHILDREN_CACHE: dict[int, tuple[CompactClassFamilyIndex, dict[str, tuple[str, ...]]]] = {}
+
+
+def _reverse_children_for_index(class_index: CompactClassFamilyIndex) -> dict[str, tuple[str, ...]]:
+    key = id(class_index)
+    if key in _REVERSE_CHILDREN_CACHE:
+        cached_idx, cached_map = _REVERSE_CHILDREN_CACHE[key]
+        if cached_idx is class_index:
+            return cached_map
+    raw_map: dict[str, list[str]] = defaultdict(list)
+    for sym_k, rec in class_index.classes_by_symbol.items():
+        for b_sym in rec.resolved_base_symbols:
+            raw_map[b_sym].append(sym_k)
+    built = {k: tuple(v) for k, v in raw_map.items()}
+    if len(_REVERSE_CHILDREN_CACHE) >= 4:
+        _REVERSE_CHILDREN_CACHE.clear()
+    _REVERSE_CHILDREN_CACHE[key] = (class_index, built)
+    return built
+
+
+def _resolve_class_symbol(class_index: CompactClassFamilyIndex, module_name: str, cls_name: str) -> str:
+    direct = f'{module_name}.{cls_name}' if module_name else cls_name
+    if direct in class_index.classes_by_symbol:
+        return direct
+    suffix = f'.{cls_name}'
+    matches = [s for s in class_index.classes_by_symbol if s == cls_name or s.endswith(suffix)]
+    return matches[0] if len(matches) == 1 else ''
+
+
+def _transitive_ancestors(by_sym: Mapping[str, CompactIndexedClass], start_sym: str) -> set[str]:
+    anc: set[str] = set()
+    if start_sym not in by_sym:
+        return anc
+    q = list(by_sym[start_sym].resolved_base_symbols)
+    while q:
+        cur = q.pop()
+        if cur == start_sym or cur in anc:
+            continue
+        if cur in by_sym:
+            anc.add(cur)
+            q.extend(by_sym[cur].resolved_base_symbols)
+    return anc
+
+
+def _mro_family_neighborhood(
+    class_index: CompactClassFamilyIndex,
+    sym: str,
+) -> tuple[tuple[CompactIndexedClass, ...], tuple[CompactIndexedClass, ...], tuple[CompactIndexedClass, ...]]:
+    by_sym = class_index.classes_by_symbol
+    if not sym or sym not in by_sym:
+        return ((), (), ())
+    children_map = _reverse_children_for_index(class_index)
+    anc_syms = _transitive_ancestors(by_sym, sym)
+    desc_syms = sorted(class_index.descendant_symbols(sym))
+    if not desc_syms and sym in children_map:
+        desc_q = list(children_map[sym])
+        seen_d: set[str] = {sym}
+        acc_d: list[str] = []
+        while desc_q:
+            cur_d = desc_q.pop()
+            if cur_d in seen_d or cur_d not in by_sym:
+                continue
+            seen_d.add(cur_d)
+            acc_d.append(cur_d)
+            desc_q.extend(children_map.get(cur_d, ()))
+        desc_syms = sorted(acc_d)
+
+    inhab_syms: set[str] = set(desc_syms)
+    inh_q = list(desc_syms)
+    while inh_q:
+        cur_i = inh_q.pop()
+        if cur_i not in by_sym:
+            continue
+        for bi in by_sym[cur_i].resolved_base_symbols:
+            if bi != sym and bi not in inhab_syms:
+                if bi not in anc_syms and bi in by_sym:
+                    inhab_syms.add(bi)
+                    inh_q.append(bi)
+
+    return (
+        tuple(by_sym[s] for s in sorted(anc_syms)),
+        tuple(by_sym[s] for s in desc_syms if s in by_sym),
+        tuple(by_sym[s] for s in sorted(inhab_syms) if s in by_sym),
+    )
+
+
+def _member_decl_type_str(rec: CompactIndexedClass, attr: str) -> tuple[str, bool]:
+    for m in rec.direct_member_declarations:
+        if m.name != attr:
+            continue
+        if m.annotation_expression:
+            is_cv = m.annotation_expression.strip().startswith('ClassVar[')
+            return (_strip_classvar_wrapper(m.annotation_expression), is_cv)
+        if m.expression:
+            try:
+                ex = ast.parse(m.expression, mode='eval').body
+            except SyntaxError:
+                continue
+            return (_infer_default_expr_type(ex), False)
+    return ('', False)
+
+
+def _join_member_types(base_t: str, donor_ts: Sequence[str]) -> str:
+    concrete = [dt for dt in donor_ts if dt and dt not in _UNRESOLVED_DEFAULT_TYPES]
+    has_none = base_t == 'None' or 'None' in donor_ts
+    if base_t == 'tuple[()]':
+        tup_donors = [dt for dt in concrete if dt.startswith('tuple[') and dt.endswith(', ...]')]
+        if len(set(tup_donors)) == 1:
+            return tup_donors[0]
+        return 'tuple[object, ...]'
+    all_non_none = [*([base_t] if base_t and base_t not in _UNRESOLVED_DEFAULT_TYPES else []), *concrete]
+    uniq: list[str] = []
+    for t_item in all_non_none:
+        if t_item not in uniq:
+            uniq.append(t_item)
+    if not uniq:
+        return ''
+    joined = ' | '.join(uniq)
+    return f'{joined} | None' if has_none else joined
+
+
+def _method_untyped_receiver_reads(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
+    if not fn.args.args or fn.args.args[0].annotation:
+        return []
+    recv_name = fn.args.args[0].arg
+    reads: list[str] = []
+    for sub in ast.walk(fn):
+        attr_node = as_ast(sub, ast.Attribute)
+        if not attr_node or not is_load_context(attr_node.ctx):
+            continue
+        val_nm = as_ast(attr_node.value, ast.Name)
+        if val_nm and val_nm.id == recv_name:
+            if attr_node.attr not in reads:
+                reads.append(attr_node.attr)
+    return reads
+
+
+def _rec_is_dataclass(rec: CompactIndexedClass) -> bool:
+    return bool(rec.dataclass_declaration.generates_construction)
+
+
+def _family_attr_variance(
+    attr: str,
+    is_self_dc: bool,
+    family_recs: Sequence[CompactIndexedClass],
+    classmethod_reads: frozenset[str],
+) -> tuple[bool, bool]:
+    has_inst_field = False
+    has_cv_or_dc_assign = is_self_dc or (attr in classmethod_reads)
+    for rec in family_recs:
+        rec_dc = _rec_is_dataclass(rec)
+        if any((f.name == attr for f in rec.dataclass_declaration.fields)):
+            has_inst_field = True
+        for m in rec.direct_member_declarations:
+            if m.name != attr:
+                continue
+            ann_s = (m.annotation_expression or '').strip()
+            if ann_s:
+                if ann_s.startswith('ClassVar['):
+                    has_cv_or_dc_assign = True
+                else:
+                    has_inst_field = True
+            elif rec_dc and m.expression:
+                has_cv_or_dc_assign = True
+    return (has_inst_field, has_cv_or_dc_assign)
+
+
+def _collect_classmethod_receiver_reads(body: Sequence[ast.stmt], class_rec: CompactIndexedClass | None) -> frozenset[str]:
+    cm_names = (
+        frozenset((cm.name for cm in class_rec.callable_member_declarations if cm.binding_kind == 'classmethod'))
+        if class_rec
+        else frozenset()
+    )
+    reads: set[str] = set()
+    for b_st in body:
+        fn = _as_any_func(b_st)
+        if not fn:
+            continue
+        dec_texts = {ast.unparse(d) for d in fn.decorator_list}
+        if fn.name in cm_names or 'classmethod' in dec_texts:
+            reads.update(_method_untyped_receiver_reads(fn))
+    return frozenset(reads)
+
+
+def _enrich_lowered_class_contracts(
+    syn: ast.ClassDef,
+    class_index: CompactClassFamilyIndex,
+    module_name: str,
+    allowed_names: frozenset[str],
+) -> ast.ClassDef:
+    sym = _resolve_class_symbol(class_index, module_name, syn.name)
+    self_rec = class_index.classes_by_symbol.get(sym)
+    anc_recs, desc_recs, inhab_recs = _mro_family_neighborhood(class_index, sym)
+    family_recs = (*anc_recs, *desc_recs, *inhab_recs)
+    is_dc = _is_dataclass_synth(syn)
+    cm_reads = _collect_classmethod_receiver_reads(syn.body, self_rec)
+
+    new_body: list[ast.stmt] = []
+    for st in syn.body:
+        asgn_st = as_ast(st, ast.Assign)
+        if asgn_st and len(asgn_st.targets) == 1:
+            lhs = as_ast(asgn_st.targets[0], ast.Name)
+            if lhs:
+                attr = lhs.id
+                base_t = _infer_default_expr_type(asgn_st.value)
+                donor_pairs = [_member_decl_type_str(d_rec, attr) for d_rec in desc_recs]
+                donor_ts = [dt for dt, _ in donor_pairs if dt and _type_identifiers_are_bound(dt, allowed_names)]
+                joined_t = _join_member_types(base_t, donor_ts)
+                if not joined_t or not _type_identifiers_are_bound(joined_t, allowed_names):
+                    new_body.append(st)
+                    continue
+                has_inst, has_cv = _family_attr_variance(attr, is_dc, family_recs, cm_reads)
+                if is_dc:
+                    final_t = '' if has_inst else f'ClassVar[{joined_t}]'
+                elif has_cv and (not has_inst):
+                    final_t = f'ClassVar[{joined_t}]'
+                else:
+                    widen = base_t in _UNRESOLVED_DEFAULT_TYPES or base_t.startswith('tuple[') or bool(donor_ts)
+                    final_t = joined_t if widen else ''
+                if final_t:
+                    new_body.append(
+                        ast.copy_location(
+                            ast.AnnAssign(
+                                target=ast.Name(id=attr, ctx=ast.Store()),
+                                annotation=ast.parse(final_t, mode='eval').body,
+                                value=asgn_st.value,
+                                simple=1,
+                            ),
+                            st,
+                        )
+                    )
+                    continue
+        new_body.append(st)
+
+    if new_body == syn.body:
+        return syn
+    cloned = copy.copy(syn)
+    cloned.body = new_body
+    return cloned
+
+
+def _format_lowered_method_lines(mdef: ast.FunctionDef, indent: str) -> list[str]:
+    unp_lines = ast.unparse(mdef).splitlines()
+    if len(unp_lines) >= 2 and unp_lines[-1].strip() == '...':
+        return [*(f'{indent}{dl}\n' for dl in unp_lines[:-2]), f'{indent}{unp_lines[-2]} ...\n']
+    return [f'{indent}{ul}\n' for ul in unp_lines]
+
+
+def _static_class_abstract_lambda_rewrites(
+    cls_stmt: ast.ClassDef,
+    src_lines: Sequence[str],
+) -> tuple[list[tuple[int, int, list[str], tuple[str, ...] | None]], set[str]]:
+    rewrites: list[tuple[int, int, list[str], tuple[str, ...] | None]] = []
+    helpers: set[str] = set()
+    if any((b_st.lineno == cls_stmt.lineno for b_st in cls_stmt.body)):
+        c_start = _statement_start_line(cls_stmt)
+        c_end = cls_stmt.end_lineno or cls_stmt.lineno
+        raw_cls = src_lines[cls_stmt.lineno - 1] if cls_stmt.lineno - 1 < len(src_lines) else ''
+        cls_indent = raw_cls[: len(raw_cls) - len(raw_cls.lstrip())]
+        body_indent = f'{cls_indent}    '
+        converted_any = False
+        new_body_lines: list[str] = []
+        for b_st in cls_stmt.body:
+            asgn = as_ast(b_st, ast.Assign)
+            lhs = as_ast(asgn.targets[0], ast.Name) if (asgn and len(asgn.targets) == 1) else None
+            mdef = _lambda_to_method_def(lhs.id, asgn.value, b_st) if (asgn and lhs) else None
+            dec_names = [ast.unparse(d) for d in mdef.decorator_list] if mdef else []
+            if mdef and 'abstractmethod' in dec_names:
+                converted_any = True
+                for dn in dec_names:
+                    if dn in _METHOD_DEC_HELPERS:
+                        helpers.add(dn)
+                new_body_lines.extend(_format_lowered_method_lines(mdef, body_indent))
+            else:
+                for st_ln in ast.unparse(b_st).splitlines():
+                    new_body_lines.append(f'{body_indent}{st_ln}\n')
+        if not converted_any:
+            return ([], set())
+        hdr_parts = [ast.unparse(b) for b in cls_stmt.bases] + [f'{kw.arg}={ast.unparse(kw.value)}' for kw in cls_stmt.keywords if kw.arg]
+        hdr_suffix = f"({', '.join(hdr_parts)})" if hdr_parts else ''
+        dec_lines = [f'{cls_indent}@{ast.unparse(d)}\n' for d in cls_stmt.decorator_list]
+        full_lines = [*dec_lines, f'{cls_indent}class {cls_stmt.name}{hdr_suffix}:\n', *new_body_lines]
+        return ([(c_start, c_end, full_lines, tuple(src_lines[c_start - 1 : c_end]))], helpers)
+
+    for b_st in cls_stmt.body:
+        asgn = as_ast(b_st, ast.Assign)
+        if not asgn or len(asgn.targets) != 1:
+            continue
+        lhs = as_ast(asgn.targets[0], ast.Name)
+        if not lhs:
+            continue
+        mdef = _lambda_to_method_def(lhs.id, asgn.value, b_st)
+        if not mdef:
+            continue
+        dec_names = [ast.unparse(d) for d in mdef.decorator_list]
+        if 'abstractmethod' not in dec_names:
+            continue
+        for dn in dec_names:
+            if dn in _METHOD_DEC_HELPERS:
+                helpers.add(dn)
+        s_ln = b_st.lineno
+        e_ln = b_st.end_lineno or b_st.lineno
+        raw_first = src_lines[s_ln - 1] if s_ln - 1 < len(src_lines) else '    '
+        indent = raw_first[: len(raw_first) - len(raw_first.lstrip())] or '    '
+        rep_lines = _format_lowered_method_lines(mdef, indent)
+        orig_slice = tuple(src_lines[s_ln - 1 : e_ln])
+        rewrites.append((s_ln, e_ln, rep_lines, orig_slice))
+    return (rewrites, helpers)
+
+
 def _statement_start_line(stmt: ast.stmt) -> int:
     fn_node = _as_any_func(stmt)
     if fn_node and fn_node.decorator_list:
@@ -399,6 +880,8 @@ def _lower_dynamic_classes_with_spans(
     *,
     lower_all: bool = False,
     prune_imports: bool = True,
+    class_index: CompactClassFamilyIndex | None = None,
+    module_name: str = '',
 ) -> tuple[str, tuple[str, ...], tuple[tuple[int, int, tuple[str, ...]], ...]]:
     """Lower dynamic class factory statements in `source` into canonical `class` syntax, tracking restorable spans."""
     tree = ast.parse(source, filename=file_path)
@@ -409,14 +892,41 @@ def _lower_dynamic_classes_with_spans(
     span_rewrites: list[tuple[int, int, list[str], tuple[str, ...] | None]] = []
 
     has_future_ann = _module_has_future_annotations(tree)
+    eff_mod_name = module_name or Path(file_path).stem
+    eff_index = (
+        class_index
+        if class_index is not None
+        else CompactClassFamilyIndex.from_modules((ParsedModule(Path(file_path), eff_mod_name, tree, source),))
+    )
+    bool_consts = _module_static_bool_constants(tree)
+    all_allowed_names = frozenset(set(dir(builtins)) | {h for h, _ in _HELPER_IMPORT_LINES} | set(bound))
     live_bound: set[str] = set(dir(builtins)) | {h for h, _ in _HELPER_IMPORT_LINES}
 
     for stmt in tree.body:
+        static_cls = as_ast(stmt, ast.ClassDef)
+        if static_cls and (lower_all or static_cls.name in target_names):
+            abs_rews, abs_helpers = _static_class_abstract_lambda_rewrites(static_cls, src_lines)
+            if abs_rews:
+                span_rewrites.extend(abs_rews)
+                needed_helpers.update(abs_helpers)
+                lowered_names.append(static_cls.name)
+            live_bound.update(_statement_bound_names(stmt))
+            continue
         synths = _synthetic_dynamic_class_defs(stmt)
         if not synths:
             live_bound.update(_statement_bound_names(stmt))
             continue
-        selected = list(synths) if lower_all else [s for s in synths if s.name in target_names]
+        raw_selected = list(synths) if lower_all else [s for s in synths if s.name in target_names]
+        selected = [
+            _enrich_lowered_class_contracts(
+                s_copy,
+                eff_index,
+                eff_mod_name,
+                all_allowed_names,
+            )
+            for s in raw_selected
+            if _normalize_pep681_dataclass_decorators((s_copy := copy.deepcopy(s)), bool_consts)
+        ]
         if not selected:
             live_bound.update(_statement_bound_names(stmt))
             continue
@@ -496,6 +1006,8 @@ def lower_dynamic_classes_in_source(
     target_names: frozenset[str] = frozenset(),
     *,
     lower_all: bool = False,
+    class_index: CompactClassFamilyIndex | None = None,
+    module_name: str = '',
 ) -> tuple[str, tuple[str, ...]]:
     """Lower dynamic class factory statements in `source` into canonical `class` syntax."""
     lowered_src, lowered_names, _ = _lower_dynamic_classes_with_spans(
@@ -504,6 +1016,8 @@ def lower_dynamic_classes_in_source(
         target_names,
         lower_all=lower_all,
         prune_imports=True,
+        class_index=class_index,
+        module_name=module_name,
     )
     return (lowered_src, lowered_names)
 
@@ -989,6 +1503,59 @@ class DynamicTargetLoweringOperation(RepositorySourceReprovedOperation):
         )
 
 
+def _static_class_has_abstract_lambda(cls_node: ast.ClassDef) -> bool:
+    for b_st in cls_node.body:
+        asgn = as_ast(b_st, ast.Assign)
+        if not asgn or len(asgn.targets) != 1:
+            continue
+        lhs = as_ast(asgn.targets[0], ast.Name)
+        if not lhs:
+            continue
+        mdef = _lambda_to_method_def(lhs.id, asgn.value, b_st)
+        if mdef and any(ast.unparse(d) == 'abstractmethod' for d in mdef.decorator_list):
+            return True
+    return False
+
+
+def _collect_ann_ident_names(expr: ast.expr, out: set[str]) -> None:
+    for sub in ast.walk(expr):
+        nm = as_ast(sub, ast.Name)
+        if nm:
+            out.add(nm.id)
+            continue
+        cn = as_ast(sub, ast.Constant)
+        if cn:
+            raw_s = _string_constant(cn)
+            if raw_s:
+                try:
+                    p_ann = ast.parse(raw_s, mode='eval').body
+                except SyntaxError:
+                    continue
+                for p_sub in ast.walk(p_ann):
+                    p_nm = as_ast(p_sub, ast.Name)
+                    if p_nm:
+                        out.add(p_nm.id)
+
+
+def _collect_synth_referenced_idents(syn_cls: ast.ClassDef) -> set[str]:
+    ref_idents: set[str] = set()
+    for b in syn_cls.bases:
+        _collect_ann_ident_names(b, ref_idents)
+    for bst in syn_cls.body:
+        ann_b = as_ast(bst, ast.AnnAssign)
+        if ann_b:
+            _collect_ann_ident_names(ann_b.annotation, ref_idents)
+            continue
+        fn_b = _as_any_func(bst)
+        if fn_b:
+            for arg in (*fn_b.args.posonlyargs, *fn_b.args.args, *fn_b.args.kwonlyargs):
+                if arg.annotation:
+                    _collect_ann_ident_names(arg.annotation, ref_idents)
+            if fn_b.returns:
+                _collect_ann_ident_names(fn_b.returns, ref_idents)
+    return ref_idents
+
+
 def _collect_transitive_dynamic_dependencies(
     snapshot: CodemodSourceSnapshot,
     seed_file_path: str,
@@ -996,92 +1563,120 @@ def _collect_transitive_dynamic_dependencies(
     *,
     lower_all_in_seed: bool,
 ) -> dict[str, set[str]]:
-    parsed_by_path, _cand_set, by_loc = _snapshot_lowering_lookup(snapshot)
-    cidx = snapshot.overlap_class_index
+    parsed_by_path, _cand_set, _by_loc = _snapshot_lowering_lookup(snapshot)
 
-    def _build_synths_index() -> tuple[dict[str, dict[str, ast.ClassDef]], dict[str, tuple[tuple[str, str], ...]], dict[str, str]]:
+    def _build_synths_index() -> tuple[
+        dict[str, dict[str, ast.ClassDef]],
+        dict[str, dict[str, ast.ClassDef]],
+        dict[str, dict[str, bool]],
+        dict[str, str],
+    ]:
         s_by_file: dict[str, dict[str, ast.ClassDef]] = {}
-        d_by_name: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        abs_static_by_file: dict[str, dict[str, ast.ClassDef]] = {}
+        bools_by_file: dict[str, dict[str, bool]] = {}
         f_by_mod: dict[str, str] = {}
         for p_fp, pm in parsed_by_path.items():
             f_by_mod[pm.module_name] = p_fp
-            smap = {syn.name: syn for st in pm.syntax_index.module.body for syn in _synthetic_dynamic_class_defs(st)}
+            parts = Path(p_fp).with_suffix('').parts
+            for k_len in range(1, min(len(parts), 5) + 1):
+                f_by_mod.setdefault('.'.join(parts[-k_len:]), p_fp)
+            mod_ast = pm.syntax_index.module
+            bools_by_file[p_fp] = _module_static_bool_constants(mod_ast)
+            smap: dict[str, ast.ClassDef] = {}
+            abs_map: dict[str, ast.ClassDef] = {}
+            for st in mod_ast.body:
+                st_cls = as_ast(st, ast.ClassDef)
+                if st_cls and _static_class_has_abstract_lambda(st_cls):
+                    abs_map[st_cls.name] = st_cls
+                    continue
+                for syn in _synthetic_dynamic_class_defs(st):
+                    smap[syn.name] = syn
             if smap:
                 s_by_file[p_fp] = smap
-                for s_nm in smap:
-                    d_by_name[s_nm].append((p_fp, s_nm))
-        return (s_by_file, {k: tuple(v) for k, v in d_by_name.items()}, f_by_mod)
+            if abs_map:
+                abs_static_by_file[p_fp] = abs_map
+        return (s_by_file, abs_static_by_file, bools_by_file, f_by_mod)
 
-    synths_by_file, dyn_by_name, file_by_mod = snapshot.derived(('_dynamic_synths_index',), _build_synths_index)
-    if seed_file_path not in synths_by_file:
+    synths_by_file, abs_static_by_file, bools_by_file, file_by_mod = snapshot.derived(
+        ('_dynamic_synths_index_v2',),
+        _build_synths_index,
+    )
+    seed_synths = synths_by_file.get(seed_file_path, {})
+    seed_abs = abs_static_by_file.get(seed_file_path, {})
+    avail_in_seed = set(seed_synths) | (set(seed_abs) if lower_all_in_seed else set())
+    if not avail_in_seed:
         return {}
-    initial_names = set(synths_by_file[seed_file_path]) if lower_all_in_seed else (set(seed_names) & set(synths_by_file[seed_file_path]))
+    initial_names = avail_in_seed if lower_all_in_seed else (set(seed_names) & set(seed_synths))
     if not initial_names:
         return {}
-    needed: dict[str, set[str]] = defaultdict(set)
+
+    deps_edges: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
+    blocked_nodes: set[tuple[str, str]] = set()
     queue: list[tuple[str, str]] = [(seed_file_path, nm) for nm in sorted(initial_names)]
     seen: set[tuple[str, str]] = set()
 
     while queue:
         fp, nm = queue.pop()
-        if (fp, nm) in seen or nm not in synths_by_file.get(fp, {}):
+        if (fp, nm) in seen:
+            continue
+        syn_cls = synths_by_file.get(fp, {}).get(nm)
+        abs_cls = abs_static_by_file.get(fp, {}).get(nm) if syn_cls is None else None
+        target_cls = syn_cls or abs_cls
+        if target_cls is None:
             continue
         seen.add((fp, nm))
-        if not snapshot.read_only_violation_paths((fp,)):
-            needed[fp].add(nm)
-        if (sym := by_loc.get((fp, nm))) is not None:
-            for anc_sym in cidx.ancestor_symbols(sym):
-                if (anc_decl := cidx.classes_by_symbol.get(anc_sym)) is not None:
-                    afp, aqn = anc_decl.file_path, anc_decl.qualname.split('.', 1)[0]
-                    if aqn in synths_by_file.get(afp, {}) and (afp, aqn) not in seen:
-                        queue.append((afp, aqn))
-        syn_cls = synths_by_file[fp][nm]
-        ref_idents: set[str] = set()
+        if snapshot.read_only_violation_paths((fp,)):
+            if syn_cls is not None:
+                blocked_nodes.add((fp, nm))
+            continue
+        if syn_cls is not None:
+            if not _normalize_pep681_dataclass_decorators(copy.deepcopy(syn_cls), bools_by_file.get(fp, {})):
+                blocked_nodes.add((fp, nm))
+                continue
 
-        def _collect_ann_idents(expr: ast.expr) -> None:
-            for sub in ast.walk(expr):
-                if isinstance(sub, ast.Name):
-                    ref_idents.add(sub.id)
-                elif isinstance(sub, ast.Constant) and isinstance(sub.value, str):
-                    try:
-                        p_ann = ast.parse(sub.value, mode='eval').body
-                    except SyntaxError:
-                        continue
-                    for p_sub in ast.walk(p_ann):
-                        if isinstance(p_sub, ast.Name):
-                            ref_idents.add(p_sub.id)
-
-        for b in syn_cls.bases:
-            _collect_ann_idents(b)
-        for bst in syn_cls.body:
-            if isinstance(bst, ast.AnnAssign):
-                _collect_ann_idents(bst.annotation)
-            elif isinstance(bst, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                for arg in (*bst.args.posonlyargs, *bst.args.args, *bst.args.kwonlyargs):
-                    if arg.annotation:
-                        _collect_ann_idents(arg.annotation)
-                if bst.returns:
-                    _collect_ann_idents(bst.returns)
+        ref_idents = _collect_synth_referenced_idents(target_cls)
         import_map: dict[str, tuple[str, str]] = {}
         if fp in parsed_by_path:
             for m_st in parsed_by_path[fp].syntax_index.module.body:
-                if (imp_st := as_ast(m_st, ast.ImportFrom)) and imp_st.module:
+                imp_st = as_ast(m_st, ast.ImportFrom)
+                if imp_st and imp_st.module:
                     imp_fp = file_by_mod.get(imp_st.module)
                     if imp_fp:
                         for alias in imp_st.names:
                             import_map[alias.asname or alias.name] = (imp_fp, alias.name)
         for ident in ref_idents:
-            if ident in synths_by_file.get(fp, {}):
-                if (fp, ident) not in seen:
-                    queue.append((fp, ident))
+            if ident == nm:
+                continue
+            if ident in synths_by_file.get(fp, {}) or ident in abs_static_by_file.get(fp, {}):
+                dep_key = (fp, ident)
+                deps_edges[(fp, nm)].add(dep_key)
+                if dep_key not in seen:
+                    queue.append(dep_key)
             elif ident in import_map:
-                ifp, inm = import_map[ident]
-                if inm in synths_by_file.get(ifp, {}) and (ifp, inm) not in seen:
-                    queue.append((ifp, inm))
-            elif len(dyn_by_name.get(ident, ())) == 1:
-                dfp, dnm = dyn_by_name[ident][0]
-                if (dfp, dnm) not in seen and ident in snapshot.sources_by_file_path.get(fp, ''):
-                    queue.append((dfp, dnm))
+                dfp, dnm = import_map[ident]
+                if dnm in synths_by_file.get(dfp, {}) or dnm in abs_static_by_file.get(dfp, {}):
+                    dep_key2 = (dfp, dnm)
+                    deps_edges[(fp, nm)].add(dep_key2)
+                    if dep_key2 not in seen:
+                        queue.append(dep_key2)
+
+    changed = True
+    while changed:
+        changed = False
+        for node_k, node_deps in list(deps_edges.items()):
+            if node_k in blocked_nodes:
+                continue
+            if any(dk in blocked_nodes and dk[1] in synths_by_file.get(dk[0], {}) for dk in node_deps):
+                blocked_nodes.add(node_k)
+                changed = True
+
+    needed: dict[str, set[str]] = defaultdict(set)
+    for fp, nm in seen:
+        if (fp, nm) in blocked_nodes:
+            continue
+        if snapshot.read_only_violation_paths((fp,)):
+            continue
+        needed[fp].add(nm)
     return dict(needed)
 
 
@@ -1111,12 +1706,14 @@ class MaterializeDynamicFactoryOperation(RepositorySourceReprovedOperation):
         all_lowered: list[str] = []
         for fp, names in sorted(needed_by_file.items()):
             orig_src = snapshot.sources_by_file_path[fp]
-            is_full_seed = lower_all and fp == file_path
+            mod_nm = parsed_by_path[fp].module_name if fp in parsed_by_path else ''
             new_src, lowered = lower_dynamic_classes_in_source(
                 orig_src,
                 fp,
-                frozenset() if is_full_seed else frozenset(names),
-                lower_all=is_full_seed,
+                frozenset(names),
+                lower_all=False,
+                class_index=snapshot.overlap_class_index,
+                module_name=mod_nm,
             )
             if lowered:
                 all_lowered.extend(lowered)

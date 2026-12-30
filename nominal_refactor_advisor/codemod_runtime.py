@@ -928,8 +928,8 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         message = f'applying {recipe_label} would modify read-only source path(s): {shown}. Choose an operation whose complete write set stays writable.'
         return CodemodOperationPreflightReport(operation='read_only_write_guard', status=CodemodPreflightStatus.FAILED, message=message, detail=RecipeEditConflictPreflightDetail(recipe_id=recipe_label, conflict_reason=message), needs=(NeededInput.WRITE_SCOPE,))
 
-    def with_writable_roots(self, writable_roots: tuple[Path, ...], *, read_only_paths: tuple[Path, ...] | None=None) -> CodemodSourceSnapshot:
-        protected = self.read_only_paths if read_only_paths is None else read_only_paths
+    def with_writable_roots(self, writable_roots: tuple[Path, ...], *, read_only_paths: Iterable[str | Path] | None=None) -> CodemodSourceSnapshot:
+        protected = self.read_only_paths if read_only_paths is None else tuple(dict.fromkeys((Path(p) for p in read_only_paths)))
         if writable_roots == self.writable_roots and protected == self.read_only_paths:
             return self
         cls = type(self)
@@ -3119,7 +3119,18 @@ class FindingRecipePlanBuilder:
 
     def plan(self, *, selector_context: CodemodSelectorContext | None=None) -> FindingRecipePlan:
         with ScanCache.scope():
-            evaluated_records = self._evaluate_scoped_findings(self.scoped_findings(), selector_context)
+            raw_records = self._evaluate_scoped_findings(self.scoped_findings(), selector_context)
+            primary_by_recipe_ids: dict[tuple[str, ...], str] = {}
+            deduped_records: list[FindingRecipeSynthesisRecord] = []
+            for record in raw_records:
+                if record.candidate_recipes:
+                    recipe_ids = tuple((r.recipe_id for r in record.candidate_recipes))
+                    if (covering_id := primary_by_recipe_ids.get(recipe_ids, '')):
+                        deduped_records.append(replace(record, evaluation=CoveredRecipeEvaluation(evaluation_declaration_type=record.evaluation.required_evaluation_declaration_type, rejection_reason=f"covered by coalesced recipe {', '.join(recipe_ids)} on {covering_id}", covering_finding_id=covering_id)))
+                        continue
+                    primary_by_recipe_ids[recipe_ids] = record.finding_id
+                deduped_records.append(record)
+            evaluated_records = tuple(deduped_records)
             batch_result = CurrentSnapshotRecipeBatchEvaluation(candidates=tuple((FindingRecipePlanCandidate(record) for record in evaluated_records if record.candidate_recipes)), source_snapshot=selector_context.execution_snapshot() if selector_context is not None else None, batch_projection=self, frontier_budget=self.frontier_budget).solve()
             batch_records = iter(batch_result.records)
             synthesis_records = tuple((next(batch_records) if record.candidate_recipes else record for record in evaluated_records))

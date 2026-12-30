@@ -1,5 +1,7 @@
 from __future__ import annotations
 import ast
+import hashlib
+import re
 import sys
 from collections.abc import Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager
@@ -222,6 +224,65 @@ class InstalledModule:
             if imported_module is not None: break
         if imported_module is None: return False
         return (source := InstalledModule.source_path(imported_module)) is not None and source.suffix == STUB_SUFFIX
+    @staticmethod
+    def _dist_pure_python_tops(dist_dir: Path, cur_ver: tuple[int, int]) -> list[str]:
+        meta_p = dist_dir / 'METADATA'
+        rec_p = dist_dir / 'RECORD'
+        if not (meta_p.is_file() and rec_p.is_file()):
+            return []
+        rec_txt = rec_p.read_text(encoding='utf-8', errors='ignore')
+        if '.so,' in rec_txt or '.pyd,' in rec_txt:
+            return []
+        meta_txt = meta_p.read_text(encoding='utf-8', errors='ignore')
+        req_m = re.search(r'^Requires-Python:\s*>=\s*(\d+)\.(\d+)', meta_txt, re.M)
+        if req_m and (int(req_m.group(1)), int(req_m.group(2))) > cur_ver:
+            return []
+        py_lines = [ln for ln in rec_txt.splitlines() if '.py,' in ln or '.pyi,' in ln]
+        return sorted({ln.split('/', 1)[0] for ln in py_lines if '/' in ln and not ln.startswith('..')})
+
+    @staticmethod
+    @lru_cache(maxsize=16)
+    def _pure_python_typed_top_dirs(sp_dirs: tuple[str | Path, ...], cur_ver: tuple[int, int]) -> dict[str, Path]:
+        avail: dict[str, Path] = {}
+        for raw_sp in sp_dirs:
+            sp = Path(raw_sp)
+            for dist_dir in sorted(sp.glob('*.dist-info')):
+                for top in InstalledModule._dist_pure_python_tops(dist_dir, cur_ver):
+                    if top in avail:
+                        continue
+                    pkg_dir = sp / top
+                    if pkg_dir.is_dir() and (pkg_dir / 'py.typed').is_file():
+                        avail[top] = pkg_dir
+        return avail
+
+    @staticmethod
+    @lru_cache(maxsize=32)
+    def imported_pure_python_stub_root(repo_root: Path, requested_tops: frozenset[str]) -> tuple[str, tuple[str, ...]]:
+        if not requested_tops:
+            return ('', ())
+        sp = InstalledModule._repo_venv_site_packages(repo_root)
+        if not sp:
+            return ('', ())
+        cur_ver = (sys.version_info.major, sys.version_info.minor)
+        avail = InstalledModule._pure_python_typed_top_dirs(tuple(sp), cur_ver)
+        selected = {top: avail[top] for top in sorted(requested_tops) if top in avail}
+        if not selected:
+            return ('', ())
+        resolved_names = tuple(sorted(selected))
+        digest = hashlib.blake2s(
+            repr((str(sp), cur_ver, resolved_names)).encode('utf-8'),
+            digest_size=12,
+        ).hexdigest()
+        view_dir = advisor_cache_layout.parse_cache_dir().parent / 'venv_type_views' / digest
+        view_dir.mkdir(parents=True, exist_ok=True)
+        for top, pkg_dir in selected.items():
+            link_path = view_dir / top
+            if not link_path.exists():
+                try:
+                    link_path.symlink_to(pkg_dir, target_is_directory=True)
+                except FileExistsError:
+                    pass
+        return (str(view_dir), resolved_names)
     @classmethod
     def clear_caches(cls) -> int:
         evicted = cls._linked_worktree_main_root.cache_info().currsize + cls._repo_venv_site_packages.cache_info().currsize + cls._virtual_env_site_packages.cache_info().currsize + cls._located_source.cache_info().currsize + cls._parsed.cache_info().currsize + len(cls._family_items_cache)
@@ -230,6 +291,8 @@ class InstalledModule:
         cls._virtual_env_site_packages.cache_clear()
         cls._located_source.cache_clear()
         cls._parsed.cache_clear()
+        cls._pure_python_typed_top_dirs.cache_clear()
+        cls.imported_pure_python_stub_root.cache_clear()
         cls._family_items_cache.clear()
         return evicted
 ResidentRepoStore.register_clearable(InstalledModule.clear_caches)
