@@ -44,6 +44,7 @@ from nominal_refactor_advisor.refactors.collapse_mixin import (
     _open_extension_ancestor_refusal_reason,
     _plan_cooperative_super_inlines,
     _reconcile_mixin_decorators,
+    _redirect_consumer_from_imports,
     _registered_family_refusal_reason,
     _resolve_symbol_following_aliases,
     _statement_name,
@@ -55,7 +56,7 @@ from nominal_refactor_advisor.refactors.false_distinctions import ClassRedirectO
 from nominal_refactor_advisor.refactors.module_move_redirects import _SourceModuleObjectReads
 from nominal_refactor_advisor.refactors.restated_bases import ClassHeaderSpanSourceAuthority
 from nominal_refactor_advisor.refactors.twin_classes import IDENTITY_FREE_DECORATORS, NAME_READS, PICKLING_MODULES, PICKLING_PROTOCOL, TwinIdentityUses
-from nominal_refactor_advisor.semantic_match import as_ast, base_simple_name as _base_simple_name, is_load_context, name_id
+from nominal_refactor_advisor.semantic_match import as_ast, iter_ast_nodes, base_simple_name as _base_simple_name, is_load_context, name_id
 from nominal_refactor_advisor.stored_records import StoredRecords
 
 _WIRE_OR_REGISTERED_BASE_NAMES = frozenset({'WireRecord', 'DeclaredFamily', 'FamilyMember', 'DeclaredChoice', 'TitledChoice', 'AutoRegisterMeta', 'KeyedAutoRegistry', 'AutoRegistry', 'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum', 'NamedTuple', 'TypedDict'})
@@ -367,7 +368,7 @@ class CollapseSoleSubclassOperation(ClassRedirectOperationABC):
         child_parsed, base_parsed = parsed_by_path[child.file_path], parsed_by_path[base.file_path]
         child_simple, base_simple = child.facts.simple_name, base.facts.simple_name
         NeedsInput.fail_if((r := _string_import_refusal_reason(snapshot, child_parsed.module_name, child_simple)), r, NeededInput.PROOF)
-        NeedsInput.fail_if((r := _non_direct_import_refusal_reason(snapshot, {child_parsed.module_name: frozenset({child_simple})}, {child_simple: child.file_path})), r, NeededInput.PROOF)
+        NeedsInput.fail_if((r := _non_direct_import_refusal_reason(snapshot, {child_parsed.module_name: frozenset({child_simple})}, {child_simple: child.file_path}, allow_local_direct_imports=True)), r, NeededInput.PROOF)
         short_cmod = child_parsed.module_name.rsplit('.', 1)[-1]
         for p in snapshot.parsed_modules:
             if p.module_name != child_parsed.module_name and short_cmod in p.source and child_simple in p.source:
@@ -735,50 +736,32 @@ class CollapseSoleSubclassOperation(ClassRedirectOperationABC):
                 continue
             pbindings = _bindings_for_parsed_module(parsed, parsed.module_name, parsed.file_path)
             pbindings.collect_module(ptree)
-            matching = [
-                im for im in pbindings.import_nodes
-                if isinstance(im, ast.ImportFrom)
-                and ((res := pbindings._resolve_import_from_module(im)) == child_parsed.module_name or res.endswith(f'.{child_parsed.module_name}'))
+            if parsed.file_path == base.file_path and any(
+                ((res := pbindings._resolve_import_from_module(im)) == child_parsed.module_name or res.endswith(f'.{child_parsed.module_name}'))
                 and any(a.name == child_simple for a in im.names)
-            ]
-            if not matching:
-                continue
-            if parsed.file_path == base.file_path:
+                for im in iter_ast_nodes(ptree, ast.ImportFrom)
+            ):
                 raise NeedsInput(f'`{base.file_path}` imports its own subclass `{child_simple}`; resolve that circular import before collapsing.', NeededInput.PROOF)
-            for im in matching:
-                NeedsInput.fail_if(any(a.name == child_simple and a.asname and a.asname != child_simple for a in im.names), f'`{child_simple}` is imported with an alias in `{parsed.file_path}`.', NeededInput.PROOF)
-            # Check if parsed already binds base_simple to something DIFFERENT
-            already_has_base = False
-            if base_simple in pbindings.all_bound:
-                if any(
-                    isinstance(im, ast.ImportFrom)
-                    and ((res := pbindings._resolve_import_from_module(im)) == base_parsed.module_name or res.endswith(f'.{base_parsed.module_name}'))
-                    and any((a.asname or a.name) == base_simple and a.name == base_simple for a in im.names)
-                    for im in pbindings.import_nodes
-                ):
-                    already_has_base = True
-                else:
-                    raise NeedsInput(f'`{parsed.file_path}` already binds `{base_simple}` to a different symbol; cannot redirect `{child_simple}` -> `{base_simple}`.', NeededInput.PROOF)
-            # Check no import cycle when adding `from base_mod import base_simple` across files
-            if not same_file and not already_has_base and _mod_reaches(imp_edges, base_parsed.module_name, parsed.module_name):
-                raise NeedsInput(f'redirecting `{child_simple}` -> `{base_simple}` in `{parsed.file_path}` would create an import cycle with `{base_parsed.module_name}`.', NeededInput.PROOF)
             upd_p, used_p = _rewrite_module_child_refs_to_base(parsed.source, ptree, child_simple, base_simple)
-            base_imp_line = f'from {base_parsed.module_name} import {base_simple}' if (used_p and not already_has_base and not same_file) else ''
-            ins_done = False
-            for im in matching:
-                s_ln, e_ln = im.lineno, im.end_lineno or im.lineno
-                if same_file and used_p and not already_has_base and not ins_done:
-                    # Replace `child_simple` -> `base_simple` in-place inside the same `from mod import ...`!
-                    new_names = [base_simple if a.name == child_simple else (f'{a.name} as {a.asname}' if a.asname else a.name) for a in im.names]
-                    rl = [f"{' ' * im.col_offset}from {'.' * im.level}{im.module or ''} import {', '.join(new_names)}\n"]
-                    ins_done = True
-                else:
-                    rem = [a for a in im.names if a.name != child_simple]
-                    rl = [f"{' ' * im.col_offset}from {'.' * im.level}{im.module or ''} import {', '.join(f'{a.name} as {a.asname}' if a.asname else a.name for a in rem)}\n"] if rem else []
-                    if base_imp_line and not ins_done:
-                        rl.append(f'{base_imp_line}\n')
-                        ins_done = True
-                edits.append(SourceSpanEdit.from_replacement_lines(file_path=parsed.file_path, start_line=s_ln, end_line=e_ln, replacement_lines=tuple(rl), rationale=rationale))
+            imp_edits, added_top_edge = _redirect_consumer_from_imports(
+                file_path=parsed.file_path,
+                parsed_source=parsed.source,
+                tree=ptree,
+                bindings=pbindings,
+                valid_source_modules=(child_parsed.module_name,),
+                primary_source_module=child_parsed.module_name,
+                old_name=child_simple,
+                target_module=base_parsed.module_name,
+                new_name=base_simple,
+                uses_new_name=used_p,
+                same_defining_file=same_file,
+                rationale=rationale,
+            )
+            if not imp_edits:
+                continue
+            if added_top_edge and _mod_reaches(imp_edges, base_parsed.module_name, parsed.module_name):
+                raise NeedsInput(f'redirecting `{child_simple}` -> `{base_simple}` in `{parsed.file_path}` would create an import cycle with `{base_parsed.module_name}`.', NeededInput.PROOF)
+            edits.extend(imp_edits)
             for ln, new_ln in sorted(upd_p.items()):
                 edits.append(SourceSpanEdit.from_replacement_lines(file_path=parsed.file_path, start_line=ln, end_line=ln, replacement_lines=(new_ln,), rationale=rationale))
 

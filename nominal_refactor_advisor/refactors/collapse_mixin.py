@@ -163,7 +163,7 @@ def reindent_source_lines(lines: list[str], target_indent: str) -> list[str]:
     return out
 
 
-class _TopLevelBindingsCollector:
+class _TopLevelBindingsCollector(ast.NodeVisitor):
     def __init__(self, module_name: str) -> None:
         self._module_name = module_name
         self.import_stmt_by_name: dict[str, str] = {}
@@ -171,6 +171,84 @@ class _TopLevelBindingsCollector:
         self.local_defs: set[str] = set()
         self.all_bound: set[str] = set()
         self.import_nodes: list[ast.Import | ast.ImportFrom] = []
+        self._probe_name = ''
+        self._probe_module = ''
+        self._top_import_ids: frozenset[int] = frozenset()
+        self._conflict_found = False
+
+    def has_conflicting_local_binding(self, tree: ast.Module, target_name: str, target_module: str) -> bool:
+        self._probe_name = target_name
+        self._probe_module = target_module
+        self._top_import_ids = frozenset(id(n) for n in self.import_nodes)
+        self._conflict_found = False
+        self.visit(tree)
+        return self._conflict_found
+
+    def _check_named_def(self, node: ast.AST, def_name: str) -> None:
+        if def_name == self._probe_name and self._probe_name not in self.all_bound:
+            self._conflict_found = True
+            return
+        self.generic_visit(node)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if node.id == self._probe_name and not is_load_context(node.ctx):
+            if self._probe_name not in self.all_bound:
+                self._conflict_found = True
+                return
+        self.generic_visit(node)
+
+    def visit_arg(self, node: ast.arg) -> None:
+        if node.arg == self._probe_name:
+            self._conflict_found = True
+            return
+        self.generic_visit(node)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._check_named_def(node, node.name)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._check_named_def(node, node.name)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._check_named_def(node, node.name)
+
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
+        if node.name == self._probe_name:
+            self._conflict_found = True
+            return
+        self.generic_visit(node)
+
+    def visit_MatchAs(self, node: ast.MatchAs) -> None:
+        if node.name == self._probe_name:
+            self._conflict_found = True
+            return
+        self.generic_visit(node)
+
+    def visit_MatchStar(self, node: ast.MatchStar) -> None:
+        if node.name == self._probe_name:
+            self._conflict_found = True
+            return
+        self.generic_visit(node)
+
+    def visit_MatchMapping(self, node: ast.MatchMapping) -> None:
+        if node.rest == self._probe_name:
+            self._conflict_found = True
+            return
+        self.generic_visit(node)
+
+    def visit_Import(self, node: ast.Import) -> None:
+        if any((a.asname or a.name.split('.', 1)[0]) == self._probe_name for a in node.names):
+            self._conflict_found = True
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if id(node) in self._top_import_ids:
+            return
+        if any((a.asname or a.name) == self._probe_name for a in node.names):
+            res_imp = self._resolve_import_from_module(node)
+            mod_matches = res_imp == self._probe_module or res_imp.endswith(f'.{self._probe_module}')
+            direct_alias = all(a.name == self._probe_name for a in node.names if (a.asname or a.name) == self._probe_name)
+            if not (mod_matches and direct_alias):
+                self._conflict_found = True
     def _resolve_import_from_module(self, node: ast.ImportFrom) -> str:
         base = node.module or ''
         if node.level == 0: return base
@@ -566,7 +644,7 @@ def _module_non_direct_imports(p: ParsedModule) -> tuple[frozenset[str], Mapping
     return entry
 
 
-def _non_direct_import_refusal_reason(snapshot: CodemodSourceSnapshot, dropped_by_module: dict[str, frozenset[str]], defining_files_by_name: dict[str, str], *, allowed_reexport_modules: frozenset[str] = frozenset()) -> str:
+def _non_direct_import_refusal_reason(snapshot: CodemodSourceSnapshot, dropped_by_module: dict[str, frozenset[str]], defining_files_by_name: dict[str, str], *, allowed_reexport_modules: frozenset[str] = frozenset(), allow_local_direct_imports: bool = False) -> str:
     if not (all_dropped := frozenset().union(*dropped_by_module.values())): return ''
     def _build_meta():
         parsed_by_mod = {p.module_name: p for p in snapshot.parsed_modules}
@@ -609,9 +687,10 @@ def _non_direct_import_refusal_reason(snapshot: CodemodSourceSnapshot, dropped_b
         for p, ln, res, is_top in entries:
             rp = parsed_by_mod.get(res)
             rp_local = _module_non_direct_imports(rp)[0] if (rp is not None and rp.file_path != def_fp) else frozenset()
-            if (is_top and (res == sm or res.endswith(f'.{sm}'))) or any(_mod_match(res, dm) for dm in ddefs) or (rp is not None and rp.file_path != def_fp and nm in rp_local):
+            direct_scope_ok = is_top or allow_local_direct_imports
+            if (direct_scope_ok and (res == sm or res.endswith(f'.{sm}'))) or any(_mod_match(res, dm) for dm in ddefs) or (rp is not None and rp.file_path != def_fp and nm in rp_local):
                 continue
-            if is_top and allowed_reexport_modules and any(res == arm or res.endswith(f'.{arm}') for arm in allowed_reexport_modules):
+            if direct_scope_ok and allowed_reexport_modules and any(res == arm or res.endswith(f'.{arm}') for arm in allowed_reexport_modules):
                 continue
             if any(_mod_match(res, s) for s in rmods):
                 return f'`{p.file_path}:{ln}` locally imports `{nm}` from `{res}`; promote or migrate local imports before deleting `{nm}`.' if not is_top else f'`{p.file_path}:{ln}` imports `{nm}` via re-export / prefixed module `{res}` (owner: `{sm}`); deleting `{nm}` would leave `{p.file_path}` broken.'
@@ -711,6 +790,156 @@ def _wrap_overlong_span_edits(
         else:
             out.append(edit)
     return tuple(out)
+
+
+def _is_sole_suite_stmt(im: ast.ImportFrom, parent_by_child: Mapping[int, ast.AST]) -> bool:
+    return any(
+        getattr(parent, attr, None) == [im]
+        for parent in (parent_by_child.get(id(im)),)
+        if parent
+        for attr in ('body', 'orelse', 'finalbody')
+    )
+
+
+def _prefixed_target_module(from_resolved: str, primary_source_module: str, target_module: str) -> str:
+    if not from_resolved.endswith(f'.{primary_source_module}'):
+        return target_module
+    pfx = from_resolved[: -(len(primary_source_module) + 1)]
+    if not pfx or target_module.startswith(f'{pfx}.'):
+        return target_module
+    return f'{pfx}.{target_module}'
+
+
+def _imports_target_directly(
+    bindings: _TopLevelBindingsCollector,
+    raw_im: ast.Import | ast.ImportFrom,
+    target_module: str,
+    new_name: str,
+) -> bool:
+    im_top = as_ast(raw_im, ast.ImportFrom)
+    if not im_top:
+        return False
+    res_top = bindings._resolve_import_from_module(im_top)
+    if not (res_top == target_module or res_top.endswith(f'.{target_module}')):
+        return False
+    return any((a.asname or a.name) == new_name and a.name == new_name for a in im_top.names)
+
+
+def _redirect_consumer_from_imports(
+    *,
+    file_path: str,
+    parsed_source: str,
+    tree: ast.Module,
+    bindings: _TopLevelBindingsCollector,
+    valid_source_modules: Sequence[str],
+    primary_source_module: str,
+    old_name: str,
+    target_module: str,
+    new_name: str,
+    uses_new_name: bool,
+    same_defining_file: bool,
+    rationale: str,
+) -> tuple[tuple[NominalSourceEdit, ...], bool]:
+    matching = [
+        im
+        for im in iter_ast_nodes(tree, ast.ImportFrom)
+        if any(
+            (res := bindings._resolve_import_from_module(im)) == vm or res.endswith(f'.{vm}')
+            for vm in valid_source_modules
+        )
+        and any(a.name == old_name for a in im.names)
+    ]
+    if not matching:
+        return ((), False)
+    for im in matching:
+        NeedsInput.fail_if(
+            any(a.name == old_name and a.asname and a.asname != old_name for a in im.names),
+            f'`{old_name}` is imported with an alias in `{file_path}`.',
+            NeededInput.PROOF,
+        )
+    already_has_top_new = False
+    if new_name in bindings.all_bound:
+        if any(_imports_target_directly(bindings, raw_im, target_module, new_name) for raw_im in bindings.import_nodes):
+            already_has_top_new = True
+        elif uses_new_name:
+            raise NeedsInput(
+                f'`{file_path}` already binds `{new_name}` to a different symbol; cannot redirect `{old_name}` -> `{new_name}`.',
+                NeededInput.PROOF,
+            )
+    if uses_new_name and bindings.has_conflicting_local_binding(tree, new_name, target_module):
+        raise NeedsInput(
+            f'`{file_path}` locally binds `{new_name}` to a conflicting symbol; cannot redirect `{old_name}` -> `{new_name}`.',
+            NeededInput.PROOF,
+        )
+    top_import_ids = {id(n) for n in bindings.import_nodes}
+    parent_by_child = {id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+    need_new_import = uses_new_name and not already_has_top_new
+    ins_top_done = False
+    added_top_target_edge = False
+    skip_lns: set[int] = set()
+    out_edits: list[NominalSourceEdit] = []
+    for im in matching:
+        s_ln, e_ln = im.lineno, im.end_lineno or im.lineno
+        indent = ' ' * im.col_offset
+        is_top_im = id(im) in top_import_ids
+        mod_spec = f"{'.' * im.level}{im.module or ''}"
+        fr = bindings._resolve_import_from_module(im)
+        same_mod_as_target = same_defining_file and (fr == target_module or fr.endswith(f'.{target_module}'))
+        res_tmod = _prefixed_target_module(fr, primary_source_module, target_module)
+        need_here = need_new_import and (not ins_top_done if is_top_im else True)
+        if same_mod_as_target and need_here:
+            seen_new = any((a.asname or a.name) == new_name and a.name == new_name for a in im.names if a.name != old_name)
+            rebuilt: list[ast.alias] = []
+            for a in im.names:
+                if a.name != old_name:
+                    rebuilt.append(a)
+                elif not seen_new:
+                    rebuilt.append(ast.alias(name=new_name, asname=None))
+                    seen_new = True
+            rl = _format_from_import_lines(indent, mod_spec, rebuilt)
+            if is_top_im:
+                ins_top_done = True
+        else:
+            rem = [a for a in im.names if a.name != old_name]
+            rl = _format_from_import_lines(indent, mod_spec, rem)
+            if need_here:
+                rl.append(f'{indent}from {res_tmod} import {new_name}\n')
+                if is_top_im:
+                    ins_top_done = True
+                if not same_mod_as_target and is_top_im:
+                    added_top_target_edge = True
+        if not rl and not is_top_im:
+            if _is_sole_suite_stmt(im, parent_by_child):
+                rl = [f'{indent}pass\n']
+        if is_top_im:
+            skip_lns.update(range(s_ln, e_ln + 1))
+        out_edits.append(
+            SourceSpanEdit.from_replacement_lines(
+                file_path=file_path,
+                start_line=s_ln,
+                end_line=e_ln,
+                replacement_lines=tuple(rl),
+                rationale=rationale,
+            )
+        )
+    if need_new_import and not ins_top_done:
+        if any(id(im) in top_import_ids for im in matching):
+            fr0 = bindings._resolve_import_from_module(matching[0])
+            res_tmod0 = _prefixed_target_module(fr0, primary_source_module, target_module)
+            out_edits.append(
+                _append_import_lines_edit(
+                    file_path,
+                    parsed_source,
+                    tree,
+                    bindings.import_nodes,
+                    (f'from {res_tmod0} import {new_name}',),
+                    frozenset(skip_lns),
+                    rationale,
+                )
+            )
+            if not same_defining_file:
+                added_top_target_edge = True
+    return (tuple(out_edits), added_top_target_edge)
 
 
 def _format_from_import_lines(
@@ -1781,7 +2010,7 @@ class CollapseSingleConsumerMixinOperation(DynamicTargetLoweringOperation):
             ):
                 reexport_hub_mods.add(p_re.module_name)
         allowed_reexports = frozenset(reexport_hub_mods)
-        NeedsInput.fail_if((r := _non_direct_import_refusal_reason(snapshot, {mixin_parsed.module_name: frozenset({mixin_simple})}, {mixin_simple: mixin.file_path}, allowed_reexport_modules=allowed_reexports)), r, NeededInput.PROOF)
+        NeedsInput.fail_if((r := _non_direct_import_refusal_reason(snapshot, {mixin_parsed.module_name: frozenset({mixin_simple})}, {mixin_simple: mixin.file_path}, allowed_reexport_modules=allowed_reexports, allow_local_direct_imports=True)), r, NeededInput.PROOF)
         short_mod = mixin_parsed.module_name.rsplit('.', 1)[-1]
         mention_idx = snapshot.retained_operation_derivation(
             ('collapse_mixin_token_index',),
@@ -1980,21 +2209,22 @@ class CollapseSingleConsumerMixinOperation(DynamicTargetLoweringOperation):
                         ext_edits.append(_append_import_lines_edit(fp, parsed.source, tree, bindings.import_nodes, (f'from {owner_parsed.module_name} import {owner_name}',), frozenset(), rationale))
                 continue
             valid_src_mods = (mixin_parsed.module_name, *sorted(allowed_reexports))
-            matching = [im for im in bindings.import_nodes if isinstance(im, ast.ImportFrom) and any((res := bindings._resolve_import_from_module(im)) == vm or res.endswith(f'.{vm}') for vm in valid_src_mods) and any(a.name == mixin_simple for a in im.names)]
-            if not matching: continue
-            fr = bindings._resolve_import_from_module(matching[0])
-            res_omod = f'{pfx}.{owner_parsed.module_name}' if fr.endswith(f'.{mixin_parsed.module_name}') and (pfx := fr[:-(len(mixin_parsed.module_name) + 1)]) and not owner_parsed.module_name.startswith(f'{pfx}.') else owner_parsed.module_name
-            owner_imp = f'from {res_omod} import {owner_name}' if uses_owner and owner_name not in bindings.all_bound else ''
-            skip_lns, ins = set(), False
-            for im in matching:
-                NeedsInput.fail_if(any(a.name == mixin_simple and a.asname and a.asname != mixin_simple for a in im.names), f'`{mixin_simple}` is imported with an alias in `{fp}`.', NeededInput.PROOF)
-                s_ln, e_ln = im.lineno, im.end_lineno or im.lineno
-                skip_lns.update(range(s_ln, e_ln + 1))
-                rem = [a for a in im.names if a.name != mixin_simple]
-                rl = _format_from_import_lines(' ' * im.col_offset, f"{'.' * im.level}{im.module or ''}", rem)
-                if owner_imp and not ins: rl.append(f'{owner_imp}\n'); ins = True
-                ext_edits.append(SourceSpanEdit.from_replacement_lines(file_path=fp, start_line=s_ln, end_line=e_ln, replacement_lines=tuple(rl), rationale=rationale))
-            if owner_imp and not ins: ext_edits.append(_append_import_lines_edit(fp, parsed.source, tree, bindings.import_nodes, (owner_imp,), frozenset(skip_lns), rationale))
+            imp_edits, _ = _redirect_consumer_from_imports(
+                file_path=fp,
+                parsed_source=parsed.source,
+                tree=tree,
+                bindings=bindings,
+                valid_source_modules=valid_src_mods,
+                primary_source_module=mixin_parsed.module_name,
+                old_name=mixin_simple,
+                target_module=owner_parsed.module_name,
+                new_name=owner_name,
+                uses_new_name=uses_owner,
+                same_defining_file=owner.file_path == mixin.file_path,
+                rationale=rationale,
+            )
+            if not imp_edits: continue
+            ext_edits.extend(imp_edits)
             if col.span_replacements:
                 ext_edits.extend(SourceSpanEdit.from_replacement_lines(file_path=fp, start_line=ln, end_line=ln, replacement_lines=(u,), rationale=rationale) for ln, u in _apply_span_replacements_to_lines(parsed.source.splitlines(keepends=True), col.span_replacements, mixin_simple).items())
         rem_other = other_lines
