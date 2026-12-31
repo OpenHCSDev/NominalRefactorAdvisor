@@ -1,8 +1,9 @@
 """Module and symbol import redirect planning for module moves."""
 from __future__ import annotations
+from metaclass_registry import AutoRegisterMeta
 import ast
 import re
-from abc import ABC
+from abc import ABC, abstractmethod
 from collections import Counter
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
@@ -10,7 +11,7 @@ from pathlib import Path, PurePosixPath
 from typing import ClassVar, cast
 from nominal_refactor_advisor.ast_field_decoders import alias_names
 from nominal_refactor_advisor.ast_projection import ExpressionReference, visit_children
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_tools import ParsedModule, SharedRegistryRootBase
 from nominal_refactor_advisor.class_creation_store import FunctionNode
 from nominal_refactor_advisor.class_index import module_import_aliases, nominal_reference_root
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
@@ -19,7 +20,7 @@ from nominal_refactor_advisor.codemod_imports import import_from_source_source, 
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpan, SourceTextSpanReplacement, TextFileEdit
-from nominal_refactor_advisor.foreign_family import LoopIteration, _SequenceDisplay, ast_within
+from nominal_refactor_advisor.foreign_family import AssignStatement, LoopIteration, _SequenceDisplay, ast_within
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection, ImportFromModuleName
 from nominal_refactor_advisor.module_node_index import ModuleImportStatements, ModuleNodeIndex, ScopedImportBindings
 from nominal_refactor_advisor.public_exports import CompactModulePublicExportContract, module_public_export_contract
@@ -181,6 +182,12 @@ class ModuleNameRedirect:
         return tuple(replacements)
     def name_reader_paths(self, name: str) -> frozenset[str]: return frozenset()
     def binding_reader_paths(self, name: str) -> frozenset[str]: return frozenset()
+    def patched_reader_path(self, name: str, file_path: str) -> str:
+        match tuple(self.name_reader_paths(name)):
+            case (reader_path,):
+                return reader_path
+            case _:
+                raise ValueError(f'{file_path!r} patches {name!r} on the source module, whose readers the move spreads across owners')
     def _owner_imports(self, import_graph: SourceModuleImportGraph, consumer_path: str, scope: ModuleImportScope, aliases: tuple[ast.alias, ...], layout: ImportLayout | None=None) -> Iterator[ModuleImportMutation]:
         for destination_path in sorted({self.destinations[alias.name] for alias in aliases}):
             owned = tuple((self._remapped_alias(alias) for alias in aliases if self.destinations[alias.name] == destination_path))
@@ -307,7 +314,9 @@ def single_import_from_text_of(text: str) -> ast.ImportFrom | None:
     return None if len(parsed.body) != 1 or not isinstance(parsed.body[0], ast.ImportFrom) else parsed.body[0]
 
 @dataclass(frozen=True)
-class _NamedModuleMemberAccess:
+class _NamedModuleMemberAccess(SharedRegistryRootBase, ABC, metaclass=AutoRegisterMeta):
+    __registry__: ClassVar[dict[str, type[_NamedModuleMemberAccess]]] = {}
+    _registry_root = True
     accessor: str
     member_name: str
     ACCESSORS: ClassVar[frozenset[str]] = frozenset()
@@ -316,9 +325,23 @@ class _NamedModuleMemberAccess:
         if not (isinstance((call := parents.get(module_object)), ast.Call) and len(call.args) >= 2 and (call.args[0] is module_object) and isinstance((member := call.args[1]), ast.Constant) and isinstance(member.value, str)):
             return None
         accessor = ast.unparse(call.func)
-        return next((member_type(accessor=accessor, member_name=member.value) for member_type in cls.__subclasses__() if accessor in member_type.ACCESSORS), None)
+        return next((member_type(accessor=accessor, member_name=member.value) for member_type in cls.__registry__.values() if accessor in member_type.ACCESSORS), None)
+    @abstractmethod
     def target_path(self, redirect: ModuleNameRedirect, file_path: str) -> str: raise NotImplementedError
+    @abstractmethod
     def reached_paths(self, redirect: ModuleNameRedirect) -> frozenset[str]: raise NotImplementedError
+
+@dataclass(frozen=True)
+class _NamedModuleMemberRead(_NamedModuleMemberAccess):
+    ACCESSORS: ClassVar[frozenset[str]] = frozenset(('getattr', 'hasattr'))
+    def target_path(self, redirect: ModuleNameRedirect, file_path: str) -> str: return redirect.destinations[self.member_name]
+    def reached_paths(self, redirect: ModuleNameRedirect) -> frozenset[str]: return frozenset((redirect.destinations[self.member_name],))
+
+@dataclass(frozen=True)
+class _NamedModuleMemberPatch(_NamedModuleMemberAccess):
+    ACCESSORS: ClassVar[frozenset[str]] = frozenset(('setattr', 'delattr', 'monkeypatch.setattr', 'monkeypatch.delattr', 'patch.object', 'mock.patch.object', 'unittest.mock.patch.object'))
+    def target_path(self, redirect: ModuleNameRedirect, file_path: str) -> str: return redirect.patched_reader_path(self.member_name, file_path)
+    def reached_paths(self, redirect: ModuleNameRedirect) -> frozenset[str]: return redirect.name_reader_paths(self.member_name)
 
 @dataclass(frozen=True)
 class _RedirectOwners(ABC):
@@ -492,18 +515,7 @@ class _SourceModuleObjectReads:
                         _outermost, _parts = cls._read_chain(_name, index.parents, len(_chain_2) + 1)
                         if _parts[:len(_chain_2)] == _chain_2 and len(_parts) > len(_chain_2) and (_parts[-1] in moved_names):
                             raise ValueError(f"{file_path!r} imports the source module {'.'.join(source_parts)!r} inside {function.name!r} and reads {_parts[-1]!r} off it there, which this move does not rewrite")
-        _chains = set(frozenset((chain for chain in cls._bound_chains(index, identity, source_parts) if chain[0] not in retargeted)))
-        _aliasing: set[ast.expr] = set()
-        grew = True
-        while grew:
-            grew = False
-            for statement in parsed.module.body:
-                match statement:
-                    case ast.Assign(targets=[ast.Name(id=alias) as target], value=value) if value not in _aliasing and _SourceModuleObjectReads._spelled(value) in _chains:
-                        _chains.add((alias,))
-                        _aliasing.update((value, target))
-                        grew = True
-        chains, aliasing = (frozenset(_chains), frozenset(_aliasing))
+        chains, aliasing = cls._expand_module_aliases(parsed.module, frozenset((chain for chain in cls._bound_chains(index, identity, source_parts) if chain[0] not in retargeted)))
         if not chains: return cls(file_path, (), (), frozenset(), ())
         bindings = index.bound_name_counts
         parents = index.parents
@@ -524,6 +536,7 @@ class _SourceModuleObjectReads:
                     if parts == chain and named.member_name in moved_names:
                         accesses.append((outermost, named))
                         rewritten_loads[chain[0]] += 1
+                    elif parts == chain and source_removed: raise ValueError(f"{file_path!r} accesses {'.'.join(reached)!r} through {named.accessor!r} on source module {source_module_name!r}, which moves whole without retargeting {chain[0]!r}")
                 else:
                     if parts == chain and outermost in aliasing: continue
                     if parts == chain:
@@ -564,6 +577,34 @@ class _SourceModuleObjectReads:
         alias_counts = Counter((name for name, _scope in bound_by_alias))
         scope_by_bound_name = {name: scope for name, scope in bound_by_alias if alias_counts[name] == 1}
         return tuple(sorted(((binding, scope_by_bound_name[binding]) for binding in {chain[0] for chain in chains} if binding in scope_by_bound_name and rewritten_loads[binding] and (rewritten_loads[binding] == index.module_scope_loads(binding)))))
+    @classmethod
+    def bound_and_aliased_chains(cls, parsed: ParsedModule, identity: PythonModulePathIdentity, source_parts: tuple[str, ...]) -> frozenset[tuple[str, ...]]:
+        imported = frozenset((chain for node in parsed.fact(ModuleImportStatements).imports for chain in cls._chains_of(node, identity, source_parts)))
+        return imported if not imported else cls._expand_module_aliases(parsed.module, imported)[0]
+    @classmethod
+    def _expand_module_aliases(cls, module: ast.Module, initial: frozenset[tuple[str, ...]]) -> tuple[frozenset[tuple[str, ...]], frozenset[ast.expr]]:
+        chains = set(initial)
+        aliasing: set[ast.expr] = set()
+        assigns = tuple(AssignStatement.within(module.body))
+        grew = True
+        while grew:
+            grew = False
+            for assign in assigns:
+                targets = assign.targets
+                if len(targets) != 1:
+                    continue
+                val = assign.value
+                if not val or val in aliasing:
+                    continue
+                val_spelled = cls._spelled(val)
+                if not val_spelled or val_spelled not in chains:
+                    continue
+                target_spelled = cls._spelled(targets[0])
+                if target_spelled and len(target_spelled) == 1:
+                    chains.add(target_spelled)
+                    aliasing.update((val, targets[0]))
+                    grew = True
+        return (frozenset(chains), frozenset(aliasing))
     @staticmethod
     def _bound_chains(index: ModuleNodeIndex, identity: PythonModulePathIdentity, source_parts: tuple[str, ...]) -> Iterator[tuple[str, ...]]:
         for node in index.imports: yield from _SourceModuleObjectReads._chains_of(node, identity, source_parts)
