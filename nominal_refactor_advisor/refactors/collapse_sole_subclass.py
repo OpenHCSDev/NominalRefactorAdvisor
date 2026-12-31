@@ -28,7 +28,10 @@ from nominal_refactor_advisor.refactors.collapse_mixin import (
     _ast_leaf_name,
     _bindings_for_parsed_module,
     _c3_lineage_is_consistent,
+    _class_body_stmt_shares_line,
     _class_line_bounds,
+    _declared_classmethod_names,
+    _slice_exact_stmt_lines,
     _collect_cross_file_imports,
     _dataclass_field_name,
     _declared_member_names,
@@ -42,6 +45,7 @@ from nominal_refactor_advisor.refactors.collapse_mixin import (
     _module_has_future_annotations,
     _non_direct_import_refusal_reason,
     _open_extension_ancestor_refusal_reason,
+    _optional_overlap_class,
     _plan_cooperative_super_inlines,
     _reconcile_mixin_decorators,
     _redirect_consumer_from_imports,
@@ -88,6 +92,10 @@ def _is_classvar_or_kwonly_ann(ann: ast.expr) -> bool:
     return isinstance(ann, ast.Subscript) and _ast_leaf_name(ann.value) == 'ClassVar'
 
 
+def _is_sole_pass_body(body: Sequence[ast.stmt]) -> bool:
+    return len(body) == 1 and bool(as_ast(body[0], ast.Pass))
+
+
 def _is_dataclass_field_stmt(stmt: ast.stmt) -> bool:
     return isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and not _is_classvar_or_kwonly_ann(stmt.annotation)
 
@@ -101,8 +109,12 @@ def _has_default_value(stmt: ast.AnnAssign) -> bool:
 
 
 def _base_is_directly_constructed_or_escaped(snapshot: CodemodSourceSnapshot, base: OverlapClass, child: OverlapClass) -> bool:
-    """Return True if `base` is ever directly instantiated (`Base(...)`) or passed as a bare callable/value (not type annotation / base / isinstance / Base.attr)."""
+    """Return True if `base` is ever directly instantiated (`Base(...)`), invoked via a classmethod (`Base.cm(...)`), or passed as a bare callable/value."""
     base_sym = base.symbol
+    base_cm_names: set[str] = set(_declared_classmethod_names(base.node))
+    for anc_sym in _ancestor_closure_for_symbols(snapshot, (base_sym,)):
+        if (anc_oc := _optional_overlap_class(snapshot, anc_sym)):
+            base_cm_names.update(_declared_classmethod_names(anc_oc.node))
     sites = ClassReferenceSites(snapshot, frozenset((base_sym,))).sites
     for site in sites:
         parent = site.parent
@@ -124,9 +136,9 @@ def _base_is_directly_constructed_or_escaped(snapshot: CodemodSourceSnapshot, ba
         # `super(Base, self)` / `cast(Base, x)` / `members_with(Base)` are NOT construction
         if isinstance(parent, ast.Call) and name_id(parent.func) in ('super', 'cast'):
             continue
-        # Class attribute access `Base.foo` is NOT construction (unless `Base.__new__`/`Base.__call__`)
+        # Class attribute access `Base.foo` is NOT construction unless `Base.__new__`/`Base.__call__` or a classmethod on `Base`
         if isinstance(parent, ast.Attribute) and parent.value is site.node:
-            if parent.attr in ('__new__', '__call__'):
+            if parent.attr in ('__new__', '__call__') or parent.attr in base_cm_names:
                 return True
             continue
         # Subscript `Base[T]` in class bases/annotations vs call `Base[T](...)`
@@ -137,6 +149,15 @@ def _base_is_directly_constructed_or_escaped(snapshot: CodemodSourceSnapshot, ba
             continue
         # Any other runtime value escape (e.g. `default_factory=Base`, `cls = Base`, `[Base]`) conservatively counts as possibly constructed
         return True
+    watch_attrs = frozenset({'__new__', '__call__', *base_cm_names})
+    for parsed in snapshot.parsed_modules:
+        if not any(at in parsed.source for at in watch_attrs):
+            continue
+        resolver = snapshot.class_reference_resolver_for_module(parsed).reference_resolution
+        si = parsed.syntax_index
+        for access in ast_within((si.depth_first_nodes[pos] for pos in si.node_indices_by_type.get(ast.Attribute, ())), ast.Attribute):
+            if access.attr in watch_attrs and resolver.symbol_for_node(access.value) == base_sym:
+                return True
     return False
 
 
@@ -555,10 +576,13 @@ class CollapseSoleSubclassOperation(ClassRedirectOperationABC):
         new_other_lines: list[str] = []
         replaced_base_spans: list[tuple[int, int, tuple[str, ...]]] = []
         base_stmt_by_name: dict[str, tuple[int, int]] = {}
+        base_shared_stmt_names: set[str] = set()
         for i, bst in enumerate(base.node.body):
             if (bnm := _statement_name(bst)):
+                if _class_body_stmt_shares_line(base.node, base.node.body, i):
+                    base_shared_stmt_names.add(bnm)
                 bs, be = statement_start_line(bst), bst.end_lineno or bst.lineno
-                if (ad := _following_attr_doc(base.node.body, i)) is not None:
+                if (ad := _following_attr_doc(base.node.body, i)):
                     be = ad.end_lineno or ad.lineno
                 base_stmt_by_name[bnm] = (bs, be)
 
@@ -573,18 +597,25 @@ class CollapseSoleSubclassOperation(ClassRedirectOperationABC):
                 skip_child_idx.add(i + 1)
             nm = _statement_name(st)
             if nm and nm in coop_inlined_by_name:
-                raw_block = coop_inlined_by_name[nm]
+                reind = reindent_source_lines(_replace_child_name_in_lines(coop_inlined_by_name[nm], (st, ad) if ad else (st,), cs, child_simple, base_simple), base_body_indent)
+            elif _class_body_stmt_shares_line(child.node, child.node.body, i):
+                child_reps: list[tuple[int, int, int, str]] = []
+                if child_simple != base_simple:
+                    for sub_n in ast.walk(st):
+                        nm_n = as_ast(sub_n, ast.Name)
+                        if nm_n and nm_n.id == child_simple and is_load_context(nm_n.ctx) and (ec_n := end_column_offsets(nm_n)):
+                            child_reps.append((nm_n.lineno, nm_n.col_offset, ec_n[0], base_simple))
+                reind = _slice_exact_stmt_lines(st, child_lines, base_body_indent, child_reps)
+                if ad:
+                    reind = [*reind, *_slice_exact_stmt_lines(ad, child_lines, base_body_indent)]
             else:
-                raw_block = list(child_lines[cs - 1:ce])
-                if cs == child.node.lineno and raw_block:
-                    # Single-line class body `class Child(Base): def f(self): ...`
-                    raw_first = raw_block[0].encode('utf-8')[st.col_offset:].decode('utf-8')
-                    raw_block[0] = raw_first if raw_first.endswith('\n') else f'{raw_first}\n'
-            raw_block = _replace_child_name_in_lines(raw_block, (st, ad) if ad is not None else (st,), cs, child_simple, base_simple)
-            reind = reindent_source_lines(raw_block, base_body_indent)
+                raw_block = _replace_child_name_in_lines(list(child_lines[cs - 1:ce]), (st, ad) if ad else (st,), cs, child_simple, base_simple)
+                reind = reindent_source_lines(raw_block, base_body_indent)
             if force_field_kw_only is not None and _is_dataclass_field_stmt(st):
-                reind = _mark_dataclass_field_kw_only(st, reind, force_field_kw_only)
+                dc_only = reind[:1]
+                reind = [*_mark_dataclass_field_kw_only(st, dc_only, force_field_kw_only), *reind[1:]]
             if nm and nm in base_stmt_by_name:
+                NeedsInput.fail_if(nm in base_shared_stmt_names, f'`{base.qualname}.{nm}` shares a single/semicolon line on `{base.qualname}`; split lines before replacing overridden member.', NeededInput.PROOF)
                 bs, be = base_stmt_by_name[nm]
                 replaced_base_spans.append((bs, be, tuple(reind)))
             elif _is_dataclass_field_stmt(st):
@@ -637,8 +668,11 @@ class CollapseSoleSubclassOperation(ClassRedirectOperationABC):
                 if last_field_idx >= 0:
                     anchor = base.node.body[last_field_idx]
                     anc_end = anchor.end_lineno or anchor.lineno
-                    if (ad := _following_attr_doc(base.node.body, last_field_idx)) is not None:
+                    next_after_idx = last_field_idx + 1
+                    if (ad := _following_attr_doc(base.node.body, last_field_idx)):
                         anc_end = ad.end_lineno or ad.lineno
+                        next_after_idx = last_field_idx + 2
+                    NeedsInput.fail_if(anc_end <= base.node.lineno or (next_after_idx < len(base.node.body) and statement_start_line(base.node.body[next_after_idx]) <= anc_end), f'`{base.qualname}` shares its last field line with the class header or a following non-field statement; split lines before folding fields.', NeededInput.PROOF)
                     ins_idx = _shifted_end(anc_end) + 1
                     block_lines[ins_idx:ins_idx] = list(new_field_lines)
                 else:
@@ -654,7 +688,7 @@ class CollapseSoleSubclassOperation(ClassRedirectOperationABC):
             # 3. Append new_other_lines at end (or replace sole `pass`)
             if new_other_lines:
                 b_body = base.node.body
-                if len(b_body) == 1 and isinstance(b_body[0], ast.Pass) and not replaced_base_spans:
+                if _is_sole_pass_body(b_body) and not replaced_base_spans:
                     p_idx = b_body[0].lineno - base_s
                     block_lines[p_idx:p_idx + 1] = list(new_other_lines)
                 else:

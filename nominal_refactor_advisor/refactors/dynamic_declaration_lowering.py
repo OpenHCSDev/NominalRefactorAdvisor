@@ -781,6 +781,54 @@ def _rec_declares_attr(rec: CompactIndexedClass, attr: str) -> bool:
     return attr in rec.body_declaration_names or any((m.name == attr for m in rec.direct_member_declarations))
 
 
+def _is_own_two_arg_super_call(call: ast.Call, cls_name: str, recv_name: str) -> bool:
+    if call.keywords or len(call.args) != 2:
+        return False
+    fn_nm = as_ast(call.func, ast.Name)
+    if not fn_nm or fn_nm.id != 'super':
+        return False
+    arg0 = as_ast(call.args[0], ast.Name)
+    arg1 = as_ast(call.args[1], ast.Name)
+    if not arg0 or not arg1:
+        return False
+    return arg0.id == cls_name and arg1.id == recv_name
+
+
+def _is_nested_lexical_scope(node: ast.AST) -> bool:
+    if as_ast(node, ast.ClassDef) or as_ast(node, ast.Lambda):
+        return True
+    return bool(as_ast(node, ast.FunctionDef) or as_ast(node, ast.AsyncFunctionDef))
+
+
+def _normalize_method_two_arg_super(
+    cls_name: str,
+    fn_st: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> ast.FunctionDef | ast.AsyncFunctionDef:
+    if not fn_st.args.args:
+        return fn_st
+    if 'staticmethod' in {ast.unparse(d) for d in fn_st.decorator_list}:
+        return fn_st
+    recv_name = fn_st.args.args[0].arg
+    cloned_fn = copy.deepcopy(fn_st)
+    for sub in ast.walk(cloned_fn):
+        nm_sub = as_ast(sub, ast.Name)
+        if nm_sub and not is_load_context(nm_sub.ctx):
+            if nm_sub.id in (recv_name, 'super', cls_name):
+                return fn_st
+    stack: list[ast.AST] = list(cloned_fn.body)
+    changed = False
+    while stack:
+        cur = stack.pop()
+        if _is_nested_lexical_scope(cur):
+            continue
+        call_node = as_ast(cur, ast.Call)
+        if call_node and _is_own_two_arg_super_call(call_node, cls_name, recv_name):
+            call_node.args = []
+            changed = True
+        stack.extend(ast.iter_child_nodes(cur))
+    return cloned_fn if changed else fn_st
+
+
 def _enrich_lowered_class_contracts(
     syn: ast.ClassDef,
     class_index: CompactClassFamilyIndex,
@@ -796,6 +844,10 @@ def _enrich_lowered_class_contracts(
 
     new_body: list[ast.stmt] = []
     for st in syn.body:
+        fn_st = _as_any_func(st)
+        if fn_st:
+            new_body.append(_normalize_method_two_arg_super(syn.name, fn_st))
+            continue
         asgn_st = as_ast(st, ast.Assign)
         if asgn_st and len(asgn_st.targets) == 1:
             lhs = as_ast(asgn_st.targets[0], ast.Name)
