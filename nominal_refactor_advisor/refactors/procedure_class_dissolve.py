@@ -152,6 +152,18 @@ def _clean_one_line_expr(node: ast.AST, offsets: list[int], source: str) -> str 
     return cand
 
 
+def _try_parse_eval_expr(expr_src: str) -> ast.expr | None:
+    stripped = expr_src.strip()
+    if not stripped:
+        return None
+    for candidate in (stripped, f'(\n{stripped}\n)'):
+        try:
+            return ast.parse(candidate, mode='eval').body
+        except SyntaxError:
+            continue
+    return None
+
+
 def _apply_byte_replacements(source: str, replacements: Sequence[tuple[int, int, str]]) -> str:
     if not replacements:
         return source
@@ -1542,7 +1554,9 @@ def _try_plan_single_field_scalar_box(
         return None
     emitted_all = [*emitted_blocks, *emitted_funcs]
 
-    inner_type_ast = ast.parse(inner_type_src, mode='eval').body
+    inner_type_ast = _try_parse_eval_expr(inner_type_src)
+    if not inner_type_ast:
+        return None
     inner_type_names = {n.id for n in ast.walk(inner_type_ast) if isinstance(n, ast.Name)} - _BUILTIN_NAMES - set(box_tparams)
     owner_pm = parsed_by_fp[file_path]
     owner_bindings = _bindings_for_parsed_module(owner_pm, owner_module_name, file_path)
@@ -2393,8 +2407,11 @@ def _try_plan_non_escaping_procedure(
                     x.id for x in ast.walk(fn_scope) if isinstance(x, ast.Name) and isinstance(x.ctx, (ast.Store, ast.Del))
                 }
                 all_simple_immut = not local_coll_inits and all(
-                    isinstance((ea := ast.parse(es, mode='eval').body), ast.Constant)
-                    or (isinstance(ea, ast.Name) and ea.id not in rebound_in_fn)
+                    bool(ea := _try_parse_eval_expr(es))
+                    and (
+                        isinstance(ea, ast.Constant)
+                        or (isinstance(ea, ast.Name) and ea.id not in rebound_in_fn)
+                    )
                     for es in bound.values()
                 )
                 if len(v_uses) == 1 and all_simple_immut:
@@ -2411,10 +2428,14 @@ def _try_plan_non_escaping_procedure(
                     rhs_list: list[str] = []
                     for fnm in all_field_param_names:
                         es = bound[fnm]
-                        ea = ast.parse(es, mode='eval').body
+                        ea = _try_parse_eval_expr(es)
+                        if not ea:
+                            return None
                         if fnm not in local_coll_inits and isinstance(ea, ast.Constant):
                             tmp_bound[fnm] = es
                         else:
+                            if '\n' in es:
+                                es = f'({es.strip()})'
                             t_var = _fresh_name(f'_{vname.lstrip("_")}_{fnm.lstrip("_")}', fn_local_names)
                             tmp_bound[fnm] = t_var
                             lhs_list.append(t_var)

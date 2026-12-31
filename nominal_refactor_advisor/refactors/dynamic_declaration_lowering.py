@@ -1470,8 +1470,8 @@ def run_with_lowered_dynamic_targets(
         )
         file_edits = diff_to_nominal_edits(fp, orig_src, cleaned_final, rationale)
         if file_edits:
-            real_overlay_net_loc += len(cleaned_final.splitlines()) - len(orig_src.splitlines())
-            real_overlay_net_chars += len(cleaned_final) - len(orig_src)
+            real_overlay_net_loc += len(rewritten_by_path[fp].splitlines()) - len(overlay[fp].splitlines())
+            real_overlay_net_chars += len(rewritten_by_path[fp]) - len(overlay[fp])
             out_edits.extend(file_edits)
     max_real_net = _max_allowed_overlay_net_loc(
         full_descendant_subtree=full_descendant_subtree,
@@ -1795,4 +1795,34 @@ def materialize_dynamic_factory_operation(target_file: str, target_symbol: str =
     )
 
 
-__all__ = ('DynamicTargetLoweringOperation', 'MaterializeDynamicFactoryOperation', 'diff_to_nominal_edits', 'lower_dynamic_classes_in_source', 'materialize_dynamic_factory_operation', 'prune_unused_factory_imports', 'run_with_lowered_dynamic_targets')
+def structural_net_loc_delta_after_dynamic_lowering(
+    before_sources: Mapping[str, str],
+    after_sources: Mapping[str, str],
+) -> int:
+    """Net LOC delta across modified/created/deleted files discounting pure dynamic-declaration lowering (`declare_*` -> explicit `class`)."""
+    delta = 0
+    for fp in sorted(set(before_sources) | set(after_sources)):
+        orig_src = before_sources.get(fp, '')
+        final_src = after_sources.get(fp, '')
+        if orig_src == final_src:
+            continue
+        baseline_src = orig_src
+        if orig_src and final_src:
+            try:
+                orig_tree = ast.parse(orig_src, filename=fp)
+                orig_dyn = {syn.name for ost in orig_tree.body for syn in _synthetic_dynamic_class_defs(ost)}
+                if orig_dyn:
+                    final_tree = ast.parse(final_src, filename=fp)
+                    final_dyn = {syn.name for fst in final_tree.body for syn in _synthetic_dynamic_class_defs(fst)}
+                    materialized = frozenset(orig_dyn - final_dyn)
+                    if materialized:
+                        lowered_src, changed, _ = _lower_dynamic_classes_overlay_cached(orig_src, fp, materialized)
+                        if changed:
+                            baseline_src = lowered_src
+            except SyntaxError:
+                pass
+        delta += len(final_src.splitlines()) - len(baseline_src.splitlines())
+    return delta
+
+
+__all__ = ('DynamicTargetLoweringOperation', 'MaterializeDynamicFactoryOperation', 'diff_to_nominal_edits', 'lower_dynamic_classes_in_source', 'materialize_dynamic_factory_operation', 'prune_unused_factory_imports', 'run_with_lowered_dynamic_targets', 'structural_net_loc_delta_after_dynamic_lowering')

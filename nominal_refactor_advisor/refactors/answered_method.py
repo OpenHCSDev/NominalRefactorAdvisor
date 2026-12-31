@@ -886,6 +886,22 @@ class AnsweredMethod:
         blocking: list[str] = []
         unresolved: list[str] = []
         for is_ns, items in ((False, lookups), (True, namespaces)):
+            if not items:
+                continue
+            try:
+                d_reached = self.declared_reach(items)[0]
+                reached_by_id: dict[int, list[tuple[TypedReceiver, ReceiverBinding]]] = {}
+                for r, b in d_reached:
+                    reached_by_id.setdefault(id(r), []).append((r, b))
+                for item in items:
+                    hits = reached_by_id.get(id(item), ())
+                    if (any(b.namespace_owners(r) for r, b in hits) if is_ns else bool(hits)):
+                        blocking.append(item.where)
+                    else:
+                        unresolved.append(item.where)
+                continue
+            except ValueError:
+                pass
             for item in items:
                 try:
                     d_reached = self.declared_reach((item,))[0]
