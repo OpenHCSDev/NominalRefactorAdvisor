@@ -88,8 +88,8 @@ def test_return_record_refuses_unhandled_free_function_non_unpack_call(tmp_path:
     original = (
         "def pair(x: int) -> tuple[int, int]:\n"
         "    return (x, x + 1)\n\n"
-        "def bad_use(x: int) -> int:\n"
-        "    return pair(x)[0]\n"
+        "def bad_use(x: int) -> object:\n"
+        "    return list(pair(x))\n"
     )
     mod_file.write_text(original, encoding="utf-8")
     rc = _run_return_record(
@@ -107,3 +107,69 @@ def test_return_record_refuses_unhandled_free_function_non_unpack_call(tmp_path:
     )
     assert rc != 0
     assert mod_file.read_text(encoding="utf-8") == original
+
+
+def test_return_record_retains_closure_captured_bindings_and_rewrites_index_subscripts(tmp_path: Path) -> None:
+    mod_path = tmp_path / "closure_and_sub.py"
+    mod_path.write_text(
+        "class TableOwner:\n"
+        "    def export_tables(self) -> tuple[int, int, int]:\n"
+        "        return (10, 20, 30)\n\n"
+        "def build_evaluator(owner: TableOwner) -> int:\n"
+        "    a, captured_b, c = owner.export_tables()\n"
+        "    def _inner(x: int) -> int:\n"
+        "        return x + captured_b\n"
+        "    direct_third = owner.export_tables()[2]\n"
+        "    return a + _inner(c) + direct_third\n",
+        encoding="utf-8",
+    )
+    rc = _run_return_record(
+        [
+            "--root",
+            str(tmp_path),
+            "return-record",
+            "--apply",
+            "--fields",
+            "first,second,third",
+            "--binding-name",
+            "tables",
+            str(mod_path),
+            "TableOwner.export_tables",
+            "ExportedTables",
+        ]
+    )
+    assert rc == 0
+    mod = _load_module("closure_and_sub", mod_path)
+    assert mod.build_evaluator(mod.TableOwner()) == 10 + (30 + 20) + 30
+    rewritten = mod_path.read_text(encoding="utf-8")
+    assert ".third" in rewritten
+    assert "captured_b = tables.second" in rewritten
+
+
+def test_return_record_fails_closed_on_ununpacked_unique_method_call(tmp_path: Path) -> None:
+    mod_path = tmp_path / "method_escape.py"
+    original = (
+        "class Config:\n"
+        "    def resolve_bounds(self) -> tuple[int, int]:\n"
+        "        return (1, 9)\n\n"
+        "def run_pipeline(cfg: Config) -> int:\n"
+        "    bounds = cfg.resolve_bounds()\n"
+        "    lo, hi = bounds\n"
+        "    return hi - lo\n"
+    )
+    mod_path.write_text(original, encoding="utf-8")
+    rc = _run_return_record(
+        [
+            "--root",
+            str(tmp_path),
+            "return-record",
+            "--apply",
+            "--fields",
+            "lower,upper",
+            str(mod_path),
+            "Config.resolve_bounds",
+            "SearchBounds",
+        ]
+    )
+    assert rc != 0
+    assert mod_path.read_text(encoding="utf-8") == original
