@@ -417,3 +417,64 @@ def test_collapse_mixin_and_sole_subclass_slice_single_line_and_semicolon_bodies
     assert getattr(row, "trajectory") == []
     step = ns["build_step"]()
     assert getattr(step, "loop_passes") == 2
+
+
+def test_subtree_materialize_dynamic_factory_member_closure_and_slots(tmp_path: Path) -> None:
+    pkg = tmp_path / "pkg"
+    sub = pkg / "sub"
+    ro = pkg / "readonly_consumer"
+    sub.mkdir(parents=True)
+    ro.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (sub / "__init__.py").write_text("", encoding="utf-8")
+    (ro / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "wire.py").write_text(
+        "def declare_member(base, name, mod, **kw): return type(name, (base,), kw)\n"
+        "def declare_members(base, mod, specs): return tuple(declare_member(base, k, mod, **v) for k, v in specs.items())\n"
+        "def register_member(base, name, method, **kw):\n"
+        "    def _d(fn): return declare_member(base, name, fn.__module__, **{**kw, method: fn})\n"
+        "    return _d\n",
+        encoding="utf-8",
+    )
+    (sub / "knobs.py").write_text(
+        "from pkg.wire import declare_members, register_member\n"
+        "KnobA, KnobB = declare_members(object, __name__, {'KnobA': {'__slots__': ()}, 'KnobB': {'__slots__': ()}})\n"
+        "@register_member(object, 'BlockedParent', 'run')\n"
+        "def BlockedParent(self) -> int:\n"
+        "    return 1\n"
+        "@register_member(object, 'ClosedParent', 'run')\n"
+        "def ClosedParent(self) -> int:\n"
+        "    return 2\n",
+        encoding="utf-8",
+    )
+    (sub / "closed_child.py").write_text(
+        "from pkg.wire import declare_member\n"
+        "from pkg.sub.knobs import ClosedParent\n"
+        "ClosedChild = declare_member(ClosedParent, 'ClosedChild', __name__, extra=lambda self: 3)\n",
+        encoding="utf-8",
+    )
+    (ro / "ext.py").write_text(
+        "from pkg.wire import declare_member\n"
+        "from pkg.sub.knobs import BlockedParent\n"
+        "ExtChild = declare_member(BlockedParent, 'ExtChild', __name__, ext_only=lambda self: 4)\n",
+        encoding="utf-8",
+    )
+
+    from nominal_refactor_advisor.codemod_cli import materialize_dynamic_factory_operation
+    res = run_codemod(
+        materialize_dynamic_factory_operation(str(sub), ""),
+        paths=tmp_path,
+        read_only_paths=(ro,),
+        apply=True,
+    )
+    assert res.applied
+    knobs_after = (sub / "knobs.py").read_text(encoding="utf-8")
+    closed_after = (sub / "closed_child.py").read_text(encoding="utf-8")
+    assert "class KnobA" in knobs_after
+    assert "tuple[object, ...]" not in knobs_after
+    assert "__slots__ = ()" in knobs_after
+    assert "class ClosedParent" in knobs_after
+    assert "class ClosedChild(ClosedParent):" in closed_after
+    # BlockedParent has an unlowered declare_member child in read-only ro/ext.py, so it must stay unlowered
+    assert "class BlockedParent" not in knobs_after
+    assert "BlockedParent" in knobs_after

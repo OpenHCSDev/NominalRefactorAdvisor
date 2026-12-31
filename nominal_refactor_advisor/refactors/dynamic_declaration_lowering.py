@@ -853,7 +853,7 @@ def _enrich_lowered_class_contracts(
             lhs = as_ast(asgn_st.targets[0], ast.Name)
             if lhs:
                 attr = lhs.id
-                if any((_rec_declares_attr(a_rec, attr) for a_rec in anc_recs)):
+                if attr == '__slots__' or any((_rec_declares_attr(a_rec, attr) for a_rec in anc_recs)):
                     new_body.append(st)
                     continue
                 base_t = _infer_default_expr_type(asgn_st.value)
@@ -1659,18 +1659,48 @@ def _collect_synth_referenced_idents(syn_cls: ast.ClassDef) -> set[str]:
 
 def _collect_transitive_dynamic_dependencies(
     snapshot: CodemodSourceSnapshot,
-    seed_file_path: str,
+    seed_paths: Sequence[str],
     seed_names: frozenset[str],
     *,
     lower_all_in_seed: bool,
 ) -> dict[str, set[str]]:
     parsed_by_path, _cand_set, _by_loc = _snapshot_lowering_lookup(snapshot)
 
+    def _resolve_file_imports(p_fp: str, f_by_mod: Mapping[str, str]) -> dict[str, tuple[str, str]]:
+        imp_map: dict[str, tuple[str, str]] = {}
+        pm = parsed_by_path.get(p_fp)
+        if not pm:
+            return imp_map
+        mod_node = pm.syntax_index.module
+        identity = pm.module_path_identity
+        for scope in ModuleImportScope:
+            for m_st in scope.import_statements(mod_node):
+                imp_st = as_ast(m_st, ast.ImportFrom)
+                if not imp_st:
+                    continue
+                resolved_mod = identity.resolve_import_from_module(
+                    imported_module=imp_st.module,
+                    level=imp_st.level,
+                )
+                if not resolved_mod:
+                    continue
+                if (imp_fp := f_by_mod.get(resolved_mod)):
+                    for alias in imp_st.names:
+                        if alias.name != '*':
+                            imp_map[alias.asname or alias.name] = (imp_fp, alias.name)
+                elif not imp_st.module and imp_st.level > 0:
+                    for alias in imp_st.names:
+                        if alias.name != '*' and (sub_fp := f_by_mod.get(f'{resolved_mod}.{alias.name}')):
+                            imp_map[alias.asname or alias.name] = (sub_fp, alias.name)
+        return imp_map
+
     def _build_synths_index() -> tuple[
         dict[str, dict[str, ast.ClassDef]],
         dict[str, dict[str, ast.ClassDef]],
         dict[str, dict[str, bool]],
         dict[str, str],
+        dict[tuple[str, str], set[tuple[str, str]]],
+        set[tuple[str, str]],
     ]:
         s_by_file: dict[str, dict[str, ast.ClassDef]] = {}
         abs_static_by_file: dict[str, dict[str, ast.ClassDef]] = {}
@@ -1699,24 +1729,72 @@ def _collect_transitive_dynamic_dependencies(
                 s_by_file[p_fp] = smap
             if abs_map:
                 abs_static_by_file[p_fp] = abs_map
-        return (s_by_file, abs_static_by_file, bools_by_file, f_by_mod)
 
-    synths_by_file, abs_static_by_file, bools_by_file, file_by_mod = snapshot.derived(
-        ('_dynamic_synths_index_v3',),
+        member_factory_names = frozenset({
+            'declare_member',
+            'declare_members',
+            'declare_dataclass_member',
+            'declare_dataclass_members',
+            'register_member',
+            'register_dataclass_member',
+        })
+        member_children: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
+        unlowerable_parents: set[tuple[str, str]] = set()
+        for p_fp, pm in parsed_by_path.items():
+            imp_map = _resolve_file_imports(p_fp, f_by_mod)
+            local_synths = s_by_file.get(p_fp, {})
+            for st in pm.syntax_index.module.body:
+                st_synths = _synthetic_dynamic_class_defs(st)
+                st_synth_names = tuple(syn.name for syn in st_synths if syn.name in local_synths)
+                for node in ast.walk(st):
+                    call = as_ast(node, ast.Call)
+                    if not call or not call.args:
+                        continue
+                    fn_nm_node = as_ast(call.func, ast.Name)
+                    fn_attr_node = as_ast(call.func, ast.Attribute)
+                    fn_name = fn_nm_node.id if fn_nm_node else (fn_attr_node.attr if fn_attr_node else '')
+                    if fn_name not in member_factory_names:
+                        continue
+                    arg0_nm = as_ast(call.args[0], ast.Name)
+                    base_ident = arg0_nm.id if arg0_nm else ''
+                    if not base_ident:
+                        continue
+                    if base_ident in local_synths:
+                        parent_key = (p_fp, base_ident)
+                    elif base_ident in imp_map:
+                        pfp, pnm = imp_map[base_ident]
+                        if pnm not in s_by_file.get(pfp, {}):
+                            continue
+                        parent_key = (pfp, pnm)
+                    else:
+                        continue
+                    if st_synth_names and len(st_synth_names) == len(st_synths):
+                        for c_nm in st_synth_names:
+                            if (p_fp, c_nm) != parent_key:
+                                member_children[parent_key].add((p_fp, c_nm))
+                    else:
+                        unlowerable_parents.add(parent_key)
+        return (s_by_file, abs_static_by_file, bools_by_file, f_by_mod, dict(member_children), unlowerable_parents)
+
+    synths_by_file, abs_static_by_file, bools_by_file, file_by_mod, member_children_by_parent, unlowerable_member_parents = snapshot.derived(
+        ('_dynamic_synths_index_v4',),
         _build_synths_index,
     )
-    seed_synths = synths_by_file.get(seed_file_path, {})
-    seed_abs = abs_static_by_file.get(seed_file_path, {})
-    avail_in_seed = set(seed_synths) | (set(seed_abs) if lower_all_in_seed else set())
-    if not avail_in_seed:
-        return {}
-    initial_names = avail_in_seed if lower_all_in_seed else (set(seed_names) & set(seed_synths))
-    if not initial_names:
+    queue: list[tuple[str, str]] = []
+    for sfp in seed_paths:
+        if snapshot.read_only_violation_paths((sfp,)):
+            continue
+        seed_synths = synths_by_file.get(sfp, {})
+        seed_abs = abs_static_by_file.get(sfp, {})
+        avail_in_seed = set(seed_synths) | (set(seed_abs) if lower_all_in_seed else set())
+        initial_names = avail_in_seed if lower_all_in_seed else (set(seed_names) & set(seed_synths))
+        for nm in sorted(initial_names):
+            queue.append((sfp, nm))
+    if not queue:
         return {}
 
     deps_edges: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
     blocked_nodes: set[tuple[str, str]] = set()
-    queue: list[tuple[str, str]] = [(seed_file_path, nm) for nm in sorted(initial_names)]
     seen: set[tuple[str, str]] = set()
 
     while queue:
@@ -1734,34 +1812,16 @@ def _collect_transitive_dynamic_dependencies(
                 blocked_nodes.add((fp, nm))
             continue
         if syn_cls is not None:
-            if not _normalize_pep681_dataclass_decorators(copy.deepcopy(syn_cls), bools_by_file.get(fp, {})):
+            if (fp, nm) in unlowerable_member_parents or not _normalize_pep681_dataclass_decorators(copy.deepcopy(syn_cls), bools_by_file.get(fp, {})):
                 blocked_nodes.add((fp, nm))
                 continue
+            for child_key in sorted(member_children_by_parent.get((fp, nm), ())):
+                deps_edges[(fp, nm)].add(child_key)
+                if child_key not in seen:
+                    queue.append(child_key)
 
         ref_idents = _collect_synth_referenced_idents(target_cls)
-        import_map: dict[str, tuple[str, str]] = {}
-        if (pm := parsed_by_path.get(fp)):
-            mod_node = pm.syntax_index.module
-            identity = pm.module_path_identity
-            for scope in ModuleImportScope:
-                for m_st in scope.import_statements(mod_node):
-                    imp_st = as_ast(m_st, ast.ImportFrom)
-                    if not imp_st:
-                        continue
-                    resolved_mod = identity.resolve_import_from_module(
-                        imported_module=imp_st.module,
-                        level=imp_st.level,
-                    )
-                    if not resolved_mod:
-                        continue
-                    if (imp_fp := file_by_mod.get(resolved_mod)):
-                        for alias in imp_st.names:
-                            if alias.name != '*':
-                                import_map[alias.asname or alias.name] = (imp_fp, alias.name)
-                    elif not imp_st.module and imp_st.level > 0:
-                        for alias in imp_st.names:
-                            if alias.name != '*' and (sub_fp := file_by_mod.get(f'{resolved_mod}.{alias.name}')):
-                                import_map[alias.asname or alias.name] = (sub_fp, alias.name)
+        import_map = _resolve_file_imports(fp, file_by_mod)
         for ident in ref_idents:
             if ident == nm:
                 continue
@@ -1809,13 +1869,37 @@ class MaterializeDynamicFactoryOperation(RepositorySourceReprovedOperation):
             abs_cand = str(Path(self.target.file_path).resolve())
             if abs_cand in snapshot.sources_by_file_path:
                 file_path = abs_cand
-        NeedsInput.fail_if(file_path not in snapshot.sources_by_file_path, f'Unknown source path `{self.target.file_path or file_path}`.', NeededInput.OPERATION)
+        seed_files: tuple[str, ...]
+        if file_path in snapshot.sources_by_file_path:
+            seed_files = (file_path,)
+        else:
+            raw_target = (self.target.file_path or file_path or '').strip().rstrip('/')
+            if not raw_target:
+                seed_files = ()
+            else:
+                raw_path = Path(raw_target)
+                abs_dir = raw_path.resolve()
+                rel_parts = tuple(part for part in raw_path.parts if part not in ('', '.'))
+                matched_dir_files: list[str] = []
+                for fp in sorted(snapshot.sources_by_file_path):
+                    if snapshot.read_only_violation_paths((fp,)):
+                        continue
+                    fp_obj = Path(fp)
+                    if fp_obj.is_relative_to(abs_dir):
+                        matched_dir_files.append(fp)
+                        continue
+                    if not raw_path.is_absolute() and rel_parts:
+                        dir_parts = fp_obj.parent.parts
+                        if any(dir_parts[i : i + len(rel_parts)] == rel_parts for i in range(len(dir_parts) - len(rel_parts) + 1)):
+                            matched_dir_files.append(fp)
+                seed_files = tuple(matched_dir_files)
+        NeedsInput.fail_if(not seed_files, f'Unknown source path `{self.target.file_path or file_path}`.', NeededInput.OPERATION)
         sym = (self.target.qualname or '').strip()
         lower_all = not sym or sym == '*'
         seed_names = frozenset() if lower_all else frozenset({sym.split('.', 1)[0]})
         needed_by_file = _collect_transitive_dynamic_dependencies(
             snapshot,
-            file_path,
+            seed_files,
             seed_names,
             lower_all_in_seed=lower_all,
         )
