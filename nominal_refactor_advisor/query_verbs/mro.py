@@ -11,7 +11,7 @@ from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryInd
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import ClassMemberTuple, QueryClassRecord, matches_subtrees, normalize_subtree_prefixes
 from nominal_refactor_advisor.query_report_rows import QueryReportRow, TextReportRow
-from nominal_refactor_advisor.query_verbs.base import _BatchTargetQueryVerb
+from nominal_refactor_advisor.query_verbs.base import MergedSiblingsQueryVerbMixin, _BatchTargetQueryVerb
 from nominal_refactor_advisor.query_verbs.family_joins import attach_mro_companion_joins
 from nominal_refactor_advisor.query_verbs.structure import ClassQueryEvidence
 from nominal_refactor_advisor.semantic_match import as_ast
@@ -256,7 +256,7 @@ def _collect_mro_field_collisions(index: RepositoryQueryIndex, target: QueryClas
     collisions.sort(key=lambda c: (0 if c.kind == 'multiple_inheritance' else 1, c.field))
     return collisions
 
-class MroQueryVerb(_BatchTargetQueryVerb):
+class MroQueryVerb(MergedSiblingsQueryVerbMixin, _BatchTargetQueryVerb):
     verb_name = 'mro'
     fast_absent_precheck = ABSENT_CLASS_PRECHECK
     help_text = 'C3 MRO, resolved sync/async method signatures and overrides, MRO dataclass fields, and subclasses'

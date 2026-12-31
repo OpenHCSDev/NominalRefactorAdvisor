@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.declared_root import DeclaredRoot
 from .resident_store import ExecutionArgv
 from os.path import commonpath
 from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import structural_net_loc_delta_after_dynamic_lowering
@@ -1951,10 +1952,30 @@ class ChainCodemodVerb(CodemodCliVerb):
         cumulative_deleted_paths: set[str] = set()
         flushed_sources: dict[str, str] = dict(snapshot.sources_by_file_path)
         flushed_deleted: set[str] = set()
-        flush_per_round = (apply or bool(getattr(args, 'apply', False))) and fixpoint_mode
-        index_root = Path(commonpath([str(primary_root), *(mod.file_path for mod in active_snapshot.parsed_modules)])).resolve() if active_snapshot.parsed_modules else primary_root
+        flush_per_round = (apply or bool(args.apply)) and fixpoint_mode
+        primary_dir = primary_root.parent if primary_root.is_file() else primary_root
+        primary_repo_root = DeclaredRoot.enclosing_repo_root(primary_root)
+        sibling_with_dirs = tuple(
+            dict.fromkeys(
+                w_dir
+                for raw in args.with_roots
+                if (w_res := Path(raw).resolve())
+                for w_dir in ((w_res.parent if w_res.is_file() else w_res),)
+                if w_dir != primary_dir and (not w_dir.is_relative_to(primary_dir)) and (not primary_dir.is_relative_to(w_dir))
+            )
+        )
+        def _belongs_to_primary_index(mod_file_path: str) -> bool:
+            resolved_mod = Path(mod_file_path).resolve()
+            if any((resolved_mod.is_relative_to(w_dir) for w_dir in sibling_with_dirs)):
+                return False
+            if primary_repo_root is not None and (not resolved_mod.is_relative_to(primary_repo_root)):
+                return False
+            return True
+        primary_index_paths = [str(primary_root), *(str(Path(mod.file_path).resolve()) for mod in active_snapshot.parsed_modules if _belongs_to_primary_index(mod.file_path))]
+        index_root = Path(commonpath(primary_index_paths)).resolve() if active_snapshot.parsed_modules else primary_root
         if index_root.is_file():
             index_root = index_root.parent
+        sibling_index_dirs = tuple((w_dir for w_dir in sibling_with_dirs if not w_dir.is_relative_to(index_root)))
         target_allows_tests = not prod_policy.allows_file_path(primary_root / '__probe__.py') or any((not prod_policy.allows_file_path(primary_root / s / '__probe__.py') for s in subtrees))
         if primary_root != index_root and primary_root.is_relative_to(index_root):
             rel_primary = primary_root.relative_to(index_root).as_posix()
@@ -1977,9 +1998,30 @@ class ChainCodemodVerb(CodemodCliVerb):
                         return False
             return True
 
-        def _scoped_index_modules(paths_filter: set[str] | frozenset[str] | None=None) -> tuple:
-            return tuple((mod for mod in active_snapshot.parsed_modules if (paths_filter is None or mod.file_path in paths_filter) and Path(mod.file_path).is_relative_to(index_root) and True))
+        def _scoped_index_modules(paths_filter: set[str] | frozenset[str] | None=None, *, root_dir: Path=index_root) -> tuple:
+            return tuple((mod for mod in active_snapshot.parsed_modules if (paths_filter is None or mod.file_path in paths_filter) and Path(mod.file_path).resolve().is_relative_to(root_dir)))
         round_index: RepositoryQueryIndex | None = None
+        sibling_indexes_by_dir: dict[Path, RepositoryQueryIndex] = {}
+        def _load_current_sibling_indexes() -> tuple[RepositoryQueryIndex, ...]:
+            if not sibling_index_dirs:
+                return ()
+            out: list[RepositoryQueryIndex] = []
+            for w_dir in sibling_index_dirs:
+                sib_idx = sibling_indexes_by_dir.get(w_dir)
+                if sib_idx is None:
+                    w_mods = _scoped_index_modules(root_dir=w_dir)
+                    if not w_mods:
+                        continue
+                    sib_idx = RepositoryQueryIndex.load(w_dir, include_tests=True, parsed_modules=w_mods, complete_parsed_modules=True)
+                    sibling_indexes_by_dir[w_dir] = sib_idx
+                elif pending_index_changed or pending_index_deleted:
+                    delta_w = _scoped_index_modules(pending_index_changed, root_dir=w_dir)
+                    del_w = frozenset((p for p in pending_index_deleted if Path(p).resolve().is_relative_to(w_dir)))
+                    if delta_w or del_w:
+                        sib_idx = sib_idx.with_parsed_modules(delta_w, deleted_paths=del_w)
+                        sibling_indexes_by_dir[w_dir] = sib_idx
+                out.append(sib_idx)
+            return tuple(out)
         pending_index_changed: set[str] = set()
         pending_index_deleted: set[str] = set()
         indirection_module_cache: dict[str, tuple[str, _ParsedModuleContext]] = {}
@@ -2011,14 +2053,15 @@ class ChainCodemodVerb(CodemodCliVerb):
             return nullcontext() if first is None else InstalledModule.in_repo(first.path.resolve())
         chain_path_roots = tuple((Path(root) for root in args.root)) if args.root else snapshot.writable_roots
         class_only_default = 'delete-dead-module,dissolve,delete-unused-declaration,collapse-phantom-abc,collapse-field-subset-mixin,collapse-mixin,collapse-sole-subclass,merge-detector-synthesizer,collapse-namespace-class,collapse-single-caller-wrapper,collapse-wrapper-tower,collapse-shadow-enum-strategy,merge-parallel-classes,collapse-converter-chain,dissolve-procedure-class'
-        chain_verbs = _parse_chain_verbs(str(args.verbs) or (class_only_default if getattr(args, 'class_only', False) else ''), fast_only=False)
+        chain_verbs = _parse_chain_verbs(str(args.verbs) or (class_only_default if bool(args.class_only) else ''), fast_only=False)
         with ScanCache.scope(), _repo_ctx(), _codemod_path_roots(chain_path_roots), budget.catching_interrupts():
             if args.plan is not None or bool(args.step):
                 initial_tokens: list[list[str]] = _load_chain_step_tokens(args)
             elif fixpoint_mode:
                 CodemodProgress.phase(f'fixpoint round 1/{max_rounds}: discovering net-negative targets')
+                current_siblings = _load_current_sibling_indexes()
                 round_index = _load_current_query_index()
-                plan = LeverageQueryVerb.collect_chain_plan(round_index, subtrees=effective_subtrees, min_net_loc=min_net_loc, limit=round_limit, verbs=chain_verbs, read_only_paths=snapshot.read_only_paths, parsed_modules=active_snapshot.parsed_modules, indirection_module_cache=indirection_module_cache)
+                plan = LeverageQueryVerb.collect_chain_plan(round_index, subtrees=effective_subtrees, siblings=current_siblings, min_net_loc=min_net_loc, limit=round_limit, verbs=chain_verbs, read_only_paths=snapshot.read_only_paths, parsed_modules=active_snapshot.parsed_modules, indirection_module_cache=indirection_module_cache)
                 initial_tokens = [list(step) for step in plan.steps if _allows_chain_step_targets(step)]
                 del plan
                 if not initial_tokens:
@@ -2033,8 +2076,9 @@ class ChainCodemodVerb(CodemodCliVerb):
                         CodemodProgress.phase(f'fixpoint stopped before round {round_idx}/{max_rounds}: wall-time budget reached ({budget.summary()}); committing {len(proved_operations)} proved step(s)')
                         break
                     CodemodProgress.phase(f'fixpoint round {round_idx}/{max_rounds}: re-discovering cascading targets')
+                    current_siblings = _load_current_sibling_indexes()
                     round_index = _load_current_query_index()
-                    plan = LeverageQueryVerb.collect_chain_plan(round_index, subtrees=effective_subtrees, min_net_loc=min_net_loc, limit=round_limit, exclude_step_keys=frozenset(attempted_step_keys), verbs=chain_verbs, read_only_paths=snapshot.read_only_paths, parsed_modules=active_snapshot.parsed_modules, indirection_module_cache=indirection_module_cache)
+                    plan = LeverageQueryVerb.collect_chain_plan(round_index, subtrees=effective_subtrees, siblings=current_siblings, min_net_loc=min_net_loc, limit=round_limit, exclude_step_keys=frozenset(attempted_step_keys), verbs=chain_verbs, read_only_paths=snapshot.read_only_paths, parsed_modules=active_snapshot.parsed_modules, indirection_module_cache=indirection_module_cache)
                     discovered_steps = tuple((step for step in plan.steps if _allows_chain_step_targets(step)))
                     del plan
                     release_process_heap_pages()
