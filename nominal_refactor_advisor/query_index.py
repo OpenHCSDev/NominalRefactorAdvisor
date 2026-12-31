@@ -935,9 +935,22 @@ class RepositoryQueryIndex:
         return {short: {base: tuple(subs) for base, subs in by_base.items()} for short, by_base in grouped.items()}
     @cached_property
     def repo_top_level_packages(self) -> frozenset[str]: return frozenset((mod.import_name.split('.', 1)[0] for mod in self.modules))
+    @cached_property
+    def _module_top_binding_maps(self) -> dict[str, dict[str, str]]:
+        return {mod.import_name: dict(mod.top_import_bindings) for mod in self.modules if mod.top_import_bindings}
     def _resolve_class_fqn(self, base_ref: str) -> str | None:
         if base_ref in self.classes_by_fqn: return base_ref
-        module_prefix, _, tail = base_ref.rpartition('.')
+        cur = base_ref
+        seen: set[str] = set()
+        for _ in range(8):
+            mod_prefix, sep, sym = cur.rpartition('.')
+            if not sep: break
+            reexported = self._module_top_binding_maps.get(mod_prefix, {}).get(sym)
+            if not reexported or reexported in seen: break
+            if reexported in self.classes_by_fqn: return reexported
+            seen.add(cur)
+            cur = reexported
+        module_prefix, _, tail = cur.rpartition('.')
         if module_prefix and module_prefix.split('.', 1)[0] not in self.repo_top_level_packages: return None
         return candidates[0].fqn if len((candidates := self.classes_by_short_name.get(tail, ()))) == 1 else None
     def find_classes(self, query: str) -> tuple[QueryClassRecord, ...]:
@@ -1170,6 +1183,7 @@ class RepositoryQueryIndex:
         seed_refs: set[str] = {base_ref for cls_rec in self.classes_by_fqn.values() for base_ref in cls_rec.resolved_bases if not (base_ref in self.classes_by_fqn or '.' not in base_ref or base_ref.rsplit('.', 1)[-1] in _EXTERNAL_BASE_SKIP_NAMES or (self._resolve_class_fqn(base_ref) is not None))}
         parsed_cache = self._external_module_sources
         loaded: dict[str, tuple[QueryClassRecord, str]] = {}
+        alias_origins: dict[str, set[str]] = defaultdict(set)
         queue: deque[str] = deque(sorted(seed_refs))
         visited: set[str] = set()
         attempted_modules: set[str] = set(parsed_cache)
@@ -1198,10 +1212,18 @@ class RepositoryQueryIndex:
                 if (parsed := parsed_cache.get(mod_name)) is None: continue
                 src_path = parsed.inputs.identity.path.as_posix()
                 if (ext_cls := parsed.classes.get(cls_name)) is None:
-                    if (reexported := parsed.top_bindings.get(cls_name, '')) and reexported not in visited and ('.' in reexported): queue.append(reexported)
+                    if (reexported := parsed.top_bindings.get(cls_name, '')) and ('.' in reexported):
+                        origins = {ref, *alias_origins.get(ref, ())}
+                        if (target_entry := loaded.get(reexported)) is not None:
+                            for alias in origins: loaded[alias] = target_entry
+                        else:
+                            alias_origins[reexported].update(origins)
+                            if reexported not in visited: queue.append(reexported)
                     continue
-                loaded[ext_cls.fqn] = (ext_cls, src_path)
-                if ref != ext_cls.fqn: loaded[ref] = (ext_cls, src_path)
+                entry_pair = (ext_cls, src_path)
+                loaded[ext_cls.fqn] = entry_pair
+                for alias in {ref, *alias_origins.get(ref, ()), *alias_origins.get(ext_cls.fqn, ())}:
+                    loaded[alias] = entry_pair
                 queue.extend((parent_ref for parent_ref in ext_cls.resolved_bases if '.' in parent_ref and parent_ref not in visited and (parent_ref.rsplit('.', 1)[-1] not in _EXTERNAL_BASE_SKIP_NAMES)))
         return loaded
     @cached_property
