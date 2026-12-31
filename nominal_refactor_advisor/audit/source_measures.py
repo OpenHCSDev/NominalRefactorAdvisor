@@ -308,23 +308,66 @@ class BroadExcept(PatternMeasure):
             case ast.ExceptHandler(type=caught): return BroadSwallow.broad(caught)
         return False
 
+class _AttributeCallProbe(MroDispatch):
+    def __init__(self) -> None:
+        self.receiver_ids: list[int] = []
+        self.attribute_calls: list[ast.Call] = []
+    @handles(ast.Attribute)
+    def attribute(self, node: ast.Attribute) -> None:
+        self.receiver_ids.append(id(node.value))
+    @handles(ast.Call)
+    def call(self, node: ast.Call) -> None:
+        inner = _AttributeCallProbe()
+        inner.dispatch_sync(node.func)
+        if inner.receiver_ids:
+            self.attribute_calls.append(node)
+    @handles(ast.Expr)
+    def expr(self, node: ast.Expr) -> None:
+        self.dispatch_sync(node.value)
+
+class _HandlerCarryProbe(ast.NodeVisitor):
+    def __init__(self, bound: str) -> None:
+        self.bound = bound
+        self.unwrapped: set[int] = set()
+        self.calls: list[ast.Call] = []
+        self.names: set[str] = set()
+        self.delegated = False
+        self.returns_value = False
+        self.raises = False
+    def visit_Name(self, node: ast.Name) -> None:
+        self.names.add(node.id)
+    def visit_Raise(self, node: ast.Raise) -> None:
+        self.raises = True
+    def visit_Assign(self, node: ast.Assign) -> None:
+        self.returns_value = True
+        self.generic_visit(node)
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        if node.value: self.returns_value = True
+        self.generic_visit(node)
+    def visit_Return(self, node: ast.Return) -> None:
+        if BroadSwallow.returns_replacement(node):
+            self.returns_value = True
+            probe = _AttributeCallProbe()
+            probe.dispatch_sync(node.value)
+            if any((ast.unparse(arg) == self.bound for call in probe.attribute_calls for arg in BroadSwallow.call_arguments(call))):
+                self.delegated = True
+        self.generic_visit(node)
+    def visit_Call(self, node: ast.Call) -> None:
+        self.calls.append(node)
+        if not BroadSwallow.constructor_arguments(node):
+            probe = _AttributeCallProbe()
+            probe.dispatch_sync(node.func)
+            self.unwrapped.update(probe.receiver_ids)
+        self.generic_visit(node)
+    @classmethod
+    def mentions(cls, bound: str, nodes: typing.Iterable[ast.AST]) -> bool:
+        probe = cls(bound)
+        for node in nodes: probe.visit(node)
+        return bound in probe.names
+
 class BroadSwallow(CleanChangedLines, PerFileOccurrenceMeasure):
     broad_names = frozenset({'Exception', 'BaseException', 'ValueError', 'RuntimeError', 'OSError', 'TypeError', 'KeyError', 'AttributeError', 'LookupError'})
     suppressed_names = broad_names | {'ConnectionError', 'TimeoutError'}
-    stdlib_qualified_probes: typing.ClassVar[dict[tuple[str, str], str]] = {
-        ('asyncio', 'get_running_loop'): 'RuntimeError',
-        ('shlex', 'split'): 'ValueError',
-        ('ipaddress', 'ip_address'): 'ValueError',
-        ('ipaddress', 'ip_network'): 'ValueError',
-        ('ipaddress', 'ip_interface'): 'ValueError',
-    }
-    stdlib_unqualified_probes: typing.ClassVar[dict[str, str]] = {
-        'get_running_loop': 'RuntimeError',
-        'ip_address': 'ValueError',
-        'ip_network': 'ValueError',
-        'ip_interface': 'ValueError',
-    }
-
     @classmethod
     def broad(cls, node: ast.AST | None, *, names: frozenset[str] | None=None) -> bool:
         names = cls.broad_names if names is None else names
@@ -333,164 +376,53 @@ class BroadSwallow(CleanChangedLines, PerFileOccurrenceMeasure):
             case ast.Name(id=name) | ast.Attribute(attr=name): return name in names
             case ast.Tuple(elts=items): return any((cls.broad(item, names=names) for item in items))
         return False
-
     @staticmethod
     def default(node: ast.AST | None) -> bool:
         match node:
             case None | ast.Constant(value=None | False | 0 | ''): return True
             case ast.List(elts=[]) | ast.Tuple(elts=[]) | ast.Set(elts=[]) | ast.Dict(keys=[]): return True
         return False
-
     @classmethod
     def suppresses(cls, node: ast.AST) -> bool:
         match node:
             case ast.Call(func=ast.Name(id='suppress') | ast.Attribute(attr='suppress'), args=arguments): return any((cls.broad(argument, names=cls.suppressed_names) for argument in arguments))
         return False
-
     @staticmethod
-    def constructor_arguments(node: ast.AST) -> list[ast.expr]:
+    def call_arguments(call: ast.Call) -> tuple[ast.expr, ...]:
+        return (*call.args, *(keyword.value for keyword in call.keywords))
+    @classmethod
+    def constructor_arguments(cls, node: ast.AST) -> list[ast.expr]:
         match node:
-            case ast.Call(func=ast.Name(id=callee) | ast.Attribute(value=ast.Name(id=callee)) | ast.Attribute(attr=callee), args=args, keywords=keywords) if callee[:1].isupper():
-                return [*args, *(keyword.value for keyword in keywords)]
+            case ast.Call(func=func) if any((part.isidentifier() and part[:1].isupper() for part in ast.unparse(func).split('.'))):
+                return list(cls.call_arguments(node))
         return []
-
-    @classmethod
-    def _contains_carrier_with_bound(cls, root: ast.AST, bound: str, ephemeral_receivers: set[int]) -> bool:
-        return any(
-            id(child) not in ephemeral_receivers
-            and any(isinstance(name, ast.Name) and name.id == bound for argument in cls.constructor_arguments(child) for name in ast.walk(argument))
-            for child in ast.walk(root)
-        )
-
-    @classmethod
-    def _writes_uncarried_state(cls, handler: ast.ExceptHandler, bound: str, ephemeral_receivers: set[int]) -> bool:
-        for child in ast.walk(handler):
-            match child:
-                case ast.Assign(targets=targets, value=value) if any(isinstance(t, (ast.Subscript, ast.Attribute)) for t in targets):
-                    if not cls._contains_carrier_with_bound(value, bound, ephemeral_receivers):
-                        return True
-                case ast.AnnAssign(target=ast.Subscript() | ast.Attribute(), value=ast.expr() as value):
-                    if not cls._contains_carrier_with_bound(value, bound, ephemeral_receivers):
-                        return True
-        return False
-
     @staticmethod
-    def _chains_note_or_exec_exit(handler: ast.ExceptHandler, bound: str) -> bool:
-        returned_names = {node.value.id for node in ast.walk(handler) if isinstance(node, ast.Return) and isinstance(node.value, ast.Name)}
-        note_targets = {
-            call.func.value.id
-            for call in ast.walk(handler)
-            if isinstance(call, ast.Call)
-            and isinstance(call.func, ast.Attribute)
-            and call.func.attr == 'add_note'
-            and isinstance(call.func.value, ast.Name)
-            and any(isinstance(n, ast.Name) and n.id == bound for arg in (*call.args, *(kw.value for kw in call.keywords)) for n in ast.walk(arg))
-        }
-        if returned_names & note_targets:
-            return True
-        has_os_exit = any(
-            isinstance(call, ast.Call)
-            and (
-                (isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name) and call.func.value.id == 'os' and call.func.attr == '_exit')
-                or (isinstance(call.func, ast.Name) and call.func.id == '_exit')
-            )
-            for call in ast.walk(handler)
-        )
-        writes_bound = any(
-            isinstance(call, ast.Call)
-            and (
-                (isinstance(call.func, ast.Attribute) and call.func.attr == 'write')
-                or (isinstance(call.func, ast.Name) and call.func.id == 'write')
-            )
-            and any(isinstance(n, ast.Name) and n.id == bound for arg in call.args for n in ast.walk(arg))
-            for call in ast.walk(handler)
-        )
-        return has_os_exit and writes_bound
-
-    @classmethod
-    def carries(cls, handler: ast.ExceptHandler) -> bool:
-        match handler:
-            case ast.ExceptHandler(name=str(bound)):
-                ephemeral_receivers = {
-                    id(child.func.value)
-                    for child in ast.walk(handler)
-                    if isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute)
-                }
-                constructed = cls._contains_carrier_with_bound(handler, bound, ephemeral_receivers)
-                returns_value = any((cls.returns_replacement(node) for node in ast.walk(handler)))
-                uncarried_mutation = cls._writes_uncarried_state(handler, bound, ephemeral_receivers)
-                reported = any((
-                    isinstance(argument, ast.Name) and argument.id == bound
-                    for statement in handler.body
-                    if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call) and isinstance(statement.value.func, ast.Attribute)
-                    for argument in (*statement.value.args, *(keyword.value for keyword in statement.value.keywords))
-                ))
-                return constructed or cls._chains_note_or_exec_exit(handler, bound) or (reported and (not returns_value) and (not uncarried_mutation))
-        return False
-
+    def carries(handler: ast.ExceptHandler) -> bool:
+        if not isinstance(handler.name, str): return False
+        bound = handler.name
+        flow = _HandlerCarryProbe(bound)
+        flow.visit(handler)
+        constructed = any((_HandlerCarryProbe.mentions(bound, BroadSwallow.constructor_arguments(call)) for call in flow.calls if id(call) not in flow.unwrapped))
+        stmt_probe = _AttributeCallProbe()
+        for statement in handler.body: stmt_probe.dispatch_sync(statement)
+        reported = any((_HandlerCarryProbe.mentions(bound, BroadSwallow.call_arguments(call)) for call in stmt_probe.attribute_calls))
+        return constructed or flow.delegated or (reported and (not flow.returns_value))
     @staticmethod
     def returns_replacement(node: ast.AST) -> bool:
         match node:
             case ast.Return(value=None | ast.Constant(value=None)): return False
             case ast.Return(): return True
         return False
-
-    @classmethod
-    def _single_try_call(cls, try_body: list[ast.stmt]) -> ast.Call | None:
-        if len(try_body) != 1:
-            return None
-        match try_body[0]:
-            case ast.Expr(value=ast.Call() as call) | ast.Return(value=ast.Call() as call) | ast.Assign(value=ast.Call() as call) | ast.AnnAssign(value=ast.Call() as call):
-                return call
-        return None
-
-    @classmethod
-    def is_stdlib_eafp_probe(cls, try_body: list[ast.stmt], handler: ast.ExceptHandler) -> bool:
-        call = cls._single_try_call(try_body)
-        if call is None:
-            return False
-        match handler.type:
-            case ast.Name(id=caught_name): pass
-            case _: return False
-        match call.func:
-            case ast.Attribute(value=ast.Name(id=mod_name), attr=fn_name):
-                if cls.stdlib_qualified_probes.get((mod_name, fn_name)) == caught_name:
-                    return True
-            case ast.Name(id=fn_name):
-                if cls.stdlib_unqualified_probes.get(fn_name) == caught_name:
-                    return True
-                match (caught_name, call.args, call.keywords, handler.body):
-                    case ('TypeError', [_], [], [ast.Continue()]): return True
-        return False
-
-    @classmethod
-    def handler_swallows(cls, handler: ast.ExceptHandler, *, try_body: list[ast.stmt] | None=None) -> bool:
-        if not cls.broad(handler.type):
-            return False
-        if try_body is not None and cls.is_stdlib_eafp_probe(try_body, handler):
-            return False
-        if cls.carries(handler):
-            return False
-        return not any((isinstance(child, ast.Raise) for child in ast.walk(handler)))
-
-    @classmethod
-    def sites(cls, repo: Project, module: ModuleScope) -> Iterator[ast.AST]:
-        for node in ast.walk(module.tree):
-            match node:
-                case ast.With() | ast.AsyncWith() if cls.occurrences(node):
-                    yield node
-                case ast.Try(body=try_body, handlers=handlers) | ast.TryStar(body=try_body, handlers=handlers):
-                    for handler in handlers:
-                        if cls.handler_swallows(handler, try_body=try_body):
-                            yield handler
-
     @classmethod
     def occurrences(cls, node: ast.AST) -> int:
         match node:
             case ast.With(items=items) | ast.AsyncWith(items=items): return sum((cls.suppresses(item.context_expr) for item in items))
-            case ast.ExceptHandler(): return int(cls.handler_swallows(node))
+            case ast.ExceptHandler(type=error):
+                if not cls.broad(error) or cls.carries(node): return 0
+                flow = _HandlerCarryProbe('')
+                flow.visit(node)
+                return int(not flow.raises)
         return 0
-
 
 class FamilyFlattened(PerFileModuleMeasure):
     weight = 3
