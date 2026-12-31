@@ -802,7 +802,7 @@ class ClassLiteralSpelling(IdentitySpelling):
     @classmethod
     def resolve(cls, site, identities): return identities.class_named(site.detail[-1])
     @classmethod
-    def index_baseline_site(cls, site, module_name, accumulator): return (accumulator.by_class_lit[site.detail[-1]].add(module_name), None)[1]
+    def index_baseline_site(cls, site, module_name, accumulator): accumulator.by_class_lit[site.detail[-1]].add(module_name)
 class TypeSpelling(DirectRewriteIdentitySpelling, ClassLiteralSpelling):
     tag = 'type'
 
@@ -863,7 +863,7 @@ class Receiver:
 
 class MemberAttributeSpelling(IdentitySpelling):
     @classmethod
-    def index_baseline_site(cls, site, module_name, accumulator): return (accumulator.by_member_attr[site.detail[1]].add(module_name), None)[1]
+    def index_baseline_site(cls, site, module_name, accumulator): accumulator.by_member_attr[site.detail[1]].add(module_name)
 
 class MemberSpelling(MemberAttributeSpelling):
     tag = 'member'
@@ -894,7 +894,7 @@ class ModuleSpelling(DirectRewriteIdentitySpelling):
     tag = 'module'
     respects_target_import_boundary = True
     @classmethod
-    def index_baseline_site(cls, site, module_name, accumulator): return (accumulator.by_module_lit[site.detail[-1]].add(module_name), None)[1]
+    def index_baseline_site(cls, site, module_name, accumulator): accumulator.by_module_lit[site.detail[-1]].add(module_name)
     @classmethod
     def resolve(cls, site, identities): return identities.module_named(site.detail[-1])
 ModuleSpelling.rewrite_kind = ModuleSpelling

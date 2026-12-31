@@ -45,7 +45,7 @@ from nominal_refactor_advisor.refactors.member_delete import DeleteClassMemberOp
 from nominal_refactor_advisor.refactors.omitted_optional_arg import OptionalKwargMethodCatalog, PassAvailableOptionalArgOperation, PassAvailableOptionalArgProof, _OptionalKwargMethod, _block_always_exits, _calls_in_statement_without_nested_defs, _collect_class_self_attrs, _explicit_keyword_names, _extract_target_names, _function_parameter_names, _header_calls, _is_class_or_static_method, _is_test_path, _none_narrowed_binding, _optional_none_kwonly_names, _reference_parts, _statement_assigned_targets
 from nominal_refactor_advisor.refactors.owned_single_dispatch import OwnedSingleDispatchFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.repeated_leaf_mixin import HoistRepeatedLeafMixinOperation, RepeatedLeafMixinCandidate, _identity_discriminated_names, identity_discriminated_predicate, repeated_leaf_mixin_candidates
-from nominal_refactor_advisor.refactors.repeated_literal_roster import RepeatedLiteralRosterFindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.repeated_literal_roster import RepeatedLiteralRosterFindingRecipeSynthesizer, is_inside_dynamic_class_factory_call
 from nominal_refactor_advisor.refactors.repeated_module_expression import RepeatedModuleExpressionFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.severed_cooperative_super import _classify_method_body_default, _is_abstract_method
 from nominal_refactor_advisor.refactors.sibling_override_block import MethodBindingKind
@@ -479,7 +479,7 @@ class RepeatedLiteralRosterLeadDetector(RepeatedLiteralRosterFindingRecipeSynthe
         literal_slices = {sub.slice for _, sub in index.indexed_nodes_of_type(ast.Subscript) if ExpressionReference.decoded(sub.value).terminal_name == 'Literal'}
         groups: dict[tuple[str, tuple[str, ...]], list[tuple[SourceLocation, int, bool]]] = defaultdict(list)
         for node_index, node in sorted((*index.indexed_nodes_of_type(ast.Set), *index.indexed_nodes_of_type(ast.Tuple), *index.indexed_nodes_of_type(ast.List))):
-            if node in literal_slices or len((values := node.elts)) < 2 or (not all((isinstance(v, ast.Constant) and isinstance(v.value, str) for v in values))): continue
+            if node in literal_slices or len((values := node.elts)) < 2 or (not all((isinstance(v, ast.Constant) and isinstance(v.value, str) for v in values))) or is_inside_dynamic_class_factory_call(node, index.parent_by_node.get): continue
             literals = tuple((v.value for v in values))
             if len((distinct := set(literals))) < 2: continue
             if isinstance(node, ast.Set):

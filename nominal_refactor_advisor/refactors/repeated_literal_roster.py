@@ -51,13 +51,43 @@ def _canonical_literal_container(node: ast.AST) -> tuple[str, tuple[str, ...]] |
 
 def _literal_subscript_slice_probe(node: ast.AST, target: ast.AST) -> bool: return False if (node := as_ast(node, ast.Subscript)) is None else node.slice is target and ExpressionReference.decoded(node.value).terminal_name == 'Literal'
 
-def _is_literal_type_subscript_slice(node: ast.AST, parents: dict[int, ast.AST]) -> bool: return False if (parent := parents.get(id(node))) is None else _literal_subscript_slice_probe(parent, node)
+_DYNAMIC_CLASS_FACTORY_CALLEES: frozenset[str] = frozenset({
+    'declare_family',
+    'declare_member',
+    'declare_members',
+    'declare_dataclass_member',
+    'declare_dataclass_members',
+    'declare_record',
+    'declare_records',
+    'declare_markers',
+    'register_member',
+    'register_dataclass_member',
+    'register_record',
+    'make_dataclass',
+    'new_class',
+})
+
+def is_inside_dynamic_class_factory_call(node: ast.AST, parent_of) -> bool:
+    cur: ast.AST | None = parent_of(node)
+    while cur:
+        if (call_node := as_ast(cur, ast.Call)) and ExpressionReference.decoded(call_node.func).terminal_name in _DYNAMIC_CLASS_FACTORY_CALLEES:
+            return True
+        cur = parent_of(cur)
+    return False
+
+def _is_literal_type_subscript_slice(node: ast.AST, parents: dict[int, ast.AST]) -> bool: return False if not (parent := parents.get(id(node))) else _literal_subscript_slice_probe(parent, node)
 
 def _grouped_literal_containers(module_node: ast.Module) -> dict[tuple[str, tuple[str, ...]], list[ast.Tuple | ast.Set | ast.List]]:
     parents = _parent_map(module_node)
+    parent_of = parents.get
     groups: dict[tuple[str, tuple[str, ...]], list[ast.Tuple | ast.Set | ast.List]] = defaultdict(list)
     for node in ast.walk(module_node):
-        if not (not isinstance(node, _ROSTER_CONTAINER_AST_TYPES) or _is_literal_type_subscript_slice(node, parents)) and (canonical := _canonical_literal_container(node)) is not None: groups[canonical].append(node)
+        if not isinstance(node, _ROSTER_CONTAINER_AST_TYPES):
+            continue
+        if _is_literal_type_subscript_slice(node, parents) or is_inside_dynamic_class_factory_call(node, lambda n: parent_of(id(n))):
+            continue
+        if canonical := _canonical_literal_container(node):
+            groups[canonical].append(node)
     for nodes in groups.values(): nodes.sort(key=lambda item: (item.lineno, item.col_offset))
     return groups
 
@@ -65,10 +95,12 @@ def _parent_map(root: ast.AST) -> dict[int, ast.AST]: return {id(child): parent 
 
 def _enclosing_top_level_stmt(node: ast.AST, parents: dict[int, ast.AST], module_node: ast.Module) -> ast.stmt | None:
     top_ids = {id(stmt) for stmt in module_node.body}
-    current: ast.AST | None = node
-    while current is not None:
+    current: ast.AST = node
+    while True:
         if id(current) in top_ids and isinstance(current, ast.stmt): return current
-        current = parents.get(id(current))
+        if id(current) not in parents:
+            break
+        current = parents[id(current)]
     return None
 
 def _all_module_identifiers(module_node: ast.Module) -> set[str]:
@@ -84,30 +116,33 @@ def _all_module_identifiers(module_node: ast.Module) -> set[str]:
 
 def _enclosing_scope_bound_names(node: ast.AST, parents: dict[int, ast.AST]) -> set[str]:
     bound: set[str] = set()
-    current = parents.get(id(node))
-    while current is not None:
-        if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            args = current.args
-            bound.update((arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, *(a for a in (args.vararg, args.kwarg) if a is not None))))
-            for child in ast.walk(current):
-                match child:
-                    case ast.Name(id=name, ctx=ast.Store() | ast.Del()): bound.add(name)
-                    case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name) if child is not current: bound.add(name)
-                    case ast.alias(name=name, asname=asname): bound.add(asname or name.split('.')[0])
-                    case ast.ExceptHandler(name=name) if name is not None: bound.add(name)
-        elif isinstance(current, ast.ClassDef):
-            for stmt in current.body:
-                match stmt:
-                    case ast.Assign(targets=targets):
-                        for target in targets: bound.update((sub.id for sub in ast.walk(target) if isinstance(sub, ast.Name)))
-                    case ast.AnnAssign(target=ast.Name(id=name)): bound.add(name)
-                    case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name): bound.add(name)
-        elif isinstance(current, ast.Lambda):
-            args = current.args
-            bound.update((arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, *(a for a in (args.vararg, args.kwarg) if a is not None))))
-        elif isinstance(current, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-            for gen in current.generators: bound.update((sub.id for sub in ast.walk(gen.target) if isinstance(sub, ast.Name)))
-        current = parents.get(id(current))
+    if id(node) in parents:
+        current = parents[id(node)]
+        while True:
+            if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                args = current.args
+                bound.update((arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, *(a for a in (args.vararg, args.kwarg) if a is not None))))
+                for child in ast.walk(current):
+                    match child:
+                        case ast.Name(id=name, ctx=ast.Store() | ast.Del()): bound.add(name)
+                        case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name) if child is not current: bound.add(name)
+                        case ast.alias(name=name, asname=asname): bound.add(asname or name.split('.')[0])
+                        case ast.ExceptHandler(name=name) if name is not None: bound.add(name)
+            elif isinstance(current, ast.ClassDef):
+                for stmt in current.body:
+                    match stmt:
+                        case ast.Assign(targets=targets):
+                            for target in targets: bound.update((sub.id for sub in ast.walk(target) if isinstance(sub, ast.Name)))
+                        case ast.AnnAssign(target=ast.Name(id=name)): bound.add(name)
+                        case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name): bound.add(name)
+            elif isinstance(current, ast.Lambda):
+                args = current.args
+                bound.update((arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, *(a for a in (args.vararg, args.kwarg) if a is not None))))
+            elif isinstance(current, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+                for gen in current.generators: bound.update((sub.id for sub in ast.walk(gen.target) if isinstance(sub, ast.Name)))
+            if id(current) not in parents:
+                break
+            current = parents[id(current)]
     return bound
 _TOP_LEVEL_BINDING_COUNTS_CACHE: weakref.WeakKeyDictionary[ast.Module, dict[str, int]] = weakref.WeakKeyDictionary()
 
@@ -155,12 +190,15 @@ def _existing_top_level_constant_owner(module_node: ast.Module, owner_candidates
         if occ is owner_node: continue
         if name in _enclosing_scope_bound_names(occ, parents) or (enclosing := _enclosing_top_level_stmt(occ, parents, module_node)) is None: return None
         inside_deferred_scope = False
-        cur = parents.get(id(occ))
-        while cur is not None and cur is not module_node:
-            if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                inside_deferred_scope = True
-                break
-            cur = parents.get(id(cur))
+        if id(occ) in parents:
+            cur = parents[id(occ)]
+            while cur is not module_node:
+                if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    inside_deferred_scope = True
+                    break
+                if id(cur) not in parents:
+                    break
+                cur = parents[id(cur)]
         if not inside_deferred_scope and module_node.body.index(enclosing) <= owner_stmt_index: return None
     return (name, owner_stmt, owner_node)
 

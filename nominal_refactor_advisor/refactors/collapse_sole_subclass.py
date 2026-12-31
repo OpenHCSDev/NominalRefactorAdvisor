@@ -60,7 +60,7 @@ from nominal_refactor_advisor.refactors.false_distinctions import ClassRedirectO
 from nominal_refactor_advisor.refactors.module_move_redirects import _SourceModuleObjectReads
 from nominal_refactor_advisor.refactors.restated_bases import ClassHeaderSpanSourceAuthority
 from nominal_refactor_advisor.refactors.twin_classes import IDENTITY_FREE_DECORATORS, NAME_READS, PICKLING_MODULES, PICKLING_PROTOCOL, TwinIdentityUses
-from nominal_refactor_advisor.semantic_match import as_ast, iter_ast_nodes, base_simple_name as _base_simple_name, is_load_context, name_id
+from nominal_refactor_advisor.semantic_match import as_ast, base_simple_name as _base_simple_name, is_classvar_annotation, is_load_context, iter_ast_nodes, name_id
 from nominal_refactor_advisor.stored_records import StoredRecords
 
 _WIRE_OR_REGISTERED_BASE_NAMES = frozenset({'WireRecord', 'DeclaredFamily', 'FamilyMember', 'DeclaredChoice', 'TitledChoice', 'AutoRegisterMeta', 'KeyedAutoRegistry', 'AutoRegistry', 'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum', 'NamedTuple', 'TypedDict'})
@@ -334,6 +334,79 @@ def _rewrite_module_child_refs_to_base(
     return (updated, used)
 
 
+def _top_level_defined_names(stmt: ast.stmt) -> set[str]:
+    out: set[str] = set()
+    if fn := (as_ast(stmt, ast.FunctionDef) or as_ast(stmt, ast.AsyncFunctionDef) or as_ast(stmt, ast.ClassDef)):
+        out.add(fn.name)
+    elif ass := as_ast(stmt, ast.Assign):
+        for tgt in ass.targets:
+            for sub in iter_ast_nodes(tgt, ast.AST):
+                if nm := name_id(sub):
+                    out.add(nm)
+    elif (ann := as_ast(stmt, ast.AnnAssign)) and (nm := name_id(ann.target)):
+        out.add(nm)
+    return out
+
+
+def _collect_eager_load_names(root: ast.AST, *, has_future_annotations: bool) -> set[str]:
+    loads: set[str] = set()
+    def _walk_expr(expr: ast.AST | None) -> None:
+        if not expr:
+            return
+        if as_ast(expr, ast.Lambda):
+            return
+        if (nm := as_ast(expr, ast.Name)) and is_load_context(nm.ctx):
+            loads.add(nm.id)
+        for ch in ast.iter_child_nodes(expr):
+            _walk_expr(ch)
+    def _walk_stmt(st: ast.AST) -> None:
+        if fn := (as_ast(st, ast.FunctionDef) or as_ast(st, ast.AsyncFunctionDef)):
+            for dec in fn.decorator_list:
+                _walk_expr(dec)
+            for dv in (*fn.args.defaults, *(d for d in fn.args.kw_defaults if d)):
+                _walk_expr(dv)
+            if not has_future_annotations:
+                for arg in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs, *(a for a in (fn.args.vararg, fn.args.kwarg) if a)):
+                    _walk_expr(arg.annotation)
+                _walk_expr(fn.returns)
+            return
+        if cls_n := as_ast(st, ast.ClassDef):
+            for dec in cls_n.decorator_list:
+                _walk_expr(dec)
+            for b in cls_n.bases:
+                _walk_expr(b)
+            for kw in cls_n.keywords:
+                _walk_expr(kw.value)
+            for bst in cls_n.body:
+                _walk_stmt(bst)
+            return
+        if ann := as_ast(st, ast.AnnAssign):
+            if not has_future_annotations:
+                _walk_expr(ann.annotation)
+            _walk_expr(ann.value)
+            return
+        for ch in ast.iter_child_nodes(st):
+            if as_ast(ch, ast.stmt):
+                _walk_stmt(ch)
+            else:
+                _walk_expr(ch)
+    _walk_stmt(root)
+    return loads
+
+
+def _trimmed_class_delete_bounds(lines: Sequence[str], raw_s: int, raw_e: int) -> tuple[int, int]:
+    prev_nb = next((i for i in range(raw_s - 1, 0, -1) if lines[i - 1].strip()), None)
+    next_nb = next((i for i in range(raw_e + 1, len(lines) + 1) if lines[i - 1].strip()), None)
+    if next_nb is None:
+        return ((prev_nb + 1 if prev_nb is not None else 1), len(lines))
+    if prev_nb is None:
+        return (1, next_nb - 1)
+    if (excess := (raw_s - 1 - prev_nb) + (next_nb - 1 - raw_e) - 2) <= 0:
+        return (raw_s, raw_e)
+    eat_a = min(next_nb - 1 - raw_e, excess)
+    return (raw_s - min(raw_s - 1 - prev_nb, excess - eat_a), raw_e + eat_a)
+
+
 @dataclass(frozen=True, kw_only=True)
 class CollapseSoleSubclassOperation(ClassRedirectOperationABC):
     """Fold a redundant sole subclass UP into its base class, delete the subclass, and redirect all references/imports to the base."""
@@ -443,6 +516,7 @@ class CollapseSoleSubclassOperation(ClassRedirectOperationABC):
         NeedsInput.fail_if(base_has_slots and any(_statement_name(st) == '__slots__' and not _is_empty_slots_stmt(st) for st in child.node.body), f'`{child.qualname}` declares non-empty `__slots__` while `{base.qualname}` already declares slots.', NeededInput.PROOF)
 
         if base_is_constructed:
+            NeedsInput.fail_if(bool({'__init__', '__new__', '__post_init__'} & child_method_names), f'`{base.qualname}` is directly constructed and `{child.qualname}` defines constructor logic; folding upward would alter constructed `{base.qualname}` calls.', NeededInput.PROOF)
             NeedsInput.fail_if(bool(extra_base_nodes), f'`{base.qualname}` is directly constructed and `{child.qualname}` adds extra base(s); cannot alter constructed `{base.qualname}` inheritance.', NeededInput.PROOF)
             NeedsInput.fail_if(bool(xfer_dec_lines) or xfer_dc, f'`{base.qualname}` is directly constructed and `{child.qualname}` adds class decorator(s); cannot alter constructed `{base.qualname}` semantics.', NeededInput.PROOF)
             NeedsInput.fail_if(bool(overlapping_names), f'`{base.qualname}` is directly constructed and `{child.qualname}` overrides {sorted(overlapping_names)}; folding upward would alter constructed `{base.qualname}` behavior.', NeededInput.PROOF)
@@ -576,11 +650,14 @@ class CollapseSoleSubclassOperation(ClassRedirectOperationABC):
         new_other_lines: list[str] = []
         replaced_base_spans: list[tuple[int, int, tuple[str, ...]]] = []
         base_stmt_by_name: dict[str, tuple[int, int]] = {}
+        base_classvar_ann_by_name: dict[str, str] = {}
         base_shared_stmt_names: set[str] = set()
         for i, bst in enumerate(base.node.body):
             if (bnm := _statement_name(bst)):
                 if _class_body_stmt_shares_line(base.node, base.node.body, i):
                     base_shared_stmt_names.add(bnm)
+                if (b_ann := as_ast(bst, ast.AnnAssign)) and is_classvar_annotation(b_ann.annotation):
+                    base_classvar_ann_by_name[bnm] = ast.unparse(b_ann.annotation)
                 bs, be = statement_start_line(bst), bst.end_lineno or bst.lineno
                 if (ad := _following_attr_doc(base.node.body, i)):
                     be = ad.end_lineno or ad.lineno
@@ -616,6 +693,12 @@ class CollapseSoleSubclassOperation(ClassRedirectOperationABC):
                 reind = [*_mark_dataclass_field_kw_only(st, dc_only, force_field_kw_only), *reind[1:]]
             if nm and nm in base_stmt_by_name:
                 NeedsInput.fail_if(nm in base_shared_stmt_names, f'`{base.qualname}.{nm}` shares a single/semicolon line on `{base.qualname}`; split lines before replacing overridden member.', NeededInput.PROOF)
+                if nm in base_classvar_ann_by_name and as_ast(st, ast.Assign):
+                    if reind:
+                        first_ln = reind[0]
+                        eq_pos = first_ln.find('=')
+                        if eq_pos > 0 and first_ln[:eq_pos].strip() == nm:
+                            reind = [f'{base_body_indent}{nm}: {base_classvar_ann_by_name[nm]} ={first_ln[eq_pos + 1:]}', *reind[1:]]
                 bs, be = base_stmt_by_name[nm]
                 replaced_base_spans.append((bs, be, tuple(reind)))
             elif _is_dataclass_field_stmt(st):
@@ -645,7 +728,7 @@ class CollapseSoleSubclassOperation(ClassRedirectOperationABC):
                 if hdr_prefix.endswith('pass') or hdr_prefix.endswith('...'):
                     hdr_prefix = hdr_prefix.rsplit(':', 1)[0] + ':'
             hdr_out = (*xfer_dec_lines, f'{hdr_prefix}\n', *new_field_lines, *new_other_lines)
-            edits.append(SourceSpanEdit.from_replacement_lines(file_path=base.file_path, start_line=base_s, end_line=base_e, replacement_lines=hdr_out, rationale=rationale))
+            merged_base_lines: tuple[str, ...] | None = hdr_out
         elif needs_base_hdr_change or needs_base_body_change:
             # Construct complete replacement block for base_s..base_e in memory -> guaranteed zero internal span conflicts!
             block_lines = list(base_lines[base_s - 1:base_e])
@@ -704,29 +787,48 @@ class CollapseSoleSubclassOperation(ClassRedirectOperationABC):
             # 5. Prepend transferred decorators
             if xfer_dec_lines:
                 block_lines[0:0] = list(xfer_dec_lines)
-            edits.append(SourceSpanEdit.from_replacement_lines(file_path=base.file_path, start_line=base_s, end_line=base_e, replacement_lines=tuple(block_lines), rationale=rationale))
+            merged_base_lines = tuple(block_lines)
+        else:
+            merged_base_lines = None
+
+        raw_s, raw_e = _class_line_bounds(child.node)
+        cs_lines = child_source.splitlines(keepends=True)
+        relocate_to_child = False
+        if child.file_path == base.file_path and base_s < raw_s:
+            if base_mod is not None:
+                has_fut = _module_has_future_annotations(base_mod)
+                mid_stmts = [ms for ms in base_mod.body if base_e < statement_start_line(ms) < raw_s]
+                if mid_stmts:
+                    mid_defined = {nm_d for ms in mid_stmts for nm_d in _top_level_defined_names(ms)}
+                    eager_child = _collect_eager_load_names(child.node, has_future_annotations=has_fut)
+                    for pb in prom_base_nodes:
+                        eager_child |= _collect_eager_load_names(ast.Expr(value=pb), has_future_annotations=has_fut)
+                    if forward_hits := (eager_child & mid_defined):
+                        if any(base_simple in _collect_eager_load_names(ms, has_future_annotations=has_fut) for ms in mid_stmts):
+                            raise NeedsInput(f'collapsing `{child.qualname}` into `{base.qualname}` creates an import-time evaluation cycle across intervening declaration(s) {sorted(forward_hits)}.', NeededInput.PROOF)
+                        relocate_to_child = True
+
+        if relocate_to_child:
+            del_bs, del_be = _trimmed_class_delete_bounds(base_lines, base_s, base_e)
+            del_be = min(del_be, raw_s - 1)
+            edits.append(SourceSpanEdit.from_replacement_lines(file_path=base.file_path, start_line=del_bs, end_line=del_be, replacement_lines=(), rationale=rationale))
+            final_merged = merged_base_lines if merged_base_lines is not None else tuple(base_lines[base_s - 1:base_e])
+            edits.append(SourceSpanEdit.from_replacement_lines(file_path=child.file_path, start_line=raw_s, end_line=raw_e, replacement_lines=final_merged, rationale=rationale))
+            base_s, base_e = del_bs, del_be
+            del_s, del_e = raw_s, raw_e
+        else:
+            if merged_base_lines is not None:
+                edits.append(SourceSpanEdit.from_replacement_lines(file_path=base.file_path, start_line=base_s, end_line=base_e, replacement_lines=merged_base_lines, rationale=rationale))
+            del_s, del_e = _trimmed_class_delete_bounds(cs_lines, raw_s, raw_e)
+            if child.file_path == base.file_path and base_e < raw_s:
+                del_s = max(del_s, base_e + 1)
+            edits.append(SourceSpanEdit.from_replacement_lines(file_path=child.file_path, start_line=del_s, end_line=del_e, replacement_lines=(), rationale=rationale))
 
         # Add harvested imports into base.file_path
         if base_imports_to_add:
             bb_imp = _TopLevelBindingsCollector(base_parsed.module_name)
             bb_imp.collect_module(base_mod)
             edits.append(_append_import_lines_edit(base.file_path, base_source, base_mod, bb_imp.import_nodes, base_imports_to_add, frozenset(), rationale))
-
-        # Delete child class cleanly (trimming redundant blank lines)
-        raw_s, raw_e = _class_line_bounds(child.node)
-        cs_lines = child_source.splitlines(keepends=True)
-        prev_nb = next((i for i in range(raw_s - 1, 0, -1) if cs_lines[i - 1].strip()), None)
-        next_nb = next((i for i in range(raw_e + 1, len(cs_lines) + 1) if cs_lines[i - 1].strip()), None)
-        if next_nb is None:
-            del_s, del_e = (prev_nb + 1 if prev_nb is not None else 1), len(cs_lines)
-        elif prev_nb is None:
-            del_s, del_e = 1, next_nb - 1
-        elif (excess := (raw_s - 1 - prev_nb) + (next_nb - 1 - raw_e) - 2) <= 0:
-            del_s, del_e = raw_s, raw_e
-        else:
-            eat_a = min(next_nb - 1 - raw_e, excess)
-            del_s, del_e = raw_s - min(raw_s - 1 - prev_nb, excess - eat_a), raw_e + eat_a
-        edits.append(SourceSpanEdit.from_replacement_lines(file_path=child.file_path, start_line=del_s, end_line=del_e, replacement_lines=(), rationale=rationale))
 
         # Rewrite all references & imports of child -> base across the repo (fast unified path: only inspects modules containing `child_simple`!)
         same_file = child.file_path == base.file_path
