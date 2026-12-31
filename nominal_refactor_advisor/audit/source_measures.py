@@ -350,11 +350,7 @@ class BroadSwallow(CleanChangedLines, PerFileOccurrenceMeasure):
     @staticmethod
     def constructor_arguments(node: ast.AST) -> list[ast.expr]:
         match node:
-            case ast.Call(func=ast.Name(id=callee), args=args, keywords=keywords) if callee[:1].isupper():
-                return [*args, *(keyword.value for keyword in keywords)]
-            case ast.Call(func=ast.Attribute(value=ast.Name(id=owner)), args=args, keywords=keywords) if owner[:1].isupper():
-                return [*args, *(keyword.value for keyword in keywords)]
-            case ast.Call(func=ast.Attribute(attr=callee), args=args, keywords=keywords) if callee[:1].isupper():
+            case ast.Call(func=ast.Name(id=callee) | ast.Attribute(value=ast.Name(id=callee)) | ast.Attribute(attr=callee), args=args, keywords=keywords) if callee[:1].isupper():
                 return [*args, *(keyword.value for keyword in keywords)]
         return []
 
@@ -463,14 +459,8 @@ class BroadSwallow(CleanChangedLines, PerFileOccurrenceMeasure):
             case ast.Name(id=fn_name):
                 if cls.stdlib_unqualified_probes.get(fn_name) == caught_name:
                     return True
-                if (
-                    caught_name == 'TypeError'
-                    and len(call.args) == 1
-                    and not call.keywords
-                    and len(handler.body) == 1
-                    and isinstance(handler.body[0], ast.Continue)
-                ):
-                    return True
+                match (caught_name, call.args, call.keywords, handler.body):
+                    case ('TypeError', [_], [], [ast.Continue()]): return True
         return False
 
     @classmethod
