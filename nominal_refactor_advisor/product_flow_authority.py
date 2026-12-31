@@ -923,7 +923,7 @@ class SourceProductFlowRepository(RepositoryModuleBindingProof, ProductFlowRepos
             if file_paths is None or module.file_path in file_paths: yield self.source_projection(module).compact
     def iter_cross_scope_binding_contexts(self) -> Iterator[CompactFlowContext]:
         for module in self.modules:
-            if (syntax := module.syntax_index).node_indices_by_type.get(ast.Global) or syntax.node_indices_by_type.get(ast.Nonlocal): yield from self.source_projection(module).compact.flow_contexts
+            if ('global' in module.source or 'nonlocal' in module.source) and ((syntax := module.syntax_index).node_indices_by_type.get(ast.Global) or syntax.node_indices_by_type.get(ast.Nonlocal)): yield from self.source_projection(module).compact.flow_contexts
     def require_native_source_dependency(self, declaration: NativeDeclaration) -> None:
         if (compilation := NativePythonCompilation.from_native_declaration(declaration)) is None or not (candidates := tuple((module for module in self.modules if source_path_text(module.file_path) == source_path_text(compilation.file_path)))):
             return
@@ -943,6 +943,17 @@ class SourceProductFlowRepository(RepositoryModuleBindingProof, ProductFlowRepos
             if execution is not None:
                 if source is None or execution.source is not source: raise ValueError('Retained native execution belongs to a different source projection')
                 projected._native_executions[module_id] = execution
+        return projected
+    def projected_for_modules(self, modules: tuple[ParsedModule, ...]) -> Self:
+        projected = type(self).from_modules(modules)
+        own_by_id = {id(mod): mod for mod in self.modules}
+        for current in modules:
+            module_id = id(current)
+            if own_by_id.get(module_id) is not current: continue
+            if (source := self._source_projections.get(module_id)) and source.module is current:
+                projected._source_projections[module_id] = source
+                if (execution := self._native_executions.get(module_id)) and execution.source is source:
+                    projected._native_executions[module_id] = execution
         return projected
     def require_module_owners(self, modules: tuple[ParsedModule, ...]) -> None:
         if len(modules) != len(self.modules) or any((supplied is not owned for supplied, owned in zip(modules, self.modules, strict=True))):

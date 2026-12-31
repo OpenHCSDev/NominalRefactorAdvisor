@@ -1,10 +1,12 @@
 from __future__ import annotations
 import ast
+import re
 import builtins
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from types import MappingProxyType
+from nominal_refactor_advisor.ast_field_decoders import iter_suite_nodes
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
 from nominal_refactor_advisor.class_symbols import _synthetic_dynamic_class_defs
 from nominal_refactor_advisor.foreign_family import ast_within
@@ -81,6 +83,8 @@ def _resolve_relative_import(module_name: str, imported_module: str | None, leve
     prefix = parts[:-level] if level < len(parts) else []
     return '.'.join((*prefix, imported_module)) if imported_module else '.'.join(prefix)
 
+_CALL_BINDING_IDENT_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+
 @dataclass(frozen=True)
 class _ModuleImportAndMentionFact(ParsedModuleFact):
     imported_targets: frozenset[str]
@@ -89,20 +93,16 @@ class _ModuleImportAndMentionFact(ParsedModuleFact):
     @classmethod
     def derive(cls, module: ParsedModule) -> _ModuleImportAndMentionFact:
         targets: set[str] = set()
-        names: set[str] = set()
-        for node in ast.walk(module.module):
-            match node:
-                case ast.Import():
-                    targets.update((alias.name for alias in node.names))
-                case ast.ImportFrom():
-                    if (base := _resolve_relative_import(module.module_name, node.module, node.level)):
-                        targets.add(base)
-                        targets.update((f'{base}.{alias.name}' for alias in node.names if alias.name != '*'))
-                case ast.Name():
-                    names.add(node.id)
-                case ast.Attribute():
-                    names.add(node.attr)
-        return cls(imported_targets=frozenset(targets), mentioned_names=frozenset(names))
+        if 'import' in module.source:
+            for st in iter_suite_nodes(module.module.body):
+                match st:
+                    case ast.Import():
+                        targets.update((alias.name for alias in st.names))
+                    case ast.ImportFrom():
+                        if (base := _resolve_relative_import(module.module_name, st.module, st.level)):
+                            targets.add(base)
+                            targets.update((f'{base}.{alias.name}' for alias in st.names if alias.name != '*'))
+        return cls(imported_targets=frozenset(targets), mentioned_names=frozenset(_CALL_BINDING_IDENT_RE.findall(module.source)))
 
 def _imported_module_targets(tree: ast.AST, current_module: str) -> frozenset[str]:
     targets: set[str] = set()
@@ -432,6 +432,24 @@ def _enum_class_qualnames(modules: tuple[ParsedModule, ...]) -> frozenset[str]:
                 changed = True
     return frozenset(names)
 
+_DYNAMIC_LOOKUP_CALLEE_NAMES = frozenset({'getattr', 'setattr', '__getattribute__'})
+
+def _module_dynamic_call_scan_derive(module: ParsedModule) -> tuple[frozenset[str], bool, frozenset[str]]:
+    tree = module.module
+    _, calls_by_line, visitor_constants = _scan_module_bound_calls_constants(tree)
+    call_funcs: set[int] = set()
+    has_dyn = False
+    for calls_on_line in calls_by_line.values():
+        for call_node in calls_on_line:
+            call_funcs.add(id(call_node.func))
+            if not has_dyn:
+                callee_name = next(ast_within((call_node.func,), ast.Name), None)
+                if callee_name and callee_name.id in _DYNAMIC_LOOKUP_CALLEE_NAMES:
+                    has_dyn = True
+    non_call_attrs = frozenset((attr.attr for attr in ast_within(ast.walk(tree), ast.Attribute) if id(attr) not in call_funcs))
+    str_constants = frozenset((item for item in visitor_constants if isinstance(item, str)))
+    return (str_constants, has_dyn, non_call_attrs)
+
 @dataclass(frozen=True)
 class ChangedCallBindingProof:
     before: SourceProductFlowRepository
@@ -486,12 +504,15 @@ class ChangedCallBindingProof:
                     if symbol in module.fact(_module_callable_headers_derive):
                         return True
             return False
-        after_enum_owners = _enum_class_qualnames(after_modules)
+        enum_owners_slot: list[frozenset[str]] = []
+        def _after_enum_owners() -> frozenset[str]:
+            if not enum_owners_slot: enum_owners_slot.append(_enum_class_qualnames(after_modules))
+            return enum_owners_slot[0]
         changed: set[str] = set()
         for symbol in before_headers.keys() | after_headers.keys():
             before_entries = before_headers.get(symbol)
             after_entries = after_headers.get(symbol)
-            if False if before_entries is None or after_entries is None or len(before_entries) != len(after_entries) else all((before.matches(after) or _is_abstractmethod_dropped(before, after) or _is_singledispatch_dropped(before, after) or _is_enum_classmethod_to_instance(before, after, after_enum_owners) for before, after in zip(before_entries, after_entries, strict=True))):
+            if False if before_entries is None or after_entries is None or len(before_entries) != len(after_entries) else all((before.matches(after) or _is_abstractmethod_dropped(before, after) or _is_singledispatch_dropped(before, after) or _is_enum_classmethod_to_instance(before, after, _after_enum_owners()) for before, after in zip(before_entries, after_entries, strict=True))):
                 continue
             if before_entries is not None and after_entries is not None or _exists_in_unchanged(symbol):
                 changed.add(symbol)
@@ -631,21 +652,12 @@ class ChangedCallBindingProof:
                 return frozenset()
         if any((name.startswith('__') and name.endswith('__') for name in changed_leaf_names)):
             return frozenset()
-        dynamic_lookup_names = frozenset({'getattr', 'setattr', '__getattribute__'})
         for module in modules_by_path.values():
-            tree = module.module
-            _, _visitor_calls_by_line, _visitor_constants = _scan_module_bound_calls_constants(tree)
-            if not _visitor_constants.isdisjoint(changed_leaf_names):
+            consts, has_dyn_lookup, non_call_attrs = module.fact(_module_dynamic_call_scan_derive)
+            if has_dyn_lookup:
                 return frozenset()
-            call_funcs: set[int] = set()
-            for calls_on_line in _visitor_calls_by_line.values():
-                for call_node in calls_on_line:
-                    call_funcs.add(id(call_node.func))
-                    if (callee_name := next(ast_within((call_node.func,), ast.Name), None)) is not None and callee_name.id in dynamic_lookup_names:
-                        return frozenset()
-            for attr in ast_within(ast.walk(tree), ast.Attribute):
-                if attr.attr in changed_leaf_names and id(attr) not in call_funcs:
-                    return frozenset()
+            if not consts.isdisjoint(changed_leaf_names) or not non_call_attrs.isdisjoint(changed_leaf_names):
+                return frozenset()
         return changed_leaf_names
 
     def _is_provably_unrelated_non_escaping_method_call(self, module: ParsedModule, resolution: CompactResolvedFunctionCall | CompactOpenFunctionCall, non_escaping_method_names: frozenset[str], call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]]) -> bool:
