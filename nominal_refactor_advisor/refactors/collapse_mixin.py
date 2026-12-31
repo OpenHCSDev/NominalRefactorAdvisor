@@ -26,7 +26,7 @@ from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynt
 from nominal_refactor_advisor.refactors.module_move_redirects import _SourceModuleObjectReads
 from nominal_refactor_advisor.refactors.restated_bases import ClassHeaderSpanSourceAuthority, obsolete_import_edits
 from nominal_refactor_advisor.refactors.sibling_overrides import _autoregister_skips_unkeyed_intermediate
-from nominal_refactor_advisor.semantic_match import as_ast, base_simple_name as _base_simple_name, constant_bool, is_load_context, is_write_context, iter_ast_nodes, name_id
+from nominal_refactor_advisor.semantic_match import as_ast, base_simple_name as _base_simple_name, constant_bool, is_classvar_annotation, is_load_context, is_write_context, iter_ast_nodes, name_id
 
 _TRIVIAL_BASES = frozenset({'object'})
 _DATACLASS_GENERATED_DUNDERS = frozenset({'__init__', '__repr__', '__eq__', '__hash__', '__setattr__', '__delattr__', '__match_args__'})
@@ -1375,13 +1375,42 @@ def _following_attr_doc(body: Sequence[ast.stmt], idx: int) -> ast.stmt | None:
     return body[idx + 1] if isinstance(body[idx], (ast.AnnAssign, ast.Assign)) and idx + 1 < len(body) and _is_string_expr_stmt(body[idx + 1]) else None
 
 
-def _kept_mixin_body_statements(mixin_node: ast.ClassDef, owner_members: frozenset[str], inherited_concrete: frozenset[str]) -> tuple[ast.stmt, ...]:
-    kept, skip, body = [], set(), mixin_node.body
+def _unannotated_class_assign_names(cls_node: ast.ClassDef) -> frozenset[str]:
+    annotated: set[str] = set()
+    assigned: set[str] = set()
+    for st in cls_node.body:
+        if (ann_st := as_ast(st, ast.AnnAssign)) and (nm_a := name_id(ann_st.target)):
+            annotated.add(nm_a)
+        elif assign_st := as_ast(st, ast.Assign):
+            for tgt in assign_st.targets:
+                if nm_t := name_id(tgt):
+                    assigned.add(nm_t)
+    return frozenset(assigned - annotated)
+
+
+def _preserved_owner_classvar_ann(st: ast.stmt, nm: str, owner_unannotated_assigns: frozenset[str]) -> ast.AnnAssign | None:
+    if nm not in owner_unannotated_assigns:
+        return None
+    ann_st = as_ast(st, ast.AnnAssign)
+    if ann_st and is_classvar_annotation(ann_st.annotation):
+        return ann_st
+    return None
+
+
+def _kept_mixin_body_statements(mixin_node: ast.ClassDef, owner_members: frozenset[str], inherited_concrete: frozenset[str], *, owner_unannotated_assigns: frozenset[str] = frozenset()) -> tuple[ast.stmt, ...]:
+    kept: list[ast.stmt] = []
+    skip: set[int] = set()
+    body = mixin_node.body
     for i, st in enumerate(body):
-        if i in skip or _is_docstring_or_pass(st, i) or _is_empty_slots_stmt(st): continue
+        if i in skip:
+            continue
+        if _is_docstring_or_pass(st, i) or _is_empty_slots_stmt(st):
+            continue
         if (nm := _statement_name(st)):
             if nm in owner_members:
-                if _following_attr_doc(body, i) is not None: skip.add(i + 1)
+                if _following_attr_doc(body, i): skip.add(i + 1)
+                if ann_st := _preserved_owner_classvar_ann(st, nm, owner_unannotated_assigns):
+                    kept.append(ast.AnnAssign(target=ann_st.target, annotation=ann_st.annotation, simple=1))
                 continue
             if nm in inherited_concrete and _is_abstractmethod_stmt(st): continue
         kept.append(st)
@@ -1389,7 +1418,7 @@ def _kept_mixin_body_statements(mixin_node: ast.ClassDef, owner_members: frozens
 
 
 def _mark_dataclass_field_kw_only(st: ast.AnnAssign, reind: list[str], kw_only: bool) -> list[str]:
-    if _ast_leaf_name(st.annotation) == 'KW_ONLY' or (isinstance(st.annotation, ast.Subscript) and _ast_leaf_name(st.annotation.value) == 'ClassVar'): return reind
+    if _ast_leaf_name(st.annotation) == 'KW_ONLY' or is_classvar_annotation(st.annotation): return reind
     kw_lit = 'True' if kw_only else 'False'
     if isinstance(st.value, ast.Call) and _ast_leaf_name(st.value.func) == 'field':
         if any(kw.arg == 'kw_only' for kw in st.value.keywords): return reind
@@ -1405,7 +1434,7 @@ def _mark_dataclass_field_kw_only(st: ast.AnnAssign, reind: list[str], kw_only: 
     return [f'{indent}{ast.unparse(st.target)}: {ann_src} = field(default={ast.unparse(st.value)}, kw_only={kw_lit})\n']
 
 
-def _extract_mixin_member_lines(mixin_node: ast.ClassDef, mixin_source: str, owner_members: frozenset[str], owner_indent: str, *, inherited_concrete: frozenset[str], self_ref_reps: Sequence[tuple[int, int, int, str]], mixin_name: str, hoisted_owner_fields: Mapping[str, list[str]], type_param_subs: dict[str, str], force_field_kw_only: bool | None = None) -> tuple[list[str], list[str]]:
+def _extract_mixin_member_lines(mixin_node: ast.ClassDef, mixin_source: str, owner_members: frozenset[str], owner_indent: str, *, inherited_concrete: frozenset[str], self_ref_reps: Sequence[tuple[int, int, int, str]], mixin_name: str, hoisted_owner_fields: Mapping[str, list[str]], type_param_subs: dict[str, str], force_field_kw_only: bool | None = None, owner_unannotated_assigns: frozenset[str] = frozenset()) -> tuple[list[str], list[str]]:
     orig_src_lines = mixin_source.splitlines(keepends=True)
     src_lines = list(orig_src_lines)
     if self_ref_reps and mixin_name:
@@ -1425,6 +1454,11 @@ def _extract_mixin_member_lines(mixin_node: ast.ClassDef, mixin_source: str, own
                 continue
             if nm in owner_members:
                 if attr_doc: skip.add(i + 1)
+                if ann_st := _preserved_owner_classvar_ann(st, nm, owner_unannotated_assigns):
+                    ann_line = f'{owner_indent}{nm}: {ast.unparse(ann_st.annotation)}\n'
+                    if type_param_subs:
+                        ann_line = _apply_type_param_substitutions([ann_line], type_param_subs)[0]
+                    field_blocks.append([ann_line])
                 continue
             if nm in inherited_concrete and _is_abstractmethod_stmt(st): continue
         if _class_body_stmt_shares_line(mixin_node, body, i):
@@ -1439,7 +1473,11 @@ def _extract_mixin_member_lines(mixin_node: ast.ClassDef, mixin_source: str, own
             s_ln = statement_start_line(st)
             if min_c < s_ln <= len(src_lines):
                 st_indent = len(src_lines[s_ln - 1]) - len(src_lines[s_ln - 1].lstrip(' '))
-                while s_ln - 1 >= min_c and (cand := src_lines[s_ln - 2]).lstrip(' ').startswith('#') and len(cand) - len(cand.lstrip(' ')) == st_indent: s_ln -= 1
+                while s_ln - 1 >= min_c:
+                    cand = src_lines[s_ln - 2]
+                    if not cand.lstrip(' ').startswith('#') or len(cand) - len(cand.lstrip(' ')) != st_indent:
+                        break
+                    s_ln -= 1
             e_ln = st_end
             if attr_doc:
                 e_ln = attr_doc.end_lineno or attr_doc.lineno
@@ -2088,6 +2126,94 @@ def _declared_type_param_names(node: ast.ClassDef) -> tuple[str, ...]:
     return tuple(nm for tp in node.type_params if (nm := _type_param_name(tp))) or _generic_base_param_names(node)
 
 
+_TYPEVAR_FACTORY_CALLEES: frozenset[str] = frozenset({'TypeVar', 'ParamSpec', 'TypeVarTuple'})
+
+
+def _is_typevar_factory_call(val: ast.expr | None) -> bool:
+    if not val:
+        return False
+    call = as_ast(val, ast.Call)
+    return bool(call and _ast_leaf_name(call.func) in _TYPEVAR_FACTORY_CALLEES)
+
+
+def _module_declared_typevar_names(tree: ast.Module) -> set[str]:
+    found: set[str] = set()
+    for st in tree.body:
+        if (ass := as_ast(st, ast.Assign)) and _is_typevar_factory_call(ass.value):
+            for tgt in ass.targets:
+                if nm := name_id(tgt):
+                    found.add(nm)
+        elif (ann := as_ast(st, ast.AnnAssign)) and _is_typevar_factory_call(ann.value):
+            if nm := name_id(ann.target):
+                found.add(nm)
+    return found
+
+
+def _scope_typevar_names(snapshot: CodemodSourceSnapshot, file_path: str, owner_node: ast.ClassDef) -> frozenset[str]:
+    names: set[str] = set(_declared_type_param_names(owner_node)) | set(_generic_base_param_names(owner_node))
+    if file_path not in snapshot.module_nodes_by_file_path:
+        return frozenset(names)
+    tree = snapshot.module_nodes_by_file_path[file_path]
+    names |= _module_declared_typevar_names(tree)
+    mods_by_name = {m.module_name: m for m in snapshot.parsed_modules}
+    cur_parsed = snapshot.parsed_module_for_source_path(file_path)
+    for st in tree.body:
+        if not (imp := as_ast(st, ast.ImportFrom)):
+            continue
+        resolved_mod = _TopLevelBindingsCollector(cur_parsed.module_name)._resolve_import_from_module(imp)
+        if not resolved_mod or resolved_mod not in mods_by_name:
+            continue
+        target_tree = as_ast(mods_by_name[resolved_mod].module, ast.Module)
+        if not target_tree:
+            continue
+        remote_tvs = _module_declared_typevar_names(target_tree)
+        for alias in imp.names:
+            if alias.name in remote_tvs:
+                names.add(alias.asname or alias.name)
+    return frozenset(names)
+
+
+def _collect_surviving_generic_params(snapshot: CodemodSourceSnapshot, owner: OverlapClass, mixin_Simple: str, dropped_sub_args: Sequence[ast.expr]) -> tuple[str, ...]:
+    if not dropped_sub_args:
+        return ()
+    scope_tvs = _scope_typevar_names(snapshot, owner.file_path, owner.node)
+    if not scope_tvs:
+        return ()
+    already_bound: set[str] = set(_declared_type_param_names(owner.node))
+    for b in owner.node.bases:
+        b_simple = _base_simple_name(b)
+        if b_simple == mixin_Simple or b_simple != 'Generic':
+            continue
+        if sub := as_ast(b, ast.Subscript):
+            for arg in _subscript_args(sub):
+                star = as_ast(arg, ast.Starred)
+                if nm := name_id(star.value if star else arg):
+                    already_bound.add(nm)
+    ordered: list[str] = []
+    seen: set[str] = set()
+    starred_inner_ids: set[int] = set()
+
+    def _is_promotable_tv(nm: str | None) -> bool:
+        if not nm or nm not in scope_tvs:
+            return False
+        return nm not in already_bound and nm not in seen
+
+    for arg in dropped_sub_args:
+        for node in iter_ast_nodes(arg, ast.AST):
+            if star := as_ast(node, ast.Starred):
+                nm = name_id(star.value)
+                if nm and _is_promotable_tv(nm):
+                    seen.add(nm)
+                    ordered.append(f'*{nm}')
+                starred_inner_ids.add(id(star.value))
+            elif id(node) not in starred_inner_ids:
+                if (nm_node := as_ast(node, ast.Name)) and is_load_context(nm_node.ctx):
+                    if _is_promotable_tv(nm_node.id):
+                        seen.add(nm_node.id)
+                        ordered.append(nm_node.id)
+    return tuple(ordered)
+
+
 @dataclass(frozen=True, kw_only=True)
 class CollapseSingleConsumerMixinOperation(DynamicTargetLoweringOperation):
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
@@ -2172,22 +2298,48 @@ class CollapseSingleConsumerMixinOperation(DynamicTargetLoweringOperation):
         rem_owner_syms = tuple(s for i, b in enumerate(owner.node.bases) if _base_simple_name(b) != mixin_simple and (s := owner_base_syms.get(i)) is not None)
         rem_ancs = _ancestor_closure_for_symbols(snapshot, rem_owner_syms)
         existing_bnames, owner_spec_gen = frozenset(_base_simple_name(b) for b in owner.node.bases), bool(dropped_sub_args)
-        promoted_entries, promoted_nodes = [], []
+        surviving_gen_params = _collect_surviving_generic_params(snapshot, owner, mixin_simple, dropped_sub_args) if owner_spec_gen else ()
+        promoted_entries: list[tuple[str, str | None]] = []
+        promoted_nodes: list[ast.expr] = []
+        promoted_generic = False
         for i, b in enumerate(mixin.node.bases):
             nm = _base_simple_name(b)
-            if not nm or nm in _TRIVIAL_BASES or nm in existing_bnames or (nm == 'Generic' and owner_spec_gen) or ((rs := mixin_base_syms.get(i)) is not None and rs in rem_ancs): continue
-            b_txt = _apply_type_param_substitutions([ast.unparse(b)], type_param_subs)[0] if type_param_subs else ast.unparse(b); promoted_entries.append((b_txt, rs)); promoted_nodes.append(b)
-        rebuilt_bases, rebuilt_syms, inserted_p = [], [], False
+            rs = mixin_base_syms.get(i)
+            if not nm or nm in _TRIVIAL_BASES:
+                continue
+            if nm in existing_bnames or (rs is not None and rs in rem_ancs):
+                continue
+            if nm == 'Generic' and owner_spec_gen:
+                if surviving_gen_params and not owner.node.type_params:
+                    g_txt = f"Generic[{', '.join(surviving_gen_params)}]"
+                    promoted_entries.append((g_txt, 'typing.Generic'))
+                    promoted_nodes.append(ast.parse(g_txt, mode='eval').body)
+                    promoted_generic = True
+                continue
+            b_txt = _apply_type_param_substitutions([ast.unparse(b)], type_param_subs)[0] if type_param_subs else ast.unparse(b)
+            promoted_entries.append((b_txt, rs))
+            promoted_nodes.append(b)
+            if nm == 'Generic': promoted_generic = True
+        if surviving_gen_params and not promoted_generic:
+            if 'Generic' not in existing_bnames and not owner.node.type_params:
+                g_txt = f"Generic[{', '.join(surviving_gen_params)}]"
+                promoted_entries.append((g_txt, 'typing.Generic'))
+                promoted_nodes.append(ast.parse(g_txt, mode='eval').body)
+                promoted_generic = True
+        rebuilt_bases: list[str] = []
+        rebuilt_syms: list[str] = []
+        inserted_p = False
         for i, b in enumerate(owner.node.bases):
             if _base_simple_name(b) == mixin_simple:
                 if not inserted_p:
-                    for src_t, sym in promoted_entries:
+                    for src_t, prom_sym in promoted_entries:
                         rebuilt_bases.append(src_t)
-                        if sym and sym != 'builtins.object': rebuilt_syms.append(sym)
+                        if prom_sym and prom_sym != 'builtins.object': rebuilt_syms.append(prom_sym)
                     inserted_p = True
             else:
                 rebuilt_bases.append(owner_header.item_source_in(owner_header.source, b))
-                if (sym := owner_base_syms.get(i)) and sym != 'builtins.object': rebuilt_syms.append(sym)
+                own_sym = owner_base_syms.get(i)
+                if own_sym and own_sym != 'builtins.object': rebuilt_syms.append(own_sym)
         right_syms = tuple(s for i in range(mixin_pos + 1, len(owner.node.bases)) if (s := owner_base_syms.get(i)) is not None)
         def _is_unres_ext(s: str) -> bool: return s not in _KNOWN_EMPTY_EXTERNAL_SYMBOLS and s not in index.classes_by_symbol and verdicts.ancestor(s) is None
         if promoted_entries and right_syms and (r_pkgs := frozenset(a.split('.', 1)[0] for a in _ancestor_closure_for_symbols(snapshot, right_syms) if '.' in a and _is_unres_ext(a))):
@@ -2205,7 +2357,8 @@ class CollapseSingleConsumerMixinOperation(DynamicTargetLoweringOperation):
         owner_def_tps = frozenset(nm for tp in owner.node.type_params if (nm := _type_param_name(tp)) and any(fn == 'default_value' and fv is not None for fn, fv in ast.iter_fields(tp)))
         owner_tps, owner_def_tps = (decl, owner_def_tps) if (decl := _declared_type_param_names(owner.node)) else (prom, frozenset()) if not owner_spec_gen and (prom := _generic_base_param_names(mixin.node)) else ((), frozenset())
         inherited_concrete = frozenset(m for a in rem_ancs if (af := index.classes_by_symbol.get(a) or verdicts.ancestor(a)) is not None for m in af.method_names if m not in af.abstract_method_names)
-        kept_stmts = _kept_mixin_body_statements(mixin.node, owner_members, inherited_concrete)
+        owner_unann = _unannotated_class_assign_names(owner.node)
+        kept_stmts = _kept_mixin_body_statements(mixin.node, owner_members, inherited_concrete, owner_unannotated_assigns=owner_unann)
         hoisted_vals = frozenset(_class_body_assignments(kept_stmts)[1])
         nontriv_mb = [b for b in mixin.node.bases if (nm := _base_simple_name(b)) and nm not in _TRIVIAL_BASES]
         promoted_base = ast.unparse(cand) if len(nontriv_mb) == 1 and isinstance((cand := nontriv_mb[0].value if isinstance(nontriv_mb[0], ast.Subscript) else nontriv_mb[0]), (ast.Name, ast.Attribute)) else ''
@@ -2256,7 +2409,7 @@ class CollapseSingleConsumerMixinOperation(DynamicTargetLoweringOperation):
                 hoisted_has_def = any(_dc_field_positional_kind(hst) == 'pos_def' for hst in hoisted_stmts)
                 rem_has_non_def = any(st not in hoisted_stmts and _dc_field_positional_kind(st) == 'pos_req' for st in owner.node.body)
                 NeedsInput.fail_if(hoisted_has_def and rem_has_non_def, f'hoisting defaulted field override on `{owner.qualname}` ahead of non-defaulted field would raise TypeError in `@dataclass`.', NeededInput.PROOF)
-        field_lines, other_lines = _extract_mixin_member_lines(mixin.node, mixin_source, owner_members, ' ' * (owner.node.col_offset + 4), inherited_concrete=inherited_concrete, self_ref_reps=self_ref_reps, mixin_name=mixin_simple, hoisted_owner_fields=hoisted_fields, type_param_subs=type_param_subs, force_field_kw_only=force_field_kw_only)
+        field_lines, other_lines = _extract_mixin_member_lines(mixin.node, mixin_source, owner_members, ' ' * (owner.node.col_offset + 4), inherited_concrete=inherited_concrete, self_ref_reps=self_ref_reps, mixin_name=mixin_simple, hoisted_owner_fields=hoisted_fields, type_param_subs=type_param_subs, force_field_kw_only=force_field_kw_only, owner_unannotated_assigns=owner_unann)
         if coop_helper_lines:
             other_lines = [*other_lines, *(['\n'] if other_lines else []), *coop_helper_lines]
         if field_lines and is_dc_hier and not force_field_kw_only and not (owner.option('kw_only') == 'True'):
@@ -2368,10 +2521,17 @@ class CollapseSingleConsumerMixinOperation(DynamicTargetLoweringOperation):
                 if force_field_kw_only is not None and field_lines and 'field' not in ob.all_bound and 'from dataclasses import field' not in imps: imps = (*imps, 'from dataclasses import field')
                 _apply_cross_file_import_edits(edits=edits, mixin_module_name=mixin_parsed.module_name, owner_file_path=owner.file_path, owner_source=owner_source, owner_mod=owner_mod, owner_bindings=ob, mixin_name=mixin_simple, imports_to_add=imps, rationale=rationale)
             else: edits.extend(obsolete_import_edits(snapshot, owner.file_path, dropped_bases, rationale))
-        elif force_field_kw_only is not None and field_lines and owner_mod is not None:
-            ob = _TopLevelBindingsCollector(owner_parsed.module_name); ob.collect_module(owner_mod)
-            if 'field' not in ob.all_bound:
-                edits.append(_append_import_lines_edit(owner.file_path, owner_source, owner_mod, ob.import_nodes, ('from dataclasses import field',), frozenset(), rationale))
+        elif owner_mod is not None:
+            needs_local_field = force_field_kw_only is not None and bool(field_lines)
+            extra_local_imps: list[str] = []
+            if needs_local_field or promoted_generic:
+                ob = _TopLevelBindingsCollector(owner_parsed.module_name); ob.collect_module(owner_mod)
+                if needs_local_field and 'field' not in ob.all_bound:
+                    extra_local_imps.append('from dataclasses import field')
+                if promoted_generic and 'Generic' not in ob.all_bound:
+                    extra_local_imps.append('from typing import Generic')
+            if extra_local_imps:
+                edits.append(_append_import_lines_edit(owner.file_path, owner_source, owner_mod, ob.import_nodes, tuple(extra_local_imps), frozenset(), rationale))
         edits.extend(ext_edits)
         return tuple(edits)
 

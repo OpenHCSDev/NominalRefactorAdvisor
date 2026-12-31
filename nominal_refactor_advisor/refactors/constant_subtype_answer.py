@@ -1,6 +1,7 @@
 from __future__ import annotations
 import ast
 import keyword as keyword_module
+import re
 from abc import ABC, abstractmethod
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
@@ -16,7 +17,9 @@ from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorCo
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.codemod_statement_source import StatementDeletionSource
+from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
+from nominal_refactor_advisor.semantic_match import constant_str, is_none_constant
 from nominal_refactor_advisor.foreign_family import NestedScope
 from nominal_refactor_advisor.local_dataflow import FunctionNode, escaping_local_stores
 from nominal_refactor_advisor.models import ConstantSubtypeAnswerMetrics, RefactorFinding
@@ -34,6 +37,11 @@ from nominal_refactor_advisor.relocation_observations import ClassBodyReading, d
 
 _SEQUENCE_COMPREHENSION_NODES: Final = (ast.GeneratorExp, ast.ListComp, ast.SetComp)
 _KNOWN_STDLIB_BASES: frozenset[str] = frozenset({'object', 'ABC', 'Generic', 'Protocol', 'NamedTuple'})
+_DECLARED_FAMILY_BASE_NAMES: frozenset[str] = frozenset({
+    DeclaredFamily.__name__,
+    f'metaclass_registry.{DeclaredFamily.__name__}',
+    f'metaclass_registry.declarations.{DeclaredFamily.__name__}',
+})
 ConstantValue = bool | int | float | str
 ComprehensionNode = ast.GeneratorExp | ast.ListComp | ast.SetComp
 
@@ -214,6 +222,8 @@ class ConstantAnswerFamily:
         declared: dict[str, ConstantValue] = {}
         decl_stmts: dict[str, tuple[ResolvedClassTarget, ast.stmt]] = {}
         uninit_anns: set[str] = set()
+        affix_by_sym: dict[str, str] = {}
+        uses_declared_family_kw = False
         cls_markers, inst_markers = 0, 0
         for sym in family_symbols:
             if (indexed := classes.get(sym)) is None: continue
@@ -236,6 +246,41 @@ class ConstantAnswerFamily:
                     case ast.AnnAssign(target=ast.Name(id=n), value=val) if n == member_name:
                         decl_stmts[sym] = (target, st); cls_markers += 1
                         if val is None: uninit_anns.add(sym)
+            if frozenset(indexed.declared_base_names) & _DECLARED_FAMILY_BASE_NAMES:
+                uses_declared_family_kw = True
+            kw_by_arg = {kw.arg: kw.value for kw in target.node.keywords if kw.arg}
+            if member_name in kw_by_arg:
+                kw_node = kw_by_arg[member_name]
+                if (kw_str := constant_str(kw_node)) is not None:
+                    declared.setdefault(sym, kw_str)
+                    cls_markers += 1
+                    uses_declared_family_kw = True
+                elif is_none_constant(kw_node):
+                    uninit_anns.add(sym)
+                    uses_declared_family_kw = True
+            if 'affix' in kw_by_arg:
+                if (affix_str := constant_str(kw_by_arg['affix'])) is not None:
+                    affix_by_sym[sym] = affix_str
+                    uses_declared_family_kw = True
+        if uses_declared_family_kw and member_name == 'declared_name':
+            for sym in family_symbols:
+                if sym in declared or sym in uninit_anns:
+                    continue
+                if sym not in classes:
+                    continue
+                indexed = classes[sym]
+                is_non_leaf_root = sym == base_symbol or bool(indexed.abstract_method_names)
+                if is_non_leaf_root or indexed.simple_name.startswith('_'):
+                    uninit_anns.add(sym)
+                    continue
+                order = verdicts.linearized(sym)
+                affix = next((affix_by_sym[a] for a in order if a in affix_by_sym), '')
+                stem = indexed.simple_name
+                if affix and stem != affix:
+                    if stem.endswith(affix):
+                        stem = stem[:-len(affix)]
+                declared[sym] = re.sub(r'(?<!^)(?=[A-Z])', '_', stem).lower()
+                cls_markers += 1
         NeedsInput.fail_if(len(declared) < 2, f'`{base.qualname}.{member_name}` has fewer than two constant answers in its family', NeededInput.PROOF)
         resolved: dict[str, ConstantValue] = {}
         for sym in family_symbols:
@@ -316,11 +361,11 @@ def _iter_direct_returns(statements: Sequence[ast.stmt]) -> Iterator[ast.Return]
         if isinstance(node, ast.Return): yield node; continue
         stack.extend(reversed(list(ast.iter_child_nodes(node))))
 
-def _join_types(exprs: Sequence[ast.expr | None]) -> str:
-    ts = list(dict.fromkeys(_infer_expr_type_name(e) if e is not None else 'object' for e in exprs))
+def _join_types(exprs: Sequence[ast.expr | None], param_map: Mapping[str, ast.expr] | None = None) -> str:
+    ts = list(dict.fromkeys(_infer_expr_type_name(e, param_map) if e is not None else 'object' for e in exprs))
     return ' | '.join(ts) if len(ts) > 1 else ts[0]
 
-def _infer_expr_type_name(expr: ast.expr) -> str:
+def _infer_expr_type_name(expr: ast.expr, param_map: Mapping[str, ast.expr] | None = None) -> str:
     match expr:
         case ast.Constant(value=None): return 'None'
         case ast.Constant(value=bool()): return 'bool'
@@ -328,20 +373,21 @@ def _infer_expr_type_name(expr: ast.expr) -> str:
         case ast.Constant(value=float()): return 'float'
         case ast.Constant(value=str()): return 'str'
         case ast.Constant(value=bytes()): return 'bytes'
-        case ast.Tuple(elts=elts): return f'tuple[{_join_types(elts)}, ...]' if elts else 'tuple[object, ...]'
-        case ast.List(elts=elts): return f'list[{_join_types(elts)}]' if elts else 'list[object]'
-        case ast.Set(elts=elts): return f'set[{_join_types(elts)}]' if elts else 'set[object]'
-        case ast.Dict(keys=ks, values=vs): return f'dict[{_join_types(ks)}, {_join_types(vs)}]' if ks else 'dict[object, object]'
+        case ast.Tuple(elts=elts): return f'tuple[{_join_types(elts, param_map)}, ...]' if elts else 'tuple[object, ...]'
+        case ast.List(elts=elts): return f'list[{_join_types(elts, param_map)}]' if elts else 'list[object]'
+        case ast.Set(elts=elts): return f'set[{_join_types(elts, param_map)}]' if elts else 'set[object]'
+        case ast.Dict(keys=ks, values=vs): return f'dict[{_join_types(ks, param_map)}, {_join_types(vs, param_map)}]' if ks else 'dict[object, object]'
         case ast.Compare() | ast.BoolOp() | ast.UnaryOp(op=ast.Not()): return 'bool'
+        case ast.Name(id=nm) if param_map and nm in param_map: return ast.unparse(param_map[nm])
     return 'object'
 
-def _infer_branch_return_annotation(bodies: Sequence[tuple[ast.stmt, ...]]) -> ast.expr:
+def _infer_branch_return_annotation(bodies: Sequence[tuple[ast.stmt, ...]], param_map: Mapping[str, ast.expr] | None = None) -> ast.expr:
     inferred: list[str] = []
     saw = False
     for body in bodies:
         for ret in _iter_direct_returns(body):
             saw = True
-            if (tn := ('None' if ret.value is None else _infer_expr_type_name(ret.value))) not in inferred: inferred.append(tn)
+            if (tn := ('None' if ret.value is None else _infer_expr_type_name(ret.value, param_map))) not in inferred: inferred.append(tn)
     if not saw: return ast.Constant(value=None)
     if 'tuple[object, ...]' in inferred and any(t.startswith('tuple[') and t != 'tuple[object, ...]' for t in inferred):
         inferred = [t for t in inferred if t != 'tuple[object, ...]']
@@ -475,7 +521,7 @@ class ConstantAnswerPushProof(AnswerBranchPushProofABC):
             return tuple((tc.required_symbol(snapshot), tc, _render_in_place_override(hdr, ob)) for tc, ob in self.overrides)
         site, params = self.branch_site.dispatch, tuple(a.param_name for a in self.captured_args)
         mann = self._resolved_annotations(snapshot, rationale)
-        ret_ann = mann.return_annotation or _infer_branch_return_annotation((self.base_body, *(ob for _, ob in self.overrides)))
+        ret_ann = mann.return_annotation or _infer_branch_return_annotation((self.base_body, *(ob for _, ob in self.overrides)), mann.param_map)
         return ((self.family.base_symbol, self.family.base, _render_method(site.kind, self.method_name, params, self.base_body, is_async=self.is_async, docstring=self.docstring, param_annotations=mann.param_map, return_annotation=ret_ann, type_parameters=mann.type_parameters)), *(tuple((tc.required_symbol(snapshot), tc, _render_method(site.kind, self.method_name, params, ob, is_async=self.is_async, param_annotations=mann.param_map, return_annotation=ret_ann, type_parameters=mann.type_parameters)) for tc, ob in self.overrides)))
     def cross_module_import_edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
         if self.in_place_base_method:
@@ -616,7 +662,7 @@ class ConstantSubtypeAnswerFindingRecipeSynthesizer(FindingEvidenceActionKeysMix
             consumers.append(PushForeignAbsenceBranchOperation(target=ct, test_line=c.line, method_name=mname, docstring=doc))
         if len(set((chosen := [e.method_name for e in consumers]))) != len(chosen):
             return self.stopped_evaluation(NeedsInput(f'pushed method names for `{metrics.member_name}` on `{base_idx.qualname}` must be distinct (got {chosen})', NeededInput.OWNER_PICK))
-        op = PushConstantSubtypeAnswerOperation(target=base_target, member_name=metrics.member_name, consumers=tuple(consumers), delete_if_unread=True)
+        op = PushConstantSubtypeAnswerOperation(target=base_target, member_name=metrics.member_name, consumers=tuple(consumers), delete_if_unread=metrics.member_name != 'declared_name')
         recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-push-constant-subtype-answer', reason=f'Pushes branch consumer(s) of `{base_idx.qualname}.{metrics.member_name}` onto polymorphic methods on the family.' + existing_disp).with_operation(op)
         if not recipe.simulate(snapshot).is_clean: return self.stopped_evaluation(NeedsInput(f'pushing `{metrics.member_name}` consumers produced conflicting edits', NeededInput.SOURCE_CHANGE))
         return self.executable_evaluation(recipe)

@@ -14,7 +14,7 @@ from nominal_refactor_advisor.refactors.class_base import CollapseIntermediateCl
 from nominal_refactor_advisor.refactors.class_member_authority import PromoteClassMembersToAncestorOperation, PromoteExactLeafMethodsToAncestorOperation
 from nominal_refactor_advisor.refactors.collapse_shadow_enum import CollapseShadowEnumStrategyOperation
 from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, ParallelMirroredLeafFamilyFindingRecipeSynthesizer, PrimaryEvidenceActionKeysMixin
-from nominal_refactor_advisor.refactors.frontier_cleanup import DeleteOrphanedNoOpHookOperation, DeleteShadowedClassDeclarationOperation, EnforceAbstractMethodOperation, RemoveFirstPartyDefensiveGuardOperation
+from nominal_refactor_advisor.refactors.frontier_cleanup import DeleteOrphanedNoOpHookOperation, DeleteShadowedClassDeclarationOperation, EliminateManufacturedAbsenceOperation, EnforceAbstractMethodOperation, RemoveFirstPartyDefensiveGuardOperation, UnpackTupleSubscriptSideEffectOperation
 from nominal_refactor_advisor.refactors.module_collapse import DeleteDeadModuleOperation
 from nominal_refactor_advisor.refactors.rebase_class import ReorderShadowedBasesOperation
 from nominal_refactor_advisor.refactors.restated_fact_recipes import AttributeAliasMethodFindingRecipeSynthesizer
@@ -260,5 +260,82 @@ PseudoAbstractMethodStandaloneSynthesizer = StandaloneRecipeSynthesizer(
     synthesize_fn=_pseudo_abstract_method_standalone_synthesizer_synthesize_recipe_for_finding,
     concept_types=(ClassFamilyAuthorityConcept,),
     action_keys_fn=_pseudo_abstract_action_keys,
+    requires_evidence=True,
+)
+
+
+
+def _strip_module_prefix(snapshot: CodemodSourceSnapshot, file_path: str, symbol: str) -> str:
+    mod_name = snapshot.parsed_module_for_source_path(file_path).module_name
+    prefix = f"{mod_name}."
+    return symbol[len(prefix) :] if symbol.startswith(prefix) else symbol
+
+
+def _has_paired_same_callable_evidence(ev) -> bool:
+    if len(ev) != 2:
+        return False
+    return ev[0].file_path == ev[1].file_path and ev[0].symbol == ev[1].symbol
+
+
+def _manufactured_absence_standalone_synthesizer_synthesize_recipe_for_finding(
+    self, finding: RefactorFinding, context: CodemodSelectorContext
+) -> FindingRecipeEvaluation:
+    ev = finding.evidence
+    if not _has_paired_same_callable_evidence(ev):
+        return self.rejected_evaluation(
+            f"stateful nullable attribute or `has_*` sentinel carrier `{ev[0].symbol}` requires nominal state-subtype factoring in source",
+            (NeededInput.SOURCE_CHANGE,),
+        )
+    snapshot = context.execution_snapshot()
+    qualname = _strip_module_prefix(snapshot, ev[0].file_path, ev[0].symbol)
+    op = EliminateManufacturedAbsenceOperation(
+        target=SourceRewriteTarget(file_path=ev[0].file_path, qualname=qualname),
+        bind_line=ev[0].line,
+        compare_line=ev[1].line,
+        rationale=f"Eliminate manufactured `None` `.get()` probe in `{ev[0].symbol}`.",
+    )
+    return self.prove_operations_for_finding(
+        finding,
+        context,
+        (op,),
+        f"Replace manufactured `None` `.get()` probe in `{ev[0].symbol}` with direct membership lookup.",
+        recipe_id=f"{finding.stable_id}-eliminate-manufactured-absence",
+    )
+
+
+ManufacturedAbsenceStandaloneSynthesizer = StandaloneRecipeSynthesizer(
+    detector_ids=("manufactured_absence",),
+    synthesize_fn=_manufactured_absence_standalone_synthesizer_synthesize_recipe_for_finding,
+    concept_types=(ClassFamilyAuthorityConcept,),
+    action_keys_fn=FindingEvidenceActionKeysMixin().action_keys_for_finding,
+    requires_evidence=True,
+)
+
+
+def _tuple_subscript_side_effect_standalone_synthesizer_synthesize_recipe_for_finding(
+    self, finding: RefactorFinding, context: CodemodSelectorContext
+) -> FindingRecipeEvaluation:
+    primary = finding.evidence[0]
+    snapshot = context.execution_snapshot()
+    qualname = _strip_module_prefix(snapshot, primary.file_path, primary.symbol)
+    op = UnpackTupleSubscriptSideEffectOperation(
+        target=SourceRewriteTarget(file_path=primary.file_path, qualname=qualname),
+        line=primary.line,
+        rationale=f"Unpack subscripted tuple side effect at `{primary.file_path}:{primary.line}`.",
+    )
+    return self.prove_operations_for_finding(
+        finding,
+        context,
+        (op,),
+        f"Unpack subscripted tuple side effect in `{primary.symbol}` into sequential statements.",
+        recipe_id=f"{finding.stable_id}-unpack-tuple-subscript-side-effect",
+    )
+
+
+TupleSubscriptSideEffectStandaloneSynthesizer = StandaloneRecipeSynthesizer(
+    detector_ids=("tuple_subscript_side_effect",),
+    synthesize_fn=_tuple_subscript_side_effect_standalone_synthesizer_synthesize_recipe_for_finding,
+    concept_types=(ClassFamilyAuthorityConcept,),
+    action_keys_fn=PrimaryEvidenceActionKeysMixin().action_keys_for_finding,
     requires_evidence=True,
 )
