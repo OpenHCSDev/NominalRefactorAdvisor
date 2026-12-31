@@ -1,8 +1,10 @@
 """Resolve the names in class bases and annotations to the scanned classes they mean."""
 from __future__ import annotations
 import ast
+from functools import wraps
+from weakref import WeakKeyDictionary
 from collections import defaultdict
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import ClassVar
 from nominal_refactor_advisor.ast_field_decoders import capture_names, variadic_parameters
@@ -552,6 +554,25 @@ def _synthetic_plural_marker_classes(
     return tuple(built)
 
 
+_SYNTH_DYNAMIC_CLASS_DEFS_CACHE: WeakKeyDictionary[ast.stmt, tuple[ast.ClassDef, ...]] = WeakKeyDictionary()
+
+
+def _memoize_synth_dynamic_class_defs(
+    fn: Callable[[ast.stmt], tuple[ast.ClassDef, ...]],
+) -> Callable[[ast.stmt], tuple[ast.ClassDef, ...]]:
+    @wraps(fn)
+    def _cached(statement: ast.stmt) -> tuple[ast.ClassDef, ...]:
+        hit = _SYNTH_DYNAMIC_CLASS_DEFS_CACHE.get(statement)
+        if hit is not None:
+            return hit
+        computed = fn(statement)
+        _SYNTH_DYNAMIC_CLASS_DEFS_CACHE[statement] = computed
+        return computed
+
+    return _cached
+
+
+@_memoize_synth_dynamic_class_defs
 def _synthetic_dynamic_class_defs(statement: ast.stmt) -> tuple[ast.ClassDef, ...]:
     """Index top-level dynamic class factories (`types.new_class`, `dataclasses.make_dataclass`, 3-arg `type()`, `declare_*`, `declare_members`, `@register_member`) as synthetic `ast.ClassDef` nodes."""
     if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) and statement.decorator_list:

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from contextlib import contextmanager
 from nominal_refactor_advisor.codemod_payload import native_payload_object, PayloadObject, PayloadValue
 import ast
 import difflib
@@ -549,6 +550,10 @@ class _ModulePublicSurface:
     def from_source(cls, source: str, file_path: str) -> _ModulePublicSurface:
         return cls.from_ast(ast.parse(source, filename=file_path))
 
+    @classmethod
+    def from_parsed_module(cls, module: ParsedModule) -> _ModulePublicSurface:
+        return cls.from_ast(module.module)
+
     @staticmethod
     def member_union(surfaces: Iterable[_ModulePublicSurface]) -> dict[str, set[str]]:
         members_by_name: dict[str, set[str]] = {}
@@ -625,7 +630,7 @@ def _removed_public_surfaces_by_repo(before_modules: tuple[ParsedModule, ...], r
 
     @cache
     def unchanged_members_by_class_name() -> dict[str, set[str]]:
-        return _ModulePublicSurface.member_union((_ModulePublicSurface.from_source(mod.source, mod.file_path) for mod in before_modules if mod.file_path not in touched_paths))
+        return _ModulePublicSurface.member_union((mod.fact(_ModulePublicSurface.from_parsed_module) for mod in before_modules if mod.file_path not in touched_paths))
     deleted_by_repo: dict[Path, set[str]] = {}
     symbols_by_repo: dict[Path, set[tuple[str, str]]] = {}
     private_symbols_by_repo: dict[Path, set[tuple[str, str]]] = {}
@@ -635,7 +640,7 @@ def _removed_public_surfaces_by_repo(before_modules: tuple[ParsedModule, ...], r
     for file_path in sorted(touched_paths):
         if _is_test_path(file_path) or (before_mod := before_by_path.get(file_path)) is None or (repo_root := _enclosing_repo_root(Path(file_path))) is None:
             continue
-        before_surface = _ModulePublicSurface.from_source(before_mod.source, before_mod.file_path)
+        before_surface = before_mod.fact(_ModulePublicSurface.from_parsed_module)
         if (repo_source_roots := source_roots_by_repo.get(repo_root)) is None:
             repo_source_roots = _source_roots_for_checkout(repo_root)
             source_roots_by_repo[repo_root] = repo_source_roots
@@ -906,6 +911,11 @@ def _invalidates_unchanged_field_settlement(parent_by_path: Mapping[str, Compact
             return False
     return tuple((c for p in (*old_changed, *removed) for c in p.field_declaration_constants)) != tuple((c for p in new_changed for c in p.field_declaration_constants))
 
+_SNAPSHOT_IDENT_TOKEN_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+
+def _derive_module_identifier_tokens(parsed: ParsedModule) -> frozenset[str]:
+    return frozenset(_SNAPSHOT_IDENT_TOKEN_RE.findall(parsed.source))
+
 @dataclass(frozen=True)
 class CodemodSourceSnapshot(CodemodSelectorContext):
     text_files: Mapping[str, FileText] = field(default_factory=dict, repr=False)
@@ -980,6 +990,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
     def with_text_files(self, text_files: Mapping[str, FileText]) -> CodemodSourceSnapshot:
         return self if text_files == self.text_files else type(self)._from_modules_with_indexes(self.parsed_modules, self._existing_class_family_index(), self._source_index_build_artifacts, retained_product_flow_repository=self._retained_product_flow_repository, text_files=text_files, previous_compact_class_state=self._compact_class_predecessor(), writable_roots=self.writable_roots, read_only_paths=self.read_only_paths)
     _retained_product_flow_repository: SourceProductFlowRepository | None = field(default=None, repr=False, compare=False)
+    _live_pfr: list[SourceProductFlowRepository] = field(default_factory=list, init=False, repr=False, compare=False)
     _previous_compact_class_state: tuple[tuple[CompactModuleClassProjection, ...], CompactClassFamilyIndex] | None = field(default=None, repr=False, compare=False)
     _parent_snapshot: CodemodSourceSnapshot | None = field(default=None, repr=False, compare=False)
     _changed_from_parent: frozenset[str] = field(default=frozenset(), repr=False, compare=False)
@@ -989,13 +1000,19 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
 
     def release_predecessor_links(self) -> None:
         parent = self._parent_snapshot
-        parent_had_compact = parent is not None and 'compact_class_index' in parent.__dict__
-        if parent is not None:
+        parent_had_compact = bool(parent and 'compact_class_index' in parent.__dict__)
+        if parent:
             _ = self.module_import_graph
-        if self._previous_compact_class_state is not None:
+            if 'modules_by_identifier_token' in parent.__dict__:
+                _ = self.modules_by_identifier_token
+            if 'class_overlap_verdicts' in parent.__dict__:
+                _ = self.class_overlap_verdicts
+        if 'class_overlap_verdicts' in self.__dict__:
+            self.class_overlap_verdicts.release_parent_verdicts()
+        if self._previous_compact_class_state or (parent and parent._compact_class_predecessor()):
             _ = self.compact_class_index if parent_had_compact or 'compact_class_index' in self.__dict__ else self.overlap_class_index
             object.__setattr__(self, '_previous_compact_class_state', None)
-        if parent is not None:
+        if parent:
             object.__setattr__(self, '_parent_snapshot', None)
             object.__setattr__(self, '_changed_from_parent', frozenset())
 
@@ -1014,6 +1031,22 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             if key not in checkpoint:
                 self._operation_derivations.pop(key, None)
 
+    @contextmanager
+    def ephemeral_operation_scope(self, *, preserve_product_flow: bool=True) -> Iterator[CodemodSourceSnapshot]:
+        checkpoint = self.operation_derivation_checkpoint()
+        had_pfr = bool(self._live_pfr)
+        prior_projected = set(self._projected_states)
+        try:
+            yield self
+        finally:
+            self.evict_operation_derivations_since(checkpoint)
+            for proj_key in tuple(self._projected_states):
+                if proj_key not in prior_projected:
+                    self._projected_states.pop(proj_key, None)
+            if not preserve_product_flow and not had_pfr:
+                self._live_pfr.clear()
+                self.__dict__.pop('product_flow_repository', None)
+
     def release_transient_caches(self, *, release_module_caches: bool=False, release_derived_indexes: bool=False, keep_signatures: bool=False) -> None:
         self._operation_derivations.clear()
         self._derived.clear()
@@ -1022,6 +1055,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         self._module_lexical_dependency_projections_by_file_path.clear()
         self._projected_states.clear()
         self.__dict__.pop('ast_target_nodes_by_id', None)
+        self._live_pfr.clear()
         self.__dict__.pop('product_flow_repository', None)
         object.__setattr__(self, '_retained_product_flow_repository', None)
         if release_derived_indexes:
@@ -1029,7 +1063,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             object.__setattr__(self, 'module_node_cache', None)
             object.__setattr__(self, 'ast_target_node_cache', None)
             object.__setattr__(self, 'class_family_index', None)
-            for cached_attr in ('overlap_class_index', 'overlap_class_projections', 'compact_class_index', 'compact_class_projections', 'module_import_graph', 'reference_index', 'module_set', '_import_from_names_by_target_module', '_source_index_build_artifacts', '_derived_class_family_index', 'declared_receiver_typing', 'class_overlap_verdicts', 'module_nodes_by_file_path'):
+            for cached_attr in ('overlap_class_index', 'overlap_class_projections', 'compact_class_index', 'compact_class_projections', 'module_import_graph', 'modules_by_identifier_token', 'reference_index', 'module_set', '_import_from_names_by_target_module', '_source_index_build_artifacts', '_derived_class_family_index', 'declared_receiver_typing', 'class_overlap_verdicts', 'module_nodes_by_file_path'):
                 self.__dict__.pop(cached_attr, None)
             if not keep_signatures:
                 self.__dict__.pop('source_signatures_by_file_path', None)
@@ -1048,11 +1082,28 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         return _LazyParsedModuleAstMap(self.parsed_modules)
     module_binding_proof = AliasProperty[RepositoryModuleBindingProof]('product_flow_repository')
 
+    def _ancestor_product_flow_repository(self) -> SourceProductFlowRepository | None:
+        anc = self._parent_snapshot
+        for _ in range(3):
+            if not anc: return None
+            if anc._live_pfr:
+                return anc._live_pfr[0]
+            if anc._retained_product_flow_repository:
+                return anc._retained_product_flow_repository
+            anc = anc._parent_snapshot
+        return None
+
     @cached_property
     def product_flow_repository(self) -> SourceProductFlowRepository:
         if (repository := self._retained_product_flow_repository) is None:
-            return SourceProductFlowRepository.from_modules(self.parsed_modules)
+            if (anc_repo := self._ancestor_product_flow_repository()):
+                built = anc_repo.projected_for_modules(self.parsed_modules)
+            else:
+                built = SourceProductFlowRepository.from_modules(self.parsed_modules)
+            self._live_pfr.append(built)
+            return built
         repository.require_module_owners(self.parsed_modules)
+        self._live_pfr.append(repository)
         return repository
 
     @cached_property
@@ -1067,6 +1118,11 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             if (cached := parent.__dict__.get(key)) is not None:
                 parent_projs = cached
                 break
+        if not parent_projs and len(self._changed_from_parent) <= 64:
+            if 'overlap_class_projections' in parent_cache_keys:
+                parent_projs = parent.overlap_class_projections
+            elif 'compact_class_projections' in parent_cache_keys:
+                parent_projs = parent.compact_class_projections
         if parent_projs is None:
             return None
         changed = self._changed_from_parent
@@ -1083,6 +1139,8 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         if (previous := self._previous_compact_class_state) is not None:
             previous_projections, previous_index = previous
             return previous_index.projected(previous_projections, self.compact_class_projections)
+        if (parent := self._parent_snapshot) and len(self._changed_from_parent) <= 64:
+            return parent.compact_class_index.projected(parent.compact_class_projections, self.compact_class_projections)
         return build_compact_class_family_index(self.compact_class_projections)
 
     @cached_property
@@ -1224,17 +1282,54 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
     def overlap_class_index(self) -> CompactClassFamilyIndex:
         if 'compact_class_index' in self.__dict__:
             return self.compact_class_index
-        if (previous := self._previous_compact_class_state) is not None:
+        previous = self._previous_compact_class_state or (self._parent_snapshot._compact_class_predecessor() if self._parent_snapshot else None)
+        if previous:
             previous_projections, previous_index = previous
             return previous_index.projected(previous_projections, self.overlap_class_projections)
         return build_compact_class_family_index(self.overlap_class_projections)
 
     @cached_property
     def class_overlap_verdicts(self) -> ClassOverlapVerdicts:
-        if (parent := self._signature_preserving_parent()) is not None:
-            if (reused_verdicts := parent._cached_class_overlap_verdicts()) is not None:
-                return reused_verdicts
-        return ClassOverlapVerdicts(self.overlap_class_projections, self.overlap_class_index)
+        if (sig_parent := self._signature_preserving_parent()) and (reused_verdicts := sig_parent._cached_class_overlap_verdicts()):
+            return reused_verdicts
+        parent = self._parent_snapshot
+        parent_verdicts = (parent.class_overlap_verdicts if len(self._changed_from_parent) <= 64 else parent._cached_class_overlap_verdicts()) if parent else None
+        return ClassOverlapVerdicts(self.overlap_class_projections, self.overlap_class_index, _parent_verdicts=parent_verdicts)
+
+    @cached_property
+    def modules_by_identifier_token(self) -> Mapping[str, tuple[ParsedModule, ...]]:
+        parent = self._parent_snapshot
+        if parent and len(self._changed_from_parent) <= 64:
+            parent_map = parent.modules_by_identifier_token
+            changed = self._changed_from_parent
+            cur_by_path = {m.file_path: m for m in self.parsed_modules}
+            parent_paths = {m.file_path for m in parent.parsed_modules}
+            affected_paths = set(changed) | (parent_paths - cur_by_path.keys()) | (cur_by_path.keys() - parent_paths)
+            if not affected_paths:
+                return parent_map
+            affected_tokens: set[str] = set()
+            for pm in parent.parsed_modules:
+                if pm.file_path in affected_paths:
+                    affected_tokens.update(pm.fact(_derive_module_identifier_tokens))
+            added_mods = [cur_by_path[fp] for fp in sorted(cur_by_path.keys() & affected_paths)]
+            for am in added_mods:
+                affected_tokens.update(am.fact(_derive_module_identifier_tokens))
+            spliced = dict(parent_map)
+            for tok in affected_tokens:
+                kept = [pm for pm in parent_map.get(tok, ()) if pm.file_path not in affected_paths]
+                for am in added_mods:
+                    if tok in am.fact(_derive_module_identifier_tokens):
+                        kept.append(am)
+                if kept:
+                    spliced[tok] = tuple(kept)
+                else:
+                    spliced.pop(tok, None)
+            return spliced
+        by_tok: dict[str, list[ParsedModule]] = defaultdict(list)
+        for parsed in self.parsed_modules:
+            for tok in parsed.fact(_derive_module_identifier_tokens):
+                by_tok[tok].append(parsed)
+        return {k: tuple(v) for k, v in by_tok.items()}
 
     @cached_property
     def declared_receiver_typing(self) -> DeclaredReceiverTyping:
@@ -1963,10 +2058,14 @@ class CodemodPlanSequence(CodemodPayloadRecord, CodemodPlanRoot):
             if total_stages > 1:
                 CodemodProgress.phase(f"stage {stage_index}/{total_stages}: {(document.recipes[0].recipe_id if document.recipes else f'stage-{stage_index}')}")
             before_snapshot = active_snapshot
-            stage = document.simulate(before_snapshot, backend=backend)
+            with before_snapshot.ephemeral_operation_scope():
+                stage = document.simulate(before_snapshot, backend=backend)
             stage.preflight_report.require_clean()
             active_snapshot = stage.required_after_snapshot
-            stage_reports.append(self._stage_report(stage, before_snapshot, active_snapshot))
+            raw_report = self._stage_report(stage, before_snapshot, active_snapshot)
+            stage_reports.append(raw_report.without_retained_snapshot(anchor_snapshot=snapshot) if total_stages > 1 else raw_report)
+            if before_snapshot is not snapshot:
+                before_snapshot.release_transient_caches(release_derived_indexes=True)
         return self._materialize_sequence_simulation(stage_reports=tuple(stage_reports), base_snapshot=snapshot, final_snapshot=active_snapshot, check_cycles=True)
 
     @staticmethod
@@ -3456,7 +3555,8 @@ class CurrentSnapshotRecipeBatchEvaluation:
         conflict_disp = FindingRecipeSetDisposition.CONFLICTING if len(candidate_indices) > 1 else FindingRecipeSetDisposition.UNPROVED
         recipes = tuple((self.candidates[index].record.evaluation.required_recipe for index in candidate_indices))
         try:
-            simulation = CodemodPlanDocument(recipes=recipes).simulate(self.source_snapshot)
+            with self.source_snapshot.ephemeral_operation_scope():
+                simulation = CodemodPlanDocument(recipes=recipes).simulate(self.source_snapshot)
             simulation.preflight_report.require_clean()
         except (PhysicalSourceEditConflictError, PlannedRewriteConflictError) as error:
             return _fail(conflict_disp, f'recipe set has conflicting source edits: {error}')
@@ -3470,6 +3570,7 @@ class CurrentSnapshotRecipeBatchEvaluation:
             evidence_paths = tuple((Path(item.file_path) for item in self.candidates[candidate_indices[0]].record.finding.evidence if item.file_path))
             if evidence_paths and all((PythonSourcePathPolicy.is_test_path(path) for path in evidence_paths)) and (mutated_prod := tuple((fp for fp in simulation.simulation.changed_file_paths if not PythonSourcePathPolicy.is_test_path(Path(fp))))):
                 return _fail(FindingRecipeSetDisposition.UNPROVED, f"test-module finding refuses to modify production module(s): {', '.join(mutated_prod)}")
+        simulation.required_after_snapshot.release_transient_caches()
         return FindingRecipeSetSimulation(assessment=FindingRecipeSetAssessment.from_clean_document_simulation(candidate_indices, simulation), document_simulation=simulation)
 
     def unproved_evaluation(self, index: int, reason: str) -> UnprovedRecipePlanEvaluation:

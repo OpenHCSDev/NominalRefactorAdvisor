@@ -17,7 +17,7 @@ from functools import wraps
 from pathlib import Path
 from typing import Literal, TypeVar, cast
 from nominal_refactor_advisor.analysis_scope import AnalysisContextRootResolver
-from nominal_refactor_advisor.ast_field_decoders import statement_start_line
+from nominal_refactor_advisor.ast_field_decoders import iter_suite_nodes, statement_start_line
 from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, ParsedModule
 from nominal_refactor_advisor.class_index import CompactModuleClassProjection, CompactModuleClassProjectionFamily, build_compact_class_family_index, repository_settled_projections
@@ -114,7 +114,7 @@ _THIN_MODULE_MAX_LINES, _THIN_MODULE_MAX_SYMBOLS, _DEFAULT_FULL_MAX_MODULES = 12
 _PhaseT = TypeVar('_PhaseT')
 
 
-type _LeverageAstCache = tuple[dict[str, tuple[str, ast.Module] | None], dict[str, tuple[str, dict[int, ast.ClassDef]]], dict[str, dict[str, frozenset[int]]], dict[str, str | None]]
+type _LeverageAstCache = tuple[dict[str, tuple[str, ast.Module] | None], dict[str, tuple[str, dict[int, ast.ClassDef]]], dict[str, dict[str, frozenset[int]]], dict[str, str | None], dict[str, dict[str, ast.ClassDef]], dict[tuple[int, str, bool, bool, bool], bool]]
 _ACTIVE_LEVERAGE_AST_SESSION: ContextVar[_LeverageAstCache | None] = ContextVar('_ACTIVE_LEVERAGE_AST_SESSION', default=None)
 
 
@@ -123,7 +123,7 @@ def _leverage_ast_session() -> Iterator[_LeverageAstCache]:
     if (existing := _ACTIVE_LEVERAGE_AST_SESSION.get()) is not None:
         yield existing
         return
-    session: _LeverageAstCache = ({}, {}, {}, {})
+    session: _LeverageAstCache = ({}, {}, {}, {}, {}, {})
     token = _ACTIVE_LEVERAGE_AST_SESSION.set(session)
     try: yield session
     finally: _ACTIVE_LEVERAGE_AST_SESSION.reset(token)
@@ -165,22 +165,42 @@ def _parse_module_source_safe(path: str | Path) -> tuple[str, ast.Module] | None
 
 def _load_class_nodes_by_line(file_path: Path | str, cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] | None = None) -> tuple[str, dict[int, ast.ClassDef]]:
     key = str(file_path)
-    if cache is not None and (hit := cache.get(key)) is not None: return hit
+    if cache and (hit := cache.get(key)): return hit
     session = _ACTIVE_LEVERAGE_AST_SESSION.get()
-    if session is not None and (shit := session[1].get(key)) is not None:
+    if session and (shit := session[1].get(key)):
         if cache is not None: cache[key] = shit
         return shit
     parsed = _parse_module_source_safe(file_path)
-    result: tuple[str, dict[int, ast.ClassDef]] = (parsed[0], {n.lineno: n for n in ast.walk(parsed[1]) if isinstance(n, ast.ClassDef)}) if parsed else ('', {})
-    if session is not None: session[1][key] = result
+    if parsed:
+        by_line: dict[int, ast.ClassDef] = {}
+        for st in iter_suite_nodes(parsed[1].body):
+            if isinstance(st, ast.ClassDef):
+                by_line[st.lineno] = st
+                by_line.setdefault(statement_start_line(st), st)
+        qdefs = dict(iter_class_definitions(list(parsed[1].body)))
+        for cnode in qdefs.values():
+            by_line.setdefault(cnode.lineno, cnode)
+            by_line.setdefault(statement_start_line(cnode), cnode)
+        if session:
+            session[4][key] = qdefs
+        result: tuple[str, dict[int, ast.ClassDef]] = (parsed[0], by_line)
+    else:
+        result = ('', {})
+    if session: session[1][key] = result
     if cache is not None: cache[key] = result
     return result
 
 
 @ScanCache.cached
 def _qual_class_defs_for_path(fp_key: str) -> Mapping[str, ast.ClassDef]:
+    session = _ACTIVE_LEVERAGE_AST_SESSION.get()
+    if session and fp_key in session[4]:
+        return session[4][fp_key]
     parsed = _parse_module_source_safe(fp_key)
-    return dict(iter_class_definitions(list(parsed[1].body))) if parsed else {}
+    qdefs = dict(iter_class_definitions(list(parsed[1].body))) if parsed else {}
+    if session:
+        session[4][fp_key] = qdefs
+    return qdefs
 
 
 def _lookup_class_ast_node(
@@ -473,6 +493,15 @@ class _LeverageContext:
         parsed_modules: Sequence[ParsedModule] = (),
         indirection_module_cache: dict[str, tuple[str, _ParsedModuleContext]] | None = None,
     ) -> _LeverageContext:
+        if parsed_modules and (session := _ACTIVE_LEVERAGE_AST_SESSION.get()):
+            for pm in parsed_modules:
+                raw_k = str(pm.file_path)
+                res_k = str(Path(pm.file_path).resolve())
+                session[3][raw_k] = pm.source
+                session[3][res_k] = pm.source
+                mod_ast = pm.module
+                session[0][raw_k] = (pm.source, mod_ast)
+                session[0][res_k] = (pm.source, mod_ast)
         resolved_root = index.root.resolve()
         covered = [resolved_root, *(s.root.resolve() for s in explicit_siblings)]
         merged = list(explicit_siblings)
@@ -661,6 +690,43 @@ def _class_is_unregistered_df_intermediate(index: RepositoryQueryIndex, cls_rec:
     return False
 
 
+def _memoize_non_collapsible_ancestor[**P](fn: Callable[P, bool]) -> Callable[P, bool]:
+    @wraps(fn)
+    def _cached(
+        index: RepositoryQueryIndex,
+        cls_rec: QueryClassRecord,
+        *,
+        allow_protocol: bool = False,
+        allow_unreg_df: bool = False,
+        allow_exception: bool = False,
+    ) -> bool:
+        call_fn = cast(Callable[..., bool], fn)
+        session = _ACTIVE_LEVERAGE_AST_SESSION.get()
+        if not session:
+            return call_fn(
+                index,
+                cls_rec,
+                allow_protocol=allow_protocol,
+                allow_unreg_df=allow_unreg_df,
+                allow_exception=allow_exception,
+            )
+        memo_key = (id(index), cls_rec.fqn, allow_protocol, allow_unreg_df, allow_exception)
+        if memo_key in session[5]:
+            return session[5][memo_key]
+        ans = call_fn(
+            index,
+            cls_rec,
+            allow_protocol=allow_protocol,
+            allow_unreg_df=allow_unreg_df,
+            allow_exception=allow_exception,
+        )
+        session[5][memo_key] = ans
+        return ans
+
+    return cast(Callable[P, bool], _cached)
+
+
+@_memoize_non_collapsible_ancestor
 def _class_has_non_collapsible_ancestor(index: RepositoryQueryIndex, cls_rec: QueryClassRecord, *, allow_protocol: bool = False, allow_unreg_df: bool = False, allow_exception: bool = False) -> bool:
     df_names = frozenset({DeclaredFamily.__name__, 'FamilyMember'})
     is_unreg_df = allow_unreg_df and _class_is_unregistered_df_intermediate(index, cls_rec)
@@ -762,10 +828,10 @@ def _find_single_consumer_collapses(ctx: _LeverageContext, subtrees: Sequence[st
     rows: list[_CollapseRow] = []
     excluded: list[dict[str, object]] = []
     for cls_rec in index.classes_by_fqn.values():
-        if _class_has_non_collapsible_ancestor(index, cls_rec, allow_unreg_df=True, allow_protocol=True, allow_exception=True) or any(m[0] in ('__init_subclass__', '__registry__') for m in cls_rec.members) or cls_rec.fqn in ctx.constructed_fqns or cls_rec.fqn in ctx.sib_fqns or cls_rec.short_name in ctx.sib_names:
+        if not (dsubs := index.direct_subclasses.get(cls_rec.fqn, ())) or (len(dsubs) > 1 and sum(cls_rec.fqn in ch.resolved_bases for ch in dsubs) != 1) or cls_rec.fqn in ctx.constructed_fqns or cls_rec.fqn in ctx.sib_fqns or cls_rec.short_name in ctx.sib_names or any(m[0] in ('__init_subclass__', '__registry__') for m in cls_rec.members):
             continue
         rel = index.relpath(index.module_source_path(cls_rec.owner_module))
-        if subtrees and not matches_subtrees(rel, subtrees) or not (dsubs := index.direct_subclasses.get(cls_rec.fqn, ())) or (len(dsubs) > 1 and sum(cls_rec.fqn in ch.resolved_bases for ch in dsubs) != 1): continue
+        if (subtrees and not matches_subtrees(rel, subtrees)) or _class_has_non_collapsible_ancestor(index, cls_rec, allow_unreg_df=True, allow_protocol=True, allow_exception=True): continue
         sole_child = next((ch for ch in dsubs if cls_rec.fqn in ch.resolved_bases), dsubs[0])
         refs = index.references_to(cls_rec.fqn, short_name='')
         own_prefixes = (cls_rec.fqn, *(ch.fqn for ch in dsubs))
@@ -903,12 +969,10 @@ def _find_sole_subclass_collapses(ctx: _LeverageContext, subtrees: Sequence[str]
         child_rec = dsubs[0]
         if '.' in child_rec.local_qualname or child_rec.fqn in seen_children:
             continue
-        if _class_has_non_collapsible_ancestor(index, child_rec, allow_unreg_df=True, allow_protocol=True, allow_exception=True):
-            continue
         if any(m[0] == '__init_subclass__' for m in child_rec.members):
             continue
         rel = index.relpath(index.module_source_path(child_rec.owner_module))
-        if subtrees and not matches_subtrees(rel, subtrees):
+        if (subtrees and not matches_subtrees(rel, subtrees)) or _class_has_non_collapsible_ancestor(index, child_rec, allow_unreg_df=True, allow_protocol=True, allow_exception=True):
             continue
         # Check whether base is directly constructed or escaped as a runtime value
         base_refs = index.references_to(base_rec.fqn, short_name='')
@@ -1421,10 +1485,11 @@ def _find_namespace_class_collapses(ctx: _LeverageContext, subtrees: Sequence[st
         return res
     rows: list[_CollapseRow] = []
     for c in index.classes_by_fqn.values():
-        if '.' in c.local_qualname or c.resolved_bases or any(_base_tail(b) not in ('object', 'ABC') for b in c.raw_bases) or index.all_subclasses(c.fqn) or c.fqn in ctx.sib_fqns or c.short_name in ctx.sib_names or _class_has_non_collapsible_ancestor(index, c) or (c.is_dataclass_class and c.dataclass_fields) or any(d.rsplit('.', 1)[-1] != 'dataclass' for d in c.decorator_names) or not any(m[5] for m in c.members) or any(m[0].startswith('__') and m[0].endswith('__') and m[5] for m in c.members): continue
+        if '.' in c.local_qualname or c.resolved_bases or any(_base_tail(b) not in ('object', 'ABC') for b in c.raw_bases) or index.all_subclasses(c.fqn) or c.fqn in ctx.sib_fqns or c.short_name in ctx.sib_names or (c.is_dataclass_class and c.dataclass_fields) or any(d.rsplit('.', 1)[-1] != 'dataclass' for d in c.decorator_names) or not any(m[5] for m in c.members) or any(m[0].startswith('__') and m[0].endswith('__') and m[5] for m in c.members): continue
         abs_path = str(index.module_source_path(c.owner_module))
         rel = index.relpath(abs_path)
-        if subtrees and not matches_subtrees(rel, subtrees) or (loaded := _load_top(abs_path)) is None: continue
+        if subtrees and not matches_subtrees(rel, subtrees): continue
+        if _class_has_non_collapsible_ancestor(index, c) or (loaded := _load_top(abs_path)) is None: continue
         src, tree, by_line = loaded
         cn = by_line.get(c.start_line) or _lookup_class_ast_node(abs_path, c)[1]
         if not cn or not (insp := inspect_namespace_class_node(cn)).ok: continue
@@ -1781,19 +1846,25 @@ def _find_pure_forwarders(ctx: _LeverageContext, subtrees: Sequence[str]) -> lis
             cand_fnames.add(fname)
     if standalone_cands:
         repo_name_refs: Counter[str] = Counter()
+        active_fnames = set(cand_fnames)
+        cand_token_re = re.compile(r'\b(?:' + '|'.join(re.escape(fn) for fn in sorted(active_fnames, key=len, reverse=True)) + r')\b')
         for mod in index.modules:
+            if not active_fnames: break
             if not (mtext := _read_module_text_safe(mod.source_path)): continue
-            if not any(fn in mtext for fn in cand_fnames): continue
+            if not cand_token_re.search(mtext): continue
             if not (parsed := _parse_module_source_safe(mod.source_path)): continue
             for n in ast.walk(parsed[1]):
-                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in cand_fnames:
+                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in active_fnames:
                     repo_name_refs[n.id] += 1
-                elif isinstance(n, ast.Attribute) and n.attr in cand_fnames:
+                    if repo_name_refs[n.id] >= 2: active_fnames.discard(n.id)
+                elif isinstance(n, ast.Attribute) and n.attr in active_fnames:
                     repo_name_refs[n.attr] += 1
+                    if repo_name_refs[n.attr] >= 2: active_fnames.discard(n.attr)
                 elif isinstance(n, ast.ImportFrom):
                     for a in n.names:
-                        if a.name in cand_fnames:
+                        if a.name in active_fnames:
                             repo_name_refs[a.name] += 1
+                            if repo_name_refs[a.name] >= 2: active_fnames.discard(a.name)
         for abs_path, rel, st, fname, fqn in standalone_cands:
             rcnt = repo_name_refs[fname]
             if rcnt == 0: continue
@@ -1807,11 +1878,12 @@ def _find_pure_forwarders(ctx: _LeverageContext, subtrees: Sequence[str]) -> lis
     # 2. Class pass-through methods, @classmethod, @staticmethod, attribute aliases, and @property aliases
     ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
     for cr in index.classes_by_fqn.values():
-        if '.' in cr.local_qualname or _class_has_opaque_external_base(index, cr): continue
-        if any(_base_tail(rb) == 'Protocol' for rb in cr.raw_bases): continue
+        if '.' in cr.local_qualname: continue
         ap = str(index.module_source_path(cr.owner_module))
         rel = index.relpath(ap)
         if subtrees and not matches_subtrees(rel, subtrees): continue
+        if _class_has_opaque_external_base(index, cr): continue
+        if any(_base_tail(rb) == 'Protocol' for rb in cr.raw_bases): continue
         if not (cn := _lookup_class_ast_node(ap, cr, ast_cache)[1]): continue
         subs = index.all_subclasses(cr.fqn)
         sub_mro_members: set[str] = set()
@@ -1852,6 +1924,7 @@ def _find_indirection_chain_collapses(
         siblings=ctx.siblings,
         parsed_modules_by_path=ctx.parsed_modules_by_path(),
         module_context_cache=ctx.indirection_module_cache,
+        include_hierarchy_and_relays=False,
     )
     chains: list[ContractibleChain] = []
     covered: set[str] = set()
@@ -2253,10 +2326,10 @@ def _find_single_caller_wrapper_collapses(ctx: _LeverageContext, subtrees: Seque
         return res
     rows: list[_CollapseRow] = []
     for c in index.classes_by_fqn.values():
-        if _class_has_non_collapsible_ancestor(index, c) or c.is_abstract or index.all_subclasses(c.fqn) or any(_base_tail(b) not in ('object', 'Generic') for b in c.raw_bases) or c.fqn in ctx.sib_fqns or c.short_name in ctx.sib_names: continue
+        if c.is_abstract or index.all_subclasses(c.fqn) or any(_base_tail(b) not in ('object', 'Generic') for b in c.raw_bases) or c.fqn in ctx.sib_fqns or c.short_name in ctx.sib_names or not any(m[5] and m[0] not in ('__init__', '__post_init__', '__repr__', '__eq__', '__hash__') for m in c.members): continue
         wpath = str(index.module_source_path(c.owner_module))
         rel = index.relpath(wpath)
-        if subtrees and not matches_subtrees(rel, subtrees) or not any(m[5] and m[0] not in ('__init__', '__post_init__', '__repr__', '__eq__', '__hash__') for m in c.members): continue
+        if (subtrees and not matches_subtrees(rel, subtrees)) or _class_has_non_collapsible_ancestor(index, c): continue
         imps = ctx.importers_by_fqn.get(c.fqn, set())
         allowed_m = imps | {c.owner_module}
         ctors = list(dict.fromkeys([*ctors_by_fqn.get(c.fqn, ()), *((mn, sc, ln) for mn, sc, ln in calls_by_short.get(c.short_name, ()) if mn in allowed_m and sc != c.fqn and not sc.startswith(f'{c.fqn}.'))]))

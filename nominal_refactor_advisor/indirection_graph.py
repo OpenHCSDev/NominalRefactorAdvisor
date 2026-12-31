@@ -2029,6 +2029,10 @@ def indirection_graph_analyze_target(
         delegate_facades=_build_delegate_facades(nodes, chains),
     )
 
+def _indirection_module_context_cache(_pm: ParsedModule) -> dict[tuple[str, str], _ParsedModuleContext]:
+    return {}
+
+
 def _resolve_module_context(
     mod: QueryModuleRecord,
     index: RepositoryQueryIndex,
@@ -2051,12 +2055,22 @@ def _resolve_module_context(
                 text_hint = None
         if text_hint is not None and cached[0] == text_hint:
             return cached[1]
-    pmod = _parse_module_context(
-        mod,
-        index,
-        source=src_override if has_src_override else text_hint,
-        parsed_module=pm_hit,
-    )
+    if pm_hit and not has_src_override:
+        pm_cache = pm_hit.fact(_indirection_module_context_cache)
+        rel_key = (mod.import_name, index.relpath(sp))
+        if rel_key in pm_cache:
+            pmod: _ParsedModuleContext | None = pm_cache[rel_key]
+        else:
+            pmod = _parse_module_context(mod, index, source=text_hint, parsed_module=pm_hit)
+            if pmod:
+                pm_cache[rel_key] = pmod
+    else:
+        pmod = _parse_module_context(
+            mod,
+            index,
+            source=src_override if has_src_override else text_hint,
+            parsed_module=pm_hit,
+        )
     if pmod is not None:
         module_context_cache[mod.import_name] = (pmod.source, pmod)
     return pmod
@@ -2070,6 +2084,7 @@ def analyze(
     parsed_modules_by_path: Mapping[str, ParsedModule] = {},
     module_context_cache: dict[str, tuple[str, _ParsedModuleContext]] | None = None,
     include_callable_chains: bool = True,
+    include_hierarchy_and_relays: bool = True,
 ) -> IndirectionGraphReport:
     norm_subtrees = normalize_subtree_prefixes(subtrees)
     entry_points = ProjectEntryPoints.declared_for(Path(m.source_path) for m in index.modules)
@@ -2202,18 +2217,26 @@ def analyze(
         )
 
         delegate_facades = _build_delegate_facades(nodes, chains)
-    hierarchy_hops = _collect_hierarchy_hops(
-        index=index,
-        parsed_mods=parsed_mods,
-        norm_subtrees=norm_subtrees,
-        identity_referenced_classes=identity_referenced_classes,
-        sib_fqns=sib_fqns,
-        non_doc_strings=non_doc_strings,
+    hierarchy_hops = (
+        _collect_hierarchy_hops(
+            index=index,
+            parsed_mods=parsed_mods,
+            norm_subtrees=norm_subtrees,
+            identity_referenced_classes=identity_referenced_classes,
+            sib_fqns=sib_fqns,
+            non_doc_strings=non_doc_strings,
+        )
+        if include_hierarchy_and_relays
+        else ()
     )
-    module_relays = _collect_module_relays(
-        parsed_mods=parsed_mods,
-        norm_subtrees=norm_subtrees,
-        entry_points=entry_points,
+    module_relays = (
+        _collect_module_relays(
+            parsed_mods=parsed_mods,
+            norm_subtrees=norm_subtrees,
+            entry_points=entry_points,
+        )
+        if include_hierarchy_and_relays
+        else ()
     )
 
     return IndirectionGraphReport(

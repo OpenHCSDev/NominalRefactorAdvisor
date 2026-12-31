@@ -1566,15 +1566,25 @@ class ModuleNominalBindingView(ABC):
     _fn_reference_witness_at: object = None
     @cached_property
     def _source_projections(self) -> dict[int, SourceProductFlowProjection]: return {}
+    @staticmethod
+    def _derive_default_native_execution(module: ParsedModule) -> NativeReferenceEnvironment:
+        source = module.fact(source_product_flow_projection)
+        entry = SourceModuleEntryPremise.from_source(source)
+        if entry.source is not source: raise ValueError('Source entry belongs to a different canonical projection')
+        return SourceModuleExecution(entry)
     def source_projection(self, module: ParsedModule) -> SourceProductFlowProjection:
-        if (source := self._source_projections.get(id(module))) is None:
-            source = source_product_flow_projection(module)
+        if not (source := self._source_projections.get(id(module))):
+            source = module.fact(source_product_flow_projection)
             self._source_projections[id(module)] = source
         return source
     def native_reference_environment(self, module: ParsedModule) -> NativeReferenceEnvironment:
-        if (environment := self._native_executions.get(id(module))) is None:
-            if (entry := self.source_entry((source := self.source_projection(module)))).source is not source: raise ValueError('Source entry belongs to a different canonical projection')
-            environment = SourceModuleExecution(entry)
+        if not (environment := self._native_executions.get(id(module))):
+            if self.source_entry == SourceModuleEntryPremise.from_source:
+                self.source_projection(module)
+                environment = module.fact(self._derive_default_native_execution)
+            else:
+                if (entry := self.source_entry((source := self.source_projection(module)))).source is not source: raise ValueError('Source entry belongs to a different canonical projection')
+                environment = SourceModuleExecution(entry)
             self._native_executions[id(module)] = environment
         return environment
     @cached_property
@@ -2260,7 +2270,7 @@ class CompactModuleClassProjectionFamily(AstFreeCollectedFamily[CompactModuleCla
         modules = tuple(parsed_modules)
         if (uncached := tuple((module for module in modules if not module.has_family_batch(cls)))):
             CollectedFamilyCacheContext.preload_family_batches(uncached, cls)
-        return tuple((cls._required_module_projection(module) if module.cached_family_batch(cls) is not None else cls._derive_overlap_projection(module) for module in modules))
+        return tuple((cls._required_module_projection(module) if module.cached_family_batch(cls) is not None else module.fact(cls._derive_overlap_projection) for module in modules))
     @classmethod
     @ScanCache.scope()
     def collect_overlap_modules(cls, parsed_modules: Iterable[ParsedModule]) -> tuple[CompactModuleClassProjection, ...]: return repository_settled_projections(cls.collect_raw_overlap_modules(parsed_modules))

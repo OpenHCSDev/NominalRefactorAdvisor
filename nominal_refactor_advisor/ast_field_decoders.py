@@ -1,6 +1,6 @@
 from __future__ import annotations
 import ast
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
@@ -112,6 +112,20 @@ class TypeParameterSyntax:
 
 TYPE_PARAMETERS = TypeParameterSyntax()
 
+_SUITE_CONTAINER_FIELDS: frozenset[str] = frozenset(('body', 'orelse', 'finalbody', 'handlers', 'cases'))
+
+
+def iter_suite_nodes(body: Sequence[ast.stmt]) -> Iterator[ast.AST]:
+    """Yield statement-suite AST nodes without descending into expression subtrees."""
+    stack: list[Sequence[ast.AST]] = [body]
+    while stack:
+        for node in stack.pop():
+            yield node
+            for field_name, field_value in ast.iter_fields(node):
+                if field_name in _SUITE_CONTAINER_FIELDS and field_value:
+                    stack.append(field_value)
+
+
 def statement_start_line(statement: ast.stmt) -> int: return statement.lineno if not isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) else min((*tuple((decorator.lineno for decorator in statement.decorator_list if decorator.lineno)), statement.lineno))
 
-__all__ = ('TYPE_PARAMETERS', 'TypeParameterDefinition', 'TypeParameterSyntax', 'AnnotatedParameter', 'ParameterAnnotations', 'alias_names', 'capture_names', 'declared_annotations', 'end_column_offsets', 'end_line_numbers', 'exception_types', 'import_modules', 'kwarg_parameters', 'match_guards', 'match_patterns', 'optional_values', 'statement_start_line', 'vararg_parameters', 'variadic_parameters')
+__all__ = ('TYPE_PARAMETERS', 'TypeParameterDefinition', 'TypeParameterSyntax', 'AnnotatedParameter', 'ParameterAnnotations', 'alias_names', 'capture_names', 'declared_annotations', 'end_column_offsets', 'end_line_numbers', 'exception_types', 'import_modules', 'iter_suite_nodes', 'kwarg_parameters', 'match_guards', 'match_patterns', 'optional_values', 'statement_start_line', 'vararg_parameters', 'variadic_parameters')

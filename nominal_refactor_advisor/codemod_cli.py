@@ -1,6 +1,7 @@
 from __future__ import annotations
 from .resident_store import ExecutionArgv
 from os.path import commonpath
+from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import structural_net_loc_delta_after_dynamic_lowering
 from nominal_refactor_advisor.ast_projection import visit_children
 import argparse
 import ast
@@ -216,11 +217,13 @@ class CodemodExecutionResult:
     def is_clean(self) -> bool:
         return self.simulation.is_clean and (not self.internal_errors)
     changed_file_paths = AliasProperty[tuple[str, ...]]('simulation.simulation.changed_file_paths')
-    deleted_file_paths = AliasProperty[tuple[str, ...]]('simulation.simulation.deleted_file_paths')
+    @property
+    def deleted_file_paths(self) -> tuple[str, ...]:
+        return tuple(sorted(self.simulation.simulation.removed_file_paths))
 
     @property
     def created_file_paths(self) -> tuple[str, ...]:
-        existing = self.snapshot.sources_by_file_path
+        existing = self.snapshot.sources_by_file_path.keys() | self.simulation.simulation.text_file_sources_before.keys()
         return tuple((path for path in self.changed_file_paths if path not in existing))
 
     @property
@@ -496,10 +499,18 @@ def _execute_disjoint_waves(items: Sequence[_WaveStepSpec], snapshot: CodemodSou
         CodemodProgress.phase(f'round {round_index}: INTERNAL ERROR in step {step_index} ({verb_name}) [{type(exc).__name__}]: {exc}')
         internal_errors.append(SkippedCodemodStep(step_index=step_index, verb_name=verb_name, error_type=type(exc).__name__, error=str(exc)))
 
-    def _call_step_guarded(item: _WaveStepSpec, action: Callable[[], _WaveStepValueT]) -> tuple[bool, _WaveStepValueT | None]:
+    def _call_step_guarded(
+        item: _WaveStepSpec,
+        action: Callable[[], _WaveStepValueT],
+        *,
+        defer_list: list[_WaveStepSpec] | None = None,
+    ) -> tuple[bool, _WaveStepValueT | None]:
         try:
             return (True, action())
         except _WAVE_SKIPPABLE_ERRORS as exc:
+            if defer_list is not None:
+                defer_list.append(item)
+                return (False, None)
             _record_skip(item, exc)
             return (False, None)
         except Exception as exc:
@@ -521,10 +532,6 @@ def _execute_disjoint_waves(items: Sequence[_WaveStepSpec], snapshot: CodemodSou
             remaining_step_count = len(pending)
             CodemodProgress.phase(f'round {round_index}: wall-time budget reached ({budget.summary()}); committing {len(proved_operations)} proved step(s) across {waves_executed} wave(s), {remaining_step_count} pending')
             break
-        _ = active_snapshot.compact_class_index
-        _ = active_snapshot.overlap_class_index
-        _ = active_snapshot.class_overlap_verdicts
-        _ = active_snapshot.declared_receiver_typing
         wave_started = monotonic()
         last_heartbeat = wave_started
         wave_skips_before = 0 if skipped_steps is None else len(skipped_steps)
@@ -573,34 +580,28 @@ def _execute_disjoint_waves(items: Sequence[_WaveStepSpec], snapshot: CodemodSou
             if wave_structural and (declared_paths := doc.declared_target_file_paths(active_snapshot)) and (not declared_paths.isdisjoint(wave_structural)):
                 deferred.append(item)
                 continue
-            derivation_checkpoint = active_snapshot.operation_derivation_checkpoint()
-            had_pfr = True
+            def _preflight_scoped(target_doc: CodemodPlanDocument = doc) -> CodemodPlanDocumentPreflight:
+                with active_snapshot.ephemeral_operation_scope():
+                    pf = target_doc.preflight(active_snapshot)
+                    pf.report.require_clean()
+                    pf.validate_rewrites()
+                    return pf
+
             try:
-                preflight = doc.preflight(active_snapshot)
-                preflight.report.require_clean()
-                preflight.validate_rewrites()
+                pf_ok, maybe_preflight = _call_step_guarded(
+                    item,
+                    _preflight_scoped,
+                    defer_list=deferred if skipped_steps is None and wave_entries else None,
+                )
             except KeyboardInterrupt:
-                active_snapshot.evict_operation_derivations_since(derivation_checkpoint)
-                if not had_pfr:
-                    active_snapshot.__dict__.pop('product_flow_repository', None)
                 budget.mark_interrupted(int(signal.SIGINT))
                 budget_exhausted = True
                 deferred.extend(pending[idx:])
                 CodemodProgress.phase(f'round {round_index} wave {wave_num + 1}: interrupted during step {idx + 1}/{len(pending)}; keeping {len(wave_entries)} ready step(s)')
                 break
-            except _WAVE_SKIPPABLE_ERRORS as exc:
-                if not had_pfr:
-                    active_snapshot.__dict__.pop('product_flow_repository', None)
-                if skipped_steps is None and wave_entries:
-                    deferred.append(item)
-                    continue
-                _record_skip(item, exc)
+            if not pf_ok or maybe_preflight is None:
                 continue
-            except Exception as exc:
-                if not had_pfr:
-                    active_snapshot.__dict__.pop('product_flow_repository', None)
-                _record_internal_error(item, exc)
-                continue
+            preflight = maybe_preflight
             if not wave_entries or preflight.can_compose_with(wave_structural, wave_edits_by_file, wave_touched_classes, wave_mro):
                 wave_entries.append((item, preflight))
                 wave_structural.update(preflight.structural_file_paths)
@@ -978,16 +979,16 @@ class _CodemodCliExecution:
 
     @cached_property
     def before_sources(self) -> Mapping[str, str]:
-        native = self.result.snapshot.sources_by_file_path
+        native = {**self.result.simulation.simulation.text_file_sources_before, **self.result.snapshot.sources_by_file_path}
         strings = self.string_outcome.before_sources
         created = frozenset(self.result.created_file_paths)
         return {path: native[path] if path in native else strings[path] for path in self.write_paths if path not in created}
 
     @cached_property
     def after_sources(self) -> Mapping[str, str]:
-        native = self.result.simulation.simulation.rewritten_sources
+        native = self.result.simulation.simulation.written_sources
         strings = self.string_outcome.rewritten_sources
-        deleted = frozenset(self.result.deleted_file_paths)
+        deleted = self.result.simulation.simulation.removed_file_paths
         return {path: strings[path] if path in strings else native[path] for path in self.write_paths if path not in deleted}
 
     @cached_property
@@ -1950,7 +1951,7 @@ class ChainCodemodVerb(CodemodCliVerb):
         cumulative_deleted_paths: set[str] = set()
         flushed_sources: dict[str, str] = dict(snapshot.sources_by_file_path)
         flushed_deleted: set[str] = set()
-        flush_per_round = (apply or bool(getattr(args, 'apply', False))) and fixpoint_mode and (not cls.enforce_net_negative(args))
+        flush_per_round = (apply or bool(getattr(args, 'apply', False))) and fixpoint_mode
         index_root = Path(commonpath([str(primary_root), *(mod.file_path for mod in active_snapshot.parsed_modules)])).resolve() if active_snapshot.parsed_modules else primary_root
         if index_root.is_file():
             index_root = index_root.parent
@@ -2059,10 +2060,16 @@ class ChainCodemodVerb(CodemodCliVerb):
                 has_indirection = any((v == 'collapse-indirection' for _i, v, _b in items))
                 if has_indirection:
                     round_index = _load_current_query_index()
+                elif max_rounds <= 1 or round_idx >= max_rounds:
+                    round_index = None
+                    indirection_module_cache.clear()
                 indirection_ctx = bind_indirection_solver_index(round_index) if has_indirection else nullcontext()
                 fail_closed_round = round_idx == 1 and has_explicit_steps
                 with indirection_ctx:
                     outcome = _execute_disjoint_waves(items, active_snapshot, anchor_snapshot=snapshot, round_index=round_idx, skipped_steps=None if fail_closed_round else skipped_steps, internal_errors=None if fail_closed_round else internal_errors, budget=budget)
+                if max_rounds <= 1 or round_idx >= max_rounds:
+                    round_index = None
+                    indirection_module_cache.clear()
                 if not outcome.proved_operations:
                     if round_idx == 1:
                         if outcome.budget_exhausted:
@@ -2086,7 +2093,8 @@ class ChainCodemodVerb(CodemodCliVerb):
                 pending_index_changed.update(outcome.changed_file_paths)
                 pending_index_deleted.update(outcome.deleted_file_paths)
                 pending_index_changed.difference_update(outcome.deleted_file_paths)
-                if flush_per_round and (outcome.changed_file_paths or outcome.deleted_file_paths):
+                can_flush_round = flush_per_round and (outcome.changed_file_paths or outcome.deleted_file_paths) and (not cls.enforce_net_negative(args) or structural_net_loc_delta_after_dynamic_lowering(snapshot.sources_by_file_path, active_snapshot.sources_by_file_path) < 0)
+                if can_flush_round:
                     round_changed = {path: active_snapshot.sources_by_file_path[path] for path in outcome.changed_file_paths if path in active_snapshot.sources_by_file_path and flushed_sources.get(path) != active_snapshot.sources_by_file_path[path]}
                     round_deleted = {path for path in outcome.deleted_file_paths if path not in flushed_deleted}
                     if round_changed or round_deleted:
@@ -2106,17 +2114,22 @@ class ChainCodemodVerb(CodemodCliVerb):
                     budget_exhausted = True
                     remaining_step_count = outcome.remaining_step_count
                     break
-                if round_idx < max_rounds:
-                    active_snapshot.release_transient_caches(release_module_caches=True)
-                    gc.collect()
-                    release_process_heap_pages()
+                active_snapshot.release_transient_caches(release_module_caches=False)
+                ScanCache.clear_active()
+                gc.collect()
+                release_process_heap_pages()
+            round_index = None
+            indirection_module_cache.clear()
+            ScanCache.clear_active()
+            gc.collect()
+            release_process_heap_pages()
             if not budget_exhausted and (not args.no_prune_imports):
                 active_snapshot, cleanup_waves = _run_chain_cleanup_passes(base_snapshot=snapshot, active_snapshot=active_snapshot, changed_paths=cumulative_changed_paths, deleted_paths=cumulative_deleted_paths, proved_operations=proved_operations, stage_reports=stage_reports, round_index=rounds_executed, budget=budget)
                 waves_executed += cleanup_waves
             combined_sequence = _as_sequence(proved_operations)
             combined_sim = combined_sequence._materialize_sequence_simulation(
                 stage_reports=tuple(stage_reports), base_snapshot=snapshot, final_snapshot=active_snapshot, check_cycles=True)
-            if cls.enforce_net_negative(args) and (net_delta := _diff_net_loc_delta(combined_sim.unified_diff(snapshot.sources_by_file_path))) >= 0:
+            if cls.enforce_net_negative(args) and (net_delta := structural_net_loc_delta_after_dynamic_lowering(snapshot.sources_by_file_path, active_snapshot.sources_by_file_path)) >= 0:
                 raise ValueError(f'transaction net LOC delta is {net_delta:+d} (requires < 0 under --verify-net-negative)')
             if flush_per_round:
                 final_changed = {path: active_snapshot.sources_by_file_path[path] for path in cumulative_changed_paths if path in active_snapshot.sources_by_file_path and flushed_sources.get(path) != active_snapshot.sources_by_file_path[path]}

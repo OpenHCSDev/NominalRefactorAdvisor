@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, replace
-from typing import ClassVar, NamedTuple, Self
+from typing import ClassVar, NamedTuple, Self, cast
 from enum import StrEnum
 from functools import cached_property
 from nominal_refactor_advisor.ast_projection import ExpressionReference
@@ -201,10 +201,12 @@ class ClassUseIndex:
     projections: tuple[CompactModuleClassProjection, ...]
     extra_part_names_by_tail: Mapping[str, tuple[str, ...]]
     _projections_by_part_slot: list[Mapping[str, tuple[CompactModuleClassProjection, ...]] | None] = field(default_factory=lambda: [None], repr=False, compare=False)
+    _reexport_modules: frozenset[str] = field(default=frozenset(), repr=False, compare=False)
     @classmethod
-    def from_projections(cls, projections: Sequence[CompactModuleClassProjection], class_index: CompactClassFamilyIndex) -> ClassUseIndex:
-        proj_tuple = projections if isinstance(projections, tuple) else tuple(projections)
-        if ScanCache.active() is not None and (base_entry := _base_class_use_index_slot()[0]) is not None:
+    def from_projections(cls, projections: Sequence[CompactModuleClassProjection], class_index: CompactClassFamilyIndex, *, base_index: ClassUseIndex | None=None) -> ClassUseIndex:
+        proj_tuple = tuple(projections)
+        base_entry = (base_index.projections, base_index, base_index._reexport_modules) if base_index else (_base_class_use_index_slot()[0] if ScanCache.active() else None)
+        if base_entry:
             base_projs, base_index, base_reexport_modules = base_entry
             base_by_path = {p.file_path: p for p in base_projs}
             cur_by_path = {p.file_path: p for p in proj_tuple}
@@ -215,7 +217,7 @@ class ClassUseIndex:
                 aliases_identical = all(((old_p := base_by_path.get(p.file_path)) is not None and old_p.import_aliases == p.import_aliases and (old_p.script_scopes == p.script_scopes) for p in changed)) and (not removed)
                 if aliases_identical:
                     resolver = replace(base_index.resolver, known_symbols=class_index.classes_by_symbol, unique_symbols_by_name=class_index.unique_symbols_by_name, unique_symbols_by_suffix=class_index.unique_symbols_by_suffix)
-                    built_inc = cls(resolver, proj_tuple, base_index.extra_part_names_by_tail)
+                    built_inc = cls(resolver, proj_tuple, base_index.extra_part_names_by_tail, _reexport_modules=base_reexport_modules)
                     if (projected_parts := cls._project_part_index(base_index, proj_tuple, changed, old_changed, removed)) is not None: built_inc._projections_by_part_slot[0] = projected_parts
                     return built_inc
                 def _has_renamed_alias(p: CompactModuleClassProjection) -> bool:
@@ -234,7 +236,7 @@ class ClassUseIndex:
                         updated_aliases[p.module_name] = dict(p.import_aliases)
                         for script in p.script_scopes: updated_aliases[script.module_name] = dict(script.import_aliases)
                     resolver = replace(base_index.resolver, known_symbols=class_index.classes_by_symbol, unique_symbols_by_name=class_index.unique_symbols_by_name, unique_symbols_by_suffix=class_index.unique_symbols_by_suffix, import_aliases_by_module_name=updated_aliases)
-                    built_inc = cls(resolver, proj_tuple, base_index.extra_part_names_by_tail)
+                    built_inc = cls(resolver, proj_tuple, base_index.extra_part_names_by_tail, _reexport_modules=base_reexport_modules)
                     if (projected_parts := cls._project_part_index(base_index, proj_tuple, changed, old_changed, removed)) is not None: built_inc._projections_by_part_slot[0] = projected_parts
                     return built_inc
         scoped = CompactClassReferenceResolver.from_index(proj_tuple, class_index)
@@ -255,7 +257,7 @@ class ClassUseIndex:
                 if tail != local_name:
                     extra_by_tail[tail].append(local_name)
                     reexport_modules.add(module_name)
-        built = cls(resolver, proj_tuple, {tail: tuple(dict.fromkeys(names)) for tail, names in extra_by_tail.items()})
+        built = cls(resolver, proj_tuple, {tail: tuple(dict.fromkeys(names)) for tail, names in extra_by_tail.items()}, _reexport_modules=frozenset(reexport_modules))
         if ScanCache.active() is not None and (slot := _base_class_use_index_slot())[0] is None: slot[0] = (proj_tuple, built, frozenset(reexport_modules))
         return built
     @property
@@ -479,6 +481,11 @@ def c3_merge(sequences: Sequence[Sequence[str]]) -> tuple[str, ...] | None:
 class ClassOverlapVerdicts:
     projections: tuple[CompactModuleClassProjection, ...]
     class_index: CompactClassFamilyIndex
+    _parent_verdicts: ClassOverlapVerdicts | None = field(default=None, repr=False, compare=False)
+    _inert_ready: list[bool] = field(default_factory=list, init=False, repr=False, compare=False)
+    _uses_ready: list[bool] = field(default_factory=list, init=False, repr=False, compare=False)
+    def release_parent_verdicts(self) -> None:
+        object.__setattr__(self, '_parent_verdicts', None)
     def declared(self, symbol: str) -> CompactIndexedClass:
         NeedsInput.fail_if((indexed := self.ancestor(symbol)) is None, f'`{symbol}` has no declaration the scan or an installed `.py`/`.pyi` source holds (searched repo `.venv`, `VIRTUAL_ENV`, `sys.path`, and user site-packages; install the package or its `.pyi` stubs in the repo `.venv` or set `VIRTUAL_ENV`/`PYTHONPATH`)', NeededInput.PROOF)
         return indexed
@@ -488,13 +495,31 @@ class ClassOverlapVerdicts:
         if (implicit_base := declared.implicit_base_name) is not None: named_bases.append(implicit_base)
         return tuple(named_bases) or (NativeMroBase.OBJECT.value,)
     @cached_property
-    def inert_types(self) -> dict[str, type]: return {}
+    def inert_types(self) -> dict[str, type]:
+        self._inert_ready.append(True)
+        return {}
+    def _reusable_parent_inert(self, symbol: str) -> type | None:
+        if not (parent := self._parent_verdicts) or not parent._inert_ready: return None
+        if not (cand := parent.inert_types.get(symbol)): return None
+        mro_cand = cast(DeclarationMroType[CompactIndexedClass], cand)
+        try:
+            for decl in mro_cand.declarations:
+                esym = decl.symbol
+                if self.class_index.class_for(esym) != decl or self.bases(esym) != parent.bases(esym):
+                    return None
+        except NeedsInput:
+            return None
+        return cand
     def inert(self, symbol: str, visiting: frozenset[str] = frozenset()) -> type:
         if symbol not in self.inert_types:
             if symbol in visiting:
                 raise InconsistentDeclaredC3(f"`{symbol.rpartition('.')[2]}` has a cyclic base chain", NeededInput.PROOF)
-            native = RuntimeProofBases().foreign_base(symbol)
-            self.inert_types[symbol] = native if native is not None else self.composed(symbol, self.bases(symbol), visiting | {symbol})
+            if (native := RuntimeProofBases().foreign_base(symbol)) is not None:
+                self.inert_types[symbol] = native
+            elif (reused := self._reusable_parent_inert(symbol)):
+                self.inert_types[symbol] = reused
+            else:
+                self.inert_types[symbol] = self.composed(symbol, self.bases(symbol), visiting | {symbol})
         return self.inert_types[symbol]
     def composed(self, symbol: str, bases: tuple[str, ...], visiting: frozenset[str] = frozenset()) -> type:
         try: return DeclarationMroType.from_declaration(self.declared(symbol), tuple((self.inert(base, visiting) for base in bases)))
@@ -627,7 +652,12 @@ class ClassOverlapVerdicts:
     creation = AliasProperty[ClassCreationOrderProof]('class_index.creation')
     def ancestor(self, qualified_name: str) -> CompactIndexedClass | None: return self.class_index.class_for(qualified_name) or installed_class_declarations_declaration(qualified_name, self.exposure)
     @cached_property
-    def uses(self) -> ClassUseIndex: return ClassUseIndex.from_projections(self.projections, self.class_index)
+    def uses(self) -> ClassUseIndex:
+        parent = self._parent_verdicts
+        parent_uses = parent.uses if parent and parent._uses_ready else None
+        built = ClassUseIndex.from_projections(self.projections, self.class_index, base_index=parent_uses)
+        self._uses_ready.append(True)
+        return built
     @cached_property
     def field_order_reads(self) -> FieldOrderReads: return FieldOrderReads(self.projections, self.class_index)
     @cached_property
