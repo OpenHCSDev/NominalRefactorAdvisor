@@ -1134,7 +1134,7 @@ class _ScopedRefCollectorBase:
 
 
 class _MixinNameRefCollector(_ScopedRefCollectorBase):
-    def __init__(self, target_name: str, owner_name: str, excluded_ids: frozenset[int], *, owner_members: frozenset[str], mixin_members: frozenset[str], promoted_base: str, can_use_promoted_base: bool, in_owner_file: bool, owner_lineno: int, has_future_annotations: bool, owner_end_lineno: int = 0, owner_node_id: int = 0, hoisted_mixin_members: frozenset[str] = frozenset(), owner_is_generic: bool = True, owner_fixed_type_args: tuple[str, ...] = (), owner_type_params: tuple[str, ...] = (), owner_defaulted_type_params: frozenset[str] = frozenset(), mixin_type_params: tuple[str, ...] = (), body_type_param_subs: Mapping[str, str] = MappingProxyType({}), owner_preserves_mixin_construction: bool = False) -> None:
+    def __init__(self, target_name: str, owner_name: str, excluded_ids: frozenset[int], *, owner_members: frozenset[str], mixin_members: frozenset[str], promoted_base: str, can_use_promoted_base: bool, in_owner_file: bool, owner_lineno: int, has_future_annotations: bool, owner_end_lineno: int = 0, owner_node_id: int = 0, hoisted_mixin_members: frozenset[str] = frozenset(), owner_is_generic: bool = True, owner_fixed_type_args: tuple[str, ...] = (), owner_type_params: tuple[str, ...] = (), owner_defaulted_type_params: frozenset[str] = frozenset(), mixin_type_params: tuple[str, ...] = (), body_type_param_subs: Mapping[str, str] = MappingProxyType({}), owner_preserves_mixin_construction: bool = False, mixin_classmethod_names: frozenset[str] = frozenset()) -> None:
         super().__init__(target_name, owner_name, excluded_ids, in_owner_file=in_owner_file, owner_lineno=owner_lineno, has_future_annotations=has_future_annotations, owner_end_lineno=owner_end_lineno, owner_node_id=owner_node_id)
         self._owner_members, self._mixin_members, self._hoisted_mixin_members = owner_members, mixin_members, hoisted_mixin_members
         self._promoted_base, self._can_use_promoted_base = promoted_base, can_use_promoted_base
@@ -1142,6 +1142,7 @@ class _MixinNameRefCollector(_ScopedRefCollectorBase):
         self._owner_type_params, self._owner_defaulted_type_params = owner_type_params, owner_defaulted_type_params
         self._mixin_type_params, self._body_type_param_subs = mixin_type_params, body_type_param_subs
         self._owner_preserves_mixin_construction = owner_preserves_mixin_construction
+        self._mixin_classmethod_names = mixin_classmethod_names
     def _fail(self, reason: str) -> None:
         self.unsafe_ref, self.unsafe_reason = True, reason
     def _projected_generic_subscript(self, caller_args: tuple[str, ...], lineno: int) -> str | None:
@@ -1202,6 +1203,8 @@ class _MixinNameRefCollector(_ScopedRefCollectorBase):
                 self._fail(f'`{self._target}.{node.attr}` is accessed as a runtime class attribute from an external module at line {node.lineno}; collapsing `{self._target}` into `{self._owner_name}` would change runtime class identity or callers.'); return
             if self._promoted_base and self._can_use_promoted_base and node.attr not in self._mixin_members:
                 self.span_replacements.append((node.value.lineno, node.value.col_offset, node.value.col_offset + len(self._target), self._promoted_base)); return
+            if not self._owner_preserves_mixin_construction and node.attr in self._mixin_classmethod_names:
+                self._fail(f'`{self._target}.{node.attr}` invokes a classmethod on `{self._target}` while `{self._owner_name}` alters construction signature; rewriting to `{self._owner_name}.{node.attr}` would bind `cls={self._owner_name}`.'); return
             if node.attr in self._owner_members:
                 self._fail(f'`{self._target}.{node.attr}` targets a member overridden by `{self._owner_name}` and cannot be rewritten to `{self._owner_name}.{node.attr}`.'); return
             if not self._is_deferred_annotation():
@@ -1280,6 +1283,94 @@ def _reconcile_mixin_decorators(mixin: OverlapClass, mixin_source: str, owner: O
     return ((*extra_lines, *_dec_lines(mixin_dc)), True, None)
 
 
+def _is_classmethod_wrapper(expr: ast.expr | None) -> bool:
+    if not expr:
+        return False
+    call = as_ast(expr, ast.Call)
+    return bool(call and _ast_leaf_name(call.func) == 'classmethod')
+
+
+def _declared_classmethod_names(node: ast.ClassDef) -> frozenset[str]:
+    names: set[str] = set()
+    for st in node.body:
+        fn_st = as_ast(st, ast.FunctionDef) or as_ast(st, ast.AsyncFunctionDef)
+        if fn_st and any(_decorator_leaf_name(d) == 'classmethod' for d in fn_st.decorator_list):
+            names.add(fn_st.name)
+            continue
+        asgn = as_ast(st, ast.Assign)
+        if asgn and _is_classmethod_wrapper(asgn.value):
+            for tgt in asgn.targets:
+                if (nm_t := as_ast(tgt, ast.Name)):
+                    names.add(nm_t.id)
+            continue
+        ann_asgn = as_ast(st, ast.AnnAssign)
+        if ann_asgn and _is_classmethod_wrapper(ann_asgn.value):
+            if (nm_a := as_ast(ann_asgn.target, ast.Name)):
+                names.add(nm_a.id)
+    return frozenset(names)
+
+
+def _class_body_stmt_shares_line(cls_node: ast.ClassDef, body: Sequence[ast.stmt], idx: int) -> bool:
+    st = body[idx]
+    s_ln = statement_start_line(st)
+    e_ln = st.end_lineno or st.lineno
+    hdr_end = max(
+        (cls_node.lineno, *(h.end_lineno or h.lineno for h in (*cls_node.decorator_list, *cls_node.bases, *(kw.value for kw in cls_node.keywords))))
+    )
+    if s_ln <= hdr_end:
+        return True
+    if idx > 0 and (body[idx - 1].end_lineno or body[idx - 1].lineno) >= s_ln:
+        return True
+    if idx + 1 < len(body) and statement_start_line(body[idx + 1]) <= e_ln:
+        return True
+    return False
+
+
+def _slice_exact_stmt_lines(
+    st: ast.stmt,
+    orig_src_lines: Sequence[str],
+    target_indent: str,
+    span_replacements: Sequence[tuple[int, int, int, str]] = (),
+) -> list[str]:
+    s_ln = statement_start_line(st)
+    e_ln = st.end_lineno or st.lineno
+    ecs = end_column_offsets(st)
+    NeedsInput.fail_if(not ecs, f'statement at line {s_ln} lacks end_col_offset needed to split shared line.', NeededInput.PROOF)
+    end_col = ecs[0]
+    start_col = st.col_offset
+    if s_ln == e_ln:
+        raw_b = orig_src_lines[s_ln - 1].encode('utf-8')
+        in_stmt = [
+            (c0 - start_col, c1 - start_col, repl)
+            for ln, c0, c1, repl in span_replacements
+            if ln == s_ln and start_col <= c0 and c1 <= end_col
+        ]
+        seg_b = raw_b[start_col:end_col]
+        for sc0, sc1, repl in sorted(in_stmt, key=lambda x: x[0], reverse=True):
+            seg_b = seg_b[:sc0] + repl.encode('utf-8') + seg_b[sc1:]
+        return [f'{target_indent}{seg_b.decode("utf-8").strip()}\n']
+    seg_lines: list[str] = []
+    for ln in range(s_ln, e_ln + 1):
+        raw_b = orig_src_lines[ln - 1].encode('utf-8')
+        lo = start_col if ln == s_ln else 0
+        hi = end_col if ln == e_ln else len(raw_b)
+        in_ln = [
+            (c0 - lo, c1 - lo, repl)
+            for r_ln, c0, c1, repl in span_replacements
+            if r_ln == ln and lo <= c0 and c1 <= hi
+        ]
+        part_b = raw_b[lo:hi]
+        for sc0, sc1, repl in sorted(in_ln, key=lambda x: x[0], reverse=True):
+            part_b = part_b[:sc0] + repl.encode('utf-8') + part_b[sc1:]
+        txt = part_b.decode('utf-8')
+        if ln == s_ln:
+            txt = f"{' ' * start_col}{txt.lstrip()}"
+        if not txt.endswith('\n'):
+            txt = f'{txt}\n'
+        seg_lines.append(txt)
+    return reindent_source_lines(seg_lines, target_indent)
+
+
 def _following_attr_doc(body: Sequence[ast.stmt], idx: int) -> ast.stmt | None:
     return body[idx + 1] if isinstance(body[idx], (ast.AnnAssign, ast.Assign)) and idx + 1 < len(body) and _is_string_expr_stmt(body[idx + 1]) else None
 
@@ -1315,7 +1406,8 @@ def _mark_dataclass_field_kw_only(st: ast.AnnAssign, reind: list[str], kw_only: 
 
 
 def _extract_mixin_member_lines(mixin_node: ast.ClassDef, mixin_source: str, owner_members: frozenset[str], owner_indent: str, *, inherited_concrete: frozenset[str], self_ref_reps: Sequence[tuple[int, int, int, str]], mixin_name: str, hoisted_owner_fields: Mapping[str, list[str]], type_param_subs: dict[str, str], force_field_kw_only: bool | None = None) -> tuple[list[str], list[str]]:
-    src_lines = mixin_source.splitlines(keepends=True)
+    orig_src_lines = mixin_source.splitlines(keepends=True)
+    src_lines = list(orig_src_lines)
     if self_ref_reps and mixin_name:
         for ln, upd in _apply_span_replacements_to_lines(src_lines, self_ref_reps, mixin_name).items(): src_lines[ln - 1] = upd
     field_blocks, other_blocks, skip, body = [], [], set(), mixin_node.body
@@ -1329,23 +1421,35 @@ def _extract_mixin_member_lines(mixin_node: ast.ClassDef, mixin_source: str, own
         if (nm := _statement_name(st)):
             if nm in hoisted_owner_fields and isinstance(st, (ast.AnnAssign, ast.Assign)):
                 field_blocks.append(list(hoisted_owner_fields[nm]))
-                if attr_doc is not None: skip.add(i + 1)
+                if attr_doc: skip.add(i + 1)
                 continue
             if nm in owner_members:
-                if attr_doc is not None: skip.add(i + 1)
+                if attr_doc: skip.add(i + 1)
                 continue
             if nm in inherited_concrete and _is_abstractmethod_stmt(st): continue
-        s_ln = statement_start_line(st)
-        if min_c < s_ln <= len(src_lines):
-            st_indent = len(src_lines[s_ln - 1]) - len(src_lines[s_ln - 1].lstrip(' '))
-            while s_ln - 1 >= min_c and (cand := src_lines[s_ln - 2]).lstrip(' ').startswith('#') and len(cand) - len(cand.lstrip(' ')) == st_indent: s_ln -= 1
-        e_ln = st_end
-        if attr_doc is not None:
-            e_ln = attr_doc.end_lineno or attr_doc.lineno
-            prev_end = max(prev_end, e_ln); skip.add(i + 1)
-        if not (reind := reindent_source_lines(src_lines[s_ln - 1:e_ln], owner_indent)): continue
+        if _class_body_stmt_shares_line(mixin_node, body, i):
+            reind = _slice_exact_stmt_lines(st, orig_src_lines, owner_indent, self_ref_reps)
+            if attr_doc:
+                doc_lines = _slice_exact_stmt_lines(attr_doc, orig_src_lines, owner_indent, self_ref_reps)
+                prev_end = max(prev_end, attr_doc.end_lineno or attr_doc.lineno)
+                skip.add(i + 1)
+            else:
+                doc_lines = []
+        else:
+            s_ln = statement_start_line(st)
+            if min_c < s_ln <= len(src_lines):
+                st_indent = len(src_lines[s_ln - 1]) - len(src_lines[s_ln - 1].lstrip(' '))
+                while s_ln - 1 >= min_c and (cand := src_lines[s_ln - 2]).lstrip(' ').startswith('#') and len(cand) - len(cand.lstrip(' ')) == st_indent: s_ln -= 1
+            e_ln = st_end
+            if attr_doc:
+                e_ln = attr_doc.end_lineno or attr_doc.lineno
+                prev_end = max(prev_end, e_ln); skip.add(i + 1)
+            reind = reindent_source_lines(src_lines[s_ln - 1:e_ln], owner_indent)
+            doc_lines = []
+        if not reind: continue
         if type_param_subs: reind = _apply_type_param_substitutions(reind, type_param_subs)
         if force_field_kw_only is not None and isinstance(st, ast.AnnAssign): reind = _mark_dataclass_field_kw_only(st, reind, force_field_kw_only)
+        if doc_lines: reind = [*reind, *doc_lines]
         (field_blocks if isinstance(st, (ast.AnnAssign, ast.Assign)) else other_blocks).append(reind)
     fields_out = [ln for b in field_blocks for ln in b]
     other_out: list[str] = []
@@ -1949,6 +2053,7 @@ def _append_folded_member_edits(edits: list[NominalSourceEdit], owner: OverlapCl
             return
         first_non_doc = body[1] if has_doc else body[0]
         ins_ln = statement_start_line(first_non_doc)
+        NeedsInput.fail_if(ins_ln <= owner.node.lineno, f'`{owner.qualname}` places body statements on the `class` header line; expand `{owner.qualname}` onto multiple lines before folding fields.', NeededInput.PROOF)
         if id(first_non_doc) in hoisted_ids:
             fe = first_non_doc.end_lineno or first_non_doc.lineno
             _drop(ins_ln, fe)
@@ -2109,8 +2214,12 @@ class CollapseSingleConsumerMixinOperation(DynamicTargetLoweringOperation):
             and '__new__' not in owner_members
             and not any((fnm := _dataclass_field_name(st)) and fnm not in mixin_members for st in owner.node.body)
         )
+        mixin_cm_names: set[str] = set(_declared_classmethod_names(mixin.node))
+        for m_anc in _ancestor_closure_for_symbols(snapshot, (mixin.symbol,)):
+            if (m_anc_oc := _optional_overlap_class(snapshot, m_anc)):
+                mixin_cm_names.update(_declared_classmethod_names(m_anc_oc.node))
         def _mk_collector(**kw) -> _MixinNameRefCollector:
-            return _MixinNameRefCollector(mixin_simple, owner.facts.simple_name, owner_members=owner_members, mixin_members=mixin_members, promoted_base=promoted_base, hoisted_mixin_members=hoisted_vals, owner_is_generic=owner_is_gen, owner_fixed_type_args=owner_fixed_args, owner_type_params=owner_tps, owner_defaulted_type_params=owner_def_tps, mixin_type_params=mixin_tparams, owner_preserves_mixin_construction=owner_preserves_ctor, **kw)
+            return _MixinNameRefCollector(mixin_simple, owner.facts.simple_name, owner_members=owner_members, mixin_members=mixin_members, promoted_base=promoted_base, hoisted_mixin_members=hoisted_vals, owner_is_generic=owner_is_gen, owner_fixed_type_args=owner_fixed_args, owner_type_params=owner_tps, owner_defaulted_type_params=owner_def_tps, mixin_type_params=mixin_tparams, owner_preserves_mixin_construction=owner_preserves_ctor, mixin_classmethod_names=frozenset(mixin_cm_names), **kw)
         self_ref_reps: tuple[tuple[int, int, int, str], ...] = ()
         coop_cand_stmts = tuple(
             st for st in mixin.node.body
@@ -2138,6 +2247,7 @@ class CollapseSingleConsumerMixinOperation(DynamicTargetLoweringOperation):
                 if isinstance(st, ast.AnnAssign) and _ast_leaf_name(st.annotation) == 'KW_ONLY': seen_kw = True; continue
                 if not (nm := _dataclass_field_name(st)) or nm not in mf_names: continue
                 NeedsInput.fail_if(seen_kw, f'`{owner.qualname}` overrides `{mixin.qualname}` dataclass field `{nm}` after `KW_ONLY`; reconcile field order before collapsing.', NeededInput.PROOF)
+                NeedsInput.fail_if(_class_body_stmt_shares_line(owner.node, owner.node.body, i), f'`{owner.qualname}` overrides `{mixin.qualname}` field `{nm}` on a shared single/semicolon line; split lines before collapsing.', NeededInput.PROOF)
                 s_ln, e_ln = statement_start_line(st), st.end_lineno or st.lineno
                 hoisted_stmts.append(st)
                 if (ad := _following_attr_doc(owner.node.body, i)) is not None: e_ln = ad.end_lineno or ad.lineno; hoisted_stmts.append(ad)

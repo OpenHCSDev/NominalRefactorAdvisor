@@ -11,6 +11,7 @@ from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.needed_input import NeedsInput
 from nominal_refactor_advisor.refactors.collapse_sole_subclass import CollapseSoleSubclassOperation
 from nominal_refactor_advisor.refactors.dynamic_declaration_lowering import (
+    MaterializeDynamicFactoryOperation,
     structural_net_loc_delta_after_dynamic_lowering,
 )
 from nominal_refactor_advisor.refactors.procedure_class_dissolve import DissolveProcedureClassOperation
@@ -211,3 +212,208 @@ def test_dissolve_procedure_class_handles_multiline_indented_constructor_args(tm
         assert res.simulation is not None
     except NeedsInput:
         pass
+
+
+
+def test_dissolve_procedure_class_refuses_single_field_box_escaping_via_method_return(tmp_path: Path) -> None:
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    roles_mod = pkg / "router_entry.py"
+    roles_mod.write_text(
+        textwrap.dedent(
+            '''
+            from dataclasses import dataclass
+
+
+            @dataclass(frozen=True)
+            class LoopRoleSet:
+                roles: tuple[str, ...]
+
+                def modules(self) -> tuple[str, ...]:
+                    return self.roles
+
+
+            @dataclass(frozen=True)
+            class StudentLoops:
+                names: tuple[str, ...]
+
+                def roles(self):
+                    return LoopRoleSet(self.names)
+            '''
+        ).lstrip(),
+        encoding="utf-8",
+    )
+    caller_mod = pkg / "heal_session.py"
+    caller_mod.write_text(
+        textwrap.dedent(
+            '''
+            from pkg.router_entry import StudentLoops
+
+
+            def collect(loops: StudentLoops) -> tuple[str, ...]:
+                loop_roles = loops.roles()
+                return loop_roles.modules()
+            '''
+        ).lstrip(),
+        encoding="utf-8",
+    )
+    snap = snapshot_from_paths((str(tmp_path),), include_tests=True)
+    with pytest.raises(ValueError, match="preserving nominal class"):
+        run_codemod(
+            (DissolveProcedureClassOperation(target=SourceRewriteTarget(file_path=str(roles_mod), qualname="LoopRoleSet")),),
+            apply=False,
+            snapshot=snap,
+        )
+
+
+def test_materialize_register_member_normalizes_two_arg_super_to_zero_arg_super(tmp_path: Path) -> None:
+    mod = tmp_path / "modulators.py"
+    mod.write_text(
+        textwrap.dedent(
+            '''
+            class ZeroInitStateModulator:
+                def __init__(self, hidden_size: int, *, state_dim: int = 8) -> None:
+                    self.hidden_size = hidden_size
+                    self.state_dim = state_dim
+
+
+            def register_member(base, name, method_name, **attrs):
+                def _wrap(fn):
+                    ns = dict(attrs)
+                    ns[method_name] = fn
+                    return type(name, (base,), ns)
+                return _wrap
+
+
+            @register_member(ZeroInitStateModulator, "TimeSenseModulator", "__init__", feature_dim=4)
+            def TimeSenseModulator(self, hidden_size: int, *, time_dim: int = 16) -> None:
+                super(TimeSenseModulator, self).__init__(hidden_size, state_dim=time_dim)
+                self.time_dim = self.state_dim
+            '''
+        ).lstrip(),
+        encoding="utf-8",
+    )
+    snap = snapshot_from_paths((str(tmp_path),), include_tests=True)
+    res = run_codemod(
+        (MaterializeDynamicFactoryOperation(target=SourceRewriteTarget(file_path=str(mod), qualname="TimeSenseModulator")),),
+        apply=True,
+        snapshot=snap,
+    )
+    assert res.applied
+    lowered = mod.read_text(encoding="utf-8")
+    assert "super().__init__(hidden_size, state_dim=time_dim)" in lowered
+    assert "super(TimeSenseModulator, self)" not in lowered
+
+
+
+def test_collapse_mixin_and_sole_subclass_refuse_base_classmethod_factory_with_added_child_fields(tmp_path: Path) -> None:
+    mod = tmp_path / "proprioception.py"
+    mod.write_text(
+        textwrap.dedent(
+            """
+            from dataclasses import dataclass
+
+
+            @dataclass(frozen=True)
+            class TokenPassState:
+                hidden: int
+                stats: int
+                measure = classmethod(lambda cls, hidden, start: cls(hidden, hidden - start))
+
+
+            @dataclass(frozen=True)
+            class ConditionedBoundary(TokenPassState):
+                sensed: int
+                terminal: int
+
+
+            def observe(hidden: int, start: int) -> TokenPassState:
+                return TokenPassState.measure(hidden, start)
+
+
+            def upgrade(state: TokenPassState) -> ConditionedBoundary:
+                return ConditionedBoundary(state.hidden, state.stats, sensed=1, terminal=2)
+            """
+        ).lstrip(),
+        encoding="utf-8",
+    )
+    snap = snapshot_from_paths((str(tmp_path),), include_tests=True)
+    with pytest.raises(ValueError, match="invokes a classmethod"):
+        run_codemod(
+            (CollapseSingleConsumerMixinOperation(target=SourceRewriteTarget(file_path=str(mod), qualname="TokenPassState")),),
+            apply=False,
+            snapshot=snap,
+        )
+    with pytest.raises(ValueError, match="directly constructed.*required field"):
+        run_codemod(
+            (CollapseSoleSubclassOperation(target=SourceRewriteTarget(file_path=str(mod), qualname="ConditionedBoundary")),),
+            apply=False,
+            snapshot=snap,
+        )
+
+
+def test_collapse_mixin_and_sole_subclass_slice_single_line_and_semicolon_bodies_cleanly(tmp_path: Path) -> None:
+    mod = tmp_path / "routes.py"
+    mod.write_text(
+        textwrap.dedent(
+            """
+            from dataclasses import dataclass, field
+
+
+            @dataclass
+            class _RoutedRowHistory: visits: list[int] = field(default_factory=list); trajectory: list[str] = field(default_factory=list)
+
+
+            @dataclass(kw_only=True)
+            class _ReplayRow(_RoutedRowHistory):
+                steps: int
+                executed: int = 0
+
+
+            @dataclass(frozen=True)
+            class _StepBase:
+                hidden: int; visits: list[int]; executed: int
+
+
+            @dataclass(frozen=True)
+            class _StepChild(_StepBase):
+                loop_passes: int
+
+
+            def build_row() -> _ReplayRow:
+                return _ReplayRow(steps=3)
+
+
+            def build_step() -> _StepChild:
+                return _StepChild(hidden=1, visits=[0], executed=1, loop_passes=2)
+            """
+        ).lstrip(),
+        encoding="utf-8",
+    )
+    snap1 = snapshot_from_paths((str(tmp_path),), include_tests=True)
+    res1 = run_codemod(
+        (CollapseSingleConsumerMixinOperation(target=SourceRewriteTarget(file_path=str(mod), qualname="_RoutedRowHistory")),),
+        apply=True,
+        snapshot=snap1,
+    )
+    assert res1.applied
+    snap2 = snapshot_from_paths((str(tmp_path),), include_tests=True)
+    res2 = run_codemod(
+        (CollapseSingleConsumerMixinOperation(target=SourceRewriteTarget(file_path=str(mod), qualname="_StepBase")),),
+        apply=True,
+        snapshot=snap2,
+    )
+    assert res2.applied
+    src = mod.read_text(encoding="utf-8")
+    assert "class _RoutedRowHistory" not in src
+    assert src.count("visits: list[int] = field(") == 1
+    assert src.count("trajectory: list[str] = field(") == 1
+    assert src.count("hidden: int") == 1
+    ns: dict[str, object] = {}
+    exec(compile(src, str(mod), "exec"), ns)
+    row = ns["build_row"]()
+    assert getattr(row, "visits") == []
+    assert getattr(row, "trajectory") == []
+    step = ns["build_step"]()
+    assert getattr(step, "loop_passes") == 2

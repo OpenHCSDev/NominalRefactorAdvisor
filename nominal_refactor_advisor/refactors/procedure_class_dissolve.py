@@ -25,6 +25,7 @@ from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.collapse_mixin import _bindings_for_parsed_module
+from nominal_refactor_advisor.semantic_match import as_ast, is_load_context, iter_ast_nodes
 
 _CAMEL_RE = re.compile(r'(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])')
 _IDENT_TOKEN_RE = re.compile(r'\b[A-Za-z_][A-Za-z0-9_]*\b')
@@ -1582,11 +1583,61 @@ def _try_plan_single_field_scalar_box(
         wrote_ann = False
         handled_subscripts: set[int] = set()
 
-        funcs_returning_box: set[str] = {
-            st.name
-            for st in t_mod.body
-            if isinstance(st, ast.FunctionDef) and _is_box_type_ann(st.returns)
+        top_fn_ids: set[int] = set()
+        funcs_returning_box: set[str] = set()
+        files_by_tok = _snapshot_files_by_token(snapshot)
+        for st in t_mod.body:
+            fn_top = as_ast(st, ast.FunctionDef)
+            if not fn_top:
+                continue
+            top_fn_ids.add(id(fn_top))
+            if _is_box_type_ann(fn_top.returns):
+                if not (files_by_tok.get(fn_top.name, frozenset()) - {file_path}):
+                    funcs_returning_box.add(fn_top.name)
+        scope_boundary_ids: set[int] = {
+            id(n)
+            for n in (
+                *iter_ast_nodes(t_mod, ast.FunctionDef),
+                *iter_ast_nodes(t_mod, ast.AsyncFunctionDef),
+                *iter_ast_nodes(t_mod, ast.ClassDef),
+                *iter_ast_nodes(t_mod, ast.Lambda),
+            )
         }
+
+        def _nearest_scope_id(node: ast.AST) -> int:
+            nid = id(node)
+            while nid in t_parents:
+                cur = t_parents[nid]
+                if id(cur) in scope_boundary_ids:
+                    return id(cur)
+                nid = id(cur)
+            return id(t_mod)
+
+        def _is_tracked_value_sink(child_node: ast.AST) -> bool:
+            cid = id(child_node)
+            if cid not in t_parents:
+                return False
+            sink = t_parents[cid]
+            if id(sink) not in tracked_value_sink_ids:
+                return False
+            return any(fv is child_node for fn, fv in ast.iter_fields(sink) if fn == 'value')
+
+        def _is_box_kwarg_call(cand_id: int, kw_name: str | None) -> bool:
+            if cand_id not in t_parents or not kw_name:
+                return False
+            c_node = as_ast(t_parents[cand_id], ast.Call)
+            if not c_node:
+                return False
+            fn_nm = as_ast(c_node.func, ast.Name)
+            return bool(fn_nm and kw_name in func_box_param_names.get(fn_nm.id, set()))
+
+        def _as_load_attr_on(cand: ast.AST | None, target: ast.AST) -> ast.Attribute | None:
+            if not cand:
+                return None
+            at = as_ast(cand, ast.Attribute)
+            if at and at.value is target:
+                return at if is_load_context(at.ctx) else None
+            return None
         func_box_param_positions: dict[str, set[int]] = {}
         func_box_param_names: dict[str, set[str]] = {}
         for st in t_mod.body:
@@ -1653,14 +1704,17 @@ def _try_plan_single_field_scalar_box(
                     return True
             return False
 
+        tracked_value_sink_ids: set[int] = set()
         mod_const_boxes: set[str] = set()
         for st in t_mod.body:
             if id(st) in excl_ids:
                 continue
             if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name) and _is_box_producing_expr(st.value):
                 mod_const_boxes.add(st.targets[0].id)
+                tracked_value_sink_ids.add(id(st))
             elif isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name) and _is_box_type_ann(st.annotation) and st.value is not None and _is_box_producing_expr(st.value):
                 mod_const_boxes.add(st.target.id)
+                tracked_value_sink_ids.add(id(st))
 
         fn_scopes: list[ast.AST] = [n for n in ast.walk(t_mod) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and id(n) not in excl_ids]
         box_vars_by_scope: dict[int, set[str]] = {}
@@ -1684,20 +1738,34 @@ def _try_plan_single_field_scalar_box(
             if sc.returns is not None and not _is_box_type_ann(sc.returns):
                 if any(isinstance(x, ast.Name) and x.id == cname for x in ast.walk(sc.returns)):
                     return None
+            sc_id = id(sc)
+            if sc_id in top_fn_ids and sc.name in funcs_returning_box:
+                for ret_st in iter_ast_nodes(sc, ast.Return):
+                    if _nearest_scope_id(ret_st) == sc_id:
+                        tracked_value_sink_ids.add(id(ret_st))
             for walk_st in ast.walk(sc):
                 if isinstance(walk_st, ast.Assign) and len(walk_st.targets) == 1 and isinstance(walk_st.targets[0], ast.Name):
                     if _is_box_producing_expr(walk_st.value) or (isinstance(walk_st.value, ast.Name) and walk_st.value.id in mod_const_boxes):
+                        if _nearest_scope_id(walk_st) != sc_id:
+                            return None
                         bvars.add(walk_st.targets[0].id)
+                        tracked_value_sink_ids.add(id(walk_st))
                     elif walk_st.targets[0].id in bvars:
                         return None
                 elif isinstance(walk_st, ast.NamedExpr) and isinstance(walk_st.target, ast.Name):
                     if _is_box_producing_expr(walk_st.value):
+                        if _nearest_scope_id(walk_st) != sc_id:
+                            return None
                         bvars.add(walk_st.target.id)
+                        tracked_value_sink_ids.add(id(walk_st))
                     elif walk_st.target.id in bvars:
                         return None
                 elif isinstance(walk_st, ast.AnnAssign) and isinstance(walk_st.target, ast.Name):
                     if _is_box_type_ann(walk_st.annotation):
+                        if _nearest_scope_id(walk_st) != sc_id:
+                            return None
                         bvars.add(walk_st.target.id)
+                        tracked_value_sink_ids.add(id(walk_st))
                     elif any(isinstance(x, ast.Name) and x.id == cname for x in ast.walk(walk_st.annotation)):
                         return None
             if bvars:
@@ -1732,7 +1800,7 @@ def _try_plan_single_field_scalar_box(
                 continue
             bvars = box_vars_by_scope[id(sc)]
             assert isinstance(sc, (ast.FunctionDef, ast.AsyncFunctionDef))
-            sc_returns_box = _is_box_type_ann(sc.returns)
+            sc_returns_box = id(sc) in top_fn_ids and sc.name in funcs_returning_box
             for n in ast.walk(sc):
                 if not isinstance(n, ast.Name) or n.id not in bvars or isinstance(n.ctx, ast.Store):
                     continue
@@ -1807,7 +1875,7 @@ def _try_plan_single_field_scalar_box(
                         return None
                     continue
                 if par.func.attr == 'fact':
-                    if isinstance(gpar, (ast.Assign, ast.AnnAssign, ast.NamedExpr, ast.Return)) and gpar.value is par:
+                    if _is_tracked_value_sink(par):
                         ns, ne = _node_byte_span(n, t_offs, t_src)
                         ext_reps.append((ns, ne, derive_fn_name))
                         continue
@@ -1824,7 +1892,7 @@ def _try_plan_single_field_scalar_box(
                     if not _rewrite_box_attr_use(f'({arg_s})', gpar):
                         return None
                     continue
-                if isinstance(gpar, (ast.Assign, ast.AnnAssign, ast.NamedExpr, ast.Return)) and gpar.value is par:
+                if _is_tracked_value_sink(par):
                     cs, ce = _node_byte_span(par, t_offs, t_src)
                     ext_reps.append((cs, ce, f'({arg_s})'))
                     continue
@@ -1833,13 +1901,12 @@ def _try_plan_single_field_scalar_box(
                     ext_reps.append((cs, ce, f'({arg_s})'))
                     continue
                 if isinstance(gpar, ast.keyword) and gpar.value is par:
-                    ggpar = t_parents.get(id(gpar))
-                    if isinstance(ggpar, ast.Call) and isinstance(ggpar.func, ast.Name) and gpar.arg in func_box_param_names.get(ggpar.func.id, set()):
+                    if _is_box_kwarg_call(id(gpar), gpar.arg):
                         cs, ce = _node_byte_span(par, t_offs, t_src)
                         ext_reps.append((cs, ce, f'({arg_s})'))
                         continue
                 return None
-            if isinstance(par, ast.Attribute) and par.value is n and isinstance(par.ctx, ast.Load):
+            if (par := _as_load_attr_on(par, n)):
                 if par.attr in consts:
                     ps, pe = _node_byte_span(par, t_offs, t_src)
                     ext_reps.append((ps, pe, consts[par.attr][1]))
