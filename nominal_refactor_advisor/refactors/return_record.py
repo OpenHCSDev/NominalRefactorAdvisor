@@ -3,181 +3,450 @@ import ast
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
-from nominal_refactor_advisor.ast_field_decoders import capture_names, declared_annotations, optional_values, variadic_parameters
+from nominal_refactor_advisor.ast_field_decoders import (
+    capture_names,
+    declared_annotations,
+    optional_values,
+    variadic_parameters,
+)
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_source_edits import PhysicalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
+from nominal_refactor_advisor.codemod_source_edits import (
+    PhysicalSourceEdit,
+    SourceTextGeometry,
+    SourceTextSpanReplacement,
+)
 from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.semantic_match import is_ast, name_id
+from nominal_refactor_advisor.semantic_match import (
+    as_ast,
+    is_ast,
+    is_load_context,
+    is_write_context,
+    name_id,
+)
+
+_NESTED_SCOPE_NODE_TYPES: tuple[type[ast.AST], ...] = (
+    ast.FunctionDef,
+    ast.AsyncFunctionDef,
+    ast.ClassDef,
+    ast.Lambda,
+)
+
 
 def _call_target_name(node: ast.AST) -> str | None:
-    match node:
-        case ast.Name(): return node.id
-        case ast.Attribute(): return node.attr
-    return None
+    if (named := name_id(node)) is not None:
+        return named
+    attr = as_ast(node, ast.Attribute)
+    return attr.attr if attr is not None else None
+
 
 def _tuple_elements(node: ast.AST) -> tuple[ast.expr, ...] | None:
-    return tuple(node.elts) if isinstance(node, ast.Tuple) else None
+    tup = as_ast(node, ast.Tuple)
+    return tuple(tup.elts) if tup is not None else None
+
 
 def _walk_same_scope(node: ast.AST) -> Iterable[ast.AST]:
     stack: list[ast.AST] = list(ast.iter_child_nodes(node))
     while stack:
         current = stack.pop()
         yield current
-        if not is_ast(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)): stack.extend(ast.iter_child_nodes(current))
+        if not any(is_ast(current, scope_type) for scope_type in _NESTED_SCOPE_NODE_TYPES):
+            stack.extend(ast.iter_child_nodes(current))
+
 
 def _collect_function_returns(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[ast.Return, ...]:
-    found: list[ast.Return] = []
-    for child in _walk_same_scope(fn_node):
-        node, out = (child, found)
-        if isinstance(node, ast.Return): out.append(node)
+    found: list[ast.Return] = [
+        ret for child in _walk_same_scope(fn_node) if (ret := as_ast(child, ast.Return)) is not None
+    ]
     return tuple(sorted(found, key=lambda ret: ret.lineno))
 
-def _tuple_return_annotations(node: ast.AST) -> tuple[str, ...] | None:
-    if isinstance(node, ast.Subscript): return None if (base_name := _call_target_name(node.value)) is None or base_name.casefold() != tuple.__name__ else (ast.unparse(node.slice),) if (elts := _tuple_elements(node.slice)) is None else tuple((ast.unparse(elt) for elt in elts))
-    return None
 
-def _collect_func_defs(node: ast.AST, prefix: str, out: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, ast.ClassDef | None]], enclosing_cls: ast.ClassDef | None) -> None:
-    match node:
-        case ast.Module():
-            for stmt in node.body: _collect_func_defs(stmt, prefix, out, enclosing_cls)
-        case ast.ClassDef():
-            next_prefix = f'{prefix}.{node.name}' if prefix else node.name
-            for stmt in node.body: _collect_func_defs(stmt, next_prefix, out, node)
-        case ast.FunctionDef() | ast.AsyncFunctionDef(): out.append((f'{prefix}.{node.name}' if prefix else node.name, node, enclosing_cls))
+def _tuple_return_annotations(node: ast.AST) -> tuple[str, ...] | None:
+    sub = as_ast(node, ast.Subscript)
+    if sub is None:
+        return None
+    base_name = _call_target_name(sub.value)
+    if base_name is None or base_name.casefold() != tuple.__name__:
+        return None
+    elts = _tuple_elements(sub.slice)
+    return (ast.unparse(sub.slice),) if elts is None else tuple(ast.unparse(elt) for elt in elts)
+
+
+def _as_func_def(node: ast.AST) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+    fn = as_ast(node, ast.FunctionDef)
+    return fn if fn is not None else as_ast(node, ast.AsyncFunctionDef)
+
+
+def _collect_func_defs(
+    node: ast.AST,
+    prefix: str,
+    out: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, ast.ClassDef | None, bool]],
+    enclosing_cls: ast.ClassDef | None,
+    *,
+    in_function: bool = False,
+) -> None:
+    if as_ast(node, ast.Module) is not None:
+        for child in _walk_same_scope(node):
+            _collect_func_defs(child, prefix, out, enclosing_cls, in_function=False)
+        return
+    if (cls_node := as_ast(node, ast.ClassDef)) is not None:
+        next_prefix = f"{prefix}.{cls_node.name}" if prefix else cls_node.name
+        for child in _walk_same_scope(cls_node):
+            _collect_func_defs(child, next_prefix, out, cls_node, in_function=in_function)
+        return
+    if (fn_node := _as_func_def(node)) is not None:
+        next_prefix = f"{prefix}.{fn_node.name}" if prefix else fn_node.name
+        out.append((next_prefix, fn_node, enclosing_cls, in_function))
+        for child in _walk_same_scope(fn_node):
+            _collect_func_defs(child, next_prefix, out, None, in_function=True)
+
+
+def _is_zero_arg_undecorated_function(fn_node: ast.FunctionDef) -> bool:
+    args = fn_node.args
+    declared_params = (*args.posonlyargs, *args.args, *args.kwonlyargs, *variadic_parameters(args))
+    return not declared_params and not fn_node.decorator_list
+
+
+def _resolve_delegated_builder(
+    fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
+    returns: tuple[ast.Return, ...],
+) -> tuple[ast.FunctionDef, ...]:
+    if len(returns) != 1 or not (ret_values := optional_values(returns[0])):
+        return ()
+    if (ret_call := as_ast(ret_values[0], ast.Call)) is None:
+        return ()
+    local_zero_arg_builders: dict[str, ast.FunctionDef] = {}
+    name_load_counts: dict[str, int] = defaultdict(int)
+    for child in _walk_same_scope(fn_node):
+        if (inner_fn := as_ast(child, ast.FunctionDef)) is not None and _is_zero_arg_undecorated_function(inner_fn):
+            local_zero_arg_builders[inner_fn.name] = inner_fn
+        elif (name_node := as_ast(child, ast.Name)) is not None and is_load_context(name_node.ctx):
+            name_load_counts[name_node.id] += 1
+    call_arg_exprs = (*ret_call.args, *(kw.value for kw in ret_call.keywords))
+    matched_builders = tuple(
+        local_zero_arg_builders[arg_name]
+        for arg_expr in call_arg_exprs
+        if (arg_name := name_id(arg_expr)) and arg_name in local_zero_arg_builders and name_load_counts[arg_name] == 1
+    )
+    return matched_builders if len(matched_builders) == 1 else ()
+
 
 def _import_insert_offset(module: ast.Module, geometry: SourceTextGeometry) -> int:
-    last_import: ast.stmt | None = None
+    last_import_end = 0
+    saw_import = False
     for stmt in module.body:
-        if is_ast(stmt, (ast.Import, ast.ImportFrom)): last_import = stmt
-        elif last_import is not None: break
-    if last_import is None: return 0
-    _start, end = geometry.required_node_offsets(last_import)
-    return end
+        if is_ast(stmt, ast.Import) or is_ast(stmt, ast.ImportFrom):
+            _start, last_import_end = geometry.required_node_offsets(stmt)
+            saw_import = True
+        elif saw_import:
+            break
+    return last_import_end
+
 
 def _as_matching_call(node: ast.AST, target_fn_name: str) -> ast.Call | None:
-    return (node if _call_target_name(node.func) == target_fn_name else None) if isinstance(node, ast.Call) else None
+    call = as_ast(node, ast.Call)
+    return call if call is not None and _call_target_name(call.func) == target_fn_name else None
 
-def _unpack_call_assign(stmt: ast.AST, target_fn_name: str) -> tuple[ast.Assign, tuple[str, ...], ast.Call] | None:
-    if isinstance(stmt, ast.Assign):
-        if len(stmt.targets) != 1 or (call := _as_matching_call(stmt.value, target_fn_name)) is None or (elts := _tuple_elements(stmt.targets[0])) is None: return None
-        names: list[str] = []
-        for elt in elts:
-            if (ident := name_id(elt)) is None: return None
-            names.append(ident)
-        return (stmt, tuple(names), call)
-    return None
 
-def _collect_caller_unpacks(scope_node: ast.AST, target_fn_name: str) -> list[tuple[ast.Assign, tuple[str, ...], ast.Call]]:
-    unpacks: list[tuple[ast.Assign, tuple[str, ...], ast.Call]] = [hit for child in _walk_same_scope(scope_node) if (hit := _unpack_call_assign(child, target_fn_name)) is not None]
+def _unpack_call_assign(stmt: ast.AST, target_fn_name: str) -> tuple[ast.Assign, tuple[ast.expr, ...], ast.Call] | None:
+    assign = as_ast(stmt, ast.Assign)
+    if assign is None or len(assign.targets) != 1:
+        return None
+    call = _as_matching_call(assign.value, target_fn_name)
+    elts = _tuple_elements(assign.targets[0])
+    return (assign, elts, call) if call is not None and elts is not None else None
+
+
+def _collect_caller_unpacks(scope_node: ast.AST, target_fn_name: str) -> list[tuple[ast.Assign, tuple[ast.expr, ...], ast.Call]]:
+    unpacks: list[tuple[ast.Assign, tuple[ast.expr, ...], ast.Call]] = [
+        hit for child in _walk_same_scope(scope_node) if (hit := _unpack_call_assign(child, target_fn_name)) is not None
+    ]
     return sorted(unpacks, key=lambda item: item[0].lineno)
 
-def _anchor_start_offset(anchor_node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef, geometry: SourceTextGeometry) -> int:
+
+def _anchor_start_offset(
+    anchor_node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
+    geometry: SourceTextGeometry,
+) -> int:
     start, _ = geometry.required_node_offsets(anchor_node)
     if anchor_node.decorator_list:
         dec_start, _ = geometry.required_node_offsets(anchor_node.decorator_list[0])
         return min(start, dec_start, geometry.line_offsets[anchor_node.decorator_list[0].lineno - 1])
     return start
 
-def _rewrite_caller_scope(*, scope_node: ast.FunctionDef | ast.AsyncFunctionDef, target_fn_name: str, field_names: tuple[str, ...], desired_stem: str, geometry: SourceTextGeometry, file_path: str) -> list[SourceTextSpanReplacement]:
-    if not (unpacks := _collect_caller_unpacks(scope_node, target_fn_name)): return []
+
+def _rewrite_caller_scope(
+    *,
+    scope_node: ast.FunctionDef | ast.AsyncFunctionDef,
+    target_fn_name: str,
+    is_free_function: bool,
+    field_names: tuple[str, ...],
+    desired_stem: str,
+    geometry: SourceTextGeometry,
+    file_path: str,
+) -> list[SourceTextSpanReplacement]:
+    unpacks = _collect_caller_unpacks(scope_node, target_fn_name)
+    unpacked_call_ids = {id(call_node) for _stmt, _elts, call_node in unpacks}
+    if is_free_function:
+        for child in _walk_same_scope(scope_node):
+            call = as_ast(child, ast.Call)
+            if call is not None and name_id(call.func) == target_fn_name:
+                if id(call) not in unpacked_call_ids:
+                    raise NeedsInput(
+                        f"{file_path}:{call.lineno} calls `{target_fn_name}(...)` without tuple-unpacking into {len(field_names)} bindings",
+                        NeededInput.PROOF,
+                    )
+    if not unpacks:
+        return []
     stores: dict[str, list[int]] = defaultdict(list)
     loads: list[ast.Name] = []
-    all_names: set[str] = {arg.arg for arg in (*scope_node.args.posonlyargs, *scope_node.args.args, *scope_node.args.kwonlyargs, *variadic_parameters(scope_node.args))}
+    all_names: set[str] = {
+        arg.arg
+        for arg in (
+            *scope_node.args.posonlyargs,
+            *scope_node.args.args,
+            *scope_node.args.kwonlyargs,
+            *variadic_parameters(scope_node.args),
+        )
+    }
     for child in _walk_same_scope(scope_node):
-        match child:
-            case ast.Name():
-                all_names.add(child.id)
-                if is_ast(child.ctx, (ast.Store, ast.Del)): stores[child.id].append(child.lineno)
-                elif is_ast(child.ctx, ast.Load): loads.append(child)
-            case ast.ExceptHandler():
-                for exc_name in capture_names(child):
-                    all_names.add(exc_name)
-                    stores[exc_name].append(child.lineno)
+        if (name_node := as_ast(child, ast.Name)) is not None:
+            if is_write_context(name_node.ctx):
+                all_names.add(name_node.id)
+                stores[name_node.id].append(name_node.lineno)
+            elif is_load_context(name_node.ctx):
+                all_names.add(name_node.id)
+                loads.append(name_node)
+        elif (handler := as_ast(child, ast.ExceptHandler)) is not None:
+            for exc_name in capture_names(handler):
+                all_names.add(exc_name)
+                stores[exc_name].append(handler.lineno)
     replacements: list[SourceTextSpanReplacement] = []
     occupied = set(all_names)
-    for assign_stmt, unpacked_names, call_node in unpacks:
-        if len(unpacked_names) != len(field_names):
-            raise NeedsInput(f'{file_path}:{assign_stmt.lineno} unpacks {len(unpacked_names)} target(s) from `{target_fn_name}(...)`, expected {len(field_names)}', NeededInput.SOURCE_CHANGE)
-        record_var = require_fresh_declaration_name(desired_stem, occupied, kind='return record binding', alternatives=(f'packed_{desired_stem}', f'{desired_stem}_record'))
+    for assign_stmt, unpacked_elts, call_node in unpacks:
+        if len(unpacked_elts) != len(field_names):
+            raise NeedsInput(
+                f"{file_path}:{assign_stmt.lineno} unpacks {len(unpacked_elts)} target(s) from `{target_fn_name}(...)`, expected {len(field_names)}",
+                NeededInput.SOURCE_CHANGE,
+            )
+        record_var = require_fresh_declaration_name(
+            desired_stem,
+            occupied,
+            kind="return record binding",
+            alternatives=(f"packed_{desired_stem}", f"{desired_stem}_record"),
+        )
         occupied.add(record_var)
         assign_start, assign_end = geometry.required_node_offsets(assign_stmt)
         call_start, call_end = geometry.required_node_offsets(call_node)
-        indent = ' ' * assign_stmt.col_offset
+        indent = " " * assign_stmt.col_offset
         projected_fields: dict[str, str] = {}
-        retained_lines: list[str] = [f'{record_var} = {geometry.source[call_start:call_end]}']
-        for local_name, field_name in zip(unpacked_names, field_names, strict=True):
-            if local_name != '_':
-                if len(stores.get(local_name, ())) > 1: retained_lines.append(f'{indent}{local_name} = {record_var}.{field_name}')
-                else: projected_fields[local_name] = field_name
-        replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=assign_start, end_offset=assign_end, replacement_source='\n'.join(retained_lines)))
+        retained_lines: list[str] = [f"{record_var} = {geometry.source[call_start:call_end]}"]
+        for elt, field_name in zip(unpacked_elts, field_names, strict=True):
+            if local_name := name_id(elt):
+                if local_name != "_":
+                    if len(stores.get(local_name, ())) > 1:
+                        retained_lines.append(f"{indent}{local_name} = {record_var}.{field_name}")
+                    else:
+                        projected_fields[local_name] = field_name
+            else:
+                retained_lines.append(f"{indent}{ast.unparse(elt)} = {record_var}.{field_name}")
+        replacements.append(
+            SourceTextSpanReplacement.from_offsets(
+                start_offset=assign_start,
+                end_offset=assign_end,
+                replacement_source="\n".join(retained_lines),
+            )
+        )
         for load_node in loads:
-            if (field_name := projected_fields.get(load_node.id)) is None: continue
+            if not (proj_field := projected_fields.get(load_node.id)):
+                continue
             l_start, l_end = geometry.required_node_offsets(load_node)
-            if l_start <= assign_end: continue
-            replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=l_start, end_offset=l_end, replacement_source=f'{record_var}.{field_name}'))
+            if l_start <= assign_end:
+                continue
+            replacements.append(
+                SourceTextSpanReplacement.from_offsets(
+                    start_offset=l_start,
+                    end_offset=l_end,
+                    replacement_source=f"{record_var}.{proj_field}",
+                )
+            )
     return replacements
 
-def _annotation_is_nullable(annotation_text: str) -> bool: return True if (normalized := annotation_text.strip()) == 'None' or normalized.startswith(('Optional[', 'typing.Optional[')) else len((parts := [part.strip() for part in normalized.split('|')])) > 1 and 'None' in parts
+
+def _annotation_is_nullable(annotation_text: str) -> bool:
+    return (
+        True
+        if (normalized := annotation_text.strip()) == "None"
+        or normalized.startswith(("Optional[", "typing.Optional["))
+        else len([part.strip() for part in normalized.split("|") if part.strip() == "None"]) >= 1
+        and "|" in normalized
+    )
+
 
 @dataclass(frozen=True, kw_only=True)
 class IntroduceReturnRecordOperation(RepositorySourceReprovedOperation):
     record_name: str
     field_names: tuple[str, ...]
-    binding_name: str = ''
+    binding_name: str = ""
+
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]:
-        NeedsInput.fail_if(not self.record_name.isidentifier(), f'record_name {self.record_name!r} must be a valid Python identifier', NeededInput.SOURCE_CHANGE)
-        NeedsInput.fail_if(len(self.field_names) < 2 or len(set(self.field_names)) != len(self.field_names), 'field_names must contain at least 2 distinct valid Python identifiers', NeededInput.SOURCE_CHANGE)
-        for field in self.field_names: NeedsInput.fail_if(not field.isidentifier(), f'field name {field!r} must be a valid Python identifier', NeededInput.SOURCE_CHANGE)
-        desired_stem, field_names = (self.binding_name.strip() or '_'.join(CLASS_NAME_ALGEBRA.ordered_tokens(self.record_name)) or 'result', self.field_names)
-        if (_module := snapshot.module_nodes_by_file_path.get(self.target.file_path)) is None: raise NeedsInput(f'Target file {self.target.file_path!r} is not indexed', NeededInput.SOURCE_CHANGE)
-        defs: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, ast.ClassDef | None]] = []
-        _collect_func_defs(_module, '', defs, None)
-        if len((matches := [(fn, cls_node) for qual, fn, cls_node in defs if qual == self.target.qualname or fn.name == self.target.qualname])) != 1:
-            raise NeedsInput(f'Expected one target function {self.target.qualname!r} in {self.target.file_path!r}, found {len(matches)}', NeededInput.SOURCE_CHANGE)
+        source_path = self.required_source_path(snapshot, self.operation_key())
+        NeedsInput.fail_if(
+            not self.record_name.isidentifier(),
+            f"record_name {self.record_name!r} must be a valid Python identifier",
+            NeededInput.SOURCE_CHANGE,
+        )
+        NeedsInput.fail_if(
+            len(self.field_names) < 2 or len(set(self.field_names)) != len(self.field_names),
+            "field_names must contain at least 2 distinct valid Python identifiers",
+            NeededInput.SOURCE_CHANGE,
+        )
+        for field in self.field_names:
+            NeedsInput.fail_if(
+                not field.isidentifier(),
+                f"field name {field!r} must be a valid Python identifier",
+                NeededInput.SOURCE_CHANGE,
+            )
+        desired_stem, field_names = (
+            self.binding_name.strip()
+            or "_".join(CLASS_NAME_ALGEBRA.ordered_tokens(self.record_name))
+            or "result",
+            self.field_names,
+        )
+        if (_module := snapshot.module_nodes_by_file_path.get(source_path)) is None:
+            raise NeedsInput(f"Target file {source_path!r} is not indexed", NeededInput.SOURCE_CHANGE)
+        defs: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, ast.ClassDef | None, bool]] = []
+        _collect_func_defs(_module, "", defs, None)
+        exact_matches = [(fn, cls_node) for qual, fn, cls_node, _nested in defs if qual == self.target.qualname]
+        matches = (
+            exact_matches
+            if exact_matches
+            else [(fn, cls_node) for _qual, fn, cls_node, nested in defs if not nested and fn.name == self.target.qualname]
+        )
+        if len(matches) != 1:
+            raise NeedsInput(
+                f"Expected one target function {self.target.qualname!r} in {source_path!r}, found {len(matches)}",
+                NeededInput.SOURCE_CHANGE,
+            )
         fn_node, enclosing_cls = matches[0]
-        if not (returns := _collect_function_returns(fn_node)): raise NeedsInput(f'{self.target.file_path}:{fn_node.lineno} `{fn_node.name}` has no return statements', NeededInput.SOURCE_CHANGE)
-        target_geom = SourceTextGeometry(snapshot.sources_by_file_path[self.target.file_path])
-        target_module = snapshot.module_nodes_by_file_path[self.target.file_path]
+        if not (outer_returns := _collect_function_returns(fn_node)):
+            raise NeedsInput(
+                f"{source_path}:{fn_node.lineno} `{fn_node.name}` has no return statements",
+                NeededInput.SOURCE_CHANGE,
+            )
+        delegated_builders = _resolve_delegated_builder(fn_node, outer_returns)
+        carrier_fn: ast.FunctionDef | ast.AsyncFunctionDef = delegated_builders[0] if delegated_builders else fn_node
+        returns = _collect_function_returns(carrier_fn) if delegated_builders else outer_returns
+        if not returns:
+            raise NeedsInput(
+                f"{source_path}:{carrier_fn.lineno} `{carrier_fn.name}` has no return statements",
+                NeededInput.SOURCE_CHANGE,
+            )
+        target_geom = SourceTextGeometry(snapshot.sources_by_file_path[source_path])
+        target_module = snapshot.module_nodes_by_file_path[source_path]
         replacements_by_file: dict[str, list[SourceTextSpanReplacement]] = defaultdict(list)
         for ret in returns:
-            if (elts := (_tuple_elements(ret_values[0]) if (ret_values := optional_values(ret)) else None)) is None or len(elts) != len(field_names):
-                raise NeedsInput(f'{self.target.file_path}:{ret.lineno} return statement does not return a {len(field_names)}-tuple', NeededInput.SOURCE_CHANGE)
+            if (
+                elts := (_tuple_elements(ret_values[0]) if (ret_values := optional_values(ret)) else None)
+            ) is None or len(elts) != len(field_names):
+                raise NeedsInput(
+                    f"{source_path}:{ret.lineno} return statement does not return a {len(field_names)}-tuple",
+                    NeededInput.SOURCE_CHANGE,
+                )
             r_start, r_end = target_geom.required_node_offsets(ret_values[0])
-            args_rendered = ', '.join((f'{fname}={ast.unparse(elt)}' for fname, elt in zip(field_names, elts, strict=True)))
-            replacements_by_file[self.target.file_path].append(SourceTextSpanReplacement.from_offsets(start_offset=r_start, end_offset=r_end, replacement_source=f'{self.record_name}({args_rendered})'))
-        ann_types: tuple[str, ...] = tuple(('object' for _ in field_names))
-        for ret_ann in declared_annotations(fn_node):
-            if (parsed_anns := _tuple_return_annotations(ret_ann)) is not None and len(parsed_anns) == len(field_names): ann_types = parsed_anns
-            a_start, a_end = target_geom.required_node_offsets(ret_ann)
-            replacements_by_file[self.target.file_path].append(SourceTextSpanReplacement.from_offsets(start_offset=a_start, end_offset=a_end, replacement_source=self.record_name))
+            args_rendered = ", ".join(
+                f"{fname}={ast.unparse(elt)}" for fname, elt in zip(field_names, elts, strict=True)
+            )
+            replacements_by_file[source_path].append(
+                SourceTextSpanReplacement.from_offsets(
+                    start_offset=r_start,
+                    end_offset=r_end,
+                    replacement_source=f"{self.record_name}({args_rendered})",
+                )
+            )
+        resolved_ann_types: tuple[str, ...] | None = None
+        for annotated_fn in (fn_node, *delegated_builders):
+            for ret_ann in declared_annotations(annotated_fn):
+                parsed_anns = _tuple_return_annotations(ret_ann)
+                if resolved_ann_types is None and parsed_anns is not None:
+                    if len(parsed_anns) == len(field_names):
+                        resolved_ann_types = parsed_anns
+                a_start, a_end = target_geom.required_node_offsets(ret_ann)
+                replacements_by_file[source_path].append(
+                    SourceTextSpanReplacement.from_offsets(
+                        start_offset=a_start,
+                        end_offset=a_end,
+                        replacement_source=self.record_name,
+                    )
+                )
+        ann_types: tuple[str, ...] = resolved_ann_types or tuple("object" for _ in field_names)
         anchor_start = _anchor_start_offset(enclosing_cls if enclosing_cls is not None else fn_node, target_geom)
-        field_lines = '\n'.join((f'    {fname}: {ftype}' for fname, ftype in zip(field_names, ann_types, strict=True)))
-        needs_dc_import = 'dataclass' not in ModuleImportScope.RUNTIME.bindings(target_module)
+        field_lines = "\n".join(f"    {fname}: {ftype}" for fname, ftype in zip(field_names, ann_types, strict=True))
+        needs_dc_import = "dataclass" not in ModuleImportScope.RUNTIME.bindings(target_module)
         imp_offset = _import_insert_offset(target_module, target_geom) if needs_dc_import else -1
-        record_decl = f'@dataclass(frozen=True)\nclass {self.record_name}:\n{field_lines}\n\n\n'
-        if needs_dc_import and imp_offset == anchor_start: record_decl = f'from dataclasses import dataclass\n\n\n{record_decl}'
+        record_decl = f"@dataclass(frozen=True)\nclass {self.record_name}:\n{field_lines}\n\n\n"
+        if needs_dc_import and imp_offset == anchor_start:
+            record_decl = f"from dataclasses import dataclass\n\n\n{record_decl}"
         elif needs_dc_import:
-            replacements_by_file[self.target.file_path].append(SourceTextSpanReplacement.from_offsets(start_offset=imp_offset, end_offset=imp_offset, replacement_source=f"{('\n' if imp_offset > 0 else '')}from dataclasses import dataclass{('' if imp_offset > 0 else '\n')}"))
-        replacements_by_file[self.target.file_path].append(SourceTextSpanReplacement.from_offsets(start_offset=anchor_start, end_offset=anchor_start, replacement_source=record_decl))
+            replacements_by_file[source_path].append(
+                SourceTextSpanReplacement.from_offsets(
+                    start_offset=imp_offset,
+                    end_offset=imp_offset,
+                    replacement_source=f"{('\n' if imp_offset > 0 else '')}from dataclasses import dataclass{('' if imp_offset > 0 else '\n')}",
+                )
+            )
+        replacements_by_file[source_path].append(
+            SourceTextSpanReplacement.from_offsets(
+                start_offset=anchor_start,
+                end_offset=anchor_start,
+                replacement_source=record_decl,
+            )
+        )
+        is_free_fn = enclosing_cls is None
         for file_path, module in snapshot.module_nodes_by_file_path.items():
             caller_geom = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
-            caller_defs: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, ast.ClassDef | None]] = []
-            _collect_func_defs(module, '', caller_defs, None)
-            for _qual, caller_fn, _cls in caller_defs:
-                if not (file_path == self.target.file_path and caller_fn is fn_node) and (edits := _rewrite_caller_scope(scope_node=caller_fn, target_fn_name=fn_node.name, field_names=field_names, desired_stem=desired_stem, geometry=caller_geom, file_path=file_path)):
+            caller_defs: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, ast.ClassDef | None, bool]] = []
+            _collect_func_defs(module, "", caller_defs, None)
+            for _qual, caller_fn, _cls, _nested in caller_defs:
+                if not (
+                    file_path == source_path and (caller_fn is fn_node or caller_fn is carrier_fn)
+                ) and (
+                    edits := _rewrite_caller_scope(
+                        scope_node=caller_fn,
+                        target_fn_name=fn_node.name,
+                        is_free_function=is_free_fn,
+                        field_names=field_names,
+                        desired_stem=desired_stem,
+                        geometry=caller_geom,
+                        file_path=file_path,
+                    )
+                ):
                     replacements_by_file[file_path].extend(edits)
-        nullable_fields = tuple((fname for fname, ftype in zip(field_names, ann_types, strict=True) if _annotation_is_nullable(ftype)))
-        default_rationale = f'Introduce frozen return record `{self.record_name}` for `{fn_node.name}`.'
+        nullable_fields = tuple(
+            fname for fname, ftype in zip(field_names, ann_types, strict=True) if _annotation_is_nullable(ftype)
+        )
+        default_rationale = f"Introduce frozen return record `{self.record_name}` for `{fn_node.name}`."
         if nullable_fields:
-            default_rationale = f"""{default_rationale} {f"Note: `{self.record_name}` is an initial flat-record migration step, not a whole clean-family completion — nullable field(s) {', '.join((f'`{name}`' for name in nullable_fields))} may surface consumer foreign_absence probes until optional behavior is owned by capability mixins or nominal state subclasses."}"""
+            joined_null = ", ".join(f"`{name}`" for name in nullable_fields)
+            default_rationale = (
+                f"{default_rationale} Note: `{self.record_name}` is an initial flat-record migration step, "
+                f"not a whole clean-family completion — nullable field(s) {joined_null} may surface consumer "
+                f"foreign_absence probes until optional behavior is owned by capability mixins or nominal state subclasses."
+            )
         rationale = self.rationale or default_rationale
         out_edits: list[PhysicalSourceEdit] = []
         for file_path, reps in sorted(replacements_by_file.items()):
-            if not reps: continue
+            if not reps:
+                continue
             ordered = tuple(sorted(reps, key=lambda r: (r.start_offset, r.end_offset)))
-            out_edits.extend(SourceTextGeometry(snapshot.sources_by_file_path[file_path]).physical_edits(file_path=file_path, replacements=ordered, rationale=rationale))
+            out_edits.extend(
+                SourceTextGeometry(snapshot.sources_by_file_path[file_path]).physical_edits(
+                    file_path=file_path,
+                    replacements=ordered,
+                    rationale=rationale,
+                )
+            )
         return tuple(out_edits)
