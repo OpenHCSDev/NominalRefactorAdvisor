@@ -1,6 +1,7 @@
 from __future__ import annotations
 import textwrap
 import ast
+import builtins
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 import io
@@ -29,6 +30,10 @@ from nominal_refactor_advisor.refactors.sibling_overrides import _autoregister_s
 from nominal_refactor_advisor.semantic_match import as_ast, base_simple_name as _base_simple_name, constant_bool, is_classvar_annotation, is_load_context, is_write_context, iter_ast_nodes, name_id
 
 _TRIVIAL_BASES = frozenset({'object'})
+_ABC_LINEAGE_TAILS = frozenset({'ABC', 'ABCMeta'})
+_BUILTIN_EXCEPTION_NAMES: frozenset[str] = frozenset(
+    n for n, o in vars(builtins).items() if isinstance(o, type) and issubclass(o, BaseException)
+)
 _DATACLASS_GENERATED_DUNDERS = frozenset({'__init__', '__repr__', '__eq__', '__hash__', '__setattr__', '__delattr__', '__match_args__'})
 _DATACLASS_DEFAULTS: Mapping[str, bool] = {'init': True, 'repr': True, 'eq': True, 'order': False, 'unsafe_hash': False, 'frozen': False, 'match_args': True, 'kw_only': False, 'slots': False, 'weakref_slot': False}
 _TRANSFERABLE_CLASS_DECORATORS = frozenset({'total_ordering'})
@@ -1949,6 +1954,28 @@ def _c3_lineage_is_consistent(snapshot: CodemodSourceSnapshot, owner: OverlapCla
     return (True, '')
 
 
+
+def _class_uses_abcmeta(snapshot: CodemodSourceSnapshot, cls_obj: OverlapClass) -> bool:
+    kws = CallKeywords.of(cls_obj.node.keywords)
+    if 'metaclass' in kws.by_name and _ast_leaf_name(kws.by_name['metaclass']) == 'ABCMeta':
+        return True
+    index = snapshot.overlap_class_index
+    verdicts = snapshot.class_overlap_verdicts
+    for sym in (cls_obj.symbol, *_ancestor_closure_for_symbols(snapshot, (cls_obj.symbol,))):
+        if sym.rsplit('.', 1)[-1] in _ABC_LINEAGE_TAILS:
+            return True
+        if oc := _optional_overlap_class(snapshot, sym):
+            okws = CallKeywords.of(oc.node.keywords)
+            if 'metaclass' in okws.by_name and _ast_leaf_name(okws.by_name['metaclass']) == 'ABCMeta':
+                return True
+            if any(_base_simple_name(b) in _ABC_LINEAGE_TAILS for b in oc.node.bases):
+                return True
+        elif (af := index.classes_by_symbol.get(sym) or verdicts.ancestor(sym)) is not None:
+            if any(b.rsplit('.', 1)[-1] in _ABC_LINEAGE_TAILS for b in af.declared_base_names):
+                return True
+    return False
+
+
 def _intervening_mro_refusal(snapshot: CodemodSourceSnapshot, mixin: OverlapClass, owner: OverlapClass, *, mixin_pos: int, owner_base_syms: dict[int, str], kept_stmts: Sequence[ast.stmt], extra_super_stmts: Sequence[ast.stmt], intercepted_super_methods: frozenset[str] = frozenset()) -> str:
     index, verdicts = snapshot.overlap_class_index, snapshot.class_overlap_verdicts
     def _decl_names(st: ast.stmt) -> tuple[str, ...]:
@@ -1960,6 +1987,12 @@ def _intervening_mro_refusal(snapshot: CodemodSourceSnapshot, mixin: OverlapClas
     def _is_unres(sym: str | None) -> bool:
         return sym is None or (sym not in _KNOWN_EMPTY_EXTERNAL_SYMBOLS and index.classes_by_symbol.get(sym) is None and verdicts.ancestor(sym) is None)
     if folded_abs:
+        if not _class_uses_abcmeta(snapshot, mixin) and _class_uses_abcmeta(snapshot, owner):
+            return (
+                f"`{mixin.qualname}` declares `@abstractmethod` member(s) {', '.join(sorted(folded_abs))} "
+                f"without `ABCMeta`, while `{owner.qualname}` uses `ABCMeta`; folding them would activate "
+                f"`__abstractmethods__` at runtime."
+            )
         for i, b in enumerate(owner.node.bases):
             if i != mixin_pos and (bs := _base_simple_name(b)) not in _KNOWN_EMPTY_BASE_NAMES and _is_unres((sym := owner_base_syms.get(i))):
                 return f"`{owner.qualname}` inherits unresolved base `{sym or bs or ast.unparse(b)}`; folding `@abstractmethod` stub(s) {', '.join(sorted(folded_abs))} from `{mixin.qualname}` into `{owner.qualname}` could shadow concrete implementations supplied by `{sym or bs or ast.unparse(b)}`."

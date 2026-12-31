@@ -53,7 +53,7 @@ from nominal_refactor_advisor.refactors.collapse_field_subset_mixin import (
     _FORBIDDEN_LINEAGE_TAILS as _FIELD_SUBSET_FORBIDDEN_TAILS,
     is_field_subset_mixin_ast_candidate,
 )
-from nominal_refactor_advisor.refactors.collapse_mixin import _REGISTERING_FAMILY_BASE_NAMES, init_subclass_is_non_enumerating
+from nominal_refactor_advisor.refactors.collapse_mixin import _BUILTIN_EXCEPTION_NAMES, _REGISTERING_FAMILY_BASE_NAMES, init_subclass_is_non_enumerating
 from nominal_refactor_advisor.refactors.collapse_namespace_class import collect_module_namespace_class_bindings, inspect_namespace_class_node, namespace_class_refs_are_safe, top_level_class_defs_by_line
 from nominal_refactor_advisor.refactors.collapse_protocol import _ContractBodyInspector, _has_dataclass_decorator
 from nominal_refactor_advisor.refactors.collapse_shadow_enum import _module_all_exported_names, extract_enum_key_bindings_from_class_node
@@ -76,7 +76,6 @@ _ENTRY_POINT_FUNC_NAMES: frozenset[str] = frozenset({'main', 'cli'})
 _VALUE_FAMILY_TAILS: frozenset[str] = frozenset({'ValueFamily'})
 _CARTESIAN_REG_TAILS: frozenset[str] = _REGISTERING_FAMILY_BASE_NAMES | _VALUE_FAMILY_TAILS
 _CARTESIAN_PASSTHROUGH_TAILS: frozenset[str] = _CARTESIAN_REG_TAILS | frozenset({'ABC', 'object'})
-_BUILTIN_EXCEPTION_NAMES = frozenset(n for n, o in vars(builtins).items() if isinstance(o, type) and issubclass(o, BaseException))
 _NON_COLLAPSIBLE_BASE_NAMES = frozenset({'Protocol', 'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum', 'TypedDict', 'NamedTuple', 'ValidatedScalar', 'WireValue', DeclaredFamily.__name__, 'DeclaredChoice', 'LifecycleState'}) | _REGISTERING_FAMILY_BASE_NAMES | _BUILTIN_EXCEPTION_NAMES
 _REGISTRATION_AUTHORITY_MEMBERS = frozenset({'__init_subclass__', '__registry_key__', '__registry_family__', '__registry__', 'validate_module_name'})
 _DEAD_CLASS_SAFE_DECORATORS = frozenset({'dataclass', 'final', 'total_ordering', 'runtime_checkable'})
@@ -890,41 +889,12 @@ def _find_field_subset_mixin_collapses(ctx: _LeverageContext, subtrees: Sequence
             continue
         if any(anc.rsplit('.', 1)[-1] in _FIELD_SUBSET_FORBIDDEN_TAILS or anc.rsplit('.', 1)[-1] == 'RefactorConcept' for anc in index.c3_mro(cls_rec.fqn)):
             continue
-        if _class_has_non_collapsible_ancestor(index, cls_rec, allow_unreg_df=True, allow_protocol=True, allow_exception=True):
+        if _class_has_non_collapsible_ancestor(index, cls_rec, allow_unreg_df=True, allow_protocol=True, allow_exception=False):
             continue
         src_text, cnode = _lookup_class_ast_node(abs_path, cls_rec)
-        if not cnode:
+        if not cnode or not is_field_subset_mixin_ast_candidate(cnode):
             continue
-        if not is_field_subset_mixin_ast_candidate(cnode):
-            continue
-        child_member_sets = [{m[0] for m in ch.members} for ch in dsubs]
-        uncovered_concrete = 0
-        for st in cnode.body:
-            if isinstance(st, ast.FunctionDef):
-                is_abs = any(
-                    (d.id if isinstance(d, ast.Name) else (d.attr if isinstance(d, ast.Attribute) else '')) == 'abstractmethod'
-                    for d in st.decorator_list
-                )
-                if is_abs or all(st.name in cms for cms in child_member_sets):
-                    continue
-                uncovered_concrete += 1
-        if (
-            uncovered_concrete > 6
-            or (uncovered_concrete > 4 and len(dsubs) > 2)
-            or (uncovered_concrete > 2 and len(dsubs) > 4)
-            or (uncovered_concrete > 0 and len(dsubs) > 6)
-        ):
-            continue
-        body_stmts = [
-            st
-            for st in cnode.body
-            if isinstance(st, (ast.AnnAssign, ast.Assign))
-            or (
-                isinstance(st, ast.FunctionDef)
-                and not any((d.id if isinstance(d, ast.Name) else (d.attr if isinstance(d, ast.Attribute) else '')) == 'abstractmethod' for d in st.decorator_list)
-                and not all(st.name in cms for cms in child_member_sets)
-            )
-        ]
+        body_stmts = [st for st in cnode.body if isinstance(st, (ast.AnnAssign, ast.Assign))]
         field_count = len(body_stmts)
         if field_count > 0 and len(dsubs) > 6:
             continue
@@ -935,7 +905,7 @@ def _find_field_subset_mixin_collapses(ctx: _LeverageContext, subtrees: Sequence
         one_line_children = sum(1 for ch in dsubs if ch.stop_line <= ch.start_line)
         cross_file_importers = len({ch.owner_module for ch in dsubs if ch.owner_module != cls_rec.owner_module}) if body_stmts else 0
         est_net_loc = len(dsubs) * stmt_loc_per_child + one_line_children + cross_file_importers - deleted_loc
-        if est_net_loc > 24:
+        if est_net_loc >= 0:
             continue
         same_file = all(ch.owner_module == cls_rec.owner_module for ch in dsubs) and not has_ext_refs
         rows.append(
@@ -2638,7 +2608,7 @@ class LeverageQueryVerb(SubtreeScoped):
                 return False
             if step in seen or _touches_deleted_module(step):
                 return False
-            loc_ok = (-net_loc >= min_loc) or (min_loc == 0 and net_cls < 0 and verb in ('collapse-field-subset-mixin', 'dissolve-procedure-class', 'collapse-mixin', 'collapse-sole-subclass') and net_loc <= 24)
+            loc_ok = (-net_loc >= min_loc) or (min_loc == 0 and net_cls < 0 and verb in ('dissolve-procedure-class', 'collapse-mixin', 'collapse-sole-subclass') and net_loc <= 24)
             if not loc_ok:
                 return False
             seen.add(step); cands.append((phase, max(-net_loc, 0) + bonus, net_loc, net_cls, verb, step))
