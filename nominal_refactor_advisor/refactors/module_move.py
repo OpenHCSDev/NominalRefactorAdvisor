@@ -132,8 +132,16 @@ def _accessed_dotted_prefixes_on(statements: Iterable[ast.stmt], root_name: str)
     return frozenset(prefixes)
 
 def _external_source_export_usage_probe(_root: ast.AST, source_file: SourceFileDigest, source_module_name: str, parsed: ParsedModule):
-    _source_namespace_imported = any((True for node in parsed.fact(ModuleImportStatements).imports for _chain in _SourceModuleObjectReads._chains_of(node, source_file.module_path_identity, tuple(source_module_name.split('.')))))
+    source_chains = _SourceModuleObjectReads.bound_and_aliased_chains(parsed, source_file.module_path_identity, tuple(source_module_name.split('.')))
+    parents = parsed.fact(ModuleNodeIndex).parents
     blocker: str = ''
+
+    def _is_non_source_accessor_constant(const_node: ast.Constant) -> bool:
+        call = ExpressionReference.decoded(parents.get(const_node))
+        if len(call.arguments) < 2 or call.arguments[1] is not const_node:
+            return False
+        spelled = _SourceModuleObjectReads._spelled(call.arguments[0])
+        return bool(spelled) and spelled not in source_chains
 
     def _visit(_node: ast.AST) -> None:
         nonlocal blocker
@@ -147,16 +155,18 @@ def _external_source_export_usage_probe(_root: ast.AST, source_file: SourceFileD
                 if '__all__' in imported_names:
                     blocker = f'`{source_file.module_name}` imports `{source_module_name}.__all__`'
             case ast.Attribute():
-                if blocker or not _source_namespace_imported:
+                if blocker or not source_chains:
                     return
                 if _node.attr == '__all__':
-                    blocker = f'`{source_file.module_name}` reads `.__all__` while importing `{source_module_name}`'
-                    return
+                    spelled = _SourceModuleObjectReads._spelled(_node.value)
+                    if not spelled or spelled in source_chains:
+                        blocker = f'`{source_file.module_name}` reads `.__all__` while importing `{source_module_name}`'
+                        return
                 visit_children(_node, _visit)
             case ast.Constant():
-                if blocker or not _source_namespace_imported:
+                if blocker or not source_chains:
                     return
-                if _node.value == '__all__':
+                if _node.value == '__all__' and (not _is_non_source_accessor_constant(_node)):
                     blocker = f"`{source_file.module_name}` references `'__all__'` while importing `{source_module_name}`"
                     return
             case _:
@@ -316,10 +326,13 @@ class SourceTopLevelSymbolClosureMovePlan:
         report = ModuleMoveDependencyReport(selection=selection, destination_path=destination_table.file_path, maximum_moved_symbol_count=request.maximum_moved_symbol_count, import_dependencies=import_dependencies, source_local_dependencies=source_local_resolution.import_dependencies, destination_dependency_names=destination_dependency_names, destination_insertion_line=insertion_line, source_annotation_evaluation_mode=source_annotation_mode, destination_annotation_evaluation_mode=destination_annotation_mode, moved_annotation_count=moved_dependencies.annotation_count, synthesized_module_loggers=tuple(synthesized_module_loggers_list), synthesized_logger_import_sources=tuple(synthesized_logger_import_sources_list), carried_optional_import_blocks=carried_optional_import_blocks, removed_source_optional_import_blocks=removed_source_optional_import_blocks, obstacles=(ModuleMoveObstacle(ModuleMoveObstacleKind.SOURCE_LOCAL_DEPENDENCY, source_local_resolution.unresolved_names), ModuleMoveObstacle(ModuleMoveObstacleKind.SOURCE_MODULE_CONTEXT_DEPENDENCY, tuple((operation.module_context_detail(context, _name_3) for _name_3 in source_module_context_names))), ModuleMoveObstacle(ModuleMoveObstacleKind.DESTINATION_BUILTIN_CONFLICT, destination_builtin_conflict_names), ModuleMoveObstacle(ModuleMoveObstacleKind.UNRESOLVED_DEPENDENCY, unresolved_names), ModuleMoveObstacle(ModuleMoveObstacleKind.DESTINATION_READ_BEFORE_DEFINITION, destination_table.eager_reads_before(frozenset(moved_names), insertion_line)), ModuleMoveObstacle(ModuleMoveObstacleKind.AMBIGUOUS_IMPORT_DEPENDENCY, ambiguous_import_names), ModuleMoveObstacle(ModuleMoveObstacleKind.DESTINATION_IMPORT_CONFLICT, tuple(sorted({*destination_import_conflict_names, *source_local_resolution.destination_conflict_names, *logger_conflict_names, *optional_import_conflict_names}))), ModuleMoveObstacle.for_annotation_evaluation(source_mode=source_annotation_mode, destination_mode=destination_annotation_mode, annotation_count=moved_dependencies.annotation_count), ModuleMoveObstacle(ModuleMoveObstacleKind.STRANDED_SIDE_EFFECT_IMPORT, stranded_side_effect_import_names), ModuleMoveObstacle(ModuleMoveObstacleKind.STRANDED_IMPORT_SIDE_EFFECT_DECLARATION, stranded_import_side_effect_declarations), ModuleMoveObstacle(ModuleMoveObstacleKind.LEFT_BEHIND_REGISTERED_SUBCLASSES, left_behind_registered_subclasses)))
         reader_bindings = operation.reader_bindings(context, report, source_table, frozenset(moved_symbol_names))
         source_export_edits, pruned_export_names = operation.source_export_prune_edits(context, source_path=request.source_path, moved_symbol_names=moved_symbol_names, reader_bindings=reader_bindings, rationale=request.rationale)
-        source_binding_import_sources = operation.source_binding_import_sources(context, source_table=source_table, source_path=request.source_path, destination_path=request.destination_path, moved_symbol_names=moved_symbol_names, reader_bindings=reader_bindings, pruned_export_names=pruned_export_names)
         import_graph = context.module_import_graph
         destination_module_name = import_graph.module_name_for_file_path(request.destination_path)
         source_module_name = import_graph.module_name_for_file_path(request.source_path)
+        destination_retargets = () if not destination_module_name or not source_module_name else _SourceModuleAliasRetargets.of((destination_parsed := context.parsed_module_for_source_path(request.destination_path)), source_module_name=source_module_name, owners=_DestinationOwners(destination_module_name, frozenset(moved_symbol_names)))
+        localized_dest_bindings = frozenset((binding.binding for binding, owner in destination_retargets.aliases if owner == destination_module_name and destination_parsed.fact(ModuleNodeIndex).scope_of(binding.alias) is None)) if destination_retargets else frozenset()
+        post_move_graph = import_graph.without_edges(destination_module_name, frozenset((source_module_name,))) if destination_module_name and source_module_name and not cls._destination_retains_runtime_source_edge(context, destination_path=request.destination_path, source_module_name=source_module_name, moved_names=frozenset(moved_symbol_names), localized_bindings=localized_dest_bindings, has_source_local_dependencies=bool(report.source_local_dependencies)) else import_graph
+        source_binding_import_sources = operation.source_binding_import_sources(context, source_table=source_table, source_path=request.source_path, destination_path=request.destination_path, moved_symbol_names=moved_symbol_names, reader_bindings=reader_bindings, pruned_export_names=pruned_export_names, import_graph=post_move_graph)
         source_already_imports_destination = bool(source_binding_import_sources) or (destination_module_name is not None and _table_runtime_imports_module(source_table, destination_module_name, import_graph))
         dest_pkg = destination_module_name.rpartition('.')[0] if destination_module_name is not None and '.' in destination_module_name else None
         source_already_imports_destination_package = source_already_imports_destination or (dest_pkg is not None and _source_runtime_imports_package(context, source_table, dest_pkg))
@@ -379,6 +392,37 @@ class SourceTopLevelSymbolClosureMovePlan:
         if cycled:
             raise ValueError(f'{dependency.name!r} is imported from indexed module {identity.module_name!r}, but its re-imports cycle within the index')
         return indexed.file_path
+
+    @classmethod
+    def _destination_retains_runtime_source_edge(cls, context: CodemodSelectorContext, *, destination_path: str, source_module_name: str, moved_names: frozenset[str], localized_bindings: frozenset[str], has_source_local_dependencies: bool) -> bool:
+        if has_source_local_dependencies:
+            return True
+        import_graph = context.module_import_graph
+        if not (destination_file := import_graph.source_file_for_path(destination_path)):
+            return False
+        destination_parsed = context.parsed_module_for_source_path(destination_path)
+        runtime_ids = frozenset((id(stmt) for stmt in ModuleImportScope.RUNTIME.import_statements(destination_parsed.module)))
+        import_facts = destination_parsed.fact(ModuleImportStatements)
+        identity = destination_file.module_path_identity
+        for from_stmt in import_facts.import_froms:
+            if id(from_stmt) not in runtime_ids:
+                continue
+            if identity.resolve_import_from_module(imported_module=from_stmt.module, level=from_stmt.level) == source_module_name:
+                if any((alias.name not in moved_names or alias.asname not in (None, alias.name) for alias in from_stmt.names)):
+                    return True
+            elif cls._statement_retains_unlocalized_edge(import_graph, destination_file, from_stmt, source_module_name, localized_bindings):
+                return True
+        return any((
+            cls._statement_retains_unlocalized_edge(import_graph, destination_file, plain_stmt, source_module_name, localized_bindings)
+            for plain_stmt in import_facts.plain_imports
+            if id(plain_stmt) in runtime_ids
+        ))
+
+    @staticmethod
+    def _statement_retains_unlocalized_edge(import_graph: SourceModuleImportGraph, destination_file: SourceFileDigest, statement: ast.Import | ast.ImportFrom, source_module_name: str, localized_bindings: frozenset[str]) -> bool:
+        if source_module_name not in import_graph.statement_edges(destination_file, statement):
+            return False
+        return any(((alias.asname or alias.name) not in localized_bindings for alias in statement.names))
 
     @staticmethod
     def _destination_self_binding_removals(context: CodemodSelectorContext, *, source_path: str, destination_path: str, moved_symbol_names: tuple[str, ...]) -> tuple[tuple[str, tuple[str, ...], ModuleImportScope], ...]:
@@ -618,7 +662,7 @@ class ModuleSymbolMoveOperation(DestinationModuleOperationABC):
         return ()
 
     @abstractmethod
-    def source_binding_import_sources(self, context: CodemodSelectorContext, *, source_table: ModuleSymbolTable, source_path: str, destination_path: str, moved_symbol_names: tuple[str, ...], reader_bindings: frozenset[str], pruned_export_names: frozenset[str]=frozenset()) -> tuple[str, ...]:
+    def source_binding_import_sources(self, context: CodemodSelectorContext, *, source_table: ModuleSymbolTable, source_path: str, destination_path: str, moved_symbol_names: tuple[str, ...], reader_bindings: frozenset[str], pruned_export_names: frozenset[str]=frozenset(), import_graph: SourceModuleImportGraph) -> tuple[str, ...]:
         raise NotImplementedError
 
     def move_plan(self, context: CodemodSelectorContext) -> SourceTopLevelSymbolClosureMovePlan:
@@ -817,8 +861,7 @@ class SourceBindingPreservingModuleSymbolMoveOperationABC(ModuleSymbolMoveOperat
     def source_local_dependency_resolution(self, import_graph: SourceModuleImportGraph, *, source_path: str, destination_table: ModuleSymbolTable, names: tuple[str, ...]) -> ModuleMoveSourceLocalDependencyResolution:
         return ModuleMoveSourceLocalDependencyResolution.blocked(names)
 
-    def source_binding_import_sources(self, context: CodemodSelectorContext, *, source_table: ModuleSymbolTable, source_path: str, destination_path: str, moved_symbol_names: tuple[str, ...], reader_bindings: frozenset[str], pruned_export_names: frozenset[str]=frozenset()) -> tuple[str, ...]:
-        import_graph = context.module_import_graph
+    def source_binding_import_sources(self, context: CodemodSelectorContext, *, source_table: ModuleSymbolTable, source_path: str, destination_path: str, moved_symbol_names: tuple[str, ...], reader_bindings: frozenset[str], pruned_export_names: frozenset[str]=frozenset(), import_graph: SourceModuleImportGraph) -> tuple[str, ...]:
         export_contract = module_public_export_contract(context.parsed_module_for_source_path(source_path))
         retained_reference_names = source_table.referenced_names_excluding(moved_symbol_names, moved_symbol_names)
         return tuple(((import_graph.required_reexport_source if export_contract.exposure_for(symbol_name).blocks_closed_boundary else import_graph.required_import_source)(importing_file_path=source_path, imported_file_path=destination_path, imported_name=symbol_name) for symbol_name in moved_symbol_names if export_contract.exposure_for(symbol_name).blocks_closed_boundary or symbol_name in retained_reference_names))
@@ -869,7 +912,7 @@ class SourceBindingRelocatingModuleSymbolMoveOperationABC(ModuleSymbolMoveOperat
                 edits.append(geometry.nominal_edit(file_path=file_path, replacements=replacements, rationale=rationale or f'Update `lazy_exports` table in `{file_path}` for symbols relocated from `{source_module_name}` to `{destination_module_name}`.'))
         return tuple(edits)
 
-    def source_binding_import_sources(self, context: CodemodSelectorContext, *, source_table: ModuleSymbolTable, source_path: str, destination_path: str, moved_symbol_names: tuple[str, ...], reader_bindings: frozenset[str], pruned_export_names: frozenset[str]=frozenset()) -> tuple[str, ...]:
+    def source_binding_import_sources(self, context: CodemodSelectorContext, *, source_table: ModuleSymbolTable, source_path: str, destination_path: str, moved_symbol_names: tuple[str, ...], reader_bindings: frozenset[str], pruned_export_names: frozenset[str]=frozenset(), import_graph: SourceModuleImportGraph) -> tuple[str, ...]:
         if (blocked_names := tuple((name for name in module_public_export_contract(context.parsed_module_for_source_path(source_path)).blocked_relocations((*moved_symbol_names, *sorted(reader_bindings))) if name not in pruned_export_names))):
             raise ValueError(f'Source export contract does not prove binding relocation for {blocked_names!r}')
         if not (retained_names := source_table.referenced_names_excluding((*moved_symbol_names, '__all__') if pruned_export_names else moved_symbol_names, moved_symbol_names).intersection(moved_symbol_names)):
@@ -877,7 +920,7 @@ class SourceBindingRelocatingModuleSymbolMoveOperationABC(ModuleSymbolMoveOperat
         moved_statements = tuple((statement for declaration in WholeModuleSymbolMoveSelection.exact(source_path, source_table.module, moved_symbol_names).declarations for statement in declaration.statements))
         if (read_back := tuple(sorted((name for name in DeclarationDependencyProjection.from_declarations(moved_statements).names & source_table.declared_names - frozenset(moved_symbol_names) if ModuleLoggerDeclaration.from_module_table(source_table, name, context.module_import_graph) is None)))):
             raise ValueError(f'Relocated symbols remain referenced by their source module {tuple(sorted(retained_names))!r} while reading names it keeps {read_back!r}: source and destination would import each other')
-        return tuple((context.module_import_graph.required_import_source(importing_file_path=source_path, imported_file_path=destination_path, imported_name=name) for name in sorted(retained_names)))
+        return tuple((import_graph.required_import_source(importing_file_path=source_path, imported_file_path=destination_path, imported_name=name) for name in sorted(retained_names)))
 
 @dataclass(frozen=True, kw_only=True)
 class MoveSymbolsToModuleOperation(SourceBindingPreservingModuleSymbolMoveOperationABC):

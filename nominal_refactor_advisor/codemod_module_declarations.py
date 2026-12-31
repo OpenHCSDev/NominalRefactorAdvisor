@@ -745,6 +745,7 @@ class WholeModuleSymbolMoveSelection:
     source_path: str
     requested_declarations: tuple[SourceTopLevelDeclaration, ...]
     declarations: tuple[SourceTopLevelDeclaration, ...]
+    takes_whole_module: bool = False
     @property
     def requested_symbol_qualnames(self) -> tuple[str, ...]: return tuple(dict.fromkeys((name for declaration in self.requested_declarations for name in declaration.bound_names)))
     @property
@@ -775,8 +776,11 @@ class WholeModuleSymbolMoveSelection:
                 if handler.name not in selected_by_name and (not stopped & frozenset(handler.bound_names)):
                     for bound_name in handler.bound_names: selected_by_name[bound_name] = handler
                     pending_declarations.append(handler)
-        return cls(source_path=source_path, requested_declarations=root_selection.declarations, declarations=tuple(sorted(dict.fromkeys(selected_by_name.values()), key=lambda declaration: declaration.node.lineno)))
-    takes_whole_module: ClassVar[bool] = True
+        selected_declarations = tuple(sorted(dict.fromkeys(selected_by_name.values()), key=lambda declaration: declaration.node.lineno))
+        if ModuleSymbolTable.declared_names_of(module) <= frozenset(selected_by_name):
+            whole = cls.of(declaration_index, selected_declarations)
+            return cls(source_path=source_path, requested_declarations=root_selection.declarations, declarations=whole.declarations, takes_whole_module=True)
+        return cls(source_path=source_path, requested_declarations=root_selection.declarations, declarations=selected_declarations, takes_whole_module=False)
     @classmethod
     def of(cls, index: SourceTopLevelDeclarationIndex, declarations: tuple[SourceTopLevelDeclaration, ...]) -> WholeModuleSymbolMoveSelection:
         carrying = tuple(map(index.carrying, declarations))
@@ -784,4 +788,4 @@ class WholeModuleSymbolMoveSelection:
         for position, statement in enumerate(index.module.body):
             if id(statement) not in moving and (not stays_in_shell(statement, first=position == 0)):
                 raise ValueError(f'{index.source_path!r} would keep {ast.unparse(statement).splitlines()[0]!r} at line {statement.lineno} once every declaration leaves: it neither moves with one nor stays as an import, and nothing would import the module to run it')
-        return cls(source_path=index.source_path, requested_declarations=carrying, declarations=carrying)
+        return cls(source_path=index.source_path, requested_declarations=carrying, declarations=carrying, takes_whole_module=True)

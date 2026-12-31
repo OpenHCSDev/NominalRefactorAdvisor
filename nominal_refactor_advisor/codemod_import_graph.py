@@ -110,6 +110,9 @@ class SourceModuleImportGraph:
     def with_edges(self, module_name: str, imported: frozenset[str]) -> SourceModuleImportGraph:
         edges = self.import_edges_by_module
         return replace(self, imported_modules_by_module={**edges, module_name: edges.get(module_name, frozenset()) | imported})
+    def without_edges(self, module_name: str, removed: frozenset[str]) -> SourceModuleImportGraph:
+        edges = self.import_edges_by_module
+        return replace(self, imported_modules_by_module={**edges, module_name: edges.get(module_name, frozenset()) - removed})
     @cached_property
     def source_file_by_path(self) -> dict[str, SourceFileDigest]: return self.source_index.file_by_path
     @cached_property
