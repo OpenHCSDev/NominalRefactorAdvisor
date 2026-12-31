@@ -22,6 +22,7 @@ from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.semantic_match import (
     as_ast,
+    iter_ast_nodes,
     is_ast,
     is_load_context,
     is_write_context,
@@ -167,6 +168,35 @@ def _collect_caller_unpacks(scope_node: ast.AST, target_fn_name: str) -> list[tu
     return sorted(unpacks, key=lambda item: item[0].lineno)
 
 
+def _names_loaded_in_nested_scopes(scope_node: ast.AST) -> set[str]:
+    nested_loads: set[str] = set()
+    for child in _walk_same_scope(scope_node):
+        if any(is_ast(child, scope_type) for scope_type in _NESTED_SCOPE_NODE_TYPES):
+            for name_node in iter_ast_nodes(child, ast.Name):
+                if is_load_context(name_node.ctx):
+                    nested_loads.add(name_node.id)
+    return nested_loads
+
+
+def _collect_caller_index_subscripts(
+    scope_node: ast.AST,
+    target_fn_name: str,
+    arity: int,
+) -> list[tuple[ast.Subscript, ast.Call, int]]:
+    found: list[tuple[ast.Subscript, ast.Call, int]] = []
+    for child in _walk_same_scope(scope_node):
+        sub = as_ast(child, ast.Subscript)
+        if sub is None:
+            continue
+        call = _as_matching_call(sub.value, target_fn_name)
+        idx_text = ast.unparse(sub.slice).strip()
+        if call is not None and idx_text.isdigit():
+            idx = int(idx_text)
+            if idx < arity:
+                found.append((sub, call, idx))
+    return sorted(found, key=lambda item: item[0].lineno)
+
+
 def _anchor_start_offset(
     anchor_node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
     geometry: SourceTextGeometry,
@@ -182,25 +212,38 @@ def _rewrite_caller_scope(
     *,
     scope_node: ast.FunctionDef | ast.AsyncFunctionDef,
     target_fn_name: str,
-    is_free_function: bool,
+    enforce_all_calls: bool,
     field_names: tuple[str, ...],
     desired_stem: str,
     geometry: SourceTextGeometry,
     file_path: str,
 ) -> list[SourceTextSpanReplacement]:
     unpacks = _collect_caller_unpacks(scope_node, target_fn_name)
-    unpacked_call_ids = {id(call_node) for _stmt, _elts, call_node in unpacks}
-    if is_free_function:
+    index_subs = _collect_caller_index_subscripts(scope_node, target_fn_name, len(field_names))
+    handled_call_ids = {id(call_node) for _stmt, _elts, call_node in unpacks} | {
+        id(call_node) for _sub, call_node, _idx in index_subs
+    }
+    if enforce_all_calls:
         for child in _walk_same_scope(scope_node):
-            call = as_ast(child, ast.Call)
-            if call is not None and name_id(call.func) == target_fn_name:
-                if id(call) not in unpacked_call_ids:
-                    raise NeedsInput(
-                        f"{file_path}:{call.lineno} calls `{target_fn_name}(...)` without tuple-unpacking into {len(field_names)} bindings",
-                        NeededInput.PROOF,
-                    )
+            call = _as_matching_call(child, target_fn_name)
+            if call is not None and id(call) not in handled_call_ids:
+                raise NeedsInput(
+                    f"{file_path}:{call.lineno} calls `{target_fn_name}(...)` without tuple-unpacking into {len(field_names)} bindings",
+                    NeededInput.PROOF,
+                )
+    sub_replacements: list[SourceTextSpanReplacement] = []
+    for sub_node, call_node, field_idx in index_subs:
+        sub_start, sub_end = geometry.required_node_offsets(sub_node)
+        c_start, c_end = geometry.required_node_offsets(call_node)
+        sub_replacements.append(
+            SourceTextSpanReplacement.from_offsets(
+                start_offset=sub_start,
+                end_offset=sub_end,
+                replacement_source=f"{geometry.source[c_start:c_end]}.{field_names[field_idx]}",
+            )
+        )
     if not unpacks:
-        return []
+        return sub_replacements
     stores: dict[str, list[int]] = defaultdict(list)
     loads: list[ast.Name] = []
     all_names: set[str] = {
@@ -224,7 +267,8 @@ def _rewrite_caller_scope(
             for exc_name in capture_names(handler):
                 all_names.add(exc_name)
                 stores[exc_name].append(handler.lineno)
-    replacements: list[SourceTextSpanReplacement] = []
+    nested_loads = _names_loaded_in_nested_scopes(scope_node)
+    replacements: list[SourceTextSpanReplacement] = list(sub_replacements)
     occupied = set(all_names)
     for assign_stmt, unpacked_elts, call_node in unpacks:
         if len(unpacked_elts) != len(field_names):
@@ -247,7 +291,7 @@ def _rewrite_caller_scope(
         for elt, field_name in zip(unpacked_elts, field_names, strict=True):
             if local_name := name_id(elt):
                 if local_name != "_":
-                    if len(stores.get(local_name, ())) > 1:
+                    if len(stores.get(local_name, ())) > 1 or local_name in nested_loads:
                         retained_lines.append(f"{indent}{local_name} = {record_var}.{field_name}")
                     else:
                         projected_fields[local_name] = field_name
@@ -405,11 +449,16 @@ class IntroduceReturnRecordOperation(RepositorySourceReprovedOperation):
                 replacement_source=record_decl,
             )
         )
-        is_free_fn = enclosing_cls is None
+        all_defs_by_file: dict[str, list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, ast.ClassDef | None, bool]]] = {}
+        same_name_def_count = 0
         for file_path, module in snapshot.module_nodes_by_file_path.items():
+            file_defs: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, ast.ClassDef | None, bool]] = []
+            _collect_func_defs(module, "", file_defs, None)
+            all_defs_by_file[file_path] = file_defs
+            same_name_def_count += sum(1 for _q, candidate_fn, _c, _n in file_defs if candidate_fn.name == fn_node.name)
+        enforce_all_calls = enclosing_cls is None or same_name_def_count == 1
+        for file_path, caller_defs in all_defs_by_file.items():
             caller_geom = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
-            caller_defs: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, ast.ClassDef | None, bool]] = []
-            _collect_func_defs(module, "", caller_defs, None)
             for _qual, caller_fn, _cls, _nested in caller_defs:
                 if not (
                     file_path == source_path and (caller_fn is fn_node or caller_fn is carrier_fn)
@@ -417,7 +466,7 @@ class IntroduceReturnRecordOperation(RepositorySourceReprovedOperation):
                     edits := _rewrite_caller_scope(
                         scope_node=caller_fn,
                         target_fn_name=fn_node.name,
-                        is_free_function=is_free_fn,
+                        enforce_all_calls=enforce_all_calls,
                         field_names=field_names,
                         desired_stem=desired_stem,
                         geometry=caller_geom,
