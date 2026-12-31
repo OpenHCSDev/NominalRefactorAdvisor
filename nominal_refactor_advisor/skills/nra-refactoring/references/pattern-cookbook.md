@@ -40,6 +40,7 @@ class Format(Enum):
     CSV = "csv"
     JSON = "json"
 
+
 VALID_FORMATS = {"csv", "json"}  # Independently editable copy of all members.
 ```
 
@@ -48,16 +49,20 @@ VALID_FORMATS = {"csv", "json"}  # Independently editable copy of all members.
 ```python
 from enum import Enum
 
+
 class Format(Enum):
     CSV = "csv"
     JSON = "json"
     TEXT = "text"  # Added only here; projections below include it.
 
+
 def accepted_formats():
     return frozenset(member.value for member in Format)
 
+
 def parse_format(raw):
     return Format(raw)  # Boundary conversion; unknown value raises ValueError.
+
 
 assert accepted_formats() == frozenset({"csv", "json", "text"})
 assert parse_format("text") is Format.TEXT
@@ -98,6 +103,7 @@ parent owns the invariant and leaf supplies only variation.
 ```python
 from abc import ABC, abstractmethod
 
+
 class TextTransform(ABC):
     def apply(self, value):
         if not isinstance(value, str):
@@ -108,13 +114,16 @@ class TextTransform(ABC):
     def transform(self, value):
         raise NotImplementedError
 
+
 class Upper(TextTransform):
     def transform(self, value):
         return value.upper()
 
+
 class Lower(TextTransform):
     def transform(self, value):
         return value.lower()
+
 
 assert Upper().apply("MiXeD") == "MIXED"
 assert Lower().apply("MiXeD") == "mixed"
@@ -194,24 +203,32 @@ class Inputs:
     def inputs(cls):
         return ()
 
+
 class ImageInputs(Inputs):
     @classmethod
     def inputs(cls):
         return ("image", *super().inputs())
+
 
 class ObjectInputs(Inputs):
     @classmethod
     def inputs(cls):
         return (*super().inputs(), "objects")
 
+
 class CombinedInputs(ImageInputs, ObjectInputs):
     pass
+
 
 assert ImageInputs.inputs() == ("image",)
 assert ObjectInputs.inputs() == ("objects",)
 assert CombinedInputs.inputs() == ("image", "objects")
 assert CombinedInputs.__mro__ == (
-    CombinedInputs, ImageInputs, ObjectInputs, Inputs, object
+    CombinedInputs,
+    ImageInputs,
+    ObjectInputs,
+    Inputs,
+    object,
 )
 ```
 
@@ -235,6 +252,8 @@ cooperative constructor correctness.
 class MaterializationSpec:
     handler: str
     options: Dict[str, Any] = field(default_factory=dict)
+
+
 # materialize: MaterializationRegistry.get(spec.handler), then handler.func(...)
 ```
 
@@ -244,6 +263,7 @@ class MaterializationSpec:
 @dataclass(frozen=True)
 class CsvOptions(FileOutputOptions, SourceOptions, TabularExtractionOptions):
     filename_suffix: str = "_details.csv"
+
 
 @dataclass(frozen=True)
 class JsonOptions(FileOutputOptions, SourceOptions, TabularExtractionOptions):

@@ -1,29 +1,53 @@
 from __future__ import annotations
+
 from collections.abc import Iterable
 from importlib import import_module
 from importlib.metadata import EntryPoint
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 
-def install_isolated_scripts(python: Path, directory: Path, entry_points: Iterable[EntryPoint]) -> tuple[Path, ...]:
-    module = import_module('pip._vendor.distlib.scripts')
+
+def install_isolated_scripts(
+    python: Path, directory: Path, entry_points: Iterable[EntryPoint]
+) -> tuple[Path, ...]:
+    module = import_module("pip._vendor.distlib.scripts")
     maker = module.ScriptMaker(None, str(directory))
     maker.executable = module.enquote_executable(str(python))
     maker.clobber = True
     maker.set_mode = True
-    maker.variants = {''}
-    return tuple((Path(path) for path in maker.make_multiple([f'{entry.name} = {entry.value}' for entry in entry_points if entry.group == 'console_scripts'], {'interpreter_args': ['-I']})))
+    maker.variants = {""}
+    return tuple(
+        Path(path)
+        for path in maker.make_multiple(
+            [
+                f"{entry.name} = {entry.value}"
+                for entry in entry_points
+                if entry.group == "console_scripts"
+            ],
+            {"interpreter_args": ["-I"]},
+        )
+    )
+
 
 def process_main() -> int:
     ref = RuntimeRef.running()
     cache_home = advisor_cache_layout.persistent_cache_home()
     cache_home.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix='script-check-', dir=cache_home) as directory:
-        expected = install_isolated_scripts(ref.python, Path(directory), ref.distribution.entry_points)
+    with TemporaryDirectory(prefix="script-check-", dir=cache_home) as directory:
+        expected = install_isolated_scripts(
+            ref.python, Path(directory), ref.distribution.entry_points
+        )
         for script in expected:
-            if script.read_bytes() != ref.script(script.name).read_bytes(): raise ValueError(f'{ref.root}: {script.name} is not an isolated console script')
-    print(f'Verified {len(expected)} isolated declared console scripts')
+            if script.read_bytes() != ref.script(script.name).read_bytes():
+                raise ValueError(
+                    f"{ref.root}: {script.name} is not an isolated console script"
+                )
+    print(f"Verified {len(expected)} isolated declared console scripts")
     return 0
-if __name__ == '__main__': raise SystemExit(process_main())
+
+
+if __name__ == "__main__":
+    raise SystemExit(process_main())

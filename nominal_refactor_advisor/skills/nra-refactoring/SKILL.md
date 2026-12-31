@@ -139,16 +139,24 @@ A deletion in one repository and addition in another is not a Git rename. Supply
 
 ```python
 from nominal_refactor_advisor.codemod import (
-    GitModuleSource, RecordedGitModuleMove,
-    ReconcileGitModuleImportsOperation, run_codemod,
+    GitModuleSource,
+    RecordedGitModuleMove,
+    ReconcileGitModuleImportsOperation,
+    run_codemod,
 )
 
 operation = ReconcileGitModuleImportsOperation(
     caller_root="/work/core",
-    moves=(RecordedGitModuleMove(
-        before=GitModuleSource("/work/core", "OLD_COMMIT", "src/old_package/model.py"),
-        after=GitModuleSource("/work/registry", "NEW_COMMIT", "src/registry/model.py"),
-    ),),
+    moves=(
+        RecordedGitModuleMove(
+            before=GitModuleSource(
+                "/work/core", "OLD_COMMIT", "src/old_package/model.py"
+            ),
+            after=GitModuleSource(
+                "/work/registry", "NEW_COMMIT", "src/registry/model.py"
+            ),
+        ),
+    ),
 )
 result = run_codemod(operation, paths="/work/core", apply=False)
 print(result.unified_diff())
@@ -183,11 +191,20 @@ runtime-identity equivalence. Preview the whole caller surface and exercise its 
 Passing a list or tuple of operations to `run_codemod` creates **one reindexed stage per operation**, not one recipe against one snapshot. Later selectors see earlier projected output; application still writes the combined result transactionally:
 
 ```python
-from nominal_refactor_advisor.codemod import run_codemod, extract_symbol_closure_operation, relocate_module_operation
-result = run_codemod([
-    extract_symbol_closure_operation("pkg/big.py", "pkg/wire.py", ("WireCodec",)),
-    relocate_module_operation("pkg/wire.py", "pkg/sub/wire.py"),
-], paths=".", apply=False)
+from nominal_refactor_advisor.codemod import (
+    run_codemod,
+    extract_symbol_closure_operation,
+    relocate_module_operation,
+)
+
+result = run_codemod(
+    [
+        extract_symbol_closure_operation("pkg/big.py", "pkg/wire.py", ("WireCodec",)),
+        relocate_module_operation("pkg/wire.py", "pkg/sub/wire.py"),
+    ],
+    paths=".",
+    apply=False,
+)
 print(result.unified_diff())
 ```
 

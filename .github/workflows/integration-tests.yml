@@ -85,8 +85,8 @@ jobs:
       - name: Plan a whole-module move on NRA itself
         run: >-
           "$RUNNER_TEMP/nra-mcp/bin/nra" codemod --root . move
-          nominal_refactor_advisor/refactors/target_deletion.py
-          nominal_refactor_advisor/refactors/deletion/target_deletion.py
+          nominal_refactor_advisor/morphisms/algebraic_morphisms.py
+          nominal_refactor_advisor/morphisms/moved/algebraic_morphisms.py
 
       - name: Passed locally on this commit?
         # .github/scripts/local_gate.py records a pass as a commit status on the

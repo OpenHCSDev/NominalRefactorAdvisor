@@ -4,28 +4,23 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nominal-refactor-advisor"
-version = "0.1.0"
-description = "AST-driven advisor for canonical nominal refactoring patterns"
+version = "0.2.0"
+description = "TOSEM Paper 1 Rung-5 static analyzer and C3 quotient refactoring engine"
 readme = "README.md"
 requires-python = ">=3.12"
 authors = [{ name = "OpenHCSDev" }]
 dependencies = [
-    "metaclass-registry>=0.5.7",
-    "pycodify",
+    "metaclass-registry>=0.5.8",
+    "python-introspect>=0.6.2",
+    "pycodify>=0.4.0",
     "mypy>=1.18",
-    "psutil>=5.9",
-    "types-psutil>=5.9",
     "ruff>=0.6",
-    "tree-sitter>=0.26.1",
-    "tree-sitter-python>=0.25",
-    "typing_extensions",
-    "zmqruntime",
 ]
 
 [tool.uv.sources]
 metaclass-registry = { git = "https://github.com/OpenHCSDev/metaclass-registry", branch = "main" }
+python-introspect = { git = "https://github.com/OpenHCSDev/python-introspect", branch = "main" }
 pycodify = { git = "https://github.com/OpenHCSDev/pycodify", branch = "main" }
-zmqruntime = { git = "https://github.com/OpenHCSDev/ZMQRuntime", branch = "main" }
 
 [project.scripts]
 nra = "nominal_refactor_advisor.nra_cli:process_main"
@@ -34,17 +29,12 @@ nra-hook = "nominal_refactor_advisor.agent_hook:main"
 nra-mcp = "nominal_refactor_advisor.mcp_runtime:main"
 nra-mcp-worker = "nominal_refactor_advisor.mcp_server:main"
 nominal-refactor-advisor = "nominal_refactor_advisor.cli:process_main"
-nominal-refactor-benchmark = "nominal_refactor_advisor.benchmark:process_main"
-nra-census = "nominal_refactor_advisor.audit.census_cli:main"
-nra-overlay = "nominal_refactor_advisor.audit.overlay:main"
-nra-check-package = "nominal_refactor_advisor.audit.check_package:main"
-nra-merge-review = "nominal_refactor_advisor.audit.merge_review:main"
-nra-attribute-origin = "nominal_refactor_advisor.audit.attribute_origin:main"
 
 [project.optional-dependencies]
 dev = [
     "black>=26.3",
     "build>=1.2",
+    "pytest>=8.0",
     "ruff>=0.6",
     "Sphinx>=8.0",
 ]
@@ -53,33 +43,75 @@ docs = [
 ]
 
 [tool.setuptools]
-# The trace plugin runs in the traced project's environment: stdlib and pytest only.
 py-modules = ["nra_introspection_trace"]
 
 [tool.setuptools.packages.find]
 include = ["nominal_refactor_advisor*"]
+exclude = ["nominal_refactor_advisor.skills*"]
 
 [tool.setuptools.package-data]
 nominal_refactor_advisor = [
     "py.typed",
-    "templates/*.html",
     "skills/nra-refactoring/**/*",
 ]
-"nominal_refactor_advisor.audit" = ["patterns/*.md"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"
 
 [tool.black]
-line-length = 88
+line-length = 100
 target-version = ["py312"]
 
-[tool.nominal-refactor-advisor.family-root]
-root = "nominal_refactor_advisor.case_root:Case"
-value = "value"
-decoder = "of"
+[tool.nominal-refactor-advisor.strata.runtime]
+modules = [
+    "nominal_refactor_advisor.runtime_layout",
+    "nominal_refactor_advisor.cache_paths",
+    "nominal_refactor_advisor.runtime_dependency_sources",
+    "nominal_refactor_advisor.runtime_scripts",
+    "nominal_refactor_advisor.runtime_probe",
+    "nominal_refactor_advisor.runtime_install",
+    "nominal_refactor_advisor.mcp_transport",
+    "nominal_refactor_advisor.mcp_runtime",
+]
+
+[tool.nominal-refactor-advisor.strata.model]
+modules = ["nominal_refactor_advisor.model"]
+
+[tool.nominal-refactor-advisor.strata.graph]
+modules = ["nominal_refactor_advisor.graph"]
+allows = ["model"]
+
+[tool.nominal-refactor-advisor.strata.laws]
+modules = ["nominal_refactor_advisor.laws"]
+allows = ["graph", "model"]
+
+[tool.nominal-refactor-advisor.strata.morphisms]
+modules = ["nominal_refactor_advisor.morphisms"]
+allows = ["laws", "graph", "model"]
+
+[tool.nominal-refactor-advisor.strata.queries]
+modules = ["nominal_refactor_advisor.queries"]
+allows = ["morphisms", "laws", "graph", "model"]
+
+[tool.nominal-refactor-advisor.strata.surface]
+modules = [
+    "nominal_refactor_advisor",
+    "nominal_refactor_advisor.diff_gate",
+    "nominal_refactor_advisor.cli",
+    "nominal_refactor_advisor.query",
+    "nominal_refactor_advisor.codemod_cli",
+    "nominal_refactor_advisor.mcp_server",
+    "nominal_refactor_advisor.nra_cli",
+    "nominal_refactor_advisor.agent_hook",
+]
+allows = ["queries", "morphisms", "laws", "graph", "model", "runtime"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.mypy]
+exclude = ["_build/", "docs/examples/", "skills/nra-refactoring/docs/", "skills/nra-refactoring/examples/"]
 
 [[tool.mypy.overrides]]
-# Our own OpenHCS libraries, which ship no py.typed marker yet: type-check through their code.
-module = ["zmqruntime.*", "pycodify.*"]
+module = ["pycodify", "pycodify.*"]
 follow_untyped_imports = true

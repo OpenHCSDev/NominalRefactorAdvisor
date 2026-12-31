@@ -25,12 +25,18 @@ from nominal_refactor_advisor.codemod import run_codemod, snapshot_from_paths
 operation = build_patch("/owned/qualification/outputs.py")
 snapshot = snapshot_from_paths("/owned/qualification", auto_context=False)
 preview = run_codemod(
-    operation, snapshot=snapshot, auto_context=False, apply=False,
+    operation,
+    snapshot=snapshot,
+    auto_context=False,
+    apply=False,
 )
 print(preview.unified_diff())
 # Read the selected owner's diff and every reported proof obligation first.
 result = run_codemod(
-    operation, snapshot=snapshot, auto_context=False, apply=True,
+    operation,
+    snapshot=snapshot,
+    auto_context=False,
+    apply=True,
 )
 ```
 

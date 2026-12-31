@@ -1,25 +1,8 @@
-Theory And Results
+Theory and Results
 ==================
 
-Result Records
---------------
+.. automodule:: nominal_refactor_advisor.model
+   :members:
 
-.. automodule:: nominal_refactor_advisor.models
-   :members: AnalysisReport, RefactorPlan, RefactorPatternEvidence, RefactorFinding, FindingSpec, SourceLocation, ImpactDelta, OutcomeEstimate
-
-
-Pattern Metadata
-----------------
-
-See :doc:`pattern_catalog` for the generated catalog derived from
-``PatternId`` declarations.
-
-.. automodule:: nominal_refactor_advisor.patterns
-   :members: PatternId
-
-
-Taxonomy
---------
-
-.. automodule:: nominal_refactor_advisor.taxonomy
-   :members: CertificationLevel, ConfidenceLevel, CapabilityTag, ObservationTag, CERTIFIED, STRONG_HEURISTIC, SPECULATIVE, HIGH_CONFIDENCE, MEDIUM_CONFIDENCE
+.. automodule:: nominal_refactor_advisor.queries
+   :members:

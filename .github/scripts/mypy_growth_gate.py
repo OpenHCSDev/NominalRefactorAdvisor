@@ -91,14 +91,14 @@ class MypyRun:
         return cls(total_by_file, total_by_code, crashed=any_crashed)
 
     @classmethod
-    def _exec(
-        cls, tree: Path, argv: list[str], *, allow_crash: bool
-    ) -> MypyRun:
+    def _exec(cls, tree: Path, argv: list[str], *, allow_crash: bool) -> MypyRun:
         completed = subprocess.run(
             argv, cwd=tree, capture_output=True, text=True, check=False
         )
         if completed.returncode not in (0, 1):
-            if allow_crash and "INTERNAL ERROR" in (completed.stderr + completed.stdout):
+            if allow_crash and "INTERNAL ERROR" in (
+                completed.stderr + completed.stdout
+            ):
                 by_file, by_code = _parse_mypy_output(completed.stdout)
                 return cls(by_file, by_code, crashed=True)
             raise SystemExit(f"mypy failed on {tree}:\n{completed.stderr}")
