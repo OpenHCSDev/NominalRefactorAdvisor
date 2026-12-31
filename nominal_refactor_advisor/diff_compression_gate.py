@@ -112,6 +112,67 @@ class ChangedCodeSizeDelta:
             records.append(ThinLeafCreationRecord(rel_path=shape.location.file_path, line=shape.location.line, symbol=shape.location.symbol, family_owner=family_owner, family_kind=family_kind, existing_sibling_count=sib_count, thin_sibling_count=thin_count, data_field_count=shape.data_field_count, class_delta=self.class_delta))
         return tuple(records)
 
+    def _provenance_hierarchy_split_record(
+        self,
+        low_mdl_cleared: Sequence[RefactorFinding],
+        class_index: CompactClassFamilyIndex,
+        repo_root: Path,
+        *,
+        head_findings: Sequence[RefactorFinding],
+        changed_files: Sequence[str],
+    ) -> UncompressedHierarchySplitRecord | None:
+        syms_by_pair: dict[tuple[str, str], list[str]] = {}
+        direct_child_counts: Counter[str] = Counter()
+        for sym, decl in class_index.classes_by_symbol.items():
+            syms_by_pair.setdefault((_rel_posix(decl.file_path, repo_root), decl.simple_name), []).append(sym)
+            for base_sym in decl.resolved_base_symbols:
+                direct_child_counts[base_sym] += 1
+        matched_added: list[tuple[str, str, int]] = []
+        matched_indices: set[int] = set()
+        for entry in self.added_classes:
+            rel, cls_name, _lineno = entry
+            pair = (_rel_posix(rel, repo_root), cls_name)
+            related_owners: set[tuple[str, str]] = {pair}
+            matched_syms = syms_by_pair[pair] if pair in syms_by_pair else []
+            can_branch = not matched_syms
+            for sym in matched_syms:
+                decl = class_index.classes_by_symbol[sym]
+                if decl.direct_base_count > 0 or direct_child_counts[sym] >= 2:
+                    can_branch = True
+                for fam_sym in (sym, *class_index.ancestor_symbols(sym), *class_index.descendant_symbols(sym)):
+                    if fam_sym in class_index.classes_by_symbol:
+                        fam_decl = class_index.classes_by_symbol[fam_sym]
+                        fam_path = _rel_posix(fam_decl.file_path, repo_root)
+                        related_owners.add((fam_path, fam_sym))
+                        related_owners.add((fam_path, fam_decl.simple_name))
+            entry_matched = False
+            for idx, finding in enumerate(low_mdl_cleared):
+                if finding.pattern_id not in _ADDITIVE_SPLIT_GAMING_PATTERNS and not can_branch:
+                    continue
+                if any(
+                    (_rel_posix(loc.file_path, repo_root), token) in related_owners
+                    for loc in finding.evidence
+                    for token in _symbol_class_tokens(loc.symbol)
+                ):
+                    matched_indices.add(idx)
+                    entry_matched = True
+            if entry_matched:
+                matched_added.append(entry)
+        if not matched_added or not matched_indices:
+            return None
+        rel_path, first_cls, first_line = matched_added[0]
+        related_cleared = [low_mdl_cleared[idx] for idx in sorted(matched_indices)]
+        return UncompressedHierarchySplitRecord(
+            rel_path=rel_path,
+            line=first_line,
+            symbol=first_cls,
+            added_class_names=tuple(dict.fromkeys((cls_name for _rel, cls_name, _ln in matched_added))),
+            cleared_detectors=tuple(dict.fromkeys((finding.detector_id for finding in related_cleared))),
+            size_delta=self,
+            suggested_collapse_commands=touched_file_collapse_commands(head_findings, changed_files),
+        )
+
+
 def compute_changed_code_size_delta(*, repo_root: Path, head_modules: Iterable[ParsedModule], base_modules: Iterable[ParsedModule], changed_files: Sequence[str]) -> ChangedCodeSizeDelta:
     resolved_root = repo_root.resolve()
     if not (target_paths := frozenset((str((resolved_root / rel_path).resolve()) for rel_path in changed_files))):
@@ -200,22 +261,57 @@ def _rel_posix(path: str | Path, repo_root: Path) -> str:
             return candidate.as_posix()
     return candidate.as_posix()
 
-def _filter_related_cleared_findings(added_classes: Sequence[tuple[str, str, int]], low_mdl_cleared: Sequence[RefactorFinding], class_index: CompactClassFamilyIndex, repo_root: Path) -> list[RefactorFinding]:
-    added_pairs = {(_rel_posix(rel, repo_root), cls_name) for rel, cls_name, _ln in added_classes}
-    related_owners = set(added_pairs)
-    for sym in [sym for sym, decl in class_index.classes_by_symbol.items() if (_rel_posix(decl.file_path, repo_root), decl.simple_name) in added_pairs]:
-        for fam_sym in (sym, *class_index.ancestor_symbols(sym), *class_index.descendant_symbols(sym)):
-            if (fam_decl := class_index.classes_by_symbol.get(fam_sym)) is not None:
-                path = _rel_posix(fam_decl.file_path, repo_root)
-                related_owners.add((path, fam_sym))
-                related_owners.add((path, fam_decl.simple_name))
-    return [finding for finding in low_mdl_cleared if any(((_rel_posix(loc.file_path, repo_root), token) in related_owners for loc in finding.evidence for token in _symbol_class_tokens(loc.symbol)))]
-
-def detect_uncompressed_hierarchy_split(size_delta: ChangedCodeSizeDelta, gone_findings: Sequence[RefactorFinding], *, head_findings: Sequence[RefactorFinding]=(), changed_files: Sequence[str]=(), provenance: tuple[CompactClassFamilyIndex, Path] | None=None) -> UncompressedHierarchySplitRecord | None:
-    if not gone_findings or not (size_delta.class_delta > 0 and size_delta.loc_delta > 0 and (size_delta.ast_node_delta > 0) and bool(size_delta.added_classes)) or (not (low_mdl_cleared := [finding for finding in gone_findings if finding.detector_id != 'dynamic_class_factory' and (finding.pattern_id in _ADDITIVE_SPLIT_GAMING_PATTERNS or finding.metrics.estimated_removable_loc() <= 4)])) or (not (related_cleared := (_filter_related_cleared_findings(size_delta.added_classes, low_mdl_cleared, provenance[0], provenance[1]) if provenance is not None else low_mdl_cleared))):
+def detect_uncompressed_hierarchy_split(
+    size_delta: ChangedCodeSizeDelta,
+    gone_findings: Sequence[RefactorFinding],
+    *,
+    head_findings: Sequence[RefactorFinding] = (),
+    changed_files: Sequence[str] = (),
+    provenance: tuple[CompactClassFamilyIndex, Path] | None = None,
+    cross_repo_net_loc: CrossRepoProdNetLoc | None = None,
+) -> UncompressedHierarchySplitRecord | None:
+    effective_loc_delta = (
+        cross_repo_net_loc.combined_net_loc if cross_repo_net_loc else size_delta.loc_delta
+    )
+    if (
+        not gone_findings
+        or not (
+            size_delta.class_delta > 0
+            and effective_loc_delta > 0
+            and size_delta.ast_node_delta > 0
+            and bool(size_delta.added_classes)
+        )
+        or not (
+            low_mdl_cleared := [
+                finding
+                for finding in gone_findings
+                if finding.detector_id != 'dynamic_class_factory'
+                and (
+                    finding.pattern_id in _ADDITIVE_SPLIT_GAMING_PATTERNS
+                    or finding.metrics.estimated_removable_loc() <= 4
+                )
+            ]
+        )
+    ):
         return None
+    if provenance:
+        return size_delta._provenance_hierarchy_split_record(
+            low_mdl_cleared,
+            provenance[0],
+            provenance[1],
+            head_findings=head_findings,
+            changed_files=changed_files,
+        )
     rel_path, first_cls, first_line = size_delta.added_classes[0]
-    return UncompressedHierarchySplitRecord(rel_path=rel_path, line=first_line, symbol=first_cls, added_class_names=tuple(dict.fromkeys((cls_name for _rel, cls_name, _ln in size_delta.added_classes))), cleared_detectors=tuple(dict.fromkeys((finding.detector_id for finding in related_cleared))), size_delta=size_delta, suggested_collapse_commands=touched_file_collapse_commands(head_findings, changed_files))
+    return UncompressedHierarchySplitRecord(
+        rel_path=rel_path,
+        line=first_line,
+        symbol=first_cls,
+        added_class_names=tuple(dict.fromkeys((cls_name for _rel, cls_name, _ln in size_delta.added_classes))),
+        cleared_detectors=tuple(dict.fromkeys((finding.detector_id for finding in low_mdl_cleared))),
+        size_delta=size_delta,
+        suggested_collapse_commands=touched_file_collapse_commands(head_findings, changed_files),
+    )
 
 @dataclass(frozen=True)
 class RepoProdLocDelta:

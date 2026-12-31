@@ -14,6 +14,8 @@ from nominal_refactor_advisor.diff_base import (
 )
 from nominal_refactor_advisor.diff_compression_gate import (
     ChangedCodeSizeDelta,
+    CrossRepoProdNetLoc,
+    RepoProdLocDelta,
     detect_uncompressed_hierarchy_split,
 )
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
@@ -90,16 +92,22 @@ def test_85781_uncompressed_hierarchy_split_requires_family_or_file_provenance(
         RefactorFinding,
     )
 
-    def _low_mdl_finding(rel_file: str, symbol: str) -> RefactorFinding:
+    def _low_mdl_finding(
+        rel_file: str,
+        symbol: str,
+        *,
+        pattern_id: PatternId = PatternId.SINGLE_CONSUMER_MIXIN,
+        detector_id: str = "single_consumer_mixin",
+    ) -> RefactorFinding:
         return RefactorFinding(
-            pattern_id=PatternId.SINGLE_CONSUMER_MIXIN,
-            title="Single-consumer mixin",
+            pattern_id=pattern_id,
+            title=detector_id,
             why="test",
             capability_gap="test",
             relation_context="test",
             capability_tags=(CapabilityTag.NOMINAL_IDENTITY,),
             observation_tags=(ObservationTag.MRO_HIERARCHY,),
-            detector_id="single_consumer_mixin",
+            detector_id=detector_id,
             summary="test",
             evidence=(SourceLocation(str(tmp_path / rel_file), 1, symbol),),
             metrics=EmptyFindingMetrics(),
@@ -123,6 +131,112 @@ def test_85781_uncompressed_hierarchy_split_requires_family_or_file_provenance(
     )
     assert record is not None
     assert record.symbol == "BrandNewProtocol"
+
+    hoist_modules = _module_set(
+        tmp_path,
+        {
+            "pkg/android/finger_scrolling.py": (
+                "class FingerScrollGesture:\n"
+                "    def active(self) -> bool:\n"
+                "        return True\n"
+            ),
+            "pkg/widgets/virtual_rows.py": (
+                "class RowDocumentStore:\n"
+                "    def clear_store(self) -> None:\n"
+                "        return None\n\n"
+                "class RowDocumentDelegate(RowDocumentStore):\n"
+                "    def extent(self, width: int) -> int:\n"
+                "        return width\n"
+            ),
+            "pkg/widgets/split_rows.py": (
+                "class SplitDelegate:\n"
+                "    def extent(self, width: int) -> int:\n"
+                "        return width\n\n"
+                "class DetachedSplitDelegate(SplitDelegate):\n"
+                "    def extent(self, width: int) -> int:\n"
+                "        return width + 1\n"
+            ),
+        },
+    )
+    hoist_index = _HeadClassFamilyIndexHolder(hoist_modules).index()
+    non_branching_delta = ChangedCodeSizeDelta(
+        class_delta=2,
+        loc_delta=85,
+        ast_node_delta=210,
+        added_classes=(
+            ("pkg/android/finger_scrolling.py", "FingerScrollGesture", 1),
+            ("pkg/widgets/virtual_rows.py", "RowDocumentStore", 1),
+        ),
+    )
+    local_type_cleanup = _low_mdl_finding(
+        "pkg/widgets/virtual_rows.py",
+        "RowDocumentDelegate.extent",
+        pattern_id=PatternId.TYPE_LINEAGE,
+        detector_id="own_type_test",
+    )
+    assert (
+        detect_uncompressed_hierarchy_split(
+            non_branching_delta,
+            (local_type_cleanup,),
+            provenance=(hoist_index, tmp_path),
+        )
+        is None
+    )
+    gaming_on_root_mixin = _low_mdl_finding(
+        "pkg/widgets/virtual_rows.py",
+        "RowDocumentDelegate.extent",
+        pattern_id=PatternId.OWN_STATE_BRANCH_ANSWER,
+        detector_id="own_state_branch_answer",
+    )
+    gaming_rec = detect_uncompressed_hierarchy_split(
+        non_branching_delta,
+        (gaming_on_root_mixin,),
+        provenance=(hoist_index, tmp_path),
+    )
+    assert gaming_rec is not None
+    assert gaming_rec.rel_path == "pkg/widgets/virtual_rows.py"
+    assert gaming_rec.symbol == "RowDocumentStore"
+    assert gaming_rec.added_class_names == ("RowDocumentStore",)
+
+    branching_delta = ChangedCodeSizeDelta(
+        class_delta=2,
+        loc_delta=40,
+        ast_node_delta=120,
+        added_classes=(
+            ("pkg/android/finger_scrolling.py", "FingerScrollGesture", 1),
+            ("pkg/widgets/split_rows.py", "DetachedSplitDelegate", 5),
+        ),
+    )
+    branch_type_cleared = _low_mdl_finding(
+        "pkg/widgets/split_rows.py",
+        "SplitDelegate.extent",
+        pattern_id=PatternId.TYPE_LINEAGE,
+        detector_id="own_type_test",
+    )
+    branch_rec = detect_uncompressed_hierarchy_split(
+        branching_delta,
+        (branch_type_cleared,),
+        provenance=(hoist_index, tmp_path),
+    )
+    assert branch_rec is not None
+    assert branch_rec.rel_path == "pkg/widgets/split_rows.py"
+    assert branch_rec.line == 5
+    assert branch_rec.symbol == "DetachedSplitDelegate"
+    assert branch_rec.added_class_names == ("DetachedSplitDelegate",)
+
+    net_compressed = CrossRepoProdNetLoc(
+        primary_loc_delta=40,
+        sibling_deltas=(RepoProdLocDelta(repo_name="toad", added_lines=5, deleted_lines=68),),
+    )
+    assert (
+        detect_uncompressed_hierarchy_split(
+            branching_delta,
+            (branch_type_cleared,),
+            provenance=(hoist_index, tmp_path),
+            cross_repo_net_loc=net_compressed,
+        )
+        is None
+    )
 
 
 def test_86154_base_binding_fix_does_not_block_already_conforming_subclasses(
