@@ -69,7 +69,10 @@ def process_main() -> int:
             "--ignore-missing-imports",
             "--cache-dir",
             os.devnull,
-            str(package_dir),
+            "--exclude",
+            r"skills/nra-refactoring/(docs|examples)/",
+            "-p",
+            package_dir.name,
         ]
     )
     if mypy_code != 0:
