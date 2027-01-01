@@ -1,4 +1,4 @@
-"""Git diff-base structural ratchet gate for NominalRefactorAdvisor."""
+"""Git diff-base structural ratchet and compression gate for NominalRefactorAdvisor."""
 
 from __future__ import annotations
 
@@ -48,15 +48,23 @@ def _build_renamed_class_anchors(
             else:
                 b_decl = b_map[old_n]
                 b_mems = {m.name for m in getattr(b_decl, "members", ())}
-                b_line = int(getattr(b_decl, "start_line", 0))
+                b_line = int(
+                    getattr(b_decl, "lineno", getattr(b_decl, "start_line", 0))
+                )
                 candidates: list[tuple[int, str]] = []
                 for cand_n in added:
                     if cand_n in used_new:
                         continue
                     h_decl = h_map[cand_n]
                     h_mems = {m.name for m in getattr(h_decl, "members", ())}
-                    h_line = int(getattr(h_decl, "start_line", 0))
-                    if b_mems and h_mems and len(b_mems & h_mems) * 2 >= max(len(b_mems), len(h_mems)) or not b_mems and not h_mems and abs(h_line - b_line) <= 5:
+                    h_line = int(
+                        getattr(h_decl, "lineno", getattr(h_decl, "start_line", 0))
+                    )
+                    if (
+                        b_mems
+                        and h_mems
+                        and len(b_mems & h_mems) * 2 >= max(len(b_mems), len(h_mems))
+                    ) or (not b_mems and not h_mems and abs(h_line - b_line) <= 5):
                         candidates.append((abs(h_line - b_line), cand_n))
                 if len(candidates) == 1:
                     match = candidates[0][1]
@@ -69,6 +77,7 @@ def _build_renamed_class_anchors(
                     renamed[(rel_s, old_q)] = new_q
     return renamed
 
+
 def _extract_git_tree_to_dir(repo_root: Path, git_ref: str, dest_dir: Path) -> bool:
     proc = subprocess.run(
         ["git", "-C", str(repo_root), "archive", "--format=tar", git_ref],
@@ -79,8 +88,10 @@ def _extract_git_tree_to_dir(repo_root: Path, git_ref: str, dest_dir: Path) -> b
         return False
     with tarfile.open(fileobj=BytesIO(proc.stdout), mode="r:") as archive:
         safe_members = [
-            m for m in archive.getmembers()
-            if m.isfile() and (m.name.endswith(".py") or m.name.endswith("pyproject.toml"))
+            m
+            for m in archive.getmembers()
+            if m.isfile()
+            and (m.name.endswith(".py") or m.name.endswith("pyproject.toml"))
         ]
         archive.extractall(dest_dir, members=safe_members, filter="data")
     return True
@@ -95,11 +106,7 @@ def _changed_rel_paths(repo_root: Path, git_ref: str) -> set[str]:
     )
     if proc.returncode != 0:
         return set()
-    return {
-        ln.strip()
-        for ln in proc.stdout.splitlines()
-        if ln.strip().endswith(".py")
-    }
+    return {ln.strip() for ln in proc.stdout.splitlines() if ln.strip().endswith(".py")}
 
 
 def run_diff_gate(
@@ -108,11 +115,14 @@ def run_diff_gate(
     *,
     diff_base: str,
     fail_on_new: bool = False,
+    require_compression: bool = False,
     allow_zero_compression: bool = True,
+    class_complete: bool = False,
+    pattern_classes: frozenset[str] = frozenset(),
+    expect_zero: bool = False,
     sibling_roots: Sequence[Path] = (),
 ) -> tuple[int, str]:
-    """Compare working-tree structural findings against ``diff_base``."""
-    del allow_zero_compression
+    """Compare working-tree structural findings and class/LOC compression against ``diff_base``."""
     t0 = time.perf_counter()
     head_graph = ProgramGraph.build(
         repo_root,
@@ -120,14 +130,19 @@ def run_diff_gate(
         sibling_roots=sibling_roots,
     )
     t_head = time.perf_counter() - t0
-    head_findings = evaluate_all_laws(head_graph)
+    head_findings = [
+        f
+        for f in evaluate_all_laws(head_graph)
+        if not pattern_classes or f.pattern_id in pattern_classes
+    ]
 
     t1 = time.perf_counter()
     base_findings: list[Finding] = []
     base_rel_keys: set[tuple[str, str, str]] = set()
     base_classes = 0
     base_loc = 0
-    with tempfile.TemporaryDirectory(prefix="nra-diff-base-", dir="/dev/shm" if Path("/dev/shm").is_dir() else None) as tmp:
+    shm_dir = "/dev/shm" if Path("/dev/shm").is_dir() else None
+    with tempfile.TemporaryDirectory(prefix="nra-diff-base-", dir=shm_dir) as tmp:
         tmp_root = Path(tmp)
         if _extract_git_tree_to_dir(repo_root, diff_base, tmp_root):
             base_subtrees: list[Path] = []
@@ -143,9 +158,15 @@ def run_diff_gate(
                     subtrees=base_subtrees,
                     sibling_roots=sibling_roots,
                 )
-                base_findings = evaluate_all_laws(base_graph)
+                base_findings = [
+                    f
+                    for f in evaluate_all_laws(base_graph)
+                    if not pattern_classes or f.pattern_id in pattern_classes
+                ]
                 base_classes = sum(
-                    1 for q in base_graph.declarations if base_graph.is_writable_prod_class(q)
+                    1
+                    for q in base_graph.declarations
+                    if base_graph.is_writable_prod_class(q)
                 )
                 base_loc = sum(
                     m.line_count
@@ -171,20 +192,30 @@ def run_diff_gate(
                         elif "." in anchor:
                             head_p, tail_p = anchor.rsplit(".", 1)
                             if (rel_s, head_p) in renamed_anchors:
-                                mapped_anchor = f"{renamed_anchors[(rel_s, head_p)]}.{tail_p}"
+                                mapped_anchor = (
+                                    f"{renamed_anchors[(rel_s, head_p)]}.{tail_p}"
+                                )
                             elif head_p in global_fqn_renames:
                                 mapped_anchor = f"{global_fqn_renames[head_p]}.{tail_p}"
                         elif "::" in anchor:
                             head_p, tail_p = anchor.split("::", 1)
                             if (rel_s, head_p) in renamed_anchors:
-                                mapped_anchor = f"{renamed_anchors[(rel_s, head_p)]}::{tail_p}"
+                                mapped_anchor = (
+                                    f"{renamed_anchors[(rel_s, head_p)]}::{tail_p}"
+                                )
                             elif head_p in global_fqn_renames:
-                                mapped_anchor = f"{global_fqn_renames[head_p]}::{tail_p}"
+                                mapped_anchor = (
+                                    f"{global_fqn_renames[head_p]}::{tail_p}"
+                                )
                     base_rel_keys.add((f.pattern_id, rel_s, mapped_anchor))
     t_base = time.perf_counter() - t1
 
-    head_classes = sum(1 for q in head_graph.declarations if head_graph.is_writable_prod_class(q))
-    head_loc = sum(m.line_count for m in head_graph.modules if m.is_writable and not m.is_test)
+    head_classes = sum(
+        1 for q in head_graph.declarations if head_graph.is_writable_prod_class(q)
+    )
+    head_loc = sum(
+        m.line_count for m in head_graph.modules if m.is_writable and not m.is_test
+    )
 
     new_findings: list[Finding] = []
     unchanged_count = 0
@@ -200,7 +231,8 @@ def run_diff_gate(
         else:
             unchanged_count += 1
 
-    gone_count = len(base_rel_keys - head_rel_keys)
+    gone_keys = base_rel_keys - head_rel_keys
+    gone_count = len(gone_keys)
     wall = t_head + t_base
     cls_delta = head_classes - base_classes
     loc_delta = head_loc - base_loc
@@ -218,15 +250,54 @@ def run_diff_gate(
             f"net-LOC {loc_delta:+d} ({base_loc} -> {head_loc})"
         ),
     ]
+
+    exit_code = 0
+    if fail_on_new and new_findings:
+        exit_code = 1
     if new_findings:
         lines.append("")
         lines.append(f"## NEW ({len(new_findings)})")
         for f in new_findings:
             lines.append(f.format_line(repo_root))
+
+    if class_complete:
+        touched_patterns = {k[0] for k in gone_keys} | pattern_classes
+        incomplete = sorted(
+            {
+                f.pattern_id
+                for f in head_findings
+                if f.blocks_gate and f.pattern_id in touched_patterns
+            }
+        )
+        if incomplete:
+            exit_code = 1
+            lines.append("")
+            lines.append(
+                f"## INCOMPLETE PATTERN CLASSES ({', '.join(incomplete)} still have surviving findings)"
+            )
+
+    if expect_zero:
+        surviving = [f for f in head_findings if f.blocks_gate]
+        if surviving:
+            exit_code = 1
+            lines.append("")
+            lines.append(f"## EXPECT-ZERO FAILED ({len(surviving)} finding(s) remain)")
+
+    if (
+        require_compression
+        and not allow_zero_compression
+        and (cls_delta > 0 or (cls_delta == 0 and loc_delta >= 0))
+    ):
+        exit_code = 1
+        lines.append("")
+        lines.append(
+            f"## COMPRESSION GATE FAILED (classes {cls_delta:+d}, net-LOC {loc_delta:+d}; "
+            "pass --allow-zero-compression when zero structural compression is intentional)"
+        )
+
     lines.append("")
     lines.append(
         f"## SUMMARY (Structural NEW: {len(new_findings)} | "
         f"Type/Name Root Causes: 0 from 0 diagnostic(s))"
     )
-    exit_code = 1 if (fail_on_new and new_findings) else 0
     return exit_code, "\n".join(lines)

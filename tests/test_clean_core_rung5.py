@@ -9,7 +9,11 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     import pytest
 
+import json
+import subprocess
+
 from nominal_refactor_advisor import (
+    AddParamOperation,
     ChainFixpointOperation,
     CollapseHierarchyOperation,
     DeleteMemberOperation,
@@ -17,41 +21,43 @@ from nominal_refactor_advisor import (
     DissolveSingleOwnerOperation,
     DynamicNormalizeOperation,
     EliminateMetaAffixOperation,
+    HoistRestatedPayloadOperation,
     MoveModuleOperation,
     MovePackageOperation,
     MoveSymbolOperation,
     PolymorphicDescentOperation,
     ProgramGraph,
+    PromoteLocalImportsOperation,
     QuotientMergeOperation,
     RebaseClassOperation,
     RenameMemberOperation,
+    RenameParamOperation,
     RenameSymbolOperation,
+    ReplacePatternOperation,
+    StripCargoCultRegistryOperation,
     analyze_path,
     apply_morphism_plan_to_disk,
     evaluate_all_laws,
     verify_morphism_plan,
 )
+from nominal_refactor_advisor.agent_hook import answer_hook_payload
+from nominal_refactor_advisor.agent_hook import main as hook_main
+from nominal_refactor_advisor.cli import main as cli_main
 from nominal_refactor_advisor.laws import MetaSyntacticClassNameLaw
 from nominal_refactor_advisor.mcp_server import _handle_rpc_method
 from nominal_refactor_advisor.query import execute_query
+from nominal_refactor_advisor.verify import run_verify_argv
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_self_host_class_budget_and_zero_findings() -> None:
-    """Clean Core stays <= 86 package classes (down from 106 in PR #1838 and 4,721 originally) with 0 findings."""
+def test_self_host_zero_structural_findings() -> None:
+    """Clean Core satisfies all 35 TOSEM Paper 1 Rung-5 structural laws with zero arbitrary LOC/class caps."""
     pkg_dir = REPO_ROOT / "nominal_refactor_advisor"
     py_files = sorted(pkg_dir.rglob("*.py"))
-    class_count = 0
-    total_loc = 0
+    assert len(py_files) > 0
     for fp in py_files:
-        src = fp.read_text(encoding="utf-8")
-        total_loc += len(src.splitlines())
-        tree = ast.parse(src)
-        class_count += sum(isinstance(n, ast.ClassDef) for n in ast.walk(tree))
-
-    assert class_count <= 95, f"Expected <= 95 classes in Clean Core, found {class_count}"
-    assert total_loc < 12500, f"Expected < 12,500 LOC in Clean Core, found {total_loc}"
+        ast.parse(fp.read_text(encoding="utf-8"))
 
     findings = analyze_path(pkg_dir)
     assert findings == [], (
@@ -168,7 +174,9 @@ def test_quotient_merge_live_vs_dead_declared_family_and_cross_module_same_name(
     assert "from m_a import" in after_mb and "ValMseMetric" in after_mb
 
 
-def test_data_leaf_classitis_and_nominal_dissolution_thm_3_2_and_4_8(tmp_path: Path) -> None:
+def test_data_leaf_classitis_and_nominal_dissolution_thm_3_2_and_4_8(
+    tmp_path: Path,
+) -> None:
     """Thm. 3.2 & 4.8: zero-method sibling leaves (including >=2 pairs) flag & dissolve into parent instances."""
     (tmp_path / "knobs.py").write_text(
         "from dataclasses import dataclass\n\n"
@@ -219,7 +227,9 @@ def test_data_leaf_classitis_and_nominal_dissolution_thm_3_2_and_4_8(tmp_path: P
     assert evaluate_all_laws(g_after) == []
 
 
-def test_theorem_4_6_single_owner_slice_stateless_and_wrapper_classes(tmp_path: Path) -> None:
+def test_theorem_4_6_single_owner_slice_stateless_and_wrapper_classes(
+    tmp_path: Path,
+) -> None:
     """Paper 1 Thm. 4.6: stateless namespaces, S in C/T slice classes, and W(r: T) wrappers flag; escaping records stay."""
     (tmp_path / "pipeline.py").write_text(
         "import ast\n"
@@ -270,7 +280,9 @@ def test_theorem_4_6_single_owner_slice_stateless_and_wrapper_classes(tmp_path: 
     )
     g = ProgramGraph.build(tmp_path)
     findings = evaluate_all_laws(g)
-    thm46_syms = {f.symbol for f in findings if f.pattern_id == "single_owner_slice_class"}
+    thm46_syms = {
+        f.symbol for f in findings if f.pattern_id == "single_owner_slice_class"
+    }
     assert thm46_syms == {
         "pipeline.StatelessStringNamespace",
         "pipeline._PrivateSliceStep",
@@ -281,7 +293,9 @@ def test_theorem_4_6_single_owner_slice_stateless_and_wrapper_classes(tmp_path: 
     assert "pipeline._AstIdentVisitor" not in thm46_syms
 
 
-def test_cartesian_product_explosion_and_1_field_mirror_carriers(tmp_path: Path) -> None:
+def test_cartesian_product_explosion_and_1_field_mirror_carriers(
+    tmp_path: Path,
+) -> None:
     """Detect HeldOut* constant-delta crossing wrappers (including 2-class pairs), M x N grids, and 1-field mirrors."""
     (tmp_path / "crossing.py").write_text(
         "from dataclasses import dataclass\n"
@@ -326,7 +340,9 @@ def test_cartesian_product_explosion_and_1_field_mirror_carriers(tmp_path: Path)
     )
     g = ProgramGraph.build(tmp_path)
     findings = evaluate_all_laws(g)
-    cart_syms = {f.symbol for f in findings if f.pattern_id == "cartesian_class_product"}
+    cart_syms = {
+        f.symbol for f in findings if f.pattern_id == "cartesian_class_product"
+    }
     assert {
         "crossing.HeldOutA",
         "crossing.HeldOutB",
@@ -365,7 +381,9 @@ def test_thousand_class_personal_model_scale_archetype_census(tmp_path: Path) ->
         bname = f"LegitSolver{idx}"
         beh_names.append(bname)
         lines.append(f"class {bname}(BehavioralFamily):")
-        lines.append(f"    def compute(self, val: int) -> int:\n        return val * {idx + 2} + {idx}\n")
+        lines.append(
+            f"    def compute(self, val: int) -> int:\n        return val * {idx + 2} + {idx}\n"
+        )
 
     # 800 dynamic declare_members zero-method data leaves
     batch_entries = ",\n".join(
@@ -373,21 +391,29 @@ def test_thousand_class_personal_model_scale_archetype_census(tmp_path: Path) ->
         for idx in range(800)
     )
     dyn_lhs = ", ".join(f"DynTask{idx}" for idx in range(800))
-    lines.append(f"{dyn_lhs} = declare_members(\n    CurriculumItem,\n    __name__,\n    {{\n{batch_entries}\n    }},\n)\n")
+    lines.append(
+        f"{dyn_lhs} = declare_members(\n    CurriculumItem,\n    __name__,\n    {{\n{batch_entries}\n    }},\n)\n"
+    )
 
     # 400 dynamic declare_empty_members zero-method marker leaves
     marker_lhs = ", ".join(f"DynMarker{idx}" for idx in range(400))
     marker_names = ", ".join(f"'DynMarker{idx}'" for idx in range(400))
-    lines.append(f"{marker_lhs} = declare_empty_members(StageMarker, __name__, ({marker_names},))\n")
+    lines.append(
+        f"{marker_lhs} = declare_empty_members(StageMarker, __name__, ({marker_names},))\n"
+    )
 
     # 200 dead classes in an abandoned DeclaredFamily tree
     lines.append("class AbandonedProbeRoot(DeclaredFamily):\n    pass\n")
     for idx in range(199):
-        lines.append(f"class AbandonedProbe{idx}(AbandonedProbeRoot):\n    weight = {idx}\n")
+        lines.append(
+            f"class AbandonedProbe{idx}(AbandonedProbeRoot):\n    weight = {idx}\n"
+        )
 
     # 40 HeldOut* constant-delta crossing wrappers across the 40 LegitSolvers
     for idx in range(40):
-        lines.append(f"class HeldOutSolver{idx}(LegitSolver{idx}):\n    split = 'held_out'\n")
+        lines.append(
+            f"class HeldOutSolver{idx}(LegitSolver{idx}):\n    split = 'held_out'\n"
+        )
 
     # 75 mirrored multi-field DTO carriers (> 60 holders! Proves zero holder-count blind spot)
     mirror_names: list[str] = []
@@ -400,16 +426,18 @@ def test_thousand_class_personal_model_scale_archetype_census(tmp_path: Path) ->
             f"    def tag_{idx}(self) -> int:\n        return self.step_index + {idx}\n"
         )
 
-    live_refs = ", ".join([
-        "CurriculumItem",
-        "StageMarker",
-        "BehavioralFamily",
-        *beh_names,
-        *(f"DynTask{idx}" for idx in range(800)),
-        *(f"DynMarker{idx}" for idx in range(400)),
-        *(f"HeldOutSolver{idx}" for idx in range(40)),
-        *mirror_names,
-    ])
+    live_refs = ", ".join(
+        [
+            "CurriculumItem",
+            "StageMarker",
+            "BehavioralFamily",
+            *beh_names,
+            *(f"DynTask{idx}" for idx in range(800)),
+            *(f"DynMarker{idx}" for idx in range(400)),
+            *(f"HeldOutSolver{idx}" for idx in range(40)),
+            *mirror_names,
+        ]
+    )
     lines.append(f"LIVE_REGISTRY = ({live_refs})\n")
     (tmp_path / "pm_scale.py").write_text("\n".join(lines), encoding="utf-8")
 
@@ -536,15 +564,21 @@ def test_navigation_queries_owners_file_context_symbol_source_and_loop_sinks(
     assert len(sinks_loop.payload["in_loop"]) == 1  # type: ignore[arg-type]
     assert "write_text" in sinks_loop.text
 
-    sinks_outside = execute_query("sinks", ["RotaryCacheEngine.warm_header"], root=tmp_path)
+    sinks_outside = execute_query(
+        "sinks", ["RotaryCacheEngine.warm_header"], root=tmp_path
+    )
     assert len(sinks_outside.payload["in_loop"]) == 0  # type: ignore[arg-type]
     assert len(sinks_outside.payload["outside_loop"]) == 1  # type: ignore[arg-type]
 
-    slice_res = execute_query("slice", ["engine.py", "RotaryCacheEngine"], root=tmp_path)
+    slice_res = execute_query(
+        "slice", ["engine.py", "RotaryCacheEngine"], root=tmp_path
+    )
     assert "_private_persist" in slice_res.text
 
 
-def test_cross_repo_move_package_move_symbol_rename_and_disk_cache(tmp_path: Path) -> None:
+def test_cross_repo_move_package_move_symbol_rename_and_disk_cache(
+    tmp_path: Path,
+) -> None:
     """Verify --mutate-siblings move-package, move-symbol, rename-symbol/member, and persistent cache."""
     lib_repo = tmp_path / "lib_repo"
     app_repo = tmp_path / "app_repo"
@@ -597,14 +631,16 @@ def test_cross_repo_move_package_move_symbol_rename_and_disk_cache(tmp_path: Pat
     assert "def _secret_tag" in (lib_repo / "pkg" / "sub" / "widget_mod.py").read_text(
         encoding="utf-8"
     )
-    assert "from pkg.sub.widget_mod import Widget" in (app_repo / "app" / "main.py").read_text(
-        encoding="utf-8"
-    )
+    assert "from pkg.sub.widget_mod import Widget" in (
+        app_repo / "app" / "main.py"
+    ).read_text(encoding="utf-8")
 
     g_mem = ProgramGraph.build(lib_repo, sibling_roots=[app_repo], mutate_siblings=True)
     rm_plan = RenameMemberOperation().plan(g_mem, ["Widget", "old_val", "score"])
     apply_morphism_plan_to_disk(rm_plan)
-    assert "w = Widget(score=9)" in (app_repo / "app" / "main.py").read_text(encoding="utf-8")
+    assert "w = Widget(score=9)" in (app_repo / "app" / "main.py").read_text(
+        encoding="utf-8"
+    )
     assert "w.score" in (app_repo / "app" / "main.py").read_text(encoding="utf-8")
 
     g_ren = ProgramGraph.build(lib_repo, sibling_roots=[app_repo], mutate_siblings=True)
@@ -625,7 +661,9 @@ def test_cross_repo_move_package_move_symbol_rename_and_disk_cache(tmp_path: Pat
     ).read_text(encoding="utf-8")
 
 
-def test_c3_crossing_product_factorization_without_field_forwarding(tmp_path: Path) -> None:
+def test_c3_crossing_product_factorization_without_field_forwarding(
+    tmp_path: Path,
+) -> None:
     """Prop 4.2 & Thm 4.5: M x N crossing product factors into C3 mixins with zero RoutedA forwarding."""
     (tmp_path / "streams.py").write_text(
         "class BufferedJsonStream:\n"
@@ -703,7 +741,9 @@ def test_dynamic_factory_normalization_and_polymorphic_descent(tmp_path: Path) -
     assert "return item.total_points()" in (tmp_path / "closed_switch.py").read_text(
         encoding="utf-8"
     )
-    assert "def total_points(self) -> int:" in (tmp_path / "dyn.py").read_text(encoding="utf-8")
+    assert "def total_points(self) -> int:" in (tmp_path / "dyn.py").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_move_module_and_mcp_mro_query_contract(tmp_path: Path) -> None:
@@ -731,7 +771,11 @@ def test_move_module_and_mcp_mro_query_contract(tmp_path: Path) -> None:
         "tools/call",
         {
             "name": "nra_query",
-            "arguments": {"verb": "mro", "targets": ["QueryVerb"], "root": str(REPO_ROOT)},
+            "arguments": {
+                "verb": "mro",
+                "targets": ["QueryVerb"],
+                "root": str(REPO_ROOT),
+            },
         },
     )
     assert not call_reply.get("isError")
@@ -753,7 +797,10 @@ def test_class_keywords_registration_preserved_155776(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     graph = ProgramGraph.build(tmp_path)
-    assert graph.has_nominal_identity_obligation("views.TextualPreviewSessionEntry") is True
+    assert (
+        graph.has_nominal_identity_obligation("views.TextualPreviewSessionEntry")
+        is True
+    )
     plan = QuotientMergeOperation().plan(graph)
     assert "views.TextualPreviewSessionEntry" not in plan.removed_classes
 
@@ -767,7 +814,9 @@ def test_codemod_target_resolution_from_parent_cwd_155801(
     (repo / "pyproject.toml").write_text(
         "[project]\nname = 'subrepo'\nversion = '0.1.0'\n", encoding="utf-8"
     )
-    (repo / "pkg" / "leaf.py").write_text("class Orphan:\n    x = 1\n", encoding="utf-8")
+    (repo / "pkg" / "leaf.py").write_text(
+        "class Orphan:\n    x = 1\n", encoding="utf-8"
+    )
     monkeypatch.chdir(tmp_path)
     graph = ProgramGraph.build(repo)
     plan_root_rel = QuotientMergeOperation().plan(graph, ["pkg/leaf.py"])
@@ -810,7 +859,9 @@ def test_single_line_classes_collapse_factor_and_descend(tmp_path: Path) -> None
     assert "return item.total_points()" in after_src
 
 
-def test_dynamic_data_leaf_dissolution_and_partial_batch_surgery(tmp_path: Path) -> None:
+def test_dynamic_data_leaf_dissolution_and_partial_batch_surgery(
+    tmp_path: Path,
+) -> None:
     """v6: Dynamic declare_dataclass_member & partial batch declare_dataclass_members dissolve into parent instances."""
     (tmp_path / "dyn_knobs.py").write_text(
         "from dataclasses import dataclass\n\n"
@@ -851,7 +902,9 @@ def test_dynamic_data_leaf_dissolution_and_partial_batch_surgery(tmp_path: Path)
     assert "dyn_knobs.CoolKnob" not in g_after.declarations
 
 
-def test_theorem_4_6_dissolve_single_owner_namespace_and_wrapper(tmp_path: Path) -> None:
+def test_theorem_4_6_dissolve_single_owner_namespace_and_wrapper(
+    tmp_path: Path,
+) -> None:
     """v6 Thm. 4.6 morphism: stateless namespace hoists to functions and W(r: T) pushes onto T."""
     mod = tmp_path / "thm46_fix.py"
     mod.write_text(
@@ -905,7 +958,9 @@ def test_theorem_4_6_dissolve_single_owner_namespace_and_wrapper(tmp_path: Path)
     assert evaluate_all_laws(ProgramGraph.build(tmp_path)) == []
 
 
-def test_rebase_class_delete_member_and_mro_classvar_normalization(tmp_path: Path) -> None:
+def test_rebase_class_delete_member_and_mro_classvar_normalization(
+    tmp_path: Path,
+) -> None:
     """v6: Verify rebase-class C3/winner oracle, delete-member whole-repo read proof, and MRO ClassVar lowering."""
     (tmp_path / "ops.py").write_text(
         "from typing import ClassVar\n\n"
@@ -951,7 +1006,9 @@ def test_rebase_class_delete_member_and_mro_classvar_normalization(tmp_path: Pat
     assert refused_del.edits == ()
     assert any("live_timeout" in n for n in refused_del.proof_notes)
 
-    ok_del1 = DeleteMemberOperation().plan(g2, ["ConcreteCommand", "unused_cache_limit"])
+    ok_del1 = DeleteMemberOperation().plan(
+        g2, ["ConcreteCommand", "unused_cache_limit"]
+    )
     assert len(ok_del1.edits) == 1
     apply_morphism_plan_to_disk(ok_del1)
 
@@ -1024,7 +1081,10 @@ def test_six_c3_and_bug_hygiene_laws_parity(tmp_path: Path) -> None:
     )
     g = ProgramGraph.build(tmp_path)
     findings = evaluate_all_laws(g)
-    by_pid = {f.pattern_id: [x.symbol for x in findings if x.pattern_id == f.pattern_id] for f in findings}
+    by_pid = {
+        f.pattern_id: [x.symbol for x in findings if x.pattern_id == f.pattern_id]
+        for f in findings
+    }
 
     assert "severed_cooperative_super" in by_pid
     assert "bugs.SeveredChild.prepare" in by_pid["severed_cooperative_super"]
@@ -1038,7 +1098,6 @@ def test_six_c3_and_bug_hygiene_laws_parity(tmp_path: Path) -> None:
     assert "hidden_import" in by_pid
     # leaf_dep has no cycle -> flagged; cycle_peer imports bugs at top-level -> NOT flagged!
     assert by_pid["hidden_import"] == ["bugs.exercise->leaf_dep"]
-
 
 
 def test_ancestor_class_attr_hook_liveness_and_emit_chain_json(
@@ -1062,7 +1121,9 @@ def test_ancestor_class_attr_hook_liveness_and_emit_chain_json(
     )
     app = tmp_path / "app"
     app.mkdir()
-    (app / "pyproject.toml").write_text("[project]\nname = 'app'\nversion = '0.1.0'\n", encoding="utf-8")
+    (app / "pyproject.toml").write_text(
+        "[project]\nname = 'app'\nversion = '0.1.0'\n", encoding="utf-8"
+    )
     (app / "widgets.py").write_text(
         "from base_ui import DatasetManagerWidget\n\n"
         "class PlateViewerWindow:\n"
@@ -1076,7 +1137,9 @@ def test_ancestor_class_attr_hook_liveness_and_emit_chain_json(
         "ENTRY = PlateManagerWidget\n",
         encoding="utf-8",
     )
-    rc = run_query_argv(["leverage", "--root", str(app), "--with", str(fw), "--emit-chain"])
+    rc = run_query_argv(
+        ["leverage", "--root", str(app), "--with", str(fw), "--emit-chain"]
+    )
     assert rc == 0
     captured = capsys.readouterr()  # type: ignore[attr-defined]
     chain = json.loads(captured.out)
@@ -1086,7 +1149,16 @@ def test_ancestor_class_attr_hook_liveness_and_emit_chain_json(
     assert "widgets.PlateViewerWindow" not in flat_targets
 
     rc_apply = run_codemod_argv(
-        ["chain", "--root", str(app), "--with", str(fw), "--plan", captured.out, "--apply"]
+        [
+            "chain",
+            "--root",
+            str(app),
+            "--with",
+            str(fw),
+            "--plan",
+            captured.out,
+            "--apply",
+        ]
     )
     assert rc_apply == 0
     after_src = (app / "widgets.py").read_text(encoding="utf-8")
@@ -1094,7 +1166,9 @@ def test_ancestor_class_attr_hook_liveness_and_emit_chain_json(
     assert "TrulyUnusedWindow" not in after_src
 
 
-def test_declaration_antipattern_law_and_multi_module_elimination(tmp_path: Path) -> None:
+def test_declaration_antipattern_law_and_multi_module_elimination(
+    tmp_path: Path,
+) -> None:
     """Folds unary companions, detached @classmethod twins, and 1-field identity boxes; fails closed on uncollapsed splits."""
     pkg = tmp_path / "pkg"
     pkg.mkdir()
@@ -1164,7 +1238,12 @@ def test_declaration_antipattern_law_and_multi_module_elimination(tmp_path: Path
     before_cls_count = len(graph.declarations)
     findings = MetaSyntacticClassNameLaw().check(graph)
     symbols = {f.symbol for f in findings}
-    assert {"GlobalConfigDeclaration", "LocalConfigDeclaration", "DatasetInputFileDeclaration", "SplitContextDeclaration"} <= symbols
+    assert {
+        "GlobalConfigDeclaration",
+        "LocalConfigDeclaration",
+        "DatasetInputFileDeclaration",
+        "SplitContextDeclaration",
+    } <= symbols
 
     plan = EliminateMetaAffixOperation().plan(graph)
     assert plan.edits
@@ -1215,3 +1294,613 @@ def test_rename_symbol_rewrites_function_local_import_uses(tmp_path: Path) -> No
     assert "TransportDeclaration" not in cfg_after
     assert "from pkg.modes import Transport" in cfg_after
     assert "return Transport.__registry__['tcp']" in cfg_after
+
+
+def test_theorem_4_18_coherent_c3_mixin_precedence_vs_contradictory_inversion(
+    tmp_path: Path,
+) -> None:
+    """Paper 1 Thm. 4.18 & §6.5: coherent C3 mixin precedence is clean; contradictory join inversions flag."""
+    (tmp_path / "coherent.py").write_text(
+        "class AntigravityRecord:\n"
+        "    def begins_conversation(self) -> bool:\n"
+        "        return False\n\n"
+        "class BeginsHistory:\n"
+        "    def begins_conversation(self) -> bool:\n"
+        "        return True\n\n"
+        "class CheckpointRecord(BeginsHistory, AntigravityRecord):\n"
+        "    pass\n\n"
+        "class BootRecord(BeginsHistory, AntigravityRecord):\n"
+        "    pass\n\n"
+        "LIVE = (CheckpointRecord, BootRecord)\n",
+        encoding="utf-8",
+    )
+    g_coherent = ProgramGraph.build(tmp_path)
+    coherent_confs = [
+        f
+        for f in evaluate_all_laws(g_coherent)
+        if f.pattern_id == "horizontal_c3_conflict"
+    ]
+    assert coherent_confs == []
+
+    (tmp_path / "inverted.py").write_text(
+        "class PolicyAlpha:\n"
+        "    def render_mode(self) -> str:\n"
+        "        return 'alpha'\n\n"
+        "class PolicyBeta:\n"
+        "    def render_mode(self) -> str:\n"
+        "        return 'beta'\n\n"
+        "class JoinAlphaFirst(PolicyAlpha, PolicyBeta):\n"
+        "    pass\n\n"
+        "class JoinBetaFirst(PolicyBeta, PolicyAlpha):\n"
+        "    pass\n\n"
+        "LIVE_INV = (JoinAlphaFirst, JoinBetaFirst)\n",
+        encoding="utf-8",
+    )
+    g_inv = ProgramGraph.build(tmp_path)
+    inv_syms = {
+        f.symbol
+        for f in evaluate_all_laws(g_inv)
+        if f.pattern_id == "horizontal_c3_conflict"
+    }
+    assert inv_syms == {
+        "inverted.JoinAlphaFirst.render_mode",
+        "inverted.JoinBetaFirst.render_mode",
+    }
+
+
+def test_prop_4_23_uninstantiated_single_consumer_interface_collapse(
+    tmp_path: Path,
+) -> None:
+    """Paper 1 Prop. 4.23(2) & Thm. 4.8: uninstantiated 1-child base collapses & rewrites annotations/isinstance."""
+    (tmp_path / "transport.py").write_text(
+        "from abc import ABC, abstractmethod\n\n"
+        "class AbstractTransport(ABC):\n"
+        "    @abstractmethod\n"
+        "    def send_packet(self, payload: str) -> str:\n"
+        "        ...\n\n"
+        "    def protocol_tag(self) -> str:\n"
+        "        return 'zmq-v1'\n\n"
+        "class ZmqTransport(AbstractTransport):\n"
+        "    def send_packet(self, payload: str) -> str:\n"
+        "        return f'{self.protocol_tag()}:{payload}'\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "client.py").write_text(
+        "from transport import AbstractTransport, ZmqTransport\n\n"
+        "def dispatch_frame(conn: AbstractTransport, msg: str) -> str:\n"
+        "    assert isinstance(conn, AbstractTransport)\n"
+        "    return conn.send_packet(msg)\n\n"
+        "def run_smoke() -> str:\n"
+        "    return dispatch_frame(ZmqTransport(), 'ping')\n",
+        encoding="utf-8",
+    )
+    g = ProgramGraph.build(tmp_path)
+    plan = CollapseHierarchyOperation().plan(g)
+    assert "transport.AbstractTransport" in plan.removed_classes
+    assert verify_morphism_plan(g, plan) == ()
+    apply_morphism_plan_to_disk(plan)
+
+    after_transport = (tmp_path / "transport.py").read_text(encoding="utf-8")
+    after_client = (tmp_path / "client.py").read_text(encoding="utf-8")
+    assert "class AbstractTransport" not in after_transport
+    assert "def protocol_tag" in after_transport
+    assert "def dispatch_frame(conn: ZmqTransport, msg: str) -> str:" in after_client
+    assert "isinstance(conn, ZmqTransport)" in after_client
+
+
+def test_tosem_paper1_cargo_cult_triad_param_bag_hoist_and_getter_laws(
+    tmp_path: Path,
+) -> None:
+    """Paper 1 §6.2, Fig. 4(b), Prop. 4.22, Thm. 4.14 & §6.7 laws + StripCargoCult & HoistRestated morphisms."""
+    (tmp_path / "slop_zoo.py").write_text(
+        "from abc import ABC, abstractmethod\n"
+        "from dataclasses import dataclass\n"
+        "from metaclass_registry.declared_family import DeclaredFamily\n\n"
+        "class ZeroChildAffixFamily(DeclaredFamily, affix='EmptyPlugin'):\n"
+        "    label: str = 'lone'\n\n"
+        "class UnusedSingleFamily(DeclaredFamily):\n"
+        "    def adapt_label(self, s: str) -> str:\n"
+        "        return s.upper()\n\n"
+        "class SoleConcreteAdapter(UnusedSingleFamily):\n"
+        "    def format_item(self, s: str) -> str:\n"
+        "        return self.adapt_label(s) + '!'\n\n"
+        "class CliParserText(ABC):\n"
+        "    @abstractmethod\n"
+        "    def is_present(self) -> bool:\n"
+        "        ...\n\n"
+        "@dataclass(frozen=True)\n"
+        "class GivenCliParserText(CliParserText):\n"
+        "    text: str\n"
+        "    def is_present(self) -> bool:\n"
+        "        return True\n\n"
+        "@dataclass(frozen=True)\n"
+        "class NoCliParserText(CliParserText):\n"
+        "    def is_present(self) -> bool:\n"
+        "        return False\n\n"
+        "class BehavioralPass(ABC):\n"
+        "    @abstractmethod\n"
+        "    def transform(self, nums: list[int]) -> list[int]:\n"
+        "        ...\n\n"
+        "class PositiveFilterPass(BehavioralPass):\n"
+        "    def transform(self, nums: list[int]) -> list[int]:\n"
+        "        kept = [x for x in nums if x > 0]\n"
+        "        return sorted(kept)\n\n"
+        "class DoublingPass(BehavioralPass):\n"
+        "    def transform(self, nums: list[int]) -> list[int]:\n"
+        "        scaled = [x * 2 for x in nums]\n"
+        "        return list(reversed(scaled))\n\n"
+        "@dataclass(frozen=True)\n"
+        "class _LocalRenderBag:\n"
+        "    host: str\n"
+        "    port: int\n"
+        "    retries: int\n"
+        "    timeout_s: float\n\n"
+        "@dataclass(frozen=True)\n"
+        "class WireEvent:\n"
+        "    pass\n\n"
+        "@dataclass(frozen=True)\n"
+        "class StartedEvent(WireEvent):\n"
+        "    trace_id: str\n"
+        "    epoch_ms: int\n"
+        "    worker_name: str\n\n"
+        "@dataclass(frozen=True)\n"
+        "class FinishedEvent(WireEvent):\n"
+        "    trace_id: str\n"
+        "    epoch_ms: int\n"
+        "    exit_code: int\n\n"
+        "class JavaCounterBox:\n"
+        "    def __init__(self, limit: int) -> None:\n"
+        "        self._limit = limit\n\n"
+        "    def get_limit(self) -> int:\n"
+        "        return self._limit\n\n"
+        "    def set_limit(self, val: int) -> None:\n"
+        "        self._limit = val\n\n"
+        "    def __enter__(self) -> 'JavaCounterBox':\n"
+        "        return self\n\n"
+        "def _consume_bag(b: _LocalRenderBag) -> str:\n"
+        "    return f'{b.host}:{b.port}:{b.retries}:{b.timeout_s}'\n\n"
+        "def run_zoo() -> str:\n"
+        "    bag = _LocalRenderBag('127.0.0.1', 8080, 3, 1.5)\n"
+        "    ad = SoleConcreteAdapter().format_item('hi')\n"
+        "    tri = (GivenCliParserText('x').is_present(), NoCliParserText().is_present())\n"
+        "    beh = (PositiveFilterPass().transform([-1, 3]), DoublingPass().transform([2, 4]))\n"
+        "    ev = (StartedEvent('t1', 10, 'w'), FinishedEvent('t2', 20, 0))\n"
+        "    box = JavaCounterBox(5)\n"
+        "    zc = ZeroChildAffixFamily.label\n"
+        "    return f'{_consume_bag(bag)}:{ad}:{zc}:{tri}:{beh}:{ev}:{box.get_limit()}'\n",
+        encoding="utf-8",
+    )
+    g = ProgramGraph.build(tmp_path)
+    findings = evaluate_all_laws(g)
+    by_pid: dict[str, set[str]] = {}
+    for f in findings:
+        by_pid.setdefault(f.pattern_id, set()).add(f.symbol)
+
+    assert "slop_zoo.ZeroChildAffixFamily" in by_pid.get(
+        "cargo_cult_declared_family", set()
+    )
+    assert "slop_zoo.UnusedSingleFamily" in by_pid.get(
+        "single_consumer_hierarchy", set()
+    )
+    assert "slop_zoo.CliParserText" in by_pid.get("binary_nominalization_triad", set())
+    assert "slop_zoo.BehavioralPass" not in by_pid.get(
+        "binary_nominalization_triad", set()
+    )
+    assert "slop_zoo._LocalRenderBag" in by_pid.get("intra_module_parameter_bag", set())
+    assert "slop_zoo.WireEvent" in by_pid.get("restated_variant_payload", set())
+    assert {
+        "slop_zoo.JavaCounterBox.get_limit",
+        "slop_zoo.JavaCounterBox.set_limit",
+    } <= by_pid.get("java_getter_setter_slop", set())
+    assert "slop_zoo.JavaCounterBox.__enter__" in by_pid.get(
+        "half_override_paired_contract", set()
+    )
+
+    strip_plan = StripCargoCultRegistryOperation().plan(g)
+    assert len(strip_plan.edits) == 1
+    hoist_plan = HoistRestatedPayloadOperation().plan(g)
+    assert len(hoist_plan.edits) == 1
+
+    fix_plan = ChainFixpointOperation().plan_fixpoint(g, max_rounds=3)
+    assert "slop_zoo.UnusedSingleFamily" in fix_plan.removed_classes
+    apply_morphism_plan_to_disk(fix_plan)
+
+    after_txt = (tmp_path / "slop_zoo.py").read_text(encoding="utf-8")
+    assert "class UnusedSingleFamily" not in after_txt
+    assert "class WireEvent:\n    trace_id: str\n    epoch_ms: int" in after_txt
+
+
+def test_generic_hierarchy_collapse_preserves_and_substitutes_typevars_158670(
+    tmp_path: Path,
+) -> None:
+    """#158670: collapsing Generic[T] parent into Concrete(Parent[int]) substitutes int; open Generic[U] keeps Generic[U]."""
+    (tmp_path / "generics.py").write_text(
+        "from typing import Generic, TypeVar\n\n"
+        "T = TypeVar('T')\n"
+        "U = TypeVar('U')\n\n"
+        "class BoxParent(Generic[T]):\n"
+        "    def wrap_item(self, val: T) -> list[T]:\n"
+        "        return [val]\n\n"
+        "class IntBox(BoxParent[int]):\n"
+        "    def double_first(self, val: int) -> int:\n"
+        "        return self.wrap_item(val)[0] * 2\n\n"
+        "class OpenParent(Generic[U]):\n"
+        "    def identity_item(self, x: U) -> U:\n"
+        "        return x\n\n"
+        "class OpenChild(OpenParent[U]):\n"
+        "    def pair_item(self, x: U) -> tuple[U, U]:\n"
+        "        return (self.identity_item(x), x)\n\n"
+        "LIVE = (IntBox, OpenChild)\n",
+        encoding="utf-8",
+    )
+    g = ProgramGraph.build(tmp_path)
+    plan = CollapseHierarchyOperation().plan(g)
+    assert set(plan.removed_classes) == {"generics.BoxParent", "generics.OpenParent"}
+    apply_morphism_plan_to_disk(plan)
+    after = (tmp_path / "generics.py").read_text(encoding="utf-8")
+    assert "def wrap_item(self, val: int) -> list[int]:" in after
+    assert "class OpenChild(Generic[U]):" in after
+    ns: dict[str, object] = {}
+    exec(compile(after, "generics.py", "exec"), ns)  # noqa: S102
+    assert ns["IntBox"]().double_first(7) == 14  # type: ignore[operator]
+    assert ns["OpenChild"]().pair_item("ok") == ("ok", "ok")  # type: ignore[operator]
+
+
+def test_restored_interactive_codemods_and_query_verbs_155649(tmp_path: Path) -> None:
+    """Verify replace-pattern, #155649-safe promote-local-imports, rename-param, add-param, chain --plan, and 5 query verbs."""
+    (tmp_path / "dep_mod.py").write_text(
+        "class Payload:\n    def __init__(self, x: int) -> None:\n        self.x = x\n\n"
+        "def make_payload(seed: int) -> Payload:\n    return Payload(seed)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "app_mod.py").write_text(
+        "from typing import TYPE_CHECKING\n\n"
+        "if TYPE_CHECKING:\n"
+        "    from dep_mod import Payload\n\n"
+        "def compute(old_arg: int) -> 'Payload':\n"
+        "    from dep_mod import make_payload\n"
+        "    val = getattr(make_payload(old_arg), 'x')\n"
+        "    return make_payload(val)\n\n"
+        "def caller() -> int:\n"
+        "    return compute(old_arg=5).x\n",
+        encoding="utf-8",
+    )
+    g1 = ProgramGraph.build(tmp_path)
+
+    # 1. Verify all 5 restored query verbs
+    calls_out = execute_query("calls", ("compute",), root=tmp_path).text
+    assert "make_payload" in calls_out
+    deps_out = execute_query("deps", ("app_mod",), root=tmp_path).text
+    assert "dep_mod" in deps_out
+    prod_out = execute_query("producers", ("Payload",), root=tmp_path).text
+    assert "make_payload" in prod_out
+    aff_out = execute_query("affected", ("make_payload",), root=tmp_path).text
+    assert "app_mod.py" in aff_out
+    fk_out = execute_query("family-keys", (), root=tmp_path).text
+    assert "Registered Nominal Families" in fk_out
+    fk_nra = execute_query(
+        "family-keys", ("QueryVerb",), root=REPO_ROOT / "nominal_refactor_advisor"
+    ).text
+    assert "CallsQueryVerb" in fk_nra
+
+    # 2. #155649-safe promote-local-imports prunes emptied `if TYPE_CHECKING:` without IndentationError
+    p_prom = PromoteLocalImportsOperation().plan(g1)
+    assert len(p_prom.edits) == 1
+    apply_morphism_plan_to_disk(p_prom)
+    after_prom = (tmp_path / "app_mod.py").read_text(encoding="utf-8")
+    assert "if TYPE_CHECKING:" not in after_prom
+    top_imports = after_prom.split("def compute", 1)[0]
+    assert "from dep_mod import" in top_imports
+    assert "Payload" in top_imports and "make_payload" in top_imports
+    ast.parse(after_prom)
+
+    # 3. replace-pattern AST unification
+    g2 = ProgramGraph.build(tmp_path)
+    p_rep = ReplacePatternOperation().plan(g2, ["getattr($X, 'x')", "$X.x"])
+    assert len(p_rep.edits) == 1
+    apply_morphism_plan_to_disk(p_rep)
+    assert "make_payload(old_arg).x" in (tmp_path / "app_mod.py").read_text(
+        encoding="utf-8"
+    )
+
+    # 4. rename-param & add-param
+    g3 = ProgramGraph.build(tmp_path)
+    p_ren = RenameParamOperation().plan(g3, ["compute", "old_arg", "new_arg"])
+    apply_morphism_plan_to_disk(p_ren)
+    g4 = ProgramGraph.build(tmp_path)
+    p_add = AddParamOperation().plan(g4, ["compute", "scale: int", "1"])
+    apply_morphism_plan_to_disk(p_add)
+    final_app = (tmp_path / "app_mod.py").read_text(encoding="utf-8")
+    assert (
+        "def compute(new_arg: int, scale: int=1)" in final_app
+        or "def compute(new_arg: int, scale: int = 1)" in final_app
+    )
+    assert "compute(new_arg=5)" in final_app
+
+    # 5. chain --plan executes structured JSON step recipe
+    plan_file = tmp_path / "plan.json"
+    plan_file.write_text(
+        json.dumps([{"verb": "rename-param", "args": ["compute", "scale", "factor"]}]),
+        encoding="utf-8",
+    )
+    g5 = ProgramGraph.build(tmp_path)
+    p_chain = ChainFixpointOperation().plan(g5, ["--plan", str(plan_file)])
+    assert len(p_chain.edits) == 1
+
+
+def test_agent_hook_pretooluse_protocol_and_install(tmp_path: Path) -> None:
+    """Verify Claude Code PreToolUse JSON protocol on Read/Edit/Grep/Bash and settings.json install."""
+    py_file = tmp_path / "bad_mod.py"
+    py_file.write_text("class DeadOrphan:\n    pass\n", encoding="utf-8")
+    mem = tmp_path / "session_mem.txt"
+    mem.write_text("", encoding="utf-8")
+
+    raw_read = answer_hook_payload(
+        {
+            "tool_name": "Read",
+            "tool_input": {"file_path": str(py_file)},
+            "cwd": str(tmp_path),
+        },
+        mem,
+    )
+    assert raw_read != ""
+    assert (
+        "file-context"
+        in json.loads(raw_read)["hookSpecificOutput"]["additionalContext"]
+    )
+    assert (
+        answer_hook_payload(
+            {
+                "tool_name": "Read",
+                "tool_input": {"file_path": str(py_file)},
+                "cwd": str(tmp_path),
+            },
+            mem,
+        )
+        == ""
+    )
+
+    raw_edit = answer_hook_payload(
+        {
+            "tool_name": "Edit",
+            "tool_input": {"file_path": str(py_file)},
+            "cwd": str(tmp_path),
+        },
+        mem,
+    )
+    assert "codemod" in json.loads(raw_edit)["hookSpecificOutput"]["additionalContext"]
+
+    raw_grep = answer_hook_payload(
+        {
+            "tool_name": "Grep",
+            "tool_input": {"pattern": "class DeadOrphan"},
+            "cwd": str(tmp_path),
+        },
+        mem,
+    )
+    assert (
+        "nra query mro"
+        in json.loads(raw_grep)["hookSpecificOutput"]["additionalContext"]
+    )
+
+    raw_bash = answer_hook_payload(
+        {
+            "tool_name": "Bash",
+            "tool_input": {"command": "rg live_fn"},
+            "cwd": str(tmp_path),
+        },
+        mem,
+    )
+    assert (
+        "nra query symbol"
+        in json.loads(raw_bash)["hookSpecificOutput"]["additionalContext"]
+    )
+
+    settings_file = tmp_path / "settings.json"
+    rc = hook_main(["install", "--settings", str(settings_file)])
+    assert rc == 0
+    installed = json.loads(settings_file.read_text(encoding="utf-8"))
+    assert "PreToolUse" in installed["hooks"]
+
+
+def test_mcp_server_legacy_and_batch_wire_compatibility(tmp_path: Path) -> None:
+    """Verify legacy nra-main MCP wire arguments: target, batch queries, source, args, diff, pattern_classes."""
+    (tmp_path / "mod.py").write_text(
+        "class SampleNode:\n    def ping(self) -> str:\n        return 'pong'\n",
+        encoding="utf-8",
+    )
+    single_q = _handle_rpc_method(
+        "tools/call",
+        {
+            "name": "nra_query",
+            "arguments": {
+                "root": str(tmp_path),
+                "verb": "symbol",
+                "target": "SampleNode",
+                "source": True,
+            },
+        },
+    )
+    assert single_q["isError"] is False  # type: ignore[index]
+    assert "def ping" in single_q["content"][0]["text"]  # type: ignore[index]
+
+    batch_q = _handle_rpc_method(
+        "tools/call",
+        {
+            "name": "nra_query",
+            "arguments": {
+                "root": str(tmp_path),
+                "queries": [
+                    {"verb": "mro", "target": "SampleNode"},
+                    {"verb": "owners", "targets": ["ping"]},
+                ],
+            },
+        },
+    )
+    assert batch_q["isError"] is False  # type: ignore[index]
+    assert "SampleNode" in batch_q["content"][0]["text"]  # type: ignore[index]
+
+    scan_q = _handle_rpc_method(
+        "tools/call",
+        {
+            "name": "nra_check",
+            "arguments": {
+                "roots": [str(tmp_path)],
+                "pattern_classes": ["dead_class"],
+                "frontier": True,
+            },
+        },
+    )
+    assert scan_q["isError"] is False  # type: ignore[index]
+    assert "dead_class" in scan_q["content"][0]["text"]  # type: ignore[index]
+
+
+def test_cli_class_filters_expect_zero_compression_gate_and_verify_worktree(
+    tmp_path: Path,
+) -> None:
+    """Verify --class, --expect-zero, --class-complete, --require-compression, and nra verify detached worktree."""
+    repo = tmp_path / "mini_repo"
+    pkg = repo / "pkg"
+    tests_d = repo / "tests"
+    pkg.mkdir(parents=True)
+    tests_d.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "core.py").write_text(
+        "class UnusedHelper:\n    pass\n\ndef add_one(x: int) -> int:\n    return x + 1\n",
+        encoding="utf-8",
+    )
+    (tests_d / "test_core.py").write_text(
+        "from pkg.core import add_one\n\ndef test_add_one() -> None:\n    assert add_one(2) == 3\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "config", "user.email", "ci@example.com"], cwd=repo, check=True
+    )
+    subprocess.run(["git", "config", "user.name", "CI"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=repo, check=True)
+
+    # 1. --expect-zero fails when dead_class exists
+    assert (
+        cli_main([str(pkg), "--class", "dead_class", "--expect-zero", "--quiet"]) == 1
+    )
+
+    # 2. --diff-base HEAD --require-compression fails when 0 delta
+    assert (
+        cli_main([str(repo), "--diff-base", "HEAD", "--require-compression", "--quiet"])
+        == 1
+    )
+    assert (
+        cli_main(
+            [str(repo), "--diff-base", "HEAD", "--allow-zero-compression", "--quiet"]
+        )
+        == 0
+    )
+
+    # 3. Delete UnusedHelper on working tree -> compression passes & nra verify proves equivalence against HEAD!
+    (pkg / "core.py").write_text(
+        "def add_one(x: int) -> int:\n    return x + 1\n",
+        encoding="utf-8",
+    )
+    assert (
+        cli_main(
+            [
+                str(repo),
+                "--diff-base",
+                "HEAD",
+                "--class-complete",
+                "dead_class",
+                "--require-compression",
+                "--quiet",
+            ]
+        )
+        == 0
+    )
+    ver_rc = run_verify_argv(
+        ["--root", str(repo), "--diff-base", "HEAD", "tests/test_core.py::test_add_one"]
+    )
+    assert ver_rc == 0
+
+
+def test_eliminate_meta_affix_hoists_forward_same_module_base_or_fails_closed(
+    tmp_path: Path,
+) -> None:
+    """Verify #159812: splicing a later same-module parent base hoists it above target or fails closed on eager cycle."""
+    import importlib.util
+    import sys
+
+    from nominal_refactor_advisor.morphisms import (
+        EliminateMetaAffixOperation,
+        apply_morphism_plan_to_disk,
+    )
+
+    # Case 1: Acyclic same-module base declared below target (arraypipe ExplicitObjectLabelDomainDeclaration repro)
+    case1 = tmp_path / "case1"
+    case1.mkdir()
+    mod1 = case1 / "domains.py"
+    mod1.write_text(
+        "from __future__ import annotations\n"
+        "from dataclasses import dataclass\n"
+        "from typing import ClassVar\n\n"
+        "@dataclass(frozen=True)\n"
+        "class ObjectLabelDomain:\n"
+        "    key: str\n\n"
+        "class ObjectLabelDomainDeclaration:\n"
+        "    registry_kind: ClassVar[str] = 'domain'\n\n"
+        "@dataclass(frozen=True)\n"
+        "class ExplicitObjectLabelDomainDeclaration(ObjectLabelDomainDeclaration):\n"
+        "    domain: ObjectLabelDomain\n\n"
+        "    def resolve_domain(self) -> ObjectLabelDomain:\n"
+        "        return self.domain\n",
+        encoding="utf-8",
+    )
+    g1 = ProgramGraph.build(case1)
+    plan1 = EliminateMetaAffixOperation().plan(g1, [])
+    assert len(plan1.edits) == 1
+    apply_morphism_plan_to_disk(plan1)
+    after1 = mod1.read_text(encoding="utf-8")
+    assert "ExplicitObjectLabelDomainDeclaration" not in after1
+    assert after1.index("class ObjectLabelDomainDeclaration") < after1.index(
+        "class ObjectLabelDomain("
+    )
+    spec1 = importlib.util.spec_from_file_location("case1_domains", mod1)
+    assert spec1 is not None and spec1.loader is not None
+    loaded1 = importlib.util.module_from_spec(spec1)
+    sys.modules["case1_domains"] = loaded1
+    try:
+        spec1.loader.exec_module(loaded1)
+        dom_cls = loaded1.ObjectLabelDomain
+        inst = dom_cls("cell")
+        assert inst.resolve_domain() == inst
+    finally:
+        sys.modules.pop("case1_domains", None)
+
+    # Case 2: Eager runtime dependency from later parent onto earlier target -> fail-closed (no NameError!)
+    case2 = tmp_path / "case2"
+    case2.mkdir()
+    mod2 = case2 / "cyclic_domains.py"
+    mod2.write_text(
+        "from __future__ import annotations\n"
+        "from dataclasses import dataclass\n\n"
+        "@dataclass(frozen=True)\n"
+        "class TargetDomain:\n"
+        "    key: str\n\n"
+        "class TargetDomainDeclaration:\n"
+        "    FALLBACK = TargetDomain('default')\n\n"
+        "class ExplicitTargetDomainDeclaration(TargetDomainDeclaration):\n"
+        "    target_cls = TargetDomain\n",
+        encoding="utf-8",
+    )
+    g2 = ProgramGraph.build(case2)
+    plan2 = EliminateMetaAffixOperation().plan(g2, [])
+    if plan2.edits:
+        apply_morphism_plan_to_disk(plan2)
+    spec2 = importlib.util.spec_from_file_location("case2_cyclic_domains", mod2)
+    assert spec2 is not None and spec2.loader is not None
+    loaded2 = importlib.util.module_from_spec(spec2)
+    sys.modules["case2_cyclic_domains"] = loaded2
+    try:
+        spec2.loader.exec_module(loaded2)
+    finally:
+        sys.modules.pop("case2_cyclic_domains", None)

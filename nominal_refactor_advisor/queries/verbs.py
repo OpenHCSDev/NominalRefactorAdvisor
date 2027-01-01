@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast as _ast
 import re
+import subprocess as _sp
 from collections import Counter, defaultdict, deque
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -67,6 +69,7 @@ class QueryResult:
 class QueryVerb(NamedCliVerbMixin, DeclaredFamily, affix="QueryVerb"):
     """Nominal base family for structural codebase inspection queries."""
 
+    aliases: ClassVar[tuple[str, ...]] = ()
     _VERBS: ClassVar[list[type[QueryVerb]]] = []
 
     def __init_subclass__(cls) -> None:
@@ -92,7 +95,7 @@ def registered_query_verbs() -> tuple[type[QueryVerb], ...]:
 
 def find_query_verb(name: str) -> type[QueryVerb] | None:
     for cls in QueryVerb._VERBS:
-        if cls.verb_name == name:
+        if cls.verb_name == name or name in cls.aliases:
             return cls
     return None
 
@@ -101,7 +104,9 @@ class MroQueryVerb(QueryVerb):
     """Inspect exact CPython C3 MRO, bases, subclasses, registration contracts, and conflicts."""
 
     verb_name = "mro"
-    summary = "Display C3 linearization, direct/transitive subclasses, and lookup conflicts."
+    summary = (
+        "Display C3 linearization, direct/transitive subclasses, and lookup conflicts."
+    )
 
     def execute(
         self,
@@ -136,7 +141,11 @@ class MroQueryVerb(QueryVerb):
                 "  C3 MRO:",
             ]
             for idx, anc in enumerate(rcls.mro, start=1):
-                tag = "" if (anc in graph.declarations or anc == "object") else " [external]"
+                tag = (
+                    ""
+                    if (anc in graph.declarations or anc == "object")
+                    else " [external]"
+                )
                 lines.append(f"    {idx}. {anc}{tag}")
             if rcls.has_registration_contract:
                 lines.append(f"  registration: {', '.join(rcls.registration_reasons)}")
@@ -173,7 +182,9 @@ class OwnersQueryVerb(QueryVerb):
     """Rank owning classes, methods, and functions matching domain keywords across ProgramGraph."""
 
     verb_name = "owners"
-    summary = "Find owning classes, methods, and functions ranked by domain keyword coverage."
+    summary = (
+        "Find owning classes, methods, and functions ranked by domain keyword coverage."
+    )
 
     def execute(
         self,
@@ -282,7 +293,9 @@ class OwnersQueryVerb(QueryVerb):
                     continue
                 decl = graph.declarations[c_qual]
                 c_mod = graph.class_module[c_qual]
-                mem_preview = ", ".join(m.name for m in decl.members[:6]) or "(marker/record)"
+                mem_preview = (
+                    ", ".join(m.name for m in decl.members[:6]) or "(marker/record)"
+                )
                 lines.append(
                     f"    {c_qual} (`{c_mod.rel_path}:{decl.lineno}`) [{cnt}/{len(words)} words]: {mem_preview}"
                 )
@@ -366,10 +379,15 @@ class FileContextQueryVerb(QueryVerb):
             ]
             for decl in mod.declarations[:limit]:
                 rcls = graph.resolved_classes.get(decl.qualname)
-                bases_txt = ", ".join(rcls.resolved_bases if rcls else decl.base_exprs) or "object"
+                bases_txt = (
+                    ", ".join(rcls.resolved_bases if rcls else decl.base_exprs)
+                    or "object"
+                )
                 mems_txt = ", ".join(f"{m.name}:{m.lineno}" for m in decl.members[:10])
                 extra_m = (
-                    f" (+{len(decl.members) - 10} more)" if len(decl.members) > 10 else ""
+                    f" (+{len(decl.members) - 10} more)"
+                    if len(decl.members) > 10
+                    else ""
                 )
                 lines.append(
                     f"    {decl.simple_name} [{decl.form.__name__}] "
@@ -530,14 +548,21 @@ class SinksQueryVerb(QueryVerb):
                 f"{len(dead_findings)} dead classes, {len(hot_loop_sinks)} [IN-LOOP] side-effect sites)"
             ),
             "## Zero-Importer Production Modules:",
-            *(f"  - {m} (`{graph.modules_by_name[m].rel_path}`)" for m in leaf_mods[:limit]),
+            *(
+                f"  - {m} (`{graph.modules_by_name[m].rel_path}`)"
+                for m in leaf_mods[:limit]
+            ),
         ]
         if dead_findings:
             lines.append("## Certified Dead Classes:")
             for f in dead_findings[:limit]:
-                lines.append(f"  - {f.symbol} (`{f.location.display(graph.primary_root)}`)")
+                lines.append(
+                    f"  - {f.symbol} (`{f.location.display(graph.primary_root)}`)"
+                )
         if hot_loop_sinks:
-            lines.append(f"## Direct [IN-LOOP] Side-Effect Sites ({len(hot_loop_sinks)}):")
+            lines.append(
+                f"## Direct [IN-LOOP] Side-Effect Sites ({len(hot_loop_sinks)}):"
+            )
             lines.extend(hot_loop_sinks[:limit])
         return QueryResult(
             verb=self.verb_name,
@@ -571,7 +596,9 @@ class DeadQueryVerb(QueryVerb):
             if decl is not None:
                 by_form[decl.form.__name__] += 1
         rem_loc = sum(f.removable_loc for f in dead_findings)
-        form_summary = ", ".join(f"{k}={v}" for k, v in sorted(by_form.items())) or "none"
+        form_summary = (
+            ", ".join(f"{k}={v}" for k, v in sorted(by_form.items())) or "none"
+        )
         lines = [
             f"# Certified Dead Nominal Classes ({len(dead_findings)} class(es), ~{rem_loc:,} removable LOC | {form_summary})"
         ]
@@ -582,7 +609,9 @@ class DeadQueryVerb(QueryVerb):
                 f"  - `{f.symbol}` [{f_tag}] (`{f.location.display(graph.primary_root)}`, ~{f.removable_loc} LOC)"
             )
         if dead_findings:
-            lines.append(f"Next: nra codemod --root {graph.primary_root} quotient-merge --apply")
+            lines.append(
+                f"Next: nra codemod --root {graph.primary_root} quotient-merge --apply"
+            )
         return QueryResult(
             verb=self.verb_name,
             text="\n".join(lines),
@@ -621,13 +650,20 @@ class StaleMembersQueryVerb(QueryVerb):
             f"# Stale Member Reads ({len(findings)} stale read(s) across {checked_reads:,} typed attribute read(s))"
         ]
         for f in findings[:limit]:
-            lines.append(f"  - `{f.location.display(graph.primary_root)}` [{f.symbol}]: {f.message}")
+            lines.append(
+                f"  - `{f.location.display(graph.primary_root)}` [{f.symbol}]: {f.message}"
+            )
         if not findings:
-            lines.append("  Zero stale member reads detected on closed first-party families.")
+            lines.append(
+                "  Zero stale member reads detected on closed first-party families."
+            )
         return QueryResult(
             verb=self.verb_name,
             text="\n".join(lines),
-            payload={"stale_count": len(findings), "checked_typed_reads": checked_reads},
+            payload={
+                "stale_count": len(findings),
+                "checked_typed_reads": checked_reads,
+            },
         )
 
 
@@ -669,7 +705,9 @@ class SliceQueryVerb(QueryVerb):
             for scc in multi_sccs[:limit]:
                 lines.append(f"  - [{len(scc)} symbols] {', '.join(scc)}")
         else:
-            lines.append("  All top-level declarations form a DAG (0 intra-module cycles).")
+            lines.append(
+                "  All top-level declarations form a DAG (0 intra-module cycles)."
+            )
 
         if seeds:
             lines.extend(
@@ -749,7 +787,9 @@ class SymbolQueryVerb(QueryVerb):
                     continue
                 rw = "write" if site.is_write else "read"
                 if site.receiver_type:
-                    resolved_r = graph.resolve_symbol(mod.module_name, site.receiver_type)
+                    resolved_r = graph.resolve_symbol(
+                        mod.module_name, site.receiver_type
+                    )
                     if resolved_r in family_set:
                         r_short = (
                             graph.declarations[resolved_r].simple_name
@@ -785,7 +825,9 @@ class SymbolQueryVerb(QueryVerb):
             lines.extend(untyped_matches[: max(limit // 2, 10)])
         if show_source:
             lines.append("  source:")
-            lines.extend(_render_numbered_source(src_span[0].source, src_span[1], src_span[2]))
+            lines.extend(
+                _render_numbered_source(src_span[0].source, src_span[1], src_span[2])
+            )
         return lines
 
     def execute(
@@ -798,7 +840,9 @@ class SymbolQueryVerb(QueryVerb):
         show_source = "--source" in targets
         symbols = [t for t in targets if t != "." and not t.startswith("--")]
         if not symbols:
-            return QueryResult(verb=self.verb_name, text="Pass a symbol name to inspect.", payload={})
+            return QueryResult(
+                verb=self.verb_name, text="Pass a symbol name to inspect.", payload={}
+            )
 
         lines: list[str] = []
         for sym in symbols:
@@ -830,7 +874,11 @@ class SymbolQueryVerb(QueryVerb):
                 )
                 if show_source:
                     lines.append("  source:")
-                    lines.extend(_render_numbered_source(mod.source, decl.lineno, decl.end_lineno))
+                    lines.extend(
+                        _render_numbered_source(
+                            mod.source, decl.lineno, decl.end_lineno
+                        )
+                    )
 
             fn_matches = graph.find_functions_matching(sym)
             for mod, fn in fn_matches[:limit]:
@@ -841,14 +889,18 @@ class SymbolQueryVerb(QueryVerb):
                 )
                 if show_source:
                     lines.append("  source:")
-                    lines.extend(_render_numbered_source(mod.source, fn.lineno, fn.end_lineno))
+                    lines.extend(
+                        _render_numbered_source(mod.source, fn.lineno, fn.end_lineno)
+                    )
 
             ref_sites: list[str] = []
             for mod in graph.modules:
                 occ = mod.name_uses.get(short, ())
                 if occ:
                     sample = ", ".join(str(ln) for ln in occ[:5])
-                    ref_sites.append(f"  - `{mod.rel_path}`: lines {sample} ({len(occ)} use(s))")
+                    ref_sites.append(
+                        f"  - `{mod.rel_path}`: lines {sample} ({len(occ)} use(s))"
+                    )
             lines.append(f"References to `{short}` ({len(ref_sites)} module(s)):")
             lines.extend(ref_sites[:limit])
         return QueryResult(verb=self.verb_name, text="\n".join(lines), payload={})
@@ -877,7 +929,10 @@ class ReachersQueryVerb(QueryVerb):
         importers: list[str] = []
         referencers: list[str] = []
         for mod in graph.modules:
-            if any(imp == target or imp.endswith(f".{target}") for imp in mod.imported_modules):
+            if any(
+                imp == target or imp.endswith(f".{target}")
+                for imp in mod.imported_modules
+            ):
                 importers.append(f"  - `{mod.module_name}` (`{mod.rel_path}`)")
             if short in mod.name_uses:
                 cnt = len(mod.name_uses[short])
@@ -915,7 +970,9 @@ class FieldQueryVerb(QueryVerb):
         for qual, decl in sorted(graph.declarations.items()):
             if fname in decl.member_map():
                 mod = graph.class_module[qual]
-                owners.append(f"  - `{qual}` (`{mod.rel_path}:{decl.member_map()[fname].lineno}`)")
+                owners.append(
+                    f"  - `{qual}` (`{mod.rel_path}:{decl.member_map()[fname].lineno}`)"
+                )
 
         recv_counts: Counter[str] = Counter()
         read_sites: list[str] = []
@@ -937,7 +994,9 @@ class FieldQueryVerb(QueryVerb):
                 else:
                     read_sites.append(entry)
 
-        recv_summary = ", ".join(f"{k} ({v})" for k, v in recv_counts.most_common(8)) or "(none)"
+        recv_summary = (
+            ", ".join(f"{k} ({v})" for k, v in recv_counts.most_common(8)) or "(none)"
+        )
         lines = [
             f"# Field / Attribute `{fname}` ({len(owners)} declarer(s), {len(read_sites)} read(s), {len(write_sites)} write(s))",
             f"  receivers: {recv_summary}",
@@ -972,9 +1031,13 @@ class SharedMembersQueryVerb(QueryVerb):
             f"# Shared Capability Bicliques ({len(bundles)} bundle(s) | d_down={total_d_down} | e_H={total_excess})"
         ]
         for idx, b in enumerate(bundles[:limit], start=1):
-            kind = "CROSSING (d_down>0)" if b.is_crossing_product else "AVOIDABLE (e_H>0)"
+            kind = (
+                "CROSSING (d_down>0)" if b.is_crossing_product else "AVOIDABLE (e_H>0)"
+            )
             caps = ", ".join(c.name for c in b.capabilities)
-            cls_list = ", ".join(graph.declarations[q].simple_name for q in b.class_qualnames[:6])
+            cls_list = ", ".join(
+                graph.declarations[q].simple_name for q in b.class_qualnames[:6]
+            )
             lines.append(
                 f"  {idx}. [{kind}] ~{b.removable_loc} LOC | {len(b.class_qualnames)} classes ({cls_list}) "
                 f"share [{caps}]"
@@ -982,7 +1045,11 @@ class SharedMembersQueryVerb(QueryVerb):
         return QueryResult(
             verb=self.verb_name,
             text="\n".join(lines),
-            payload={"bundle_count": len(bundles), "d_down": total_d_down, "e_excess": total_excess},
+            payload={
+                "bundle_count": len(bundles),
+                "d_down": total_d_down,
+                "e_excess": total_excess,
+            },
         )
 
 
@@ -1025,7 +1092,9 @@ class ExternalDepsQueryVerb(QueryVerb):
     """List external third-party / stdlib package imports across production modules."""
 
     verb_name = "external-deps"
-    summary = "Summarize external root packages imported by writable production modules."
+    summary = (
+        "Summarize external root packages imported by writable production modules."
+    )
 
     def execute(
         self,
@@ -1047,9 +1116,14 @@ class ExternalDepsQueryVerb(QueryVerb):
         ordered = sorted(ext_counts.items(), key=lambda kv: (-kv[1], kv[0]))
         lines = [
             f"# External Dependencies ({len(ordered)} package root(s))",
-            *(f"  - `{pkg}`: imported in {cnt} module edge(s)" for pkg, cnt in ordered[:limit]),
+            *(
+                f"  - `{pkg}`: imported in {cnt} module edge(s)"
+                for pkg, cnt in ordered[:limit]
+            ),
         ]
-        return QueryResult(verb=self.verb_name, text="\n".join(lines), payload=dict(ordered))
+        return QueryResult(
+            verb=self.verb_name, text="\n".join(lines), payload=dict(ordered)
+        )
 
 
 class ParallelPathsQueryVerb(QueryVerb):
@@ -1074,7 +1148,11 @@ class ParallelPathsQueryVerb(QueryVerb):
             for site in mod.sites_of_kind("forwarding_method"):
                 count += 1
                 if count <= limit:
-                    fwd = site.related_symbols[0] if site.related_symbols else site.primary_name
+                    fwd = (
+                        site.related_symbols[0]
+                        if site.related_symbols
+                        else site.primary_name
+                    )
                     lines.append(
                         f"  - [RoutedA] `{site.owner_symbol}.{site.primary_name}` -> "
                         f"`self.{site.secondary_name}.{fwd}(...)` (`{mod.rel_path}:{site.lineno}`)"
@@ -1086,8 +1164,12 @@ class ParallelPathsQueryVerb(QueryVerb):
                         f"  - [{csite.secondary_name}] `{csite.owner_symbol}.{csite.primary_name}` (`{mod.rel_path}:{csite.lineno}`)"
                     )
         if count == 0:
-            lines.append("  Zero outside-inheritance forwarding routes or callable slots detected.")
-        return QueryResult(verb=self.verb_name, text="\n".join(lines), payload={"count": count})
+            lines.append(
+                "  Zero outside-inheritance forwarding routes or callable slots detected."
+            )
+        return QueryResult(
+            verb=self.verb_name, text="\n".join(lines), payload={"count": count}
+        )
 
 
 class LeverageQueryVerb(QueryVerb):
@@ -1109,7 +1191,9 @@ class LeverageQueryVerb(QueryVerb):
         del targets
         prod_mods = [m for m in graph.modules if m.is_writable and not m.is_test]
         total_loc = sum(m.line_count for m in prod_mods)
-        prod_classes = [q for q in graph.declarations if graph.is_writable_prod_class(q)]
+        prod_classes = [
+            q for q in graph.declarations if graph.is_writable_prod_class(q)
+        ]
         dyn_classes = [q for q in prod_classes if graph.declarations[q].form.is_dynamic]
 
         ledger = graph.compute_removable_class_ledger()
@@ -1174,7 +1258,9 @@ class LeverageQueryVerb(QueryVerb):
         ]
         ranked: list[tuple[int, str]] = []
         for fam in data_families:
-            keys_s = ", ".join(fam.auxiliary_names[:4]) if fam.auxiliary_names else "markers"
+            keys_s = (
+                ", ".join(fam.auxiliary_names[:4]) if fam.auxiliary_names else "markers"
+            )
             ranked.append(
                 (
                     fam.removable_loc + 5 * len(fam.removable_qualnames),
@@ -1259,7 +1345,10 @@ class LeverageQueryVerb(QueryVerb):
                 "c3_bundles": len(bundles),
                 "chain": [
                     *(
-                        {"verb": "dissolve-data-leaves", "targets": [fam.anchor_qualname]}
+                        {
+                            "verb": "dissolve-data-leaves",
+                            "targets": [fam.anchor_qualname],
+                        }
                         for fam in data_families
                     ),
                     *(
@@ -1276,10 +1365,555 @@ class LeverageQueryVerb(QueryVerb):
                         for f in single_hier
                     ),
                     *(
-                        {"verb": "dissolve-single-owner", "targets": [s.removable_qualnames[0]]}
+                        {
+                            "verb": "dissolve-single-owner",
+                            "targets": [s.removable_qualnames[0]],
+                        }
                         for s in single_owners
-                        if s.subkind in ("stateless_namespace", "single_receiver_wrapper")
+                        if s.subkind
+                        in ("stateless_namespace", "single_receiver_wrapper")
                     ),
                 ],
+            },
+        )
+
+
+class CallsQueryVerb(QueryVerb):
+    """Inspect outgoing function and method call sites across modules (--in-loop)."""
+
+    verb_name = "calls"
+    summary = "List outgoing call sites matching target function/method name(s), optionally restricted to loops (--in-loop)."
+
+    def execute(
+        self,
+        graph: ProgramGraph,
+        targets: Sequence[str] = (),
+        *,
+        limit: int = 40,
+    ) -> QueryResult:
+        in_loop_only = "--in-loop" in targets
+        raw_names = [
+            part.strip()
+            for tok in targets
+            if not tok.startswith("--") and tok != "."
+            for part in tok.split(",")
+            if part.strip()
+        ]
+        wanted = frozenset(raw_names)
+        hits: list[tuple[str, int, str, str, bool]] = []
+
+        for mod in graph.modules:
+            if not mod.is_writable:
+                continue
+            tree = _ast.parse(mod.source)
+            mod_name = mod.module_name
+            mod_rel = mod.rel_path
+
+            def _walk(
+                node: _ast.AST,
+                enclosing: str,
+                loop_depth: int,
+                _mn: str = mod_name,
+                _mr: str = mod_rel,
+            ) -> None:
+                next_enclosing = enclosing
+                next_loop = loop_depth + (
+                    1
+                    if isinstance(
+                        node,
+                        (
+                            _ast.For,
+                            _ast.AsyncFor,
+                            _ast.While,
+                            _ast.ListComp,
+                            _ast.SetComp,
+                            _ast.DictComp,
+                            _ast.GeneratorExp,
+                        ),
+                    )
+                    else 0
+                )
+                if isinstance(
+                    node, (_ast.ClassDef, _ast.FunctionDef, _ast.AsyncFunctionDef)
+                ):
+                    next_enclosing = (
+                        f"{enclosing}.{node.name}"
+                        if enclosing
+                        else f"{_mn}.{node.name}"
+                    )
+                if isinstance(node, _ast.Call):
+                    if isinstance(node.func, _ast.Name):
+                        callee = node.func.id
+                    elif isinstance(node.func, _ast.Attribute):
+                        callee = node.func.attr
+                    else:
+                        callee = ""
+                    full_callee = _ast.unparse(node.func)
+                    if (
+                        callee
+                        and (
+                            not wanted
+                            or callee in wanted
+                            or full_callee in wanted
+                            or next_enclosing in wanted
+                            or next_enclosing.rsplit(".", 1)[-1] in wanted
+                            or _mr in wanted
+                        )
+                        and (not in_loop_only or next_loop > 0)
+                    ):
+                        hits.append(
+                            (
+                                _mr,
+                                node.lineno,
+                                next_enclosing or _mn,
+                                _ast.unparse(node)[:120],
+                                next_loop > 0,
+                            )
+                        )
+                for child in _ast.iter_child_nodes(node):
+                    _walk(child, next_enclosing, next_loop)
+
+            _walk(tree, "", 0)
+
+        lines = [
+            (
+                f"# Outgoing Calls ({len(hits)} site(s){', loop-only' if in_loop_only else ''}"
+                f"{': ' + ', '.join(sorted(wanted)) if wanted else ''})"
+            )
+        ]
+        for rel_p, lineno, owner, expr_s, is_loop in hits[: max(limit, 1)]:
+            tag = " [in-loop]" if is_loop else ""
+            lines.append(f"  - `{rel_p}:{lineno}` in `{owner}`{tag}: `{expr_s}`")
+        if not hits:
+            lines.append("  (no matching call sites)")
+        return QueryResult(
+            verb=self.verb_name,
+            text="\n".join(lines),
+            payload={"match_count": len(hits), "in_loop_only": in_loop_only},
+        )
+
+
+class DepsQueryVerb(QueryVerb):
+    """Inspect internal first-party module dependencies and inbound importers (--transitive, --include-local)."""
+
+    verb_name = "deps"
+    summary = "Show internal module imports and inbound importers (--transitive, --include-local)."
+
+    def execute(
+        self,
+        graph: ProgramGraph,
+        targets: Sequence[str] = (),
+        *,
+        limit: int = 40,
+    ) -> QueryResult:
+        transitive = "--transitive" in targets
+        include_local = "--include-local" in targets
+        pos = [t for t in targets if not t.startswith("--")]
+        if not pos:
+            return QueryResult(
+                verb=self.verb_name,
+                text="Usage: nra query deps <module_or_file> [--transitive] [--include-local]",
+                payload={},
+            )
+
+        lines: list[str] = []
+        payload_mods: dict[str, object] = {}
+        for raw in pos:
+            mod = _resolve_module_query(graph, raw)
+            if mod is None:
+                lines.append(f"## `{raw}`: module not found in graph")
+                continue
+            direct_top = sorted(
+                m
+                for m in mod.top_level_imported_modules
+                if m in graph.modules_by_name and m != mod.module_name
+            )
+            direct_local = sorted(
+                m
+                for m in (mod.imported_modules - mod.top_level_imported_modules)
+                if m in graph.modules_by_name and m != mod.module_name
+            )
+            inbound = sorted(
+                other.module_name
+                for other in graph.modules
+                if other.module_name != mod.module_name
+                and (
+                    mod.module_name in other.top_level_imported_modules
+                    or (include_local and mod.module_name in other.imported_modules)
+                )
+            )
+            lines.append(f"## `{mod.module_name}` (`{mod.rel_path}`)")
+            lines.append(
+                f"  top-level internal imports ({len(direct_top)}): {', '.join(direct_top[:limit]) or '(none)'}"
+            )
+            if include_local or direct_local:
+                lines.append(
+                    f"  function-local imports ({len(direct_local)}): {', '.join(direct_local[:limit]) or '(none)'}"
+                )
+            lines.append(
+                f"  inbound importers ({len(inbound)}): {', '.join(inbound[:limit]) or '(none)'}"
+            )
+
+            trans_closure: list[str] = []
+            if transitive:
+                visited: set[str] = {mod.module_name}
+                q: deque[tuple[str, tuple[str, ...]]] = deque(
+                    [(mod.module_name, (mod.module_name,))]
+                )
+                chains: list[str] = []
+                while q:
+                    cur, path_seq = q.popleft()
+                    cur_m = graph.modules_by_name.get(cur)
+                    if cur_m is None:
+                        continue
+                    edges = (
+                        cur_m.imported_modules
+                        if include_local
+                        else cur_m.top_level_imported_modules
+                    )
+                    for nxt in sorted(edges):
+                        if nxt in graph.modules_by_name and nxt not in visited:
+                            visited.add(nxt)
+                            nxt_path = (*path_seq, nxt)
+                            trans_closure.append(nxt)
+                            chains.append(" -> ".join(nxt_path))
+                            q.append((nxt, nxt_path))
+                lines.append(f"  transitive upstream closure ({len(trans_closure)}):")
+                for ch in chains[:limit]:
+                    lines.append(f"    - {ch}")
+            payload_mods[mod.module_name] = {
+                "top_level_imports": direct_top,
+                "local_imports": direct_local,
+                "inbound_importers": inbound,
+                "transitive_upstream": trans_closure,
+            }
+        return QueryResult(
+            verb=self.verb_name, text="\n".join(lines), payload=payload_mods
+        )
+
+
+class ProducersQueryVerb(QueryVerb):
+    """Find constructor call sites, @classmethod factories, and typed return producers of a nominal class family."""
+
+    verb_name = "producers"
+    summary = "Locate constructor calls, @classmethod factories, and functions returning <ClassName> or its subtypes."
+
+    def execute(
+        self,
+        graph: ProgramGraph,
+        targets: Sequence[str] = (),
+        *,
+        limit: int = 40,
+    ) -> QueryResult:
+        pos = [t for t in targets if not t.startswith("--") and t != "."]
+        if not pos:
+            return QueryResult(
+                verb=self.verb_name,
+                text="Usage: nra query producers <ClassName>",
+                payload={},
+            )
+
+        matched_roots: list[str] = []
+        for raw in pos:
+            matched_roots.extend(graph.find_classes_matching(raw))
+        if not matched_roots:
+            return QueryResult(
+                verb=self.verb_name,
+                text=f"No nominal class matched {pos!r}.",
+                payload={},
+            )
+
+        family_quals: set[str] = set()
+        for rq in matched_roots:
+            family_quals.add(rq)
+            family_quals.update(graph.subclasses_of.get(rq, ()))
+        family_shorts = {
+            graph.declarations[fq].simple_name
+            for fq in family_quals
+            if fq in graph.declarations
+        }
+
+        ctor_sites: list[str] = []
+        return_producers: list[str] = []
+        for mod in graph.modules:
+            for fn in mod.functions:
+                ret = fn.return_annotation
+                if ret:
+                    ret_tokens = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", ret))
+                    if ret_tokens & family_shorts or (
+                        fn.enclosing_class in family_quals and "Self" in ret_tokens
+                    ):
+                        return_producers.append(
+                            f"`{mod.rel_path}:{fn.lineno}` `{fn.qualname}` -> `{ret}`"
+                        )
+            if not any(s in mod.name_uses for s in family_shorts):
+                continue
+            tree = _ast.parse(mod.source)
+            for node in _ast.walk(tree):
+                if not isinstance(node, _ast.Call):
+                    continue
+                callee_txt = _ast.unparse(node.func)
+                short_c = callee_txt.rsplit(".", 1)[-1]
+                if short_c in family_shorts:
+                    resolved = graph.resolve_symbol(mod.module_name, callee_txt)
+                    if resolved in family_quals:
+                        ctor_sites.append(
+                            f"`{mod.rel_path}:{node.lineno}` `{_ast.unparse(node)[:100]}`"
+                        )
+
+        lines = [
+            f"# Producers for {', '.join(matched_roots)} ({len(family_quals)} family class(es))",
+            f"## Constructor / Direct Instantiation Sites ({len(ctor_sites)})",
+        ]
+        for s in ctor_sites[:limit]:
+            lines.append(f"  - {s}")
+        if not ctor_sites:
+            lines.append("  (none)")
+        lines.append(
+            f"## Return-Typed Factory Functions & Methods ({len(return_producers)})"
+        )
+        for rp in return_producers[:limit]:
+            lines.append(f"  - {rp}")
+        if not return_producers:
+            lines.append("  (none)")
+        return QueryResult(
+            verb=self.verb_name,
+            text="\n".join(lines),
+            payload={
+                "constructors": len(ctor_sites),
+                "return_producers": len(return_producers),
+            },
+        )
+
+
+class FamilyKeysQueryVerb(QueryVerb):
+    """Inspect DeclaredFamily and AutoRegisterMeta hierarchies and their registered key-to-member matrices."""
+
+    verb_name = "family-keys"
+    summary = "Display DeclaredFamily / AutoRegisterMeta hierarchies, registration hooks, and registered member keys."
+
+    def execute(
+        self,
+        graph: ProgramGraph,
+        targets: Sequence[str] = (),
+        *,
+        limit: int = 40,
+    ) -> QueryResult:
+        pos = [t for t in targets if not t.startswith("--") and t != "."]
+        filter_quals: set[str] = set()
+        for raw in pos:
+            for q in graph.find_classes_matching(raw):
+                filter_quals.add(q)
+                filter_quals.update(graph.subclasses_of.get(q, ()))
+
+        roots: list[str] = []
+        for qual, rcls in sorted(graph.resolved_classes.items()):
+            if not graph.is_writable_prod_class(qual):
+                continue
+            if filter_quals and qual not in filter_quals:
+                continue
+            if not graph.has_genuine_registration_contract(qual):
+                continue
+            parent_reg = [
+                anc
+                for anc in rcls.mro[1:]
+                if anc in graph.declarations
+                and graph.has_genuine_registration_contract(anc)
+            ]
+            if not parent_reg or (filter_quals and qual in pos):
+                roots.append(qual)
+
+        lines = [f"# Registered Nominal Families ({len(roots)} root(s))"]
+        families_payload: dict[str, list[tuple[str, str]]] = {}
+        for root_q in roots[:limit]:
+            root_decl = graph.declarations[root_q]
+            root_mod = graph.class_module[root_q]
+            kw_map = dict(root_decl.class_keywords)
+            affix = kw_map.get("affix", "").strip("'\"")
+            reg_key_attr = ""
+            for m in root_decl.members:
+                if m.name == "__registry_key__" and hasattr(m, "value_expr"):
+                    reg_key_attr = str(getattr(m, "value_expr", "")).strip("'\"")
+            members = [
+                sub_q
+                for sub_q in sorted(graph.subclasses_of.get(root_q, ()))
+                if not (
+                    graph.resolved_classes[sub_q].uses_abc_meta
+                    and graph.resolved_classes[sub_q].effective_abstract_methods
+                )
+            ]
+            rows: list[tuple[str, str]] = []
+            for sub_q in members:
+                s_decl = graph.declarations[sub_q]
+                s_kw = dict(s_decl.class_keywords)
+                if (
+                    s_kw.get("register") == "False"
+                    or s_kw.get("declared_name") == "None"
+                ):
+                    continue
+                key_val = ""
+                if "declared_name" in s_kw:
+                    key_val = s_kw["declared_name"].strip("'\"")
+                elif reg_key_attr and reg_key_attr in s_decl.member_map():
+                    mem = s_decl.member_map()[reg_key_attr]
+                    key_val = str(getattr(mem, "value_expr", s_decl.simple_name)).strip(
+                        "'\""
+                    )
+                elif (
+                    affix
+                    and s_decl.simple_name.endswith(affix)
+                    and len(s_decl.simple_name) > len(affix)
+                ):
+                    stem = s_decl.simple_name[: -len(affix)]
+                    key_val = re.sub(r"(?<!^)(?=[A-Z])", "_", stem).lower()
+                else:
+                    key_val = re.sub(
+                        r"(?<!^)(?=[A-Z])", "_", s_decl.simple_name
+                    ).lower()
+                rows.append((key_val, sub_q))
+
+            hook_desc = (
+                f"affix={affix!r}"
+                if affix
+                else (f"key_attr={reg_key_attr!r}" if reg_key_attr else "subclass-hook")
+            )
+            lines.append(
+                f"## `{root_q}` (`{root_mod.rel_path}:{root_decl.lineno}`, {hook_desc}, {len(rows)} member(s))"
+            )
+            for k_val, sub_q in rows[: max(limit, 10)]:
+                lines.append(f"  - `{k_val}` -> `{sub_q}`")
+            families_payload[root_q] = rows
+        if not roots:
+            lines.append("  (no matching registered families)")
+        return QueryResult(
+            verb=self.verb_name, text="\n".join(lines), payload={"families": len(roots)}
+        )
+
+
+class AffectedQueryVerb(QueryVerb):
+    """Compute reverse-dependency blast radius (impacted prod & test modules) from --diff-base or target symbols."""
+
+    verb_name = "affected"
+    aliases = ("impact",)
+    summary = "List production and test modules transitively impacted by --diff-base REF or target modules/symbols."
+
+    def execute(
+        self,
+        graph: ProgramGraph,
+        targets: Sequence[str] = (),
+        *,
+        limit: int = 40,
+    ) -> QueryResult:
+        diff_base = ""
+        pos: list[str] = []
+        t_list = list(targets)
+        idx = 0
+        while idx < len(t_list):
+            tok = t_list[idx]
+            if tok == "--diff-base" and idx + 1 < len(t_list):
+                diff_base = t_list[idx + 1]
+                idx += 2
+            elif tok.startswith("--diff-base="):
+                diff_base = tok.split("=", 1)[1]
+                idx += 1
+            elif tok.startswith("--"):
+                idx += 1
+            elif tok != ".":
+                pos.append(tok)
+                idx += 1
+            else:
+                idx += 1
+
+        seed_modules: set[str] = set()
+        if diff_base:
+            proc = _sp.run(
+                [
+                    "git",
+                    "-C",
+                    str(graph.primary_root),
+                    "diff",
+                    "--name-only",
+                    diff_base,
+                    "--",
+                    "*.py",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            for rel_ln in proc.stdout.splitlines():
+                rel_s = rel_ln.strip()
+                if not rel_s:
+                    continue
+                cand_p = (graph.primary_root / rel_s).resolve()
+                m = graph.modules_by_path.get(cand_p)
+                if m is not None:
+                    seed_modules.add(m.module_name)
+
+        for raw in pos:
+            m = _resolve_module_query(graph, raw)
+            if m is not None:
+                seed_modules.add(m.module_name)
+                continue
+            for cq in graph.find_classes_matching(raw):
+                seed_modules.add(graph.class_module[cq].module_name)
+            for f_mod, _ in graph.find_functions_matching(raw):
+                seed_modules.add(f_mod.module_name)
+
+        rev_imports: dict[str, set[str]] = defaultdict(set)
+        for mod in graph.modules:
+            for imp in mod.imported_modules:
+                if imp in graph.modules_by_name:
+                    rev_imports[imp].add(mod.module_name)
+        for qual in graph.declarations:
+            c_mod = graph.class_module[qual].module_name
+            for sub_q in graph.subclasses_of.get(qual, ()):
+                rev_imports[c_mod].add(graph.class_module[sub_q].module_name)
+
+        visited = set(seed_modules)
+        queue: deque[str] = deque(sorted(seed_modules))
+        while queue:
+            cur = queue.popleft()
+            for nxt in sorted(rev_imports.get(cur, ())):
+                if nxt not in visited:
+                    visited.add(nxt)
+                    queue.append(nxt)
+
+        affected_prod = sorted(
+            graph.modules_by_name[m_name].rel_path
+            for m_name in visited
+            if m_name in graph.modules_by_name
+            and not graph.modules_by_name[m_name].is_test
+        )
+        affected_tests = sorted(
+            graph.modules_by_name[m_name].rel_path
+            for m_name in visited
+            if m_name in graph.modules_by_name and graph.modules_by_name[m_name].is_test
+        )
+
+        lines = [
+            (
+                f"# Affected Blast Radius ({len(seed_modules)} seed module(s)"
+                f"{f' vs `{diff_base}`' if diff_base else ''} -> "
+                f"{len(affected_prod)} prod, {len(affected_tests)} test)"
+            )
+        ]
+        lines.append(f"## Affected Production Modules ({len(affected_prod)})")
+        for p in affected_prod[:limit]:
+            lines.append(f"  - `{p}`")
+        if not affected_prod:
+            lines.append("  (none)")
+        lines.append(f"## Affected Test Modules ({len(affected_tests)})")
+        for p in affected_tests[:limit]:
+            lines.append(f"  - `{p}`")
+        if not affected_tests:
+            lines.append("  (none)")
+        return QueryResult(
+            verb=self.verb_name,
+            text="\n".join(lines),
+            payload={
+                "seed_modules": sorted(seed_modules),
+                "affected_prod": affected_prod,
+                "affected_tests": affected_tests,
             },
         )

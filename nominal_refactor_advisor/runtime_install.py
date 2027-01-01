@@ -44,7 +44,7 @@ class RuntimeBuildSettings:
     revision: str = "main"
     python: Path = field(default_factory=_base_python)
     cache_home: Path = field(default_factory=RuntimeLayout.persistent_cache_home)
-    minimum_free_bytes: int = 10 * 1024**3
+    minimum_free_bytes: int = 1024**3
 
     @property
     def environment(self) -> dict[str, str]:
@@ -93,17 +93,35 @@ class RuntimeBuildSettings:
         repository = artifacts / "repository.git"
         self.run(["git", "clone", "--bare", "--", source_spec, repository], cwd=root)
         revision = self.run(
-            ["git", "--git-dir", repository, "rev-parse", "--verify", f"{self.revision}^{{commit}}"],
+            [
+                "git",
+                "--git-dir",
+                repository,
+                "rev-parse",
+                "--verify",
+                f"{self.revision}^{{commit}}",
+            ],
             cwd=root,
         ).strip()
         origin = (
-            self.run(["git", "-C", source_path, "remote", "get-url", "origin"], cwd=root).strip()
+            self.run(
+                ["git", "-C", source_path, "remote", "get-url", "origin"], cwd=root
+            ).strip()
             if (source_path := Path(source_spec).expanduser()).is_dir()
             else source_spec
         )
         archive = artifacts / "source.tar"
         self.run(
-            ["git", "--git-dir", repository, "archive", "--format=tar", "--output", archive, revision],
+            [
+                "git",
+                "--git-dir",
+                repository,
+                "archive",
+                "--format=tar",
+                "--output",
+                archive,
+                revision,
+            ],
             cwd=root,
         )
         source = ref.build_source
@@ -116,28 +134,69 @@ class RuntimeBuildSettings:
         self.run([self.python, "-I", "-m", "venv", root], cwd=root)
         wheels = artifacts / "wheels"
         self.run(
-            [ref.python, "-I", "-m", "pip", "--isolated", "wheel", "--no-deps", "--wheel-dir", wheels, source],
+            [
+                ref.python,
+                "-I",
+                "-m",
+                "pip",
+                "--isolated",
+                "wheel",
+                "--no-deps",
+                "--wheel-dir",
+                wheels,
+                source,
+            ],
             cwd=root,
         )
         (wheel,) = wheels.glob("*.whl")
         with wheel.open("rb") as stream:
             wheel_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
         self.run(
-            [ref.python, "-I", "-m", "pip", "--isolated", "install", "--disable-pip-version-check", "uv"],
+            [
+                ref.python,
+                "-I",
+                "-m",
+                "pip",
+                "--isolated",
+                "install",
+                "--disable-pip-version-check",
+                "uv",
+            ],
             cwd=root,
         )
         requirements = artifacts / "requirements.txt"
         self.run(
             [
-                ref.python, "-I", "-m", "uv", "export", "--project", source, "--python", ref.python,
-                "--upgrade", "--no-dev", "--no-emit-project", "--no-hashes", "--output-file", requirements,
+                ref.python,
+                "-I",
+                "-m",
+                "uv",
+                "export",
+                "--project",
+                source,
+                "--python",
+                ref.python,
+                "--upgrade",
+                "--no-dev",
+                "--no-emit-project",
+                "--no-hashes",
+                "--output-file",
+                requirements,
             ],
             cwd=root,
         )
         self.run(
             [
-                ref.python, "-I", "-m", "pip", "--isolated", "install",
-                "--disable-pip-version-check", "--requirement", requirements, wheel,
+                ref.python,
+                "-I",
+                "-m",
+                "pip",
+                "--isolated",
+                "install",
+                "--disable-pip-version-check",
+                "--requirement",
+                requirements,
+                wheel,
             ],
             cwd=root,
         )
@@ -149,8 +208,14 @@ class RuntimeBuildSettings:
         self.run([ref.python, "-I", "-m", _DEP_SOURCES_MODULE], cwd=root)
         self.run(
             [
-                ref.python, "-I", "-m", "nominal_refactor_advisor.runtime_probe",
-                revision, origin, package_name, wheel_sha256,
+                ref.python,
+                "-I",
+                "-m",
+                "nominal_refactor_advisor.runtime_probe",
+                revision,
+                origin,
+                package_name,
+                wheel_sha256,
             ],
             cwd=root,
         )
@@ -159,7 +224,9 @@ class RuntimeBuildSettings:
 
     def check_skills(self, ref: RuntimeRef) -> None:
         if ref.skills.resolve(strict=True) != ref.package_skills.resolve(strict=True):
-            raise ValueError(f"{ref.root}: skill route does not point to its installed bundle")
+            raise ValueError(
+                f"{ref.root}: skill route does not point to its installed bundle"
+            )
 
     def check_runtime(self, layout: RuntimeLayout, ref: RuntimeRef) -> None:
         if not ref.root.is_relative_to(layout.runtimes.resolve(strict=True)):
@@ -200,7 +267,9 @@ class RuntimeBuildSettings:
                 _atomic_symlink(directory / name, target)
                 print(f"{directory / name} -> {target}")
 
-    def publish(self, layout: RuntimeLayout, ref: RuntimeRef, writer: RuntimeWrite) -> None:
+    def publish(
+        self, layout: RuntimeLayout, ref: RuntimeRef, writer: RuntimeWrite
+    ) -> None:
         writer.require(layout)
         self.check_runtime(layout, ref)
         layout.launcher_dir.mkdir(parents=True, exist_ok=True)
@@ -219,13 +288,18 @@ def _layout_parser(description: str) -> argparse.ArgumentParser:
     parser.add_argument("--bin-dir", type=Path, default=defaults.launcher_dir)
     parser.add_argument("--command-timeout", type=float, default=policy.command_timeout)
     parser.add_argument("--cache-home", type=Path, default=policy.cache_home)
+    parser.add_argument(
+        "--minimum-free-bytes", type=int, default=policy.minimum_free_bytes
+    )
     return parser
 
 
 def run_install_argv(argv: Sequence[str]) -> int:
     parser = _layout_parser("Build, validate and publish an independent NRA runtime")
     policy = RuntimeBuildSettings()
-    parser.add_argument("source", help="Git URL or checkout to build without editing it")
+    parser.add_argument(
+        "source", help="Git URL or checkout to build without editing it"
+    )
     parser.add_argument("--revision", default=policy.revision)
     parser.add_argument("--python", type=Path, default=policy.python)
     args = parser.parse_args(argv)
@@ -237,6 +311,7 @@ def run_install_argv(argv: Sequence[str]) -> int:
         python=args.python,
         command_timeout=args.command_timeout,
         cache_home=args.cache_home,
+        minimum_free_bytes=args.minimum_free_bytes,
     )
     with layout.writing() as writer:
         layout.prune_unreferenced_runtimes(writer)
@@ -246,7 +321,9 @@ def run_install_argv(argv: Sequence[str]) -> int:
 
 
 def run_update_argv(argv: Sequence[str]) -> int:
-    parser = _layout_parser("Check NRA main and build/activate it without interrupting old work")
+    parser = _layout_parser(
+        "Check NRA main and build/activate it without interrupting old work"
+    )
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--enable", action="store_true")
     actions.add_argument("--disable", action="store_true")
@@ -255,13 +332,16 @@ def run_update_argv(argv: Sequence[str]) -> int:
         args.home.expanduser().resolve(), args.bin_dir.expanduser().resolve()
     )
     settings = RuntimeBuildSettings(
-        command_timeout=args.command_timeout, cache_home=args.cache_home
+        command_timeout=args.command_timeout,
+        cache_home=args.cache_home,
+        minimum_free_bytes=args.minimum_free_bytes,
     )
     name = f"{layout.application_name}-update"
     with layout.writing() as writer:
         if args.disable:
             settings.run(
-                ["systemctl", "--user", "disable", "--now", f"{name}.timer"], cwd=layout.home
+                ["systemctl", "--user", "disable", "--now", f"{name}.timer"],
+                cwd=layout.home,
             )
             return 0
         if args.enable:
@@ -269,9 +349,16 @@ def run_update_argv(argv: Sequence[str]) -> int:
             layout.updates.mkdir(parents=True, exist_ok=True)
             exec_cmd = shlex.join(
                 [
-                    str(layout.command("nra")), "update", "--home", str(layout.home),
-                    "--bin-dir", str(layout.launcher_dir), "--cache-home", str(settings.cache_home),
-                    "--command-timeout", str(settings.command_timeout),
+                    str(layout.command("nra")),
+                    "update",
+                    "--home",
+                    str(layout.home),
+                    "--bin-dir",
+                    str(layout.launcher_dir),
+                    "--cache-home",
+                    str(settings.cache_home),
+                    "--command-timeout",
+                    str(settings.command_timeout),
                 ]
             ).replace("%", "%%")
             service = (
@@ -290,16 +377,33 @@ def run_update_argv(argv: Sequence[str]) -> int:
                 temporary.write_text(content, encoding="utf-8")
                 temporary.replace(path)
             settings.run(
-                ["systemctl", "--user", "link", "--force", layout.updates / f"{name}.service", layout.updates / f"{name}.timer"],
+                [
+                    "systemctl",
+                    "--user",
+                    "link",
+                    "--force",
+                    layout.updates / f"{name}.service",
+                    layout.updates / f"{name}.timer",
+                ],
                 cwd=layout.home,
             )
             settings.run(["systemctl", "--user", "daemon-reload"], cwd=layout.home)
-            settings.run(["systemctl", "--user", "enable", "--now", f"{name}.timer"], cwd=layout.home)
+            settings.run(
+                ["systemctl", "--user", "enable", "--now", f"{name}.timer"],
+                cwd=layout.home,
+            )
             print(f"Automatic NRA updates enabled; journalctl --user -u {name}.service")
             return 0
         previous = layout.current_ref()
         (line,) = settings.run(
-            ["git", "ls-remote", "--exit-code", "--", previous.manifest.repository, "refs/heads/main"],
+            [
+                "git",
+                "ls-remote",
+                "--exit-code",
+                "--",
+                previous.manifest.repository,
+                "refs/heads/main",
+            ],
             cwd=layout.home,
         ).splitlines()
         revision, reference = line.split("\t")
@@ -320,7 +424,9 @@ def run_update_argv(argv: Sequence[str]) -> int:
 
 
 def run_publish_skills_argv(argv: Sequence[str]) -> int:
-    parser = _layout_parser("Publish installed NRA skills into configured agent skill directories")
+    parser = _layout_parser(
+        "Publish installed NRA skills into configured agent skill directories"
+    )
     parser.add_argument("directories", nargs="+", type=Path)
     args = parser.parse_args(argv)
     layout = RuntimeLayout(
@@ -341,7 +447,9 @@ def run_publish_skills_argv(argv: Sequence[str]) -> int:
 
 def run_bootstrap_argv(argv: Sequence[str]) -> int:
     parser = _layout_parser("Validate and activate an already-built NRA runtime")
-    parser.add_argument("runtime", type=Path, help="A complete runtime under HOME/runtimes")
+    parser.add_argument(
+        "runtime", type=Path, help="A complete runtime under HOME/runtimes"
+    )
     args = parser.parse_args(argv)
     layout = RuntimeLayout(
         args.home.expanduser().resolve(), args.bin_dir.expanduser().resolve()

@@ -49,7 +49,9 @@ def process_main() -> int:
         if entry.group == "console_scripts":
             if not callable(entry.load()):
                 raise TypeError(f"Declared script {entry.name} has no callable target")
-            print(f"Loaded declared script {entry.name}: {entry.value}", file=sys.stderr)
+            print(
+                f"Loaded declared script {entry.name}: {entry.value}", file=sys.stderr
+            )
 
     implementation = RuntimeManifest.to_json
     if not isinstance(implementation, FunctionType):
@@ -91,7 +93,9 @@ def process_main() -> int:
         python_tag=py_tag,
     )
     manifest.write(ref.manifest_path)
-    ref.skills.symlink_to(ref.package_skills.resolve(strict=True), target_is_directory=True)
+    ref.skills.symlink_to(
+        ref.package_skills.resolve(strict=True), target_is_directory=True
+    )
     return 0
 
 

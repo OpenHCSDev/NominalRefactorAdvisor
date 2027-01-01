@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 from nominal_refactor_advisor.queries.verbs import (
+    AffectedQueryVerb,
     BoundaryQueryVerb,
+    CallsQueryVerb,
     DeadQueryVerb,
     ExternalDepsQueryVerb,
+    FamilyKeysQueryVerb,
     FieldQueryVerb,
     FileContextQueryVerb,
     LeverageQueryVerb,
     MroQueryVerb,
     OwnersQueryVerb,
     ParallelPathsQueryVerb,
+    ProducersQueryVerb,
     QueryResult,
     QueryVerb,
     ReachersQueryVerb,
@@ -25,15 +29,19 @@ from nominal_refactor_advisor.queries.verbs import (
 )
 
 __all__ = [
+    "AffectedQueryVerb",
     "BoundaryQueryVerb",
+    "CallsQueryVerb",
     "DeadQueryVerb",
     "ExternalDepsQueryVerb",
+    "FamilyKeysQueryVerb",
     "FieldQueryVerb",
     "FileContextQueryVerb",
     "LeverageQueryVerb",
     "MroQueryVerb",
     "OwnersQueryVerb",
     "ParallelPathsQueryVerb",
+    "ProducersQueryVerb",
     "QueryResult",
     "QueryVerb",
     "ReachersQueryVerb",

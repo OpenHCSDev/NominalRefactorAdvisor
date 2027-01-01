@@ -18,6 +18,7 @@ from nominal_refactor_advisor.runtime_install import (
     run_update_argv,
 )
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
+from nominal_refactor_advisor.verify import run_verify_argv
 
 _RUN_FROM_CHECKOUT = (
     "import sys\n"
@@ -36,7 +37,9 @@ def _run_from_checkout(argv: Sequence[str]) -> int:
         raise SystemExit("usage: nra --from CHECKOUT ARGS...")
     checkout = Path(argv[0]).resolve()
     if not (checkout / "nominal_refactor_advisor" / "__init__.py").is_file():
-        raise SystemExit(f"nra --from: {checkout} has no nominal_refactor_advisor package")
+        raise SystemExit(
+            f"nra --from: {checkout} has no nominal_refactor_advisor package"
+        )
     os.execv(
         sys.executable,
         [sys.executable, "-I", "-c", _RUN_FROM_CHECKOUT, str(checkout), *argv[1:]],
@@ -68,6 +71,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_fix_argv(tail)
     if head == "check":
         return run_scan_main(tail)
+    if head == "verify":
+        return run_verify_argv(tail)
     if head == "install":
         return run_install_argv(tail)
     if head == "update":

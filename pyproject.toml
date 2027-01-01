@@ -95,6 +95,7 @@ modules = [
     "nominal_refactor_advisor.mcp_server",
     "nominal_refactor_advisor.nra_cli",
     "nominal_refactor_advisor.agent_hook",
+    "nominal_refactor_advisor.verify",
 ]
 allows = ["queries", "morphisms", "laws", "model", "runtime"]
 

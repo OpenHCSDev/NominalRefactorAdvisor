@@ -20,15 +20,24 @@ def _installed_git_provenance(name: str, root: Path) -> tuple[str, str]:
     package = distribution(name)
     location = Path(str(package.locate_file(""))).resolve(strict=True)
     if not location.is_relative_to(root):
-        raise ValueError(f"{name}: installed distribution is outside {root}: {location}")
+        raise ValueError(
+            f"{name}: installed distribution is outside {root}: {location}"
+        )
     source = package.read_text("direct_url.json")
     if source is None:
-        raise ValueError(f"{name}: declared Git source has no installed PEP 610 provenance")
+        raise ValueError(
+            f"{name}: declared Git source has no installed PEP 610 provenance"
+        )
     match json.loads(source):
-        case {"url": str(repository), "vcs_info": {"vcs": "git", "commit_id": str(commit)}}:
+        case {
+            "url": str(repository),
+            "vcs_info": {"vcs": "git", "commit_id": str(commit)},
+        }:
             return (repository, commit)
         case _:
-            raise ValueError(f"{name}: installed provenance is not a Git repository and commit")
+            raise ValueError(
+                f"{name}: installed provenance is not a Git repository and commit"
+            )
 
 
 @dataclass(frozen=True)
@@ -86,10 +95,13 @@ def check_runtime_dependency_sources(ref: RuntimeRef) -> None:
     match tomllib.loads(pyproject_path.read_text(encoding="utf-8")):
         case {"tool": {"uv": {"sources": dict(sources)}}}:
             declarations = tuple(
-                DeclaredGitDependency.decode(name, value) for name, value in sources.items()
+                DeclaredGitDependency.decode(name, value)
+                for name, value in sources.items()
             )
         case _:
-            raise ValueError(f"{pyproject_path}: missing declared runtime dependency sources")
+            raise ValueError(
+                f"{pyproject_path}: missing declared runtime dependency sources"
+            )
 
     declared = {item.name: item for item in declarations}
     lock_path = ref.build_source / "uv.lock"
@@ -99,7 +111,11 @@ def check_runtime_dependency_sources(ref: RuntimeRef) -> None:
         case {"package": list(packages)}:
             for package in packages:
                 match package:
-                    case {"name": str(name), "version": str(version), "source": dict(source)}:
+                    case {
+                        "name": str(name),
+                        "version": str(version),
+                        "source": dict(source),
+                    }:
                         norm = distribution_name(name)
                         if norm in declared and version == distribution(norm).version:
                             match source:
@@ -124,7 +140,10 @@ def check_runtime_dependency_sources(ref: RuntimeRef) -> None:
             raise ValueError(
                 f"{name}: installed Git source {actual!r} differs from resolved source {candidates[0]!r}"
             )
-    print(f"Validated {len(declarations)} declared Git dependency sources", file=sys.stderr)
+    print(
+        f"Validated {len(declarations)} declared Git dependency sources",
+        file=sys.stderr,
+    )
 
 
 def process_main() -> int:

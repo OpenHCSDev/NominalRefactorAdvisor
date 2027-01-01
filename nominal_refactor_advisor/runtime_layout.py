@@ -104,7 +104,9 @@ class RuntimeRef:
                     for item in distributions(
                         path=[
                             str(site)
-                            for site in tuple((self.root / "lib").glob("python*/site-packages"))
+                            for site in tuple(
+                                (self.root / "lib").glob("python*/site-packages")
+                            )
                         ]
                     )
                     if item.metadata["Name"] == self.manifest.package
@@ -112,7 +114,9 @@ class RuntimeRef:
             )
             != 1
         ):
-            raise ValueError(f"{self.root}: expected one {self.manifest.package} distribution")
+            raise ValueError(
+                f"{self.root}: expected one {self.manifest.package} distribution"
+            )
         return candidates[0]
 
     @property
@@ -228,7 +232,9 @@ class RuntimeLayout:
         protected: set[str] = set(referenced)
         protected.update(
             _journal_referenced_runtime_names(
-                self.operations, runtimes_root, max_age_seconds=journal_retention_seconds
+                self.operations,
+                runtimes_root,
+                max_age_seconds=journal_retention_seconds,
             )
         )
         if self.current.exists():
@@ -253,7 +259,9 @@ class RuntimeLayout:
                 continue
             candidates.append((mtime_ns, entry))
         candidates.sort(key=lambda item: item[0], reverse=True)
-        protected.update(entry.name for _mtime, entry in candidates[: max(keep_newest, 0)])
+        protected.update(
+            entry.name for _mtime, entry in candidates[: max(keep_newest, 0)]
+        )
         removed: list[Path] = []
         for _mtime, entry in candidates:
             if (
@@ -386,4 +394,6 @@ class RuntimeWrite:
 
     def require(self, layout: RuntimeLayout) -> None:
         if self.layout != layout or self.stream.closed:
-            raise RuntimeError("Runtime publication needs this layout's live writer transaction")
+            raise RuntimeError(
+                "Runtime publication needs this layout's live writer transaction"
+            )

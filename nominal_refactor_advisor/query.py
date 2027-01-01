@@ -40,8 +40,11 @@ def execute_query(
     symbol_targets: list[str] = []
     for tok in targets:
         cand = Path(tok)
-        if root is None and verb_name not in ("file-context", "slice") and (
-            tok == "." or (cand.is_dir() and (cand / "pyproject.toml").is_file())
+        if (
+            root is None
+            and not tok.startswith("--")
+            and verb_name not in ("file-context", "slice", "deps")
+            and (tok == "." or (cand.is_dir() and (cand / "pyproject.toml").is_file()))
         ):
             effective_root = cand.resolve()
         else:
@@ -73,25 +76,103 @@ def run_query_argv(argv: Sequence[str], **kwargs: object) -> int:
         prog="nra query",
         description=f"Run structural queries over ProgramGraph ({', '.join(verb_names)}).",
     )
-    parser.add_argument("verb", nargs="?", default="", help=f"Query verb: {', '.join(verb_names)}")
-    parser.add_argument("targets", nargs="*", default=[], help="Target symbols, keywords, or paths.")
-    parser.add_argument("--root", type=Path, default=None, help="Primary repository root.")
-    parser.add_argument("--in", dest="in_subtrees", action="append", default=[], help="Restrict scan to subtree(s).")
-    parser.add_argument("--with", dest="siblings", action="append", default=[], help="Sibling repo root.")
-    parser.add_argument("--limit", type=int, default=40, help="Maximum items to display.")
-    parser.add_argument("--include-tests", action="store_true", default=True, help="Include test modules.")
-    parser.add_argument("--no-tests", dest="include_tests", action="store_false", help="Exclude test modules.")
-    parser.add_argument("--no-cache", action="store_true", help="Bypass stat-validated disk cache.")
-    parser.add_argument("--cache-dir", type=Path, default=None, help="Override persistent cache directory.")
-    parser.add_argument("--timing", action="store_true", help="Print cache hit/miss and load timing to stderr.")
-    parser.add_argument("--source", action="store_true", help="Include source lines on symbol queries.")
+    parser.add_argument(
+        "verb", nargs="?", default="", help=f"Query verb: {', '.join(verb_names)}"
+    )
+    parser.add_argument(
+        "targets", nargs="*", default=[], help="Target symbols, keywords, or paths."
+    )
+    parser.add_argument(
+        "--root", type=Path, default=None, help="Primary repository root."
+    )
+    parser.add_argument(
+        "--in",
+        dest="in_subtrees",
+        action="append",
+        default=[],
+        help="Restrict scan to subtree(s).",
+    )
+    parser.add_argument(
+        "--with",
+        dest="siblings",
+        action="append",
+        default=[],
+        help="Sibling repo root.",
+    )
+    parser.add_argument(
+        "--limit", type=int, default=40, help="Maximum items to display."
+    )
+    parser.add_argument(
+        "--include-tests",
+        action="store_true",
+        default=True,
+        help="Include test modules.",
+    )
+    parser.add_argument(
+        "--no-tests",
+        dest="include_tests",
+        action="store_false",
+        help="Exclude test modules.",
+    )
+    parser.add_argument(
+        "--no-cache", action="store_true", help="Bypass stat-validated disk cache."
+    )
+    parser.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=None,
+        help="Override persistent cache directory.",
+    )
+    parser.add_argument(
+        "--timing",
+        action="store_true",
+        help="Print cache hit/miss and load timing to stderr.",
+    )
+    parser.add_argument(
+        "--source", action="store_true", help="Include source lines on symbol queries."
+    )
+    parser.add_argument(
+        "--all-sources",
+        action="store_true",
+        help="Include source lines on all overrides.",
+    )
+    parser.add_argument(
+        "--in-loop",
+        action="store_true",
+        help="Filter calls/field accesses to loop bodies.",
+    )
+    parser.add_argument(
+        "--include-local",
+        action="store_true",
+        help="Include function-local imports in deps.",
+    )
+    parser.add_argument(
+        "--transitive", action="store_true", help="Include transitive closure in deps."
+    )
+    parser.add_argument(
+        "--diff-base", default="", help="Git base ref for affected blast-radius query."
+    )
     parser.add_argument("--json", action="store_true", help="Output JSON payload.")
-    parser.add_argument("--emit-chain", action="store_true", help="Emit strict JSON codemod chain plan.")
-    args, _ = parser.parse_known_args(list(argv))
+    parser.add_argument(
+        "--emit-chain", action="store_true", help="Emit strict JSON codemod chain plan."
+    )
+    args, extra = parser.parse_known_args(list(argv))
 
     if not args.verb:
         parser.print_help()
         return 0
+
+    forwarded = [*args.targets, *extra]
+    if args.all_sources:
+        forwarded.append("--source")
+    if args.in_loop:
+        forwarded.append("--in-loop")
+    if args.include_local:
+        forwarded.append("--include-local")
+    if args.transitive:
+        forwarded.append("--transitive")
+    if args.diff_base:
+        forwarded.extend(["--diff-base", args.diff_base])
 
     root = args.root.resolve() if args.root is not None else None
     base_for_in = root if root is not None else Path.cwd().resolve()
@@ -100,21 +181,26 @@ def run_query_argv(argv: Sequence[str], **kwargs: object) -> int:
 
     result = execute_query(
         args.verb,
-        args.targets,
+        forwarded,
         root=root,
         subtrees=subtrees,
         sibling_roots=siblings,
         include_tests=args.include_tests,
         use_cache=not args.no_cache,
         cache_dir=args.cache_dir,
-        include_source=args.source,
+        include_source=args.source or args.all_sources,
         print_timing=args.timing,
         limit=args.limit,
     )
     if args.emit_chain:
         print(json.dumps(result.payload.get("chain", []), indent=2))
     elif args.json:
-        print(json.dumps({"verb": result.verb, "text": result.text, "payload": result.payload}, indent=2))
+        print(
+            json.dumps(
+                {"verb": result.verb, "text": result.text, "payload": result.payload},
+                indent=2,
+            )
+        )
     else:
         print(result.text)
     return 0

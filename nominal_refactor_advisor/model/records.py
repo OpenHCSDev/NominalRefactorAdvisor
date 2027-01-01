@@ -81,7 +81,9 @@ class FileEdit:
 
     @property
     def net_loc_delta(self) -> int:
-        return len(self.after_source.splitlines()) - len(self.before_source.splitlines())
+        return len(self.after_source.splitlines()) - len(
+            self.before_source.splitlines()
+        )
 
     def unified_diff(self, root: Path | None = None) -> str:
         rel = self.path
@@ -121,8 +123,6 @@ class MorphismPlan:
         return dict(self.quotient_map)
 
 
-
-
 class NamedCliVerbMixin:
     """Shared C3 ClassVar provider for CLI/MCP verb families (RefactorRecipeOperation, QueryVerb)."""
 
@@ -141,11 +141,41 @@ _META_SUFFIX_WORDS: Final[frozenset[str]] = frozenset(
 _NOISE_MODULE_STEMS: Final[frozenset[str]] = frozenset(
     {"declaration", "declarations", "values", "models", "types", "base", "core"}
 )
-_BUILTIN_AND_TYPING_COLLISIONS: Final[frozenset[str]] = frozenset({
-    "Any", "Callable", "ClassVar", "Dict", "Enum", "Final", "Generic", "Iterable", "Iterator",
-    "List", "Mapping", "Optional", "Protocol", "Self", "Sequence", "Set", "Tuple", "Type",
-    "TypeAlias", "TypeVar", "Union", "dict", "function", "int", "list", "object", "set", "str", "tuple", "type",
-})
+_BUILTIN_AND_TYPING_COLLISIONS: Final[frozenset[str]] = frozenset(
+    {
+        "Any",
+        "Callable",
+        "ClassVar",
+        "Dict",
+        "Enum",
+        "Final",
+        "Generic",
+        "Iterable",
+        "Iterator",
+        "List",
+        "Mapping",
+        "Optional",
+        "Protocol",
+        "Self",
+        "Sequence",
+        "Set",
+        "Tuple",
+        "Type",
+        "TypeAlias",
+        "TypeVar",
+        "Union",
+        "dict",
+        "function",
+        "int",
+        "list",
+        "object",
+        "set",
+        "str",
+        "tuple",
+        "type",
+    }
+)
+
 
 def has_declaration_class_token(simple_name: str) -> bool:
     """Return True when ``simple_name`` contains a ``Declaration(s)`` CamelCase token."""
@@ -158,12 +188,19 @@ def strip_declaration_words(simple_name: str) -> tuple[str, tuple[str, ...]]:
     prefix_len = len(simple_name) - len(simple_name.lstrip("_"))
     prefix = simple_name[:prefix_len]
     body = simple_name[prefix_len:]
-    words = tuple(w for w in _CAMEL_WORDS_RE.findall(body) if w not in _DECLARATION_WORDS)
+    words = tuple(
+        w for w in _CAMEL_WORDS_RE.findall(body) if w not in _DECLARATION_WORDS
+    )
     return prefix, words
 
 
 def _is_available_identifier(cand: str, forbidden: frozenset[str] | set[str]) -> bool:
-    return bool(cand) and cand.isidentifier() and not keyword.iskeyword(cand) and cand not in forbidden
+    return (
+        bool(cand)
+        and cand.isidentifier()
+        and not keyword.iskeyword(cand)
+        and cand not in forbidden
+    )
 
 
 def _insert_before_trailing_meta(words: Sequence[str], extra: Sequence[str]) -> str:
@@ -195,17 +232,44 @@ def derive_declaration_free_class_name(
         return primary if _is_available_identifier(primary, forbidden) else ""
 
     for base_name in base_simple_names:
-        b_words = [w for w in _CAMEL_WORDS_RE.findall(base_name.lstrip("_")) if w not in _DECLARATION_WORDS and w not in _META_SUFFIX_WORDS]
+        b_words = [
+            w
+            for w in _CAMEL_WORDS_RE.findall(base_name.lstrip("_"))
+            if w not in _DECLARATION_WORDS and w not in _META_SUFFIX_WORDS
+        ]
         if b_words:
-            cand = f"{prefix}{_insert_before_trailing_meta(kept, b_words[-2:])}" if kept else f"{prefix}{''.join(b_words[-2:])}"
+            cand = (
+                f"{prefix}{_insert_before_trailing_meta(kept, b_words[-2:])}"
+                if kept
+                else f"{prefix}{''.join(b_words[-2:])}"
+            )
             if _is_available_identifier(cand, forbidden):
                 return cand
 
     if module_name:
-        for seg in reversed([p for p in module_name.split(".") if p and not p.startswith("_")]):
-            toks = [("Value" if t.lower() == "values" else t.capitalize()) for t in seg.split("_") if t and t.lower() not in _NOISE_MODULE_STEMS and t.capitalize() not in _DECLARATION_WORDS]
+        for seg in reversed(
+            [p for p in module_name.split(".") if p and not p.startswith("_")]
+        ):
+            toks = [
+                ("Value" if t.lower() == "values" else t.capitalize())
+                for t in seg.split("_")
+                if t
+                and t.lower() not in _NOISE_MODULE_STEMS
+                and t.capitalize() not in _DECLARATION_WORDS
+            ]
             if toks:
-                built = ("".join(toks) + ("s" if simple_name.endswith("s") and not toks[-1].endswith("s") else "")) if not kept else "".join([*(t for t in toks if t not in kept), *kept])
+                built = (
+                    (
+                        "".join(toks)
+                        + (
+                            "s"
+                            if simple_name.endswith("s") and not toks[-1].endswith("s")
+                            else ""
+                        )
+                    )
+                    if not kept
+                    else "".join([*(t for t in toks if t not in kept), *kept])
+                )
                 cand = f"{prefix}{built}"
                 return cand if _is_available_identifier(cand, forbidden) else ""
 

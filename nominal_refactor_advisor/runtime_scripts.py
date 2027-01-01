@@ -41,7 +41,9 @@ def process_main() -> int:
         )
         for script in expected:
             if script.read_bytes() != ref.script(script.name).read_bytes():
-                raise ValueError(f"{ref.root}: {script.name} is not an isolated console script")
+                raise ValueError(
+                    f"{ref.root}: {script.name} is not an isolated console script"
+                )
     print(f"Verified {len(expected)} isolated declared console scripts")
     return 0
 
