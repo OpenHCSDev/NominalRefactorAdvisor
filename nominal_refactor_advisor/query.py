@@ -1,161 +1,214 @@
+"""CLI runner for ``nra query`` structural inspection verbs."""
+
 from __future__ import annotations
+
 import argparse
-import importlib
-import re
-import shlex
+import json
 import sys
-import time
-from collections.abc import Callable, Mapping, Sequence
-from functools import lru_cache
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Never
-from nominal_refactor_advisor.heavy_run_client import heavy_run
-from nominal_refactor_advisor.heavy_run_messages import QueryInvocation
-from nominal_refactor_advisor.agent_tasks import UNDERSTAND, render_sections
-from nominal_refactor_advisor.cli_progress import CliProgress
-from nominal_refactor_advisor.ghost_telemetry import record_ghost_hit
-from nominal_refactor_advisor.installed_source import InstalledModule
-from nominal_refactor_advisor.query_cross_repo import load_sibling_indexes, with_sibling_uses
-from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
-from nominal_refactor_advisor.query_records import matches_subtrees, normalize_subtree_prefixes
-from nominal_refactor_advisor.query_root import add_option, normalize
-from nominal_refactor_advisor.query_options import configure
-from nominal_refactor_advisor.query_verbs.base import QueryVerb
-from nominal_refactor_advisor.resident_store import ExecutionWorkingDirectory
-from nominal_refactor_advisor.source_identity import SourceRoot
-_VALUE_TAKING_GLOBAL_FLAGS: frozenset[str] = frozenset({'--root', '--cache-dir', '--with', '--read-only-path'})
-_VERB_NAME_PATTERN = re.compile('^\\s*verb_name(?:\\s*:[^=]+)?\\s*=\\s*["\\\']([^"\\\']+)["\\\']', re.MULTILINE)
 
-@lru_cache(maxsize=1)
-def _query_verb_module_index() -> dict[str, str]:
-    return {} if not (package_name := QueryVerb.__registry_config__.discovery_package) else {match.group(1): f'{package_name}.{module_path.stem}' for module_path in sorted((Path(__file__).resolve().parent / 'query_verbs').glob('*.py')) for match in _VERB_NAME_PATTERN.finditer(module_path.read_text(encoding='utf-8'))}
+from python_introspect.program_graph import ProgramGraph
 
-def resolve_query_verb(verb_name: str) -> type[QueryVerb] | None:
-    if (loaded := dict.get(QueryVerb.__registry__, verb_name)) is not None: return loaded
-    if (module_name := _query_verb_module_index().get(verb_name)) is None: return None
-    importlib.import_module(module_name)
-    return dict.get(QueryVerb.__registry__, verb_name)
+from nominal_refactor_advisor.queries import (
+    QueryResult,
+    find_query_verb,
+    registered_query_verbs,
+)
 
-def _extract_requested_verb(argv: Sequence[str]) -> str | None:
-    idx = 0
-    while idx < len(argv):
-        if (token := argv[idx]) in ('-h', '--help'): return None
-        if token in _VALUE_TAKING_GLOBAL_FLAGS:
-            idx += 2
-            continue
-        if token.startswith('-'):
-            idx += 1
-            continue
-        return token
-    return None
 
-def _verbs_for_argv(argv: Sequence[str]) -> dict[str, type[QueryVerb]]: return {verb_cls.verb_name: verb_cls} if (requested := _extract_requested_verb(argv)) is not None and (verb_cls := resolve_query_verb(requested)) is not None else registered_query_verbs()
+def execute_query(
+    verb_name: str,
+    targets: Sequence[str] = (),
+    *,
+    root: Path | None = None,
+    subtrees: Sequence[Path] = (),
+    sibling_roots: Sequence[Path] = (),
+    include_tests: bool = True,
+    use_cache: bool = True,
+    cache_dir: Path | None = None,
+    include_source: bool = False,
+    print_timing: bool = False,
+    limit: int = 40,
+) -> QueryResult:
+    verb_cls = find_query_verb(verb_name)
+    if verb_cls is None:
+        valid = ", ".join(v.verb_name for v in registered_query_verbs())
+        raise ValueError(f"Unknown query verb {verb_name!r}; available verbs: {valid}")
 
-def registered_query_verbs() -> dict[str, type[QueryVerb]]: return dict(sorted(QueryVerb.__registry__.items()))
-class QueryProgress(CliProgress):
-    command_prefix = QueryVerb.command_prefix
+    effective_root = root.resolve() if root is not None else Path.cwd().resolve()
+    symbol_targets: list[str] = []
+    for tok in targets:
+        cand = Path(tok)
+        if (
+            root is None
+            and not tok.startswith("--")
+            and verb_name not in ("file-context", "slice", "deps")
+            and (tok == "." or (cand.is_dir() and (cand / "pyproject.toml").is_file()))
+        ):
+            effective_root = cand.resolve()
+        else:
+            symbol_targets.append(tok)
+    if include_source and "--source" not in symbol_targets:
+        symbol_targets.append("--source")
 
-class _ProgrammaticQueryArgumentParser(argparse.ArgumentParser):
-    def error(self, message: str) -> Never: raise ValueError(message)
-    def exit(self, status: int=0, message: str | None=None) -> Never: raise ValueError((message or f'Query argument error (exit {status})').strip())
-_QUERY_HELP_DESCRIPTION = "Answer questions about Python code from a cached static index without importing\nthe target code. Cold loads build the index; warm queries reuse it. Use --timing\nfor actual load/cache measurements. Progress goes to stderr; JSON stays on stdout.\nAsk here before opening files or grepping.\nUse each verb's --help for its target and scope options.\n\n" + render_sections((UNDERSTAND,)) + '\n\nEvery verb, with its own --help:'
+    graph = ProgramGraph.build(
+        effective_root,
+        subtrees=subtrees,
+        sibling_roots=sibling_roots,
+        include_tests=include_tests,
+        use_cache=use_cache,
+        cache_dir=cache_dir,
+    )
+    if print_timing:
+        print(
+            f"[nra query timing] loaded {len(graph.modules)} modules "
+            f"(hits={graph.cache_hits}, misses={graph.cache_misses}) in {graph.load_seconds:.3f}s",
+            file=sys.stderr,
+        )
+    return verb_cls().execute(graph, symbol_targets, limit=limit)
 
-def _build_query_parser(verbs: Mapping[str, type[QueryVerb]], *, parser_cls: type[argparse.ArgumentParser]=argparse.ArgumentParser) -> argparse.ArgumentParser:
-    parser = parser_cls(prog=' '.join(QueryVerb.command_prefix), formatter_class=argparse.RawDescriptionHelpFormatter, description=_QUERY_HELP_DESCRIPTION)
-    add_option(parser, dest='root_before_verb')
-    parser.set_defaults(root=None, root_override=None)
-    configure(parser)
-    subparsers = parser.add_subparsers(dest='verb', metavar='VERB')
-    for verb_name, verb_cls in verbs.items():
-        sub = subparsers.add_parser(verb_name, help=verb_cls.help_text, description=verb_cls.help_text)
-        configure(sub, suppress_defaults=True)
-        verb_cls.configure_parser(sub)
-        add_option(sub, default=argparse.SUPPRESS)
-    return parser
 
-def parse_query_argv(argv: Sequence[str]) -> tuple[type[QueryVerb], argparse.Namespace]:
-    if (verb_cls := (verbs := _verbs_for_argv(argv)).get((args := _build_query_parser(verbs, parser_cls=_ProgrammaticQueryArgumentParser).parse_args(list(argv))).verb or '')) is None:
-        raise ValueError(f'Unknown query verb: {args.verb!r}')
-    normalize(args)
-    verb_cls.resolve_root(args)
-    return (verb_cls, args)
+def run_query_argv(argv: Sequence[str], **kwargs: object) -> int:
+    del kwargs
+    verb_names = [v.verb_name for v in registered_query_verbs()]
+    parser = argparse.ArgumentParser(
+        prog="nra query",
+        description=f"Run structural queries over ProgramGraph ({', '.join(verb_names)}).",
+    )
+    parser.add_argument(
+        "verb", nargs="?", default="", help=f"Query verb: {', '.join(verb_names)}"
+    )
+    parser.add_argument(
+        "targets", nargs="*", default=[], help="Target symbols, keywords, or paths."
+    )
+    parser.add_argument(
+        "--root", type=Path, default=None, help="Primary repository root."
+    )
+    parser.add_argument(
+        "--in",
+        dest="in_subtrees",
+        action="append",
+        default=[],
+        help="Restrict scan to subtree(s).",
+    )
+    parser.add_argument(
+        "--with",
+        dest="siblings",
+        action="append",
+        default=[],
+        help="Sibling repo root.",
+    )
+    parser.add_argument(
+        "--limit", type=int, default=40, help="Maximum items to display."
+    )
+    parser.add_argument(
+        "--include-tests",
+        action="store_true",
+        default=True,
+        help="Include test modules.",
+    )
+    parser.add_argument(
+        "--no-tests",
+        dest="include_tests",
+        action="store_false",
+        help="Exclude test modules.",
+    )
+    parser.add_argument(
+        "--no-cache", action="store_true", help="Bypass stat-validated disk cache."
+    )
+    parser.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=None,
+        help="Override persistent cache directory.",
+    )
+    parser.add_argument(
+        "--timing",
+        action="store_true",
+        help="Print cache hit/miss and load timing to stderr.",
+    )
+    parser.add_argument(
+        "--source", action="store_true", help="Include source lines on symbol queries."
+    )
+    parser.add_argument(
+        "--all-sources",
+        action="store_true",
+        help="Include source lines on all overrides.",
+    )
+    parser.add_argument(
+        "--in-loop",
+        action="store_true",
+        help="Filter calls/field accesses to loop bodies.",
+    )
+    parser.add_argument(
+        "--include-local",
+        action="store_true",
+        help="Include function-local imports in deps.",
+    )
+    parser.add_argument(
+        "--transitive", action="store_true", help="Include transitive closure in deps."
+    )
+    parser.add_argument(
+        "--diff-base", default="", help="Git base ref for affected blast-radius query."
+    )
+    parser.add_argument("--json", action="store_true", help="Output JSON payload.")
+    parser.add_argument(
+        "--emit-chain", action="store_true", help="Emit strict JSON codemod chain plan."
+    )
+    args, extra = parser.parse_known_args(list(argv))
 
-def _scope_matching_nothing(index: RepositoryQueryIndex, subtrees: Sequence[str]) -> QueryResult | None:
-    paths = [index.relpath(module.source_path) for module in index.modules]
-    for prefix in normalize_subtree_prefixes(subtrees):
-        if any((matches_subtrees(path, (prefix,)) for path in paths)): continue
-        tail = f'/{prefix}/'
-        return QueryResult.not_found('indexed file under --in', prefix, index.root, suggestions=sorted({rooted[1:rooted.index(tail) + len(tail) - 1] for rooted in (f'/{path}' for path in paths) if tail in rooted})[:5])
-    return None
-
-def execute_query_with_index(index: RepositoryQueryIndex, verb_cls: type[QueryVerb], args: argparse.Namespace, siblings: Sequence[RepositoryQueryIndex]=()) -> QueryResult:
-    if (empty_scope := _scope_matching_nothing(index, verb_cls.scoped_subtrees(args))) is not None: return empty_scope
-    record_ghost_hit(f'nra:query:{verb_cls.verb_name}', repo='NominalRefactorAdvisor')
-    with InstalledModule.in_repo(index.root.resolve()):
-        direct = verb_cls.execute_for_siblings(index, args, siblings) if siblings else None
-        result = direct if direct is not None else with_sibling_uses(verb_cls.execute(index, args), index, siblings, verb_cls.target_tokens(args))
-    if verb_cls.suppresses_read_footer(args): return result
-    read = [index.coverage, *(sibling.coverage for sibling in siblings)]
-    return result.extended(['', f"READ: {'; '.join(read)}" + ('' if siblings else " (add --with ROOT to count a consumer repository's uses)")], read_roots=read)
-
-def _run_query_through_heavy_server(argv: tuple[str, ...], root_path: Path, with_roots: tuple[Path, ...], local_run: Callable[[], int]) -> int:
-    primary_root = root_path.resolve()
-    reader_roots = tuple(dict.fromkeys((primary_root, *(root.resolve() for root in with_roots))))
-    print(f'nra: query roots (primary first): {shlex.join((str(root) for root in reader_roots))}; requested: nra query {shlex.join(argv)}', file=sys.stderr, flush=True)
-    invocation = QueryInvocation(query_argv=argv, primary_root=primary_root, reader_roots=reader_roots)
-    @heavy_run
-    def _dispatch(_inv: QueryInvocation) -> int: return local_run()
-    return _dispatch(invocation)
-
-def execute_query_argv(argv: Sequence[str]) -> QueryResult:
-    verb_cls, args = parse_query_argv(argv)
-    root_path = verb_cls.resolve_root(args)
-    resolved_with_roots = tuple((ExecutionWorkingDirectory.resolve(root) for root in args.with_roots))
-    for root in (root_path, *resolved_with_roots): SourceRoot.admit(root)
-    with QueryProgress.run():
-        if not resolved_with_roots:
-            fast_t0 = time.perf_counter()
-            if (fast_hit := verb_cls.fast_absent_result(root_path, args, include_tests=bool(args.include_tests))) is not None:
-                fast_result, coverage = fast_hit
-                record_ghost_hit(f'nra:query:{verb_cls.verb_name}', repo='NominalRefactorAdvisor')
-                if not verb_cls.suppresses_read_footer(args): fast_result = fast_result.extended(['', f"READ: {coverage} (add --with ROOT to count a consumer repository's uses)"], read_roots=[coverage])
-                if args.timing: print(f'[nra query] modules=0 cached=0 parsed=0 load={time.perf_counter() - fast_t0:.3f}s', file=sys.stderr)
-                return fast_result
-        cache_dir_override = ExecutionWorkingDirectory.resolve(args.cache_dir) if args.cache_dir else None
-        index = RepositoryQueryIndex.load(root_path, include_tests=bool(args.include_tests), use_cache=not bool(args.no_cache), cache_dir=cache_dir_override)
-        siblings = load_sibling_indexes(tuple((str(root) for root in resolved_with_roots)), include_tests=bool(args.include_tests), use_cache=not bool(args.no_cache), cache_dir=cache_dir_override)
-        if (skipped_foreign := (*index.skipped_foreign_syntax, *(item for sibling in siblings for item in sibling.skipped_foreign_syntax))):
-            print(f'[nra query] skipped {len(skipped_foreign)} non-Python-3 file(s) with foreign syntax (e.g. {skipped_foreign[0].format_notice()}); pass --root <owned_file_or_dir> to scope to owned sources', file=sys.stderr)
-        QueryProgress.phase(f'Resolving {args.verb} query')
-        result = execute_query_with_index(index, verb_cls, args, siblings)
-        if args.timing: print(f'[nra query] modules={len(index.modules)} cached={index.cache_hit_count} parsed={index.parsed_count} load={index.load_seconds:.3f}s', file=sys.stderr)
-        return result
-
-def run_query_argv(argv: Sequence[str], *, use_heavy_run: bool=False) -> int:
-    if not argv:
-        _build_query_parser(registered_query_verbs()).print_help()
-        return 0
-    if not (verb_cls := (verbs := _verbs_for_argv(argv)).get((args := (parser := _build_query_parser(verbs)).parse_args(list(argv))).verb or '')):
+    if not args.verb:
         parser.print_help()
-        return 2
-    try:
-        normalize(args)
-        root_path = verb_cls.resolve_root(args)
-        resolved_with_roots = tuple((ExecutionWorkingDirectory.resolve(root) for root in args.with_roots))
-        for root in (root_path, *resolved_with_roots): SourceRoot.admit(root)
-    except (ValueError, OSError) as error: parser.error(str(error))
-    def _run_local() -> int:
-        try:
-            result = execute_query_argv(argv)
-        except (ValueError, OSError, SyntaxError) as error:
-            parser.error(str(error))
-        print(result.text)
-        return result.exit_code
-    return _run_query_through_heavy_server(tuple(argv), root_path, resolved_with_roots, _run_local) if use_heavy_run else _run_local()
+        return 0
 
-def process_main() -> int:
-    code = run_query_argv(tuple(sys.argv[1:]), use_heavy_run=True)
-    sys.stdout.flush()
-    sys.stderr.flush()
-    raise SystemExit(code)
-if __name__ == '__main__': process_main()
+    forwarded = [*args.targets, *extra]
+    if args.all_sources:
+        forwarded.append("--source")
+    if args.in_loop:
+        forwarded.append("--in-loop")
+    if args.include_local:
+        forwarded.append("--include-local")
+    if args.transitive:
+        forwarded.append("--transitive")
+    if args.diff_base:
+        forwarded.extend(["--diff-base", args.diff_base])
+
+    root = args.root.resolve() if args.root is not None else None
+    base_for_in = root if root is not None else Path.cwd().resolve()
+    subtrees = [(base_for_in / p).resolve() for p in args.in_subtrees]
+    siblings = [Path(s).resolve() for s in args.siblings]
+
+    result = execute_query(
+        args.verb,
+        forwarded,
+        root=root,
+        subtrees=subtrees,
+        sibling_roots=siblings,
+        include_tests=args.include_tests,
+        use_cache=not args.no_cache,
+        cache_dir=args.cache_dir,
+        include_source=args.source or args.all_sources,
+        print_timing=args.timing,
+        limit=args.limit,
+    )
+    if args.emit_chain:
+        print(json.dumps(result.payload.get("chain", []), indent=2))
+    elif args.json:
+        print(
+            json.dumps(
+                {"verb": result.verb, "text": result.text, "payload": result.payload},
+                indent=2,
+            )
+        )
+    else:
+        print(result.text)
+    return 0
+
+
+def process_main() -> None:
+    raise SystemExit(run_query_argv(sys.argv[1:]))
+
+
+if __name__ == "__main__":
+    process_main()
