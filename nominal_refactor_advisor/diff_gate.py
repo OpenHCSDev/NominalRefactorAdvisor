@@ -16,6 +16,59 @@ from nominal_refactor_advisor.laws import evaluate_all_laws
 from nominal_refactor_advisor.model import Finding
 
 
+def _build_renamed_class_anchors(
+    base_graph: ProgramGraph,
+    head_graph: ProgramGraph,
+) -> dict[tuple[str, str], str]:
+    """Map ``(rel_path, old_class_name) -> new_class_name`` for in-file class renames."""
+    base_by_rel: dict[str, dict[str, object]] = {}
+    for mod in base_graph.modules:
+        base_by_rel[mod.rel_path] = {d.simple_name: d for d in mod.declarations}
+    head_by_rel: dict[str, dict[str, object]] = {}
+    for mod in head_graph.modules:
+        head_by_rel[mod.rel_path] = {d.simple_name: d for d in mod.declarations}
+
+    renamed: dict[tuple[str, str], str] = {}
+    for rel_s, b_map in base_by_rel.items():
+        h_map = head_by_rel.get(rel_s)
+        if not h_map:
+            continue
+        removed = [n for n in b_map if n not in h_map]
+        added = [n for n in h_map if n not in b_map]
+        if not removed or not added:
+            continue
+        used_new: set[str] = set()
+        for old_n in removed:
+            stripped = old_n.replace("Declarations", "").replace("Declaration", "")
+            match = ""
+            if stripped and stripped in added and stripped not in used_new:
+                match = stripped
+            elif len(removed) == 1 and len(added) == 1 and added[0] not in used_new:
+                match = added[0]
+            else:
+                b_decl = b_map[old_n]
+                b_mems = {m.name for m in getattr(b_decl, "members", ())}
+                b_line = int(getattr(b_decl, "start_line", 0))
+                candidates: list[tuple[int, str]] = []
+                for cand_n in added:
+                    if cand_n in used_new:
+                        continue
+                    h_decl = h_map[cand_n]
+                    h_mems = {m.name for m in getattr(h_decl, "members", ())}
+                    h_line = int(getattr(h_decl, "start_line", 0))
+                    if b_mems and h_mems and len(b_mems & h_mems) * 2 >= max(len(b_mems), len(h_mems)) or not b_mems and not h_mems and abs(h_line - b_line) <= 5:
+                        candidates.append((abs(h_line - b_line), cand_n))
+                if len(candidates) == 1:
+                    match = candidates[0][1]
+            if match:
+                used_new.add(match)
+                renamed[(rel_s, old_n)] = match
+                old_q = getattr(b_map[old_n], "qualname", "")
+                new_q = getattr(h_map[match], "qualname", "")
+                if old_q and new_q:
+                    renamed[(rel_s, old_q)] = new_q
+    return renamed
+
 def _extract_git_tree_to_dir(repo_root: Path, git_ref: str, dest_dir: Path) -> bool:
     proc = subprocess.run(
         ["git", "-C", str(repo_root), "archive", "--format=tar", git_ref],
@@ -25,7 +78,11 @@ def _extract_git_tree_to_dir(repo_root: Path, git_ref: str, dest_dir: Path) -> b
     if proc.returncode != 0 or not proc.stdout:
         return False
     with tarfile.open(fileobj=BytesIO(proc.stdout), mode="r:") as archive:
-        archive.extractall(dest_dir, filter="data")
+        safe_members = [
+            m for m in archive.getmembers()
+            if m.isfile() and (m.name.endswith(".py") or m.name.endswith("pyproject.toml"))
+        ]
+        archive.extractall(dest_dir, members=safe_members, filter="data")
     return True
 
 
@@ -95,11 +152,17 @@ def run_diff_gate(
                     for m in base_graph.modules
                     if m.is_writable and not m.is_test
                 )
+                renamed_anchors = _build_renamed_class_anchors(base_graph, head_graph)
                 for f in base_findings:
                     mod = base_graph.modules_by_path.get(f.location.path)
                     rel_s = mod.rel_path if mod is not None else f.location.path.name
                     anchor = f.symbol if f.symbol else str(f.location.lineno)
-                    base_rel_keys.add((f.pattern_id, rel_s, anchor))
+                    mapped_anchor = (
+                        renamed_anchors.get((rel_s, anchor), anchor)
+                        if f.pattern_id != "meta_syntactic_class_name"
+                        else anchor
+                    )
+                    base_rel_keys.add((f.pattern_id, rel_s, mapped_anchor))
     t_base = time.perf_counter() - t1
 
     head_classes = sum(1 for q in head_graph.declarations if head_graph.is_writable_prod_class(q))
