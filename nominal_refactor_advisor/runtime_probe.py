@@ -91,6 +91,7 @@ def process_main() -> int:
         python_tag=py_tag,
     )
     manifest.write(ref.manifest_path)
+    ref.skills.symlink_to(ref.package_skills.resolve(strict=True), target_is_directory=True)
     return 0
 
 
