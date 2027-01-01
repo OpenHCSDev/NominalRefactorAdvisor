@@ -1210,7 +1210,7 @@ def test_rename_symbol_rewrites_function_local_import_uses(tmp_path: Path) -> No
     g = ProgramGraph.build(tmp_path)
     plan = EliminateMetaAffixOperation().plan(g)
     for edit in plan.edits:
-        edit.path.write_text(edit.new_source, encoding="utf-8")
+        edit.path.write_text(edit.after_source, encoding="utf-8")
     cfg_after = (pkg / "cfg.py").read_text(encoding="utf-8")
     assert "TransportDeclaration" not in cfg_after
     assert "from pkg.modes import Transport" in cfg_after
