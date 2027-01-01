@@ -1,36 +1,14 @@
-"""Pure immutable nominal records, strata contracts, and morphism base family."""
+"""Pure immutable nominal records, strata contracts, and shared CLI verb metadata."""
 
 from __future__ import annotations
 
 import difflib
-import tomllib
-from collections.abc import Mapping
+import keyword
+import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar
-
-from metaclass_registry.declared_family import DeclaredFamily
-
-
-class FindingSeverity(DeclaredFamily, affix="Severity"):
-    """Nominal severity tier of a structural finding."""
-
-    label: ClassVar[str] = "blocking"
-    blocks_gate: ClassVar[bool] = True
-
-
-class BlockingSeverity(FindingSeverity):
-    """Structural violation that blocks `--fail-on-new` diff gates."""
-
-    label = "blocking"
-    blocks_gate = True
-
-
-class AdvisorySeverity(FindingSeverity):
-    """Informational structural leverage opportunity."""
-
-    label = "advisory"
-    blocks_gate = False
+from typing import ClassVar, Final
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,7 +41,11 @@ class Finding:
     removable_classes: int = 0
     d_down: int = 0
     e_excess: int = 0
-    severity: type[FindingSeverity] = BlockingSeverity
+    blocks_gate: bool = True
+
+    @property
+    def severity_label(self) -> str:
+        return "blocking" if self.blocks_gate else "advisory"
 
     def signature_key(self, root: Path | None = None) -> tuple[str, str, str]:
         """Stable diff-base comparison key ``(pattern_id, rel_path, symbol_or_line)``."""
@@ -99,9 +81,7 @@ class FileEdit:
 
     @property
     def net_loc_delta(self) -> int:
-        return len(self.after_source.splitlines()) - len(
-            self.before_source.splitlines()
-        )
+        return len(self.after_source.splitlines()) - len(self.before_source.splitlines())
 
     def unified_diff(self, root: Path | None = None) -> str:
         rel = self.path
@@ -141,79 +121,92 @@ class MorphismPlan:
         return dict(self.quotient_map)
 
 
-@dataclass(frozen=True, slots=True)
-class StratumSpec:
-    """Downward-closed architectural stratum declared in ``pyproject.toml``."""
-
-    name: str
-    modules: tuple[str, ...]
-    allows: frozenset[str]
-
-    def owns_module(self, dotted_module: str) -> bool:
-        for prefix in self.modules:
-            if dotted_module == prefix or dotted_module.startswith(f"{prefix}."):
-                return True
-        return False
-
-
-@dataclass(frozen=True, slots=True)
-class StrataPolicy:
-    """Repository architectural strata DAG loaded from ``[tool.nominal-refactor-advisor.strata.*]``."""
-
-    strata: tuple[StratumSpec, ...] = ()
-
-    @classmethod
-    def from_pyproject(cls, root: Path) -> StrataPolicy:
-        pyproject = root / "pyproject.toml"
-        if not pyproject.is_file():
-            return cls()
-        raw = tomllib.loads(pyproject.read_text(encoding="utf-8"))
-        tool_cfg = raw.get("tool", {})
-        if not isinstance(tool_cfg, Mapping):
-            return cls()
-        nra_cfg = tool_cfg.get("nominal-refactor-advisor", {})
-        if not isinstance(nra_cfg, Mapping):
-            return cls()
-        strata_cfg = nra_cfg.get("strata", {})
-        if not isinstance(strata_cfg, Mapping):
-            return cls()
-        specs: list[StratumSpec] = []
-        for s_name, entry in strata_cfg.items():
-            if not isinstance(entry, Mapping):
-                continue
-            raw_mods = entry.get("modules", ())
-            raw_allows = entry.get("allows", ())
-            mods = tuple(str(m) for m in raw_mods) if isinstance(raw_mods, list) else ()
-            allows = (
-                frozenset(str(a) for a in raw_allows)
-                if isinstance(raw_allows, list)
-                else frozenset()
-            )
-            specs.append(StratumSpec(name=str(s_name), modules=mods, allows=allows))
-        return cls(tuple(specs))
-
-    def stratum_of(self, dotted_module: str) -> StratumSpec | None:
-        best: StratumSpec | None = None
-        best_len = -1
-        for spec in self.strata:
-            for prefix in spec.modules:
-                if (
-                    dotted_module == prefix or dotted_module.startswith(f"{prefix}.")
-                ) and len(prefix) > best_len:
-                    best = spec
-                    best_len = len(prefix)
-        return best
 
 
 class NamedCliVerbMixin:
-    """Shared nominal contract for CLI-addressable verbs and algebraic operations."""
+    """Shared C3 ClassVar provider for CLI/MCP verb families (RefactorRecipeOperation, QueryVerb)."""
 
+    __slots__ = ()
     verb_name: ClassVar[str] = ""
     summary: ClassVar[str] = ""
 
 
-class RefactorRecipeOperation(NamedCliVerbMixin, DeclaredFamily, affix="Operation"):
-    """Nominal family root for C3-sound algebraic source transformations."""
+_CAMEL_WORDS_RE: Final[re.Pattern[str]] = re.compile(
+    r"[A-Z]+(?=[A-Z][a-z]|\d|$)|[A-Z]?[a-z]+|\d+"
+)
+_DECLARATION_WORDS: Final[frozenset[str]] = frozenset({"Declaration", "Declarations"})
+_META_SUFFIX_WORDS: Final[frozenset[str]] = frozenset(
+    {"ABC", "Base", "Meta", "Mixin", "Error", "Collection", "Summary"}
+)
+_NOISE_MODULE_STEMS: Final[frozenset[str]] = frozenset(
+    {"declaration", "declarations", "values", "models", "types", "base", "core"}
+)
+_BUILTIN_AND_TYPING_COLLISIONS: Final[frozenset[str]] = frozenset({
+    "Any", "Callable", "ClassVar", "Dict", "Enum", "Final", "Generic", "Iterable", "Iterator",
+    "List", "Mapping", "Optional", "Protocol", "Self", "Sequence", "Set", "Tuple", "Type",
+    "TypeAlias", "TypeVar", "Union", "dict", "function", "int", "list", "object", "set", "str", "tuple", "type",
+})
 
-    aliases: ClassVar[tuple[str, ...]] = ()
-    requires_quotient_oracle: ClassVar[bool] = True
+def has_declaration_class_token(simple_name: str) -> bool:
+    """Return True when ``simple_name`` contains a ``Declaration(s)`` CamelCase token."""
+    body = simple_name.lstrip("_")
+    return any(w in _DECLARATION_WORDS for w in _CAMEL_WORDS_RE.findall(body))
+
+
+def strip_declaration_words(simple_name: str) -> tuple[str, tuple[str, ...]]:
+    """Return ``(leading_underscores, kept_camel_words)`` with ``Declaration(s)`` removed."""
+    prefix_len = len(simple_name) - len(simple_name.lstrip("_"))
+    prefix = simple_name[:prefix_len]
+    body = simple_name[prefix_len:]
+    words = tuple(w for w in _CAMEL_WORDS_RE.findall(body) if w not in _DECLARATION_WORDS)
+    return prefix, words
+
+
+def _is_available_identifier(cand: str, forbidden: frozenset[str] | set[str]) -> bool:
+    return bool(cand) and cand.isidentifier() and not keyword.iskeyword(cand) and cand not in forbidden
+
+
+def _insert_before_trailing_meta(words: Sequence[str], extra: Sequence[str]) -> str:
+    split_at = len(words)
+    while split_at > 0 and words[split_at - 1] in _META_SUFFIX_WORDS:
+        split_at -= 1
+    return "".join([*words[:split_at], *extra, *words[split_at:]])
+
+
+def derive_declaration_free_class_name(
+    simple_name: str,
+    *,
+    base_simple_names: Sequence[str] = (),
+    module_name: str = "",
+    taken_names: frozenset[str] | set[str] = frozenset(),
+) -> str:
+    """Derive a collision-free ``Declaration``-less class identifier strictly from C3/module structure.
+
+    Zero synonym escape hatches: returns ``""`` (fail-closed) whenever a stem collision has no C3
+    direct-base or enclosing-package disambiguator, keeping ``b >= 2`` splits visible until folded.
+    """
+    if not has_declaration_class_token(simple_name):
+        return simple_name
+    forbidden = (set(taken_names) | _BUILTIN_AND_TYPING_COLLISIONS) - {simple_name}
+    prefix, kept = strip_declaration_words(simple_name)
+
+    if kept and "".join(kept) not in _BUILTIN_AND_TYPING_COLLISIONS:
+        primary = f"{prefix}{''.join(kept)}"
+        return primary if _is_available_identifier(primary, forbidden) else ""
+
+    for base_name in base_simple_names:
+        b_words = [w for w in _CAMEL_WORDS_RE.findall(base_name.lstrip("_")) if w not in _DECLARATION_WORDS and w not in _META_SUFFIX_WORDS]
+        if b_words:
+            cand = f"{prefix}{_insert_before_trailing_meta(kept, b_words[-2:])}" if kept else f"{prefix}{''.join(b_words[-2:])}"
+            if _is_available_identifier(cand, forbidden):
+                return cand
+
+    if module_name:
+        for seg in reversed([p for p in module_name.split(".") if p and not p.startswith("_")]):
+            toks = [("Value" if t.lower() == "values" else t.capitalize()) for t in seg.split("_") if t and t.lower() not in _NOISE_MODULE_STEMS and t.capitalize() not in _DECLARATION_WORDS]
+            if toks:
+                built = ("".join(toks) + ("s" if simple_name.endswith("s") and not toks[-1].endswith("s") else "")) if not kept else "".join([*(t for t in toks if t not in kept), *kept])
+                cand = f"{prefix}{built}"
+                return cand if _is_available_identifier(cand, forbidden) else ""
+
+    return ""

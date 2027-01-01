@@ -2,24 +2,27 @@
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+import ast
+from collections import defaultdict
+from pathlib import Path
 from typing import ClassVar
 
 from metaclass_registry.declared_family import DeclaredFamily
-from python_introspect import FieldMember, MethodMember
-
-from nominal_refactor_advisor.graph import ProgramGraph
-from nominal_refactor_advisor.model import (
-    AdvisorySeverity,
-    BlockingSeverity,
-    Finding,
-    FindingSeverity,
-    SourceLocation,
+from python_introspect import (
+    AttributeMember,
+    FieldMember,
+    MethodMember,
+    StaticMemberDeclaration,
 )
+from python_introspect.program_graph import ProgramGraph
 
-
-def _short_ann(ann: str) -> str:
-    return ann.split("[", 1)[0].strip().rsplit(".", 1)[-1]
+from nominal_refactor_advisor.model import (
+    Finding,
+    SourceLocation,
+    derive_declaration_free_class_name,
+    has_declaration_class_token,
+    strip_declaration_words,
+)
 
 
 class StructuralLaw(DeclaredFamily, affix="Law"):
@@ -27,7 +30,7 @@ class StructuralLaw(DeclaredFamily, affix="Law"):
 
     pattern_id: ClassVar[str] = ""
     title: ClassVar[str] = ""
-    default_severity: ClassVar[type[FindingSeverity]] = BlockingSeverity
+    blocks_gate: ClassVar[bool] = True
     _LAWS: ClassVar[list[type[StructuralLaw]]] = []
 
     def __init_subclass__(cls) -> None:
@@ -53,7 +56,7 @@ class C3CrossingProductLaw(StructuralLaw):
 
     def check(self, graph: ProgramGraph) -> tuple[Finding, ...]:
         findings: list[Finding] = []
-        for bundle in graph.compute_biclique_bundles():
+        for bundle in graph.compute_removable_class_ledger().biclique_bundles:
             if not bundle.is_crossing_product:
                 continue
             lead_q = bundle.class_qualnames[0]
@@ -79,9 +82,7 @@ class C3CrossingProductLaw(StructuralLaw):
                         f"(d_down={bundle.d_down}, e_H={bundle.e_excess}); "
                         f"compose orthogonal C3 provider mixins via multiple inheritance."
                     ),
-                    location=SourceLocation(
-                        mod.path, decl.lineno, decl.col_offset, decl.end_lineno
-                    ),
+                    location=SourceLocation(mod.path, decl.lineno, decl.col_offset, decl.end_lineno),
                     symbol=lead_q,
                     fix_command=f"nra codemod --root . factor-c3-providers {rel} --apply",
                     removable_loc=bundle.removable_loc,
@@ -100,7 +101,7 @@ class SharedMemberDuplicationLaw(StructuralLaw):
 
     def check(self, graph: ProgramGraph) -> tuple[Finding, ...]:
         findings: list[Finding] = []
-        for bundle in graph.compute_biclique_bundles():
+        for bundle in graph.compute_removable_class_ledger().biclique_bundles:
             if bundle.is_crossing_product:
                 continue
             lead_q = bundle.class_qualnames[0]
@@ -119,9 +120,7 @@ class SharedMemberDuplicationLaw(StructuralLaw):
                         f"[{cap_names}] (e_H={bundle.e_excess}, ~{bundle.removable_loc} removable LOC); "
                         f"hoist a shared C3 provider mixin."
                     ),
-                    location=SourceLocation(
-                        mod.path, decl.lineno, decl.col_offset, decl.end_lineno
-                    ),
+                    location=SourceLocation(mod.path, decl.lineno, decl.col_offset, decl.end_lineno),
                     symbol=lead_q,
                     fix_command=f"nra codemod --root . factor-c3-providers {mod.rel_path} --apply",
                     removable_loc=bundle.removable_loc,
@@ -135,15 +134,14 @@ class DuplicateNominalClassLaw(StructuralLaw):
     """Paper 1 Thm. 4.8: exact ``m_A = m_B`` duplicate classes with no distinct ``G^req`` role."""
 
     pattern_id = "duplicate_nominal_class"
-    title = (
-        "Classes declare identical members and bases with no distinct nominal identity"
-    )
+    title = "Classes declare identical members and bases with no distinct nominal identity"
 
     def check(self, graph: ProgramGraph) -> tuple[Finding, ...]:
         findings: list[Finding] = []
-        for group in graph.compute_quotient_equivalence_groups():
-            canon_decl = graph.declarations[group.canonical_qualname]
-            for dup_q in group.duplicate_qualnames:
+        for cluster in graph.compute_removable_class_ledger().duplicate_clusters:
+            canon_q = cluster.anchor_qualname
+            canon_decl = graph.declarations[canon_q]
+            for dup_q in cluster.removable_qualnames:
                 dup_decl = graph.declarations[dup_q]
                 mod = graph.class_module[dup_q]
                 rem_loc = max(dup_decl.end_lineno - dup_decl.lineno + 1, 2)
@@ -153,14 +151,11 @@ class DuplicateNominalClassLaw(StructuralLaw):
                         title=self.title,
                         message=(
                             f"`{dup_decl.simple_name}` is extensionally identical (m_A = m_B) to "
-                            f"`{canon_decl.simple_name}` (`{group.canonical_qualname}`) with zero "
+                            f"`{canon_decl.simple_name}` (`{canon_q}`) with zero "
                             f"distinguishing G^req admission obligations."
                         ),
                         location=SourceLocation(
-                            mod.path,
-                            dup_decl.lineno,
-                            dup_decl.col_offset,
-                            dup_decl.end_lineno,
+                            mod.path, dup_decl.lineno, dup_decl.col_offset, dup_decl.end_lineno
                         ),
                         symbol=dup_q,
                         fix_command=f"nra codemod --root . quotient-merge {dup_q} --apply",
@@ -175,45 +170,13 @@ class SingleConsumerHierarchyLaw(StructuralLaw):
     """Paper 1 Thm. 4.7: single-child base/mixin class with zero non-hierarchy uses."""
 
     pattern_id = "single_consumer_hierarchy"
-    title = (
-        "Base or mixin class has only one subclass and zero external nominal references"
-    )
+    title = "Base or mixin class has only one subclass and zero external nominal references"
 
     def check(self, graph: ProgramGraph) -> tuple[Finding, ...]:
         findings: list[Finding] = []
-        for qual, rcls in sorted(graph.resolved_classes.items()):
-            if not graph.is_writable_prod_class(qual):
-                continue
-            children = graph.direct_subclasses_of.get(qual, ())
-            if len(children) != 1:
-                continue
-            child_q = children[0]
-            if not graph.is_writable_prod_class(child_q):
-                continue
-            decl = rcls.declaration
-            if graph.global_non_base_use_counts.get(decl.simple_name, 0) > 0:
-                continue
-            if graph.has_nominal_identity_obligation(qual):
-                continue
-            child_rcls = graph.resolved_classes[child_q]
-            child_decl = child_rcls.declaration
-            # #153920: never activate dormant @abstractmethod when folding into ABCMeta child
-            if (
-                not rcls.uses_abc_meta
-                and child_rcls.uses_abc_meta
-                and any(
-                    isinstance(m, MethodMember) and m.is_abstract for m in decl.members
-                )
-            ):
-                continue
-            # Dataclass compatibility check when folding FieldMembers
-            has_fields = any(isinstance(m, FieldMember) for m in decl.members)
-            if has_fields and decl.dataclass_policy != child_decl.dataclass_policy:
-                continue
-            if child_decl.form.is_dynamic and (
-                decl.members or len(decl.base_exprs) > 1
-            ):
-                continue
+        for qual, child_q in graph.compute_removable_class_ledger().single_consumer_pairs:
+            decl = graph.declarations[qual]
+            child_decl = graph.declarations[child_q]
             mod = graph.class_module[qual]
             rem_loc = max(2, min(decl.end_lineno - decl.lineno + 1, 6))
             findings.append(
@@ -237,87 +200,216 @@ class SingleConsumerHierarchyLaw(StructuralLaw):
         return tuple(findings)
 
 
-class SemanticMirrorCarrierLaw(StructuralLaw):
-    """Paper 1 Prop. 3.3 & §3.2: parallel shadow record/DTO carrier mirroring >=4 fields without descent."""
+class CartesianProductClassExplosionLaw(StructuralLaw):
+    """Paper 1 Prop. 4.2, Thm. 4.5 & Prop. 4.9: pre-enumerated product leaves & crossing wrappers."""
 
-    pattern_id = "semantic_mirror_without_descent"
-    title = "Parallel record or DTO carrier mirrors >=4 typed fields without C3 inheritance descent"
+    pattern_id = "cartesian_class_product"
+    title = "Pre-enumerated product or constant-delta wrapper class multiplies nominal types (M x N)"
 
     def check(self, graph: ProgramGraph) -> tuple[Finding, ...]:
-        dup_quals = {
-            dup_q
-            for grp in graph.compute_quotient_equivalence_groups()
-            for dup_q in grp.duplicate_qualnames
-        }
-        field_sets: dict[str, frozenset[tuple[str, str]]] = {}
-        inverted: dict[tuple[str, str], list[str]] = defaultdict(list)
-
-        for qual, rcls in sorted(graph.resolved_classes.items()):
-            if not graph.is_writable_prod_class(qual) or qual in dup_quals:
-                continue
-            fset = frozenset(
-                (m.name, _short_ann(m.annotation))
-                for m in rcls.declaration.members
-                if isinstance(m, FieldMember) and not m.name.startswith("_")
-            )
-            if len(fset) >= 4:
-                field_sets[qual] = fset
-                for pair in fset:
-                    inverted[pair].append(qual)
-
-        reported_mirrors: set[str] = set()
         findings: list[Finding] = []
-        first_party_all = set(graph.declarations)
+        for cluster in graph.compute_removable_class_ledger().cartesian_clusters:
+            k_total = len(cluster.member_qualnames)
+            delta_names = [
+                a.removeprefix("delta:")
+                for a in cluster.auxiliary_names
+                if a.startswith("delta:")
+            ]
+            axis_quals = [
+                a for a in cluster.auxiliary_names if not a.startswith("delta:")
+            ]
+            axes_preview = ", ".join(
+                graph.declarations[a].simple_name
+                if a in graph.declarations
+                else a.rsplit(".", 1)[-1]
+                for a in axis_quals[:4]
+            )
+            extra_axes = (
+                f" (+{len(axis_quals) - 4} more)" if len(axis_quals) > 4 else ""
+            )
+            delta_txt = ", ".join(delta_names[:4])
+            for qual in cluster.removable_qualnames:
+                decl = graph.declarations[qual]
+                mod = graph.class_module[qual]
+                rem_loc = max(decl.end_lineno - decl.lineno + 1, 1)
+                if cluster.subkind == "constant_delta_wrappers":
+                    msg = (
+                        f"`{decl.simple_name}` is 1 of {k_total} zero-behavior wrapper classes "
+                        f"stamping identical constant delta [{delta_txt}] across {len(axis_quals)} "
+                        f"distinct bases ({axes_preview}{extra_axes}) with 0 G^req type tests; "
+                        f"parameterize the owning nominal carrier instead of cloning {k_total} wrapper classes."
+                    )
+                else:
+                    msg = (
+                        f"`{decl.simple_name}` is 1 of {k_total} zero-behavior multi-base combination "
+                        f"classes pre-enumerating [{axes_preview}{extra_axes}] with 0 G^req type tests "
+                        f"(Paper 1 Prop. 4.2 / Prop. 4.9); compose the {len(axis_quals)} "
+                        f"orthogonal component types without pre-enumerating M x N leaf classes."
+                    )
+                findings.append(
+                    Finding(
+                        pattern_id=self.pattern_id,
+                        title=self.title,
+                        message=msg,
+                        location=SourceLocation(
+                            mod.path, decl.lineno, decl.col_offset, decl.end_lineno
+                        ),
+                        symbol=qual,
+                        removable_loc=rem_loc,
+                        removable_classes=1,
+                    )
+                )
+        return tuple(findings)
 
-        for qual in sorted(field_sets):
-            if qual in reported_mirrors:
-                continue
-            fset = field_sets[qual]
-            counts: Counter[str] = Counter()
-            for pair in fset:
-                holders = inverted[pair]
-                if len(holders) > 40:
-                    continue
-                for other_q in holders:
-                    if other_q > qual:
-                        counts[other_q] += 1
 
-            rcls_a = graph.resolved_classes[qual]
-            anc_a = set(rcls_a.mro) & first_party_all
-            for other_q, shared_cnt in counts.most_common(6):
-                if shared_cnt < 4 or other_q in reported_mirrors:
-                    continue
-                other_fset = field_sets[other_q]
-                smaller = min(len(fset), len(other_fset))
-                if shared_cnt / smaller < 0.80:
-                    continue
-                rcls_b = graph.resolved_classes[other_q]
-                anc_b = set(rcls_b.mro) & first_party_all
-                if anc_a & anc_b:
-                    continue
-                reported_mirrors.add(other_q)
-                decl_b = rcls_b.declaration
-                mod_b = graph.class_module[other_q]
-                shared_names = ", ".join(sorted(n for n, _ in (fset & other_fset))[:5])
+class HomogeneousDataLeafFamilyLaw(StructuralLaw):
+    """Paper 1 Thm. 3.2 (chi(G^req)=1 => n_id=0) & Thm. 4.8 (i_L = i_P): class-as-instance leaves."""
+
+    pattern_id = "data_leaf_classitis"
+    title = "Zero-computation leaf class manufactures a nominal type for an instance of its parent"
+
+    def check(self, graph: ProgramGraph) -> tuple[Finding, ...]:
+        findings: list[Finding] = []
+        for cluster in graph.compute_removable_class_ledger().data_leaf_clusters:
+            parent_q = cluster.anchor_qualname
+            parent_short = (
+                graph.declarations[parent_q].simple_name
+                if parent_q in graph.declarations
+                else parent_q.rsplit(".", 1)[-1]
+            )
+            parent_is_dc = (
+                parent_q in graph.declarations
+                and graph.declarations[parent_q].dataclass_policy.is_dataclass
+                and not graph.resolved_classes[parent_q].has_registration_contract
+            )
+            keys_txt = (
+                ", ".join(cluster.auxiliary_names[:5])
+                if cluster.auxiliary_names
+                else "marker-only"
+            )
+            fix_cmd = (
+                f"nra codemod --root . dissolve-data-leaves {parent_q} --apply"
+                if parent_is_dc
+                else ""
+            )
+            k_total = len(cluster.member_qualnames)
+            for qual in cluster.removable_qualnames:
+                decl = graph.declarations[qual]
+                mod = graph.class_module[qual]
+                rem_loc = max(decl.end_lineno - decl.lineno + 1, 1)
                 findings.append(
                     Finding(
                         pattern_id=self.pattern_id,
                         title=self.title,
                         message=(
-                            f"`{decl_b.simple_name}` mirrors {shared_cnt}/{smaller} typed fields "
-                            f"({shared_names}) of `{rcls_a.declaration.simple_name}` (`{qual}`) "
-                            f"without sharing a C3 record ancestor; factor or inherit one nominal carrier."
+                            f"`{decl.simple_name}` is 1 of {k_total} zero-method, zero-G^req sibling "
+                            f"leaf classes under `{parent_short}` (`{parent_q}`, keys: [{keys_txt}], "
+                            f"Paper 1 Thm. 3.2 chi=1 & Thm. 4.8 i_L=i_P); instantiate `{parent_short}` "
+                            f"directly instead of manufacturing {k_total} separate class objects."
                         ),
                         location=SourceLocation(
-                            mod_b.path,
-                            decl_b.lineno,
-                            decl_b.col_offset,
-                            decl_b.end_lineno,
+                            mod.path, decl.lineno, decl.col_offset, decl.end_lineno
                         ),
-                        symbol=other_q,
-                        removable_loc=shared_cnt,
+                        symbol=qual,
+                        fix_command=fix_cmd,
+                        removable_loc=rem_loc,
+                        removable_classes=1,
                     )
                 )
+        return tuple(findings)
+
+
+class SingleOwnerSliceClassLaw(StructuralLaw):
+    """Paper 1 Thm. 4.6 ('Helpers don't help'): stateless namespaces, S in C/T, and W(r: T) wrappers."""
+
+    pattern_id = "single_owner_slice_class"
+    title = "Single-owner slice class, stateless namespace, or ephemeral wrapper adds nominal indirection"
+
+    def check(self, graph: ProgramGraph) -> tuple[Finding, ...]:
+        findings: list[Finding] = []
+        for cluster in graph.compute_removable_class_ledger().single_owner_clusters:
+            anchor_q = cluster.anchor_qualname
+            anchor_short = (
+                graph.declarations[anchor_q].simple_name
+                if anchor_q in graph.declarations
+                else anchor_q.rsplit(".", 1)[-1]
+            )
+            for qual in cluster.removable_qualnames:
+                decl = graph.declarations[qual]
+                mod = graph.class_module[qual]
+                if cluster.subkind == "stateless_namespace":
+                    msg = (
+                        f"`{decl.simple_name}` bundles methods with 0 fields, 0 `self.*` state, "
+                        f"and 0 base contracts (Paper 1 Thm. 4.6); hoist module-level functions "
+                        f"in `{anchor_q}` instead of a stateless namespace class."
+                    )
+                elif cluster.subkind == "single_owner_slice":
+                    msg = (
+                        f"`{decl.simple_name}` lives solely inside `{anchor_short}`'s slice "
+                        f"C/`{anchor_short}` (`{anchor_q}`) without escaping its public return "
+                        f"contract (Paper 1 Thm. 4.6 S ->> T); fold directly onto `{anchor_short}`."
+                    )
+                else:
+                    msg = (
+                        f"`{decl.simple_name}` wraps sole first-party receiver `{anchor_short}` "
+                        f"(`{anchor_q}`) with 0 external type annotations (Paper 1 Thm. 4.6 "
+                        f"W(r: T) ->> T); move behavior directly onto `{anchor_short}`."
+                    )
+                fix_cmd = (
+                    f"nra codemod --root . dissolve-single-owner {qual} --apply"
+                    if cluster.subkind in ("stateless_namespace", "single_receiver_wrapper")
+                    else ""
+                )
+                findings.append(
+                    Finding(
+                        pattern_id=self.pattern_id,
+                        title=self.title,
+                        message=msg,
+                        location=SourceLocation(
+                            mod.path, decl.lineno, decl.col_offset, decl.end_lineno
+                        ),
+                        symbol=qual,
+                        fix_command=fix_cmd,
+                        removable_loc=cluster.removable_loc,
+                        removable_classes=1,
+                    )
+                )
+        return tuple(findings)
+
+
+class SemanticMirrorCarrierLaw(StructuralLaw):
+    """Paper 1 Prop. 3.3 & §3.2: parallel shadow record/schema carrier mirroring fields without descent."""
+
+    pattern_id = "semantic_mirror_without_descent"
+    title = "Parallel record or field carrier mirrors typed fields without C3 inheritance descent"
+
+    def check(self, graph: ProgramGraph) -> tuple[Finding, ...]:
+        findings: list[Finding] = []
+        for cluster in graph.compute_removable_class_ledger().mirror_clusters:
+            canon_q = cluster.anchor_qualname
+            mirror_q = cluster.member_qualnames[0]
+            decl_a = graph.declarations[canon_q]
+            decl_b = graph.declarations[mirror_q]
+            mod_b = graph.class_module[mirror_q]
+            shared_names = ", ".join(cluster.auxiliary_names[:5])
+            findings.append(
+                Finding(
+                    pattern_id=self.pattern_id,
+                    title=self.title,
+                    message=(
+                        f"`{decl_b.simple_name}` mirrors {cluster.subkind} "
+                        f"typed field(s) ({shared_names}) of `{decl_a.simple_name}` "
+                        f"(`{canon_q}`) without sharing a field-owning C3 ancestor; "
+                        f"factor or inherit one nominal carrier."
+                    ),
+                    location=SourceLocation(
+                        mod_b.path, decl_b.lineno, decl_b.col_offset, decl_b.end_lineno
+                    ),
+                    symbol=mirror_q,
+                    removable_loc=cluster.removable_loc,
+                    removable_classes=len(cluster.removable_qualnames),
+                )
+            )
         return tuple(findings)
 
 
@@ -334,11 +426,7 @@ class StaleMemberReadLaw(StructuralLaw):
             if not mod.is_writable or mod.is_test:
                 continue
             for site in mod.typed_attributes:
-                if (
-                    site.is_write
-                    or not site.receiver_type
-                    or site.attr_name.startswith("__")
-                ):
+                if site.is_write or not site.receiver_type or site.attr_name.startswith("__"):
                     continue
                 recv_q = graph.resolve_symbol(mod.module_name, site.receiver_type)
                 if not graph.is_first_party_class(recv_q):
@@ -346,10 +434,7 @@ class StaleMemberReadLaw(StructuralLaw):
                 if not graph.has_closed_first_party_mro(recv_q):
                     continue
                 family_members = graph.family_declared_members(recv_q)
-                if (
-                    "__getattr__" in family_members
-                    or "__getattribute__" in family_members
-                ):
+                if "__getattr__" in family_members or "__getattribute__" in family_members:
                     continue
                 if site.attr_name in family_members:
                     continue
@@ -386,10 +471,10 @@ class RoutedForwardingWrapperLaw(StructuralLaw):
         for mod in graph.modules:
             if not mod.is_writable or mod.is_test:
                 continue
-            for site in mod.forwarding_methods:
-                if site.class_qualname in graph.declarations:
-                    by_cls_field[(site.class_qualname, site.delegate_field)].append(
-                        (site.method_name, site.lineno)
+            for site in mod.sites_of_kind("forwarding_method"):
+                if site.owner_symbol in graph.declarations:
+                    by_cls_field[(site.owner_symbol, site.secondary_name)].append(
+                        (site.primary_name, site.lineno)
                     )
         findings: list[Finding] = []
         for (qual, delegate_field), methods in sorted(by_cls_field.items()):
@@ -407,9 +492,7 @@ class RoutedForwardingWrapperLaw(StructuralLaw):
                         f"through `self.{delegate_field}` outside C3 inheritance (Paper 1 Fig. 3 RoutedA); "
                         f"inherit the capability provider directly in `{decl.simple_name}`'s C3 base list."
                     ),
-                    location=SourceLocation(
-                        mod.path, methods[0][1], 0, decl.end_lineno
-                    ),
+                    location=SourceLocation(mod.path, methods[0][1], 0, decl.end_lineno),
                     symbol=qual,
                     removable_loc=len(methods) * 2,
                 )
@@ -428,18 +511,18 @@ class CallableSlotErasureLaw(StructuralLaw):
         for mod in graph.modules:
             if not mod.is_writable or mod.is_test:
                 continue
-            for site in mod.callable_slot_sites:
+            for site in mod.sites_of_kind("callable_slot"):
                 findings.append(
                     Finding(
                         pattern_id=self.pattern_id,
                         title=self.title,
                         message=(
-                            f"`{site.class_qualname}` stores `{site.slot_name}` ({site.kind}), "
+                            f"`{site.owner_symbol}` stores `{site.primary_name}` ({site.secondary_name}), "
                             f"erasing nominal family membership (Paper 1 Prop. 3.3); "
                             f"declare concrete `DeclaredFamily` subclasses overriding a virtual method."
                         ),
                         location=SourceLocation(mod.path, site.lineno),
-                        symbol=f"{site.class_qualname}.{site.slot_name}",
+                        symbol=f"{site.owner_symbol}.{site.primary_name}",
                     )
                 )
         return tuple(findings)
@@ -457,10 +540,7 @@ class OwnFamilyTypeTestLaw(StructuralLaw):
             if not mod.is_writable or mod.is_test:
                 continue
             for sw in mod.type_switches:
-                if (
-                    not sw.enclosing_class
-                    or sw.enclosing_class not in graph.resolved_classes
-                ):
+                if not sw.enclosing_class or sw.enclosing_class not in graph.resolved_classes:
                     continue
                 enc_rcls = graph.resolved_classes[sw.enclosing_class]
                 enc_family = set(enc_rcls.mro) | set(
@@ -484,9 +564,7 @@ class OwnFamilyTypeTestLaw(StructuralLaw):
                                 f"`{sw.enclosing_class}.{sw.enclosing_function}` branches on "
                                 f"own-hierarchy subtype(s) ({names}); move behavior to a virtual method override."
                             ),
-                            location=SourceLocation(
-                                mod.path, sw.lineno, 0, sw.end_lineno
-                            ),
+                            location=SourceLocation(mod.path, sw.lineno, 0, sw.end_lineno),
                             symbol=f"{sw.enclosing_class}.{sw.enclosing_function}",
                         )
                     )
@@ -513,9 +591,7 @@ class ForeignTypeSwitchLaw(StructuralLaw):
                 uniq = tuple(dict.fromkeys(first_party_targets))
                 if len(uniq) < 2:
                     continue
-                short_list = ", ".join(
-                    graph.declarations[q].simple_name for q in uniq[:5]
-                )
+                short_list = ", ".join(graph.declarations[q].simple_name for q in uniq[:5])
                 findings.append(
                     Finding(
                         pattern_id=self.pattern_id,
@@ -544,30 +620,28 @@ class ShadowDeclaredFamilySideTableLaw(StructuralLaw):
         for mod in graph.modules:
             if not mod.is_writable or mod.is_test:
                 continue
-            for st in mod.side_tables:
-                fp_keys = [
-                    graph.resolve_symbol(mod.module_name, k) for k in st.key_symbols
-                ]
+            for st in mod.sites_of_kind("side_table"):
+                fp_keys = [graph.resolve_symbol(mod.module_name, k) for k in st.related_symbols]
                 fp_valid = [q for q in fp_keys if graph.is_first_party_class(q)]
                 if len(fp_valid) >= 2:
-                    names = ", ".join(
-                        graph.declarations[q].simple_name for q in fp_valid[:5]
-                    )
+                    names = ", ".join(graph.declarations[q].simple_name for q in fp_valid[:5])
                     findings.append(
                         Finding(
                             pattern_id=self.pattern_id,
                             title=self.title,
                             message=(
-                                f"`{st.target_name}` maps {len(fp_valid)} first-party classes "
+                                f"`{st.primary_name}` maps {len(fp_valid)} first-party classes "
                                 f"({names}) in an external dict side-table; declare a `ClassVar` "
                                 f"or virtual method directly on the owning class family."
                             ),
-                            location=SourceLocation(
-                                mod.path, st.lineno, 0, st.end_lineno
-                            ),
-                            symbol=f"{mod.module_name}.{st.target_name}",
+                            location=SourceLocation(mod.path, st.lineno, 0, st.end_lineno),
+                            symbol=f"{mod.module_name}.{st.primary_name}",
                         )
                     )
+        for qual, pname, tq in _unary_companion_sidecars(graph):
+            decl, mod, tname = graph.declarations[qual], graph.class_module[qual], graph.declarations[tq].simple_name
+            if not has_declaration_class_token(decl.simple_name):
+                findings.append(Finding(pattern_id=self.pattern_id, title=self.title, message=f"`{decl.simple_name}` is a reified unary companion class for `{tname}` (`{pname} = {tname}`); fold onto `{tname}` or use `MroDispatch`.", location=SourceLocation(mod.path, decl.lineno), symbol=decl.simple_name, fix_command=f"nra codemod eliminate-declaration-classes {qual}", removable_classes=1, d_down=1))
         return tuple(findings)
 
 
@@ -647,9 +721,7 @@ class DataclassFieldOrderLaw(StructuralLaw):
     """Inherited positional dataclass field without default follows a default field (#nra 153520)."""
 
     pattern_id = "dataclass_field_order_error"
-    title = (
-        "Positional dataclass inheritance places non-default field after default field"
-    )
+    title = "Positional dataclass inheritance places non-default field after default field"
 
     def check(self, graph: ProgramGraph) -> tuple[Finding, ...]:
         findings: list[Finding] = []
@@ -675,24 +747,15 @@ class DataclassFieldOrderLaw(StructuralLaw):
 
 
 class DeadNominalClassLaw(StructuralLaw):
-    """Unreferenced non-exported writable class without metaclass registration obligations."""
+    """Transitive dead-tree closure of unreferenced non-exported classes & dead registries."""
 
     pattern_id = "dead_class"
-    title = "Class has zero external references, subclasses, or registration contracts"
+    title = "Class has zero live references, live subclasses, or active registry consumers"
 
     def check(self, graph: ProgramGraph) -> tuple[Finding, ...]:
         findings: list[Finding] = []
-        for qual, rcls in sorted(graph.resolved_classes.items()):
-            if not graph.is_writable_prod_class(qual):
-                continue
-            decl = rcls.declaration
-            total_uses = graph.global_name_use_counts.get(decl.simple_name, 0)
-            if (
-                total_uses > 0
-                or graph.direct_subclasses_of.get(qual)
-                or graph.has_nominal_identity_obligation(qual)
-            ):
-                continue
+        for qual in graph.compute_removable_class_ledger().dead_qualnames:
+            decl = graph.declarations[qual]
             mod = graph.class_module[qual]
             rem_loc = max(decl.end_lineno - decl.lineno + 1, 2)
             findings.append(
@@ -700,8 +763,8 @@ class DeadNominalClassLaw(StructuralLaw):
                     pattern_id=self.pattern_id,
                     title=self.title,
                     message=(
-                        f"`{decl.simple_name}` has 0 references, 0 subclasses, and no "
-                        f"`DeclaredFamily` / `AutoRegisterMeta` / `__all__` obligation."
+                        f"`{decl.simple_name}` has 0 live external references, 0 live subclasses, "
+                        f"and no live registry or package `__init__.py` export obligation."
                     ),
                     location=SourceLocation(
                         mod.path, decl.lineno, decl.col_offset, decl.end_lineno
@@ -720,7 +783,7 @@ class DynamicClassFactoryLaw(StructuralLaw):
 
     pattern_id = "dynamic_class_factory"
     title = "Nominal class constructed dynamically via runtime factory call"
-    default_severity = AdvisorySeverity
+    blocks_gate = False
 
     def check(self, graph: ProgramGraph) -> tuple[Finding, ...]:
         findings: list[Finding] = []
@@ -734,14 +797,14 @@ class DynamicClassFactoryLaw(StructuralLaw):
                     title=self.title,
                     message=(
                         f"`{decl.simple_name}` is synthesized at runtime via `{decl.form.__name__}`; "
-                        f"materialize as explicit `class {decl.simple_name}` when static MRO/IDE visibility helps."
+                        f"materialize as explicit `class {decl.simple_name}` when nominal subtype identity is earned."
                     ),
                     location=SourceLocation(
                         mod.path, decl.lineno, decl.col_offset, decl.end_lineno
                     ),
                     symbol=qual,
                     fix_command=f"nra codemod --root . normalize-declarations {mod.rel_path} --apply",
-                    severity=AdvisorySeverity,
+                    blocks_gate=False,
                 )
             )
         return tuple(findings)
@@ -754,18 +817,17 @@ class StratumDependencyViolationLaw(StructuralLaw):
     title = "Module imports from an unpermitted higher or peer architectural stratum"
 
     def check(self, graph: ProgramGraph) -> tuple[Finding, ...]:
-        policy = graph.strata_policy
-        if not policy.strata:
+        if not graph.strata:
             return ()
         findings: list[Finding] = []
         for mod in graph.modules:
             if not mod.is_writable or mod.is_test:
                 continue
-            src_stratum = policy.stratum_of(mod.module_name)
+            src_stratum = graph.stratum_of(mod.module_name)
             if src_stratum is None:
                 continue
             for target_mod in sorted(mod.imported_modules):
-                dst_stratum = policy.stratum_of(target_mod)
+                dst_stratum = graph.stratum_of(target_mod)
                 if dst_stratum is None or dst_stratum.name == src_stratum.name:
                     continue
                 if dst_stratum.name not in src_stratum.allows:
@@ -790,25 +852,502 @@ class BroadExceptionSwallowLaw(StructuralLaw):
     """Domain-agnostic broad ``except Exception:`` / bare ``except:`` swallow."""
 
     pattern_id = "broad_swallow"
-    title = (
-        "Broad exception handler drops error without re-raise or nominal error carrier"
-    )
+    title = "Broad exception handler drops error without re-raise or nominal error carrier"
 
     def check(self, graph: ProgramGraph) -> tuple[Finding, ...]:
         findings: list[Finding] = []
         for mod in graph.modules:
             if not mod.is_writable or mod.is_test:
                 continue
-            for site in mod.broad_swallows:
+            for site in mod.sites_of_kind("broad_swallow"):
                 findings.append(
                     Finding(
                         pattern_id=self.pattern_id,
                         title=self.title,
-                        message=f"`except {site.caught_type}:` — {site.reason}.",
+                        message=f"`except {site.primary_name}:` — {site.secondary_name}.",
                         location=SourceLocation(mod.path, site.lineno),
                         symbol=f"{mod.module_name}:{site.lineno}",
                     )
                 )
+        return tuple(findings)
+
+
+def _call_short_name(expr: ast.expr) -> str:
+    if isinstance(expr, ast.Name):
+        return expr.id
+    if isinstance(expr, ast.Attribute):
+        return expr.attr
+    return ""
+
+
+def _method_invokes_super(member: MethodMember, target_name: str) -> bool:
+    try:
+        tree = ast.parse(member.source_text)
+    except SyntaxError:
+        return True
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr == target_name
+            and isinstance(node.func.value, ast.Call)
+            and _call_short_name(node.func.value.func) == "super"
+        ):
+            return True
+        if (
+            isinstance(node.func, ast.Call)
+            and _call_short_name(node.func.func) == "getattr"
+            and len(node.func.args) >= 2
+            and isinstance(node.func.args[0], ast.Call)
+            and _call_short_name(node.func.args[0].func) == "super"
+        ):
+            return True
+    return False
+
+
+def _is_non_callable_data_member(member: StaticMemberDeclaration) -> bool:
+    if isinstance(member, FieldMember):
+        ann = member.annotation.strip()
+        return "Callable" not in ann
+    if isinstance(member, AttributeMember):
+        if not member.value_expr.strip():
+            return False
+        try:
+            expr = ast.parse(member.value_expr, mode="eval").body
+        except SyntaxError:
+            return False
+        return isinstance(
+            expr,
+            (ast.Constant, ast.Tuple, ast.List, ast.Dict, ast.Set, ast.UnaryOp, ast.BinOp),
+        )
+    return False
+
+
+class SeveredCooperativeSuperLaw(StructuralLaw):
+    """Paper 1 §4.5: override in cooperative C3 hierarchy omits ``super().m(...)``."""
+
+    pattern_id = "severed_cooperative_super"
+    title = "Method override severs a cooperative C3 super() chain across ancestor providers"
+
+    def check(self, graph: ProgramGraph) -> tuple[Finding, ...]:
+        super_cache: dict[tuple[str, str], bool] = {}
+
+        def _calls_super(cls_q: str, m_obj: MethodMember) -> bool:
+            key = (cls_q, m_obj.name)
+            if key not in super_cache:
+                super_cache[key] = _method_invokes_super(m_obj, m_obj.name)
+            return super_cache[key]
+
+        findings: list[Finding] = []
+        for qual, rcls in sorted(graph.resolved_classes.items()):
+            if not graph.is_writable_prod_class(qual):
+                continue
+            decl = rcls.declaration
+            mod = graph.class_module[qual]
+            for m in decl.members:
+                if (
+                    not isinstance(m, MethodMember)
+                    or m.is_abstract
+                    or m.is_staticmethod
+                    or m.is_property
+                ):
+                    continue
+                is_lifecycle = m.name in ("__init_subclass__", "__post_init__")
+                if m.name.startswith("__") and m.name.endswith("__") and not is_lifecycle:
+                    continue
+                if _calls_super(qual, m):
+                    continue
+
+                concrete_ancs: list[tuple[str, MethodMember]] = []
+                for anc_q in rcls.mro[1:]:
+                    anc_decl = graph.declarations.get(anc_q)
+                    if anc_decl is None:
+                        continue
+                    anc_m = anc_decl.member_map().get(m.name)
+                    if not isinstance(anc_m, MethodMember) or anc_m.is_abstract:
+                        continue
+                    concrete_ancs.append((anc_q, anc_m))
+
+                if is_lifecycle:
+                    if concrete_ancs or (
+                        m.name == "__init_subclass__" and rcls.has_registration_contract
+                    ):
+                        anc_txt = (
+                            ", ".join(a for a, _ in concrete_ancs[:3])
+                            or ", ".join(rcls.registration_reasons[:2])
+                        )
+                        findings.append(
+                            Finding(
+                                pattern_id=self.pattern_id,
+                                title=self.title,
+                                message=(
+                                    f"`{decl.simple_name}.{m.name}` omits `super().{m.name}(...)`, "
+                                    f"severing cooperative lifecycle dispatch for [{anc_txt}]."
+                                ),
+                                location=SourceLocation(mod.path, m.lineno),
+                                symbol=f"{qual}.{m.name}",
+                            )
+                        )
+                    continue
+
+                anc_quals = [a for a, _ in concrete_ancs]
+                incomparable = [
+                    a
+                    for a in anc_quals
+                    if not any(
+                        other != a and a in graph.resolved_classes[other].mro
+                        for other in anc_quals
+                    )
+                ]
+                if len(incomparable) >= 2 and any(
+                    _calls_super(a, am) for a, am in concrete_ancs
+                ):
+                    branches_txt = ", ".join(
+                        graph.declarations[a].simple_name for a in incomparable[:4]
+                    )
+                    findings.append(
+                        Finding(
+                            pattern_id=self.pattern_id,
+                            title=self.title,
+                            message=(
+                                f"`{decl.simple_name}.{m.name}` overrides cooperative C3 branches "
+                                f"[{branches_txt}] without calling `super().{m.name}(...)`, "
+                                f"stranding downstream MRO providers."
+                            ),
+                            location=SourceLocation(mod.path, m.lineno),
+                            symbol=f"{qual}.{m.name}",
+                        )
+                    )
+        return tuple(findings)
+
+
+class FieldShadowsParentMethodLaw(StructuralLaw):
+    """Subclass data field or non-callable attribute shadows an inherited non-@property method."""
+
+    pattern_id = "field_shadows_parent_method"
+    title = "Subclass field or data attribute shadows an inherited callable method on its MRO"
+
+    def check(self, graph: ProgramGraph) -> tuple[Finding, ...]:
+        findings: list[Finding] = []
+        for qual, rcls in sorted(graph.resolved_classes.items()):
+            if not graph.is_writable_prod_class(qual):
+                continue
+            decl = rcls.declaration
+            mod = graph.class_module[qual]
+            own_map = decl.member_map()
+            candidates: list[tuple[str, int]] = []
+            for m in decl.members:
+                if m.name.startswith("__") and m.name.endswith("__"):
+                    continue
+                if _is_non_callable_data_member(m):
+                    candidates.append((m.name, m.lineno))
+            for inst_attr in sorted(mod.class_instance_attrs.get(qual, ())):
+                if inst_attr not in own_map and not (
+                    inst_attr.startswith("__") and inst_attr.endswith("__")
+                ):
+                    candidates.append((inst_attr, decl.lineno))
+
+            for attr_name, lineno in candidates:
+                for anc_q in rcls.mro[1:]:
+                    anc_decl = graph.declarations.get(anc_q)
+                    if anc_decl is None:
+                        continue
+                    anc_m = anc_decl.member_map().get(attr_name)
+                    if anc_m is None:
+                        continue
+                    if isinstance(anc_m, MethodMember) and not anc_m.is_property:
+                        findings.append(
+                            Finding(
+                                pattern_id=self.pattern_id,
+                                title=self.title,
+                                message=(
+                                    f"`{decl.simple_name}.{attr_name}` binds non-callable data over "
+                                    f"inherited method `{anc_q}.{attr_name}`, causing `TypeError` "
+                                    f"for callers invoking the base method contract."
+                                ),
+                                location=SourceLocation(mod.path, lineno),
+                                symbol=f"{qual}.{attr_name}",
+                            )
+                        )
+                    break
+        return tuple(findings)
+
+
+class NonExceptionHandlerLaw(StructuralLaw):
+    """``except Cls:`` catches a closed first-party class outside ``BaseException`` lineage."""
+
+    pattern_id = "non_exception_except_handler"
+    title = "Exception handler catches a nominal class that does not inherit from BaseException"
+
+    def check(self, graph: ProgramGraph) -> tuple[Finding, ...]:
+        findings: list[Finding] = []
+        for mod in graph.modules:
+            if not mod.is_writable or mod.is_test:
+                continue
+            for site in mod.sites_of_kind("except_type"):
+                caught_q = graph.resolve_symbol(mod.module_name, site.primary_name)
+                if not graph.is_first_party_class(caught_q):
+                    continue
+                if not graph.has_closed_first_party_mro(caught_q):
+                    continue
+                if graph.is_exception_lineage(caught_q):
+                    continue
+                cls_simple = graph.declarations[caught_q].simple_name
+                findings.append(
+                    Finding(
+                        pattern_id=self.pattern_id,
+                        title=self.title,
+                        message=(
+                            f"`except {site.primary_name}:` catches `{cls_simple}` (`{caught_q}`), "
+                            f"whose closed C3 MRO does not inherit `BaseException` (runtime `TypeError`)."
+                        ),
+                        location=SourceLocation(mod.path, site.lineno),
+                        symbol=caught_q,
+                    )
+                )
+        return tuple(findings)
+
+
+class HiddenLocalImportLaw(StructuralLaw):
+    """Function-local import of a first-party module that closes zero load-time import cycles."""
+
+    pattern_id = "hidden_import"
+    title = "Function-local first-party import hides module dependency without closing an import cycle"
+
+    def check(self, graph: ProgramGraph) -> tuple[Finding, ...]:
+        findings: list[Finding] = []
+        seen: set[tuple[str, int, str]] = set()
+        for mod in graph.modules:
+            if not mod.is_writable or mod.is_test:
+                continue
+            for site in mod.sites_of_kind("local_import"):
+                sub_mods = [r for r in site.related_symbols if r in graph.modules_by_name]
+                targets = (
+                    sub_mods
+                    if sub_mods
+                    else ([site.primary_name] if site.primary_name in graph.modules_by_name else [])
+                )
+                for dst_mod in dict.fromkeys(targets):
+                    if dst_mod == mod.module_name:
+                        continue
+                    if graph.top_level_import_reaches(dst_mod, mod.module_name):
+                        continue
+                    dedup = (mod.rel_path, site.lineno, dst_mod)
+                    if dedup in seen:
+                        continue
+                    seen.add(dedup)
+                    findings.append(
+                        Finding(
+                            pattern_id=self.pattern_id,
+                            title=self.title,
+                            message=(
+                                f"`{site.owner_symbol}` locally imports `{dst_mod}`, which cannot "
+                                f"reach `{mod.module_name}` along module-load-time imports (0 cycle closure); "
+                                f"hoist the import to module top-level."
+                            ),
+                            location=SourceLocation(mod.path, site.lineno),
+                            symbol=f"{site.owner_symbol}->{dst_mod}",
+                        )
+                    )
+        return tuple(findings)
+
+
+class SilentFallbackMaskingLaw(StructuralLaw):
+    """``getattr`` / ``hasattr`` with a constant member name on a closed first-party receiver."""
+
+    pattern_id = "silent_fallback"
+    title = "getattr/hasattr on a closed first-party type masks nominal MRO contract or probes subclasses"
+
+    def check(self, graph: ProgramGraph) -> tuple[Finding, ...]:
+        findings: list[Finding] = []
+        seen: set[tuple[str, int, str]] = set()
+        for mod in graph.modules:
+            if not mod.is_writable or mod.is_test:
+                continue
+            for site in mod.sites_of_kind("silent_fallback"):
+                if len(site.related_symbols) < 2:
+                    continue
+                raw_recv_t, recv_expr = site.related_symbols[0], site.related_symbols[1]
+                recv_q = graph.resolve_symbol(mod.module_name, raw_recv_t)
+                if not graph.is_first_party_class(recv_q):
+                    continue
+                if not graph.has_closed_first_party_mro(recv_q):
+                    continue
+                fam_members = graph.family_declared_members(recv_q)
+                if "__getattr__" in fam_members or "__getattribute__" in fam_members:
+                    continue
+                dedup = (mod.rel_path, site.lineno, site.primary_name)
+                if dedup in seen:
+                    continue
+                seen.add(dedup)
+                rcls = graph.resolved_classes[recv_q]
+                recv_simple = rcls.declaration.simple_name
+                attr = site.primary_name
+                callee = site.secondary_name
+                if attr in rcls.winner_map() or attr in mod.class_instance_attrs.get(recv_q, ()):
+                    reason = (
+                        f"`{attr}` is statically guaranteed on `{recv_simple}`'s MRO; "
+                        f"read `{recv_expr}.{attr}` directly"
+                    )
+                elif attr in fam_members:
+                    reason = (
+                        f"`{attr}` exists only on proper subclasses of `{recv_simple}` (foreign absence probe); "
+                        f"declare a polymorphic member on `{recv_simple}` instead of `{callee}`"
+                    )
+                else:
+                    reason = (
+                        f"no class in `{recv_simple}`'s closed nominal family declares `{attr}`, "
+                        f"silently fabricating a fallback value"
+                    )
+                findings.append(
+                    Finding(
+                        pattern_id=self.pattern_id,
+                        title=self.title,
+                        message=f"`{callee}({recv_expr}, {attr!r}, ...)` on `{recv_q}` — {reason}.",
+                        location=SourceLocation(mod.path, site.lineno),
+                        symbol=f"{recv_q}.{attr}",
+                    )
+                )
+        return tuple(findings)
+
+
+class DeferredCallbackKeyCollisionLaw(StructuralLaw):
+    """Duplicate constant key overwrites a loop-drained ``self.<dict>[key] = callback`` table."""
+
+    pattern_id = "deferred_callback_collision"
+    title = "Duplicate or loop-invariant constant key silently overwrites a deferred callback slot"
+
+    def check(self, graph: ProgramGraph) -> tuple[Finding, ...]:
+        findings: list[Finding] = []
+        for mod in graph.modules:
+            if not mod.is_writable or mod.is_test:
+                continue
+            for site in mod.sites_of_kind("deferred_callback_collision"):
+                findings.append(
+                    Finding(
+                        pattern_id=self.pattern_id,
+                        title=self.title,
+                        message=(
+                            f"`{site.owner_symbol}` writes constant key `{site.secondary_name}` "
+                            f"multiple times into loop-drained callback dict `self.{site.primary_name}`, "
+                            f"silently overwriting earlier registered callbacks."
+                        ),
+                        location=SourceLocation(mod.path, site.lineno),
+                        symbol=f"{site.owner_symbol}:{site.primary_name}[{site.secondary_name}]",
+                    )
+                )
+        return tuple(findings)
+
+
+
+def _class_is_stateless_meta_carrier(graph: ProgramGraph, qual: str) -> bool:
+    """Return True when ``qual`` has zero dataclass/instance state and zero instance methods across MRO."""
+    mro = graph.resolved_classes[qual].mro if qual in graph.resolved_classes else (qual,)
+    for anc in mro:
+        anc_decl = graph.declarations.get(anc)
+        if anc_decl is None:
+            continue
+        if anc_decl.dataclass_policy.is_dataclass and any(
+            isinstance(m, FieldMember) and not m.is_classvar for m in anc_decl.members
+        ):
+            return False
+        for member in anc_decl.members:
+            if (
+                isinstance(member, MethodMember)
+                and not member.is_classmethod
+                and not member.is_staticmethod
+                and member.name != "__init_subclass__"
+            ):
+                return False
+    return True
+
+
+def _resolve_class_level_project_pointer(
+    graph: ProgramGraph,
+    mod_name: str,
+    expr_text: str,
+) -> str:
+    """Resolve ``TargetClass`` in a class attribute value to a project class qualname."""
+    cleaned = expr_text.strip()
+    if not cleaned or not cleaned.isidentifier():
+        return ""
+    mod = graph.modules_by_name.get(mod_name)
+    if mod is None:
+        return ""
+    local_qual = f"{mod_name}.{cleaned}"
+    if local_qual in graph.declarations:
+        return local_qual
+    if cleaned in mod.import_bindings:
+        bound = graph._follow_reexports(mod.import_bindings[cleaned])
+        if bound in graph.declarations:
+            return bound
+    return ""
+
+
+def _unary_companion_sidecars(graph: ProgramGraph) -> list[tuple[str, str, str]]:
+    by_parent: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
+    for qual, decl in sorted(graph.declarations.items()):
+        mod = graph.class_module.get(qual)
+        rcls = graph.resolved_classes.get(qual)
+        if mod is None or rcls is None or not mod.is_writable or mod.is_test or decl.form.is_dynamic or graph.direct_subclasses_of.get(qual) or not _class_is_stateless_meta_carrier(graph, qual):
+            continue
+        parents = [b for b in rcls.resolved_bases if b in graph.declarations]
+        eff_ptrs: dict[str, str] = {}
+        type_slots: set[str] = set()
+        for anc in reversed(rcls.mro):
+            ad, am = graph.declarations.get(anc), graph.class_module.get(anc)
+            if ad is None or am is None:
+                continue
+            for m in ad.members:
+                if m.name.startswith("_"):
+                    continue
+                if isinstance(m, FieldMember) and m.annotation and "type[" in m.annotation:
+                    type_slots.add(m.name)
+                ex = m.default_expr if isinstance(m, FieldMember) else m.value_expr if isinstance(m, AttributeMember) else None
+                if ex and (t := _resolve_class_level_project_pointer(graph, am.module_name, ex)) and t not in rcls.mro:
+                    eff_ptrs[m.name] = t
+        own_ptrs = [k for k in eff_ptrs if any(m.name == k for m in decl.members)]
+        if parents and len(eff_ptrs) == 1 and len(type_slots | eff_ptrs.keys()) == 1 and len(own_ptrs) == 1:
+            k0 = own_ptrs[0]
+            by_parent[parents[0]].append((qual, k0, eff_ptrs[k0]))
+    return [row for p, rows in sorted(by_parent.items()) if len(rows) >= 2 and len({r[2] for r in rows}) == len(rows) and _class_is_stateless_meta_carrier(graph, p) for row in rows]
+
+
+class MetaSyntacticClassNameLaw(StructuralLaw):
+    """Meta-syntactic `*Declaration*` class names and uncollapsed companion splits."""
+
+    pattern_id: ClassVar[str] = "declaration_class_antipattern"
+    title: ClassVar[str] = "Class name embeds meta-syntactic `Declaration` or reifies a `b >= 2` companion split"
+
+    def check(self, graph: ProgramGraph) -> tuple[Finding, ...]:
+        findings: list[Finding] = []
+        flagged: set[str] = set()
+        by_repo: dict[Path, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+        for q, d in graph.declarations.items():
+            if (m := graph.class_module.get(q)) is not None:
+                by_repo[m.repo_root][d.simple_name].append(q)
+        for qual, pname, tq in _unary_companion_sidecars(graph):
+            decl, mod, tname = graph.declarations[qual], graph.class_module[qual], graph.declarations[tq].simple_name
+            if not has_declaration_class_token(decl.simple_name):
+                continue
+            flagged.add(qual)
+            findings.append(Finding(pattern_id=self.pattern_id, title=self.title, message=f"`{decl.simple_name}` is a `b = 2` unary companion for `{tname}` (`{pname} = {tname}`); fold onto `{tname}`.", location=SourceLocation(mod.path, decl.lineno), symbol=decl.simple_name, fix_command=f"nra codemod eliminate-declaration-classes {qual}", removable_classes=1, d_down=1, e_excess=1))
+        for qual, decl in sorted(graph.declarations.items()):
+            if (mod_opt := graph.class_module.get(qual)) is None or not mod_opt.is_writable or mod_opt.is_test or qual in flagged or decl.form.is_dynamic or not has_declaration_class_token(decl.simple_name):
+                continue
+            mod = mod_opt
+            same_repo = by_repo[mod.repo_root]
+            pfx, kept = strip_declaration_words(decl.simple_name)
+            raw = f"{pfx}{''.join(kept)}"
+            rcls = graph.resolved_classes.get(qual)
+            bases = tuple(graph.declarations[b].simple_name for b in (rcls.resolved_bases if rcls else ()) if b in graph.declarations)
+            suggested = derive_declaration_free_class_name(decl.simple_name, base_simple_names=bases, module_name=mod.module_name, taken_names={k for k in same_repo if k != decl.simple_name} | set(mod.import_bindings.keys()) | (set(mod.name_uses.keys()) - {decl.simple_name}))
+            if not suggested:
+                col = [q for q in same_repo.get(raw, ()) if q != qual]
+                findings.append(Finding(pattern_id=self.pattern_id, title=self.title, message=f"`{decl.simple_name}` collides with `{col[0] if col else raw}` (`b = 2` split); fold companion/wrapper instead of renaming.", location=SourceLocation(mod.path, decl.lineno), symbol=decl.simple_name, fix_command=f"nra codemod eliminate-declaration-classes {qual}", removable_classes=1, d_down=1, e_excess=1))
+            else:
+                findings.append(Finding(pattern_id=self.pattern_id, title=self.title, message=f"`{decl.simple_name}` embeds meta-syntactic `Declaration`; rename to `{suggested}`.", location=SourceLocation(mod.path, decl.lineno), symbol=decl.simple_name, fix_command=f"nra codemod eliminate-declaration-classes {qual}", e_excess=1))
         return tuple(findings)
 
 
@@ -822,7 +1361,7 @@ def evaluate_all_laws(
     for law_cls in StructuralLaw.registered_laws():
         law = law_cls()
         for finding in law.check(graph):
-            if include_advisory or finding.severity.blocks_gate:
+            if include_advisory or finding.blocks_gate:
                 out.append(finding)
-    out.sort(key=lambda f: (str(f.location.path), f.location.lineno, f.pattern_id))
+    out.sort(key=lambda f: (str(f.location.path), f.location.lineno, f.pattern_id, f.symbol))
     return out

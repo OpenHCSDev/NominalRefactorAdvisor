@@ -10,7 +10,8 @@ from collections.abc import Sequence
 from io import BytesIO
 from pathlib import Path
 
-from nominal_refactor_advisor.graph import ProgramGraph
+from python_introspect.program_graph import ProgramGraph
+
 from nominal_refactor_advisor.laws import evaluate_all_laws
 from nominal_refactor_advisor.model import Finding
 
@@ -37,7 +38,11 @@ def _changed_rel_paths(repo_root: Path, git_ref: str) -> set[str]:
     )
     if proc.returncode != 0:
         return set()
-    return {ln.strip() for ln in proc.stdout.splitlines() if ln.strip().endswith(".py")}
+    return {
+        ln.strip()
+        for ln in proc.stdout.splitlines()
+        if ln.strip().endswith(".py")
+    }
 
 
 def run_diff_gate(
@@ -62,6 +67,7 @@ def run_diff_gate(
 
     t1 = time.perf_counter()
     base_findings: list[Finding] = []
+    base_rel_keys: set[tuple[str, str, str]] = set()
     base_classes = 0
     base_loc = 0
     with tempfile.TemporaryDirectory(prefix="nra-diff-base-") as tmp:
@@ -82,36 +88,22 @@ def run_diff_gate(
                 )
                 base_findings = evaluate_all_laws(base_graph)
                 base_classes = sum(
-                    1
-                    for q in base_graph.declarations
-                    if base_graph.is_writable_prod_class(q)
+                    1 for q in base_graph.declarations if base_graph.is_writable_prod_class(q)
                 )
                 base_loc = sum(
                     m.line_count
                     for m in base_graph.modules
                     if m.is_writable and not m.is_test
                 )
+                for f in base_findings:
+                    mod = base_graph.modules_by_path.get(f.location.path)
+                    rel_s = mod.rel_path if mod is not None else f.location.path.name
+                    anchor = f.symbol if f.symbol else str(f.location.lineno)
+                    base_rel_keys.add((f.pattern_id, rel_s, anchor))
     t_base = time.perf_counter() - t1
 
-    head_classes = sum(
-        1 for q in head_graph.declarations if head_graph.is_writable_prod_class(q)
-    )
-    head_loc = sum(
-        m.line_count for m in head_graph.modules if m.is_writable and not m.is_test
-    )
-
-    base_keys = {
-        f.signature_key(tmp_root if base_findings else None) for f in base_findings
-    }
-    # Recompute base keys relative to tmp_root accurately using stored relative strings
-    base_rel_keys: set[tuple[str, str, str]] = set()
-    for f in base_findings:
-        # Normalized key uses symbol or lineno and path tail inside repo
-        mod = next((m for m in base_graph.modules if m.path == f.location.path), None)
-        rel_s = mod.rel_path if mod is not None else f.location.path.name
-        anchor = f.symbol if f.symbol else str(f.location.lineno)
-        base_rel_keys.add((f.pattern_id, rel_s, anchor))
-    del base_keys
+    head_classes = sum(1 for q in head_graph.declarations if head_graph.is_writable_prod_class(q))
+    head_loc = sum(m.line_count for m in head_graph.modules if m.is_writable and not m.is_test)
 
     new_findings: list[Finding] = []
     unchanged_count = 0
@@ -140,7 +132,10 @@ def run_diff_gate(
             f"GONE: {gone_count} | UNCHANGED: {unchanged_count} | "
             f"Wall: {wall:.2f}s (head {t_head:.2f}s, base {t_base:.2f}s)"
         ),
-        f"Structure: classes {cls_delta:+d} ({base_classes} -> {head_classes}) | net-LOC {loc_delta:+d} ({base_loc} -> {head_loc})",
+        (
+            f"Structure: classes {cls_delta:+d} ({base_classes} -> {head_classes}) | "
+            f"net-LOC {loc_delta:+d} ({base_loc} -> {head_loc})"
+        ),
     ]
     if new_findings:
         lines.append("")
@@ -149,7 +144,8 @@ def run_diff_gate(
             lines.append(f.format_line(repo_root))
     lines.append("")
     lines.append(
-        f"## SUMMARY (Structural NEW: {len(new_findings)} | Type/Name Root Causes: 0 from 0 diagnostic(s))"
+        f"## SUMMARY (Structural NEW: {len(new_findings)} | "
+        f"Type/Name Root Causes: 0 from 0 diagnostic(s))"
     )
     exit_code = 1 if (fail_on_new and new_findings) else 0
     return exit_code, "\n".join(lines)

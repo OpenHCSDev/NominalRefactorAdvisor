@@ -9,8 +9,9 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from python_introspect.program_graph import ProgramGraph
+
 from nominal_refactor_advisor.diff_gate import run_diff_gate
-from nominal_refactor_advisor.graph import ProgramGraph
 from nominal_refactor_advisor.laws import evaluate_all_laws
 from nominal_refactor_advisor.model import Finding
 from nominal_refactor_advisor.morphisms import (
@@ -46,41 +47,22 @@ def run_fix_argv(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="nra fix", description="Preview or apply Rung-5 fixpoint morphisms."
     )
-    parser.add_argument(
-        "targets",
-        nargs="*",
-        default=["."],
-        help="Target files, directories, or symbols.",
-    )
-    parser.add_argument(
-        "--root", type=Path, default=None, help="Primary repository root."
-    )
-    parser.add_argument(
-        "--with",
-        dest="siblings",
-        action="append",
-        default=[],
-        help="Sibling repo root.",
-    )
+    parser.add_argument("targets", nargs="*", default=["."], help="Target files, directories, or symbols.")
+    parser.add_argument("--root", type=Path, default=None, help="Primary repository root.")
+    parser.add_argument("--with", dest="siblings", action="append", default=[], help="Sibling repo root.")
     parser.add_argument(
         "--mutate-siblings",
         action="store_true",
         help="Permit coordinated edits across --with sibling repos.",
     )
-    parser.add_argument(
-        "--no-cache", action="store_true", help="Bypass stat-validated disk cache."
-    )
-    parser.add_argument(
-        "--apply", action="store_true", help="Write verified edits to disk."
-    )
+    parser.add_argument("--no-cache", action="store_true", help="Bypass stat-validated disk cache.")
+    parser.add_argument("--apply", action="store_true", help="Write verified edits to disk.")
     parser.add_argument(
         "--normalize-dynamic",
         action="store_true",
         help="Materialize dynamic declare_* classes first.",
     )
-    parser.add_argument(
-        "--max-rounds", type=int, default=6, help="Maximum fixpoint rounds."
-    )
+    parser.add_argument("--max-rounds", type=int, default=6, help="Maximum fixpoint rounds.")
     args, _ = parser.parse_known_args(list(argv))
 
     raw_targets = [str(t) for t in args.targets]
@@ -129,16 +111,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         prog="nominal-refactor-advisor",
         description="TOSEM Paper 1 Rung-5 nominal refactoring advisor and C3 quotient verifier.",
     )
+    parser.add_argument("paths", nargs="*", default=["."], help="Files or directories to analyze.")
+    parser.add_argument("--diff-base", default="", help="Git base ref for structural diff gate.")
     parser.add_argument(
-        "paths", nargs="*", default=["."], help="Files or directories to analyze."
-    )
-    parser.add_argument(
-        "--diff-base", default="", help="Git base ref for structural diff gate."
-    )
-    parser.add_argument(
-        "--fail-on-new",
-        action="store_true",
-        help="Exit non-zero if new blocking findings appear.",
+        "--fail-on-new", action="store_true", help="Exit non-zero if new blocking findings appear."
     )
     parser.add_argument(
         "--allow-zero-compression",
@@ -148,29 +124,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--no-economics", action="store_true", help="Accepted for CI CLI compatibility."
     )
+    parser.add_argument("--with", dest="siblings", action="append", default=[], help="Sibling repo root.")
+    parser.add_argument("--no-cache", action="store_true", help="Bypass stat-validated disk cache.")
     parser.add_argument(
-        "--with",
-        dest="siblings",
-        action="append",
-        default=[],
-        help="Sibling repo root.",
+        "--timing", action="store_true", help="Print cache hit/miss and load timing to stderr."
     )
     parser.add_argument(
-        "--no-cache", action="store_true", help="Bypass stat-validated disk cache."
+        "--advisory", action="store_true", help="Include advisory dynamic-factory observations."
     )
-    parser.add_argument(
-        "--timing",
-        action="store_true",
-        help="Print cache hit/miss and load timing to stderr.",
-    )
-    parser.add_argument(
-        "--advisory",
-        action="store_true",
-        help="Include advisory dynamic-factory observations.",
-    )
-    parser.add_argument(
-        "--json", action="store_true", help="Emit machine-readable JSON findings."
-    )
+    parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON findings.")
     args, _ = parser.parse_known_args(raw)
 
     target_paths = [Path(p).resolve() for p in args.paths]
@@ -202,6 +164,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             file=sys.stderr,
         )
     findings = evaluate_all_laws(graph, include_advisory=args.advisory)
+    blocking_findings = [f for f in findings if f.blocks_gate]
     if args.json:
         payload = [
             {
@@ -211,23 +174,28 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "path": str(f.location.path),
                 "lineno": f.location.lineno,
                 "symbol": f.symbol,
-                "severity": f.severity.label,
+                "removable_classes": f.removable_classes,
+                "removable_loc": f.removable_loc,
+                "severity": f.severity_label,
             }
             for f in findings
         ]
         print(json.dumps(payload, indent=2))
-        return 1 if (args.fail_on_new and findings) else 0
+        return 1 if (args.fail_on_new and blocking_findings) else 0
 
     prod_mods = [m for m in graph.modules if m.is_writable and not m.is_test]
     prod_cls = [q for q in graph.declarations if graph.is_writable_prod_class(q)]
     prod_loc = sum(m.line_count for m in prod_mods)
+    rem_cls = len(graph.compute_removable_class_ledger().removable_qualnames)
+    rem_loc = sum(f.removable_loc for f in blocking_findings)
     print(
         f"# NominalRefactorAdvisor Clean-Core Scan ({len(prod_mods)} prod modules | "
-        f"{prod_loc:,} LOC | {len(prod_cls):,} classes | {len(findings)} finding(s))"
+        f"{prod_loc:,} LOC | {len(prod_cls):,} classes | {len(findings):,} finding(s) | "
+        f"{rem_cls:,} removable class(es), ~{rem_loc:,} removable LOC)"
     )
     for finding in findings:
         print(finding.format_line(repo_root))
-    return 1 if (args.fail_on_new and findings) else 0
+    return 1 if (args.fail_on_new and blocking_findings) else 0
 
 
 def process_main() -> None:

@@ -11,9 +11,9 @@ from typing import ClassVar
 
 from metaclass_registry.declared_family import DeclaredFamily
 from pycodify import slice_top_level_declarations
+from python_introspect.program_graph import FunctionFact, ParsedModule, ProgramGraph
 from python_introspect.static_class_semantics import MethodMember
 
-from nominal_refactor_advisor.graph import FunctionFact, ParsedModule, ProgramGraph
 from nominal_refactor_advisor.laws import (
     DeadNominalClassLaw,
     SingleConsumerHierarchyLaw,
@@ -101,9 +101,7 @@ class MroQueryVerb(QueryVerb):
     """Inspect exact CPython C3 MRO, bases, subclasses, registration contracts, and conflicts."""
 
     verb_name = "mro"
-    summary = (
-        "Display C3 linearization, direct/transitive subclasses, and lookup conflicts."
-    )
+    summary = "Display C3 linearization, direct/transitive subclasses, and lookup conflicts."
 
     def execute(
         self,
@@ -138,11 +136,7 @@ class MroQueryVerb(QueryVerb):
                 "  C3 MRO:",
             ]
             for idx, anc in enumerate(rcls.mro, start=1):
-                tag = (
-                    ""
-                    if (anc in graph.declarations or anc == "object")
-                    else " [external]"
-                )
+                tag = "" if (anc in graph.declarations or anc == "object") else " [external]"
                 lines.append(f"    {idx}. {anc}{tag}")
             if rcls.has_registration_contract:
                 lines.append(f"  registration: {', '.join(rcls.registration_reasons)}")
@@ -179,9 +173,7 @@ class OwnersQueryVerb(QueryVerb):
     """Rank owning classes, methods, and functions matching domain keywords across ProgramGraph."""
 
     verb_name = "owners"
-    summary = (
-        "Find owning classes, methods, and functions ranked by domain keyword coverage."
-    )
+    summary = "Find owning classes, methods, and functions ranked by domain keyword coverage."
 
     def execute(
         self,
@@ -290,9 +282,7 @@ class OwnersQueryVerb(QueryVerb):
                     continue
                 decl = graph.declarations[c_qual]
                 c_mod = graph.class_module[c_qual]
-                mem_preview = (
-                    ", ".join(m.name for m in decl.members[:6]) or "(marker/record)"
-                )
+                mem_preview = ", ".join(m.name for m in decl.members[:6]) or "(marker/record)"
                 lines.append(
                     f"    {c_qual} (`{c_mod.rel_path}:{decl.lineno}`) [{cnt}/{len(words)} words]: {mem_preview}"
                 )
@@ -311,7 +301,7 @@ class FileContextQueryVerb(QueryVerb):
     """Summarize a file's stratum, inbound/outbound imports, nominal classes, and functions."""
 
     verb_name = "file-context"
-    summary = "Inspect module imports,inbound reachers, classes (explicit & dynamic), and signatures."
+    summary = "Inspect module imports, inbound reachers, classes (explicit & dynamic), and signatures."
 
     def execute(
         self,
@@ -336,7 +326,7 @@ class FileContextQueryVerb(QueryVerb):
             if mod is None:
                 sections.append(f"Module `{raw}` not found in indexed ProgramGraph.")
                 continue
-            sp = graph.strata_policy.stratum_of(mod.module_name)
+            sp = graph.stratum_of(mod.module_name)
             stratum_label = sp.name if sp is not None else "(unassigned)"
             inbound = sorted(
                 other.rel_path
@@ -376,15 +366,10 @@ class FileContextQueryVerb(QueryVerb):
             ]
             for decl in mod.declarations[:limit]:
                 rcls = graph.resolved_classes.get(decl.qualname)
-                bases_txt = (
-                    ", ".join(rcls.resolved_bases if rcls else decl.base_exprs)
-                    or "object"
-                )
+                bases_txt = ", ".join(rcls.resolved_bases if rcls else decl.base_exprs) or "object"
                 mems_txt = ", ".join(f"{m.name}:{m.lineno}" for m in decl.members[:10])
                 extra_m = (
-                    f" (+{len(decl.members) - 10} more)"
-                    if len(decl.members) > 10
-                    else ""
+                    f" (+{len(decl.members) - 10} more)" if len(decl.members) > 10 else ""
                 )
                 lines.append(
                     f"    {decl.simple_name} [{decl.form.__name__}] "
@@ -545,21 +530,14 @@ class SinksQueryVerb(QueryVerb):
                 f"{len(dead_findings)} dead classes, {len(hot_loop_sinks)} [IN-LOOP] side-effect sites)"
             ),
             "## Zero-Importer Production Modules:",
-            *(
-                f"  - {m} (`{graph.modules_by_name[m].rel_path}`)"
-                for m in leaf_mods[:limit]
-            ),
+            *(f"  - {m} (`{graph.modules_by_name[m].rel_path}`)" for m in leaf_mods[:limit]),
         ]
         if dead_findings:
             lines.append("## Certified Dead Classes:")
             for f in dead_findings[:limit]:
-                lines.append(
-                    f"  - {f.symbol} (`{f.location.display(graph.primary_root)}`)"
-                )
+                lines.append(f"  - {f.symbol} (`{f.location.display(graph.primary_root)}`)")
         if hot_loop_sinks:
-            lines.append(
-                f"## Direct [IN-LOOP] Side-Effect Sites ({len(hot_loop_sinks)}):"
-            )
+            lines.append(f"## Direct [IN-LOOP] Side-Effect Sites ({len(hot_loop_sinks)}):")
             lines.extend(hot_loop_sinks[:limit])
         return QueryResult(
             verb=self.verb_name,
@@ -593,9 +571,7 @@ class DeadQueryVerb(QueryVerb):
             if decl is not None:
                 by_form[decl.form.__name__] += 1
         rem_loc = sum(f.removable_loc for f in dead_findings)
-        form_summary = (
-            ", ".join(f"{k}={v}" for k, v in sorted(by_form.items())) or "none"
-        )
+        form_summary = ", ".join(f"{k}={v}" for k, v in sorted(by_form.items())) or "none"
         lines = [
             f"# Certified Dead Nominal Classes ({len(dead_findings)} class(es), ~{rem_loc:,} removable LOC | {form_summary})"
         ]
@@ -606,9 +582,7 @@ class DeadQueryVerb(QueryVerb):
                 f"  - `{f.symbol}` [{f_tag}] (`{f.location.display(graph.primary_root)}`, ~{f.removable_loc} LOC)"
             )
         if dead_findings:
-            lines.append(
-                f"Next: nra codemod --root {graph.primary_root} quotient-merge --apply"
-            )
+            lines.append(f"Next: nra codemod --root {graph.primary_root} quotient-merge --apply")
         return QueryResult(
             verb=self.verb_name,
             text="\n".join(lines),
@@ -647,20 +621,13 @@ class StaleMembersQueryVerb(QueryVerb):
             f"# Stale Member Reads ({len(findings)} stale read(s) across {checked_reads:,} typed attribute read(s))"
         ]
         for f in findings[:limit]:
-            lines.append(
-                f"  - `{f.location.display(graph.primary_root)}` [{f.symbol}]: {f.message}"
-            )
+            lines.append(f"  - `{f.location.display(graph.primary_root)}` [{f.symbol}]: {f.message}")
         if not findings:
-            lines.append(
-                "  Zero stale member reads detected on closed first-party families."
-            )
+            lines.append("  Zero stale member reads detected on closed first-party families.")
         return QueryResult(
             verb=self.verb_name,
             text="\n".join(lines),
-            payload={
-                "stale_count": len(findings),
-                "checked_typed_reads": checked_reads,
-            },
+            payload={"stale_count": len(findings), "checked_typed_reads": checked_reads},
         )
 
 
@@ -702,9 +669,7 @@ class SliceQueryVerb(QueryVerb):
             for scc in multi_sccs[:limit]:
                 lines.append(f"  - [{len(scc)} symbols] {', '.join(scc)}")
         else:
-            lines.append(
-                "  All top-level declarations form a DAG (0 intra-module cycles)."
-            )
+            lines.append("  All top-level declarations form a DAG (0 intra-module cycles).")
 
         if seeds:
             lines.extend(
@@ -769,7 +734,7 @@ class SymbolQueryVerb(QueryVerb):
                 f"{winner_q}.{member_name}  [{type(mem).__name__}]  (`{w_mod.rel_path}:{mem.lineno}`)"
             )
             mem_end = (
-                (mem.lineno + max(len(mem.source_text.splitlines()) - 1, 0))
+                mem.lineno + max(len(mem.source_text.splitlines()) - 1, 0)
                 if isinstance(mem, MethodMember)
                 else mem.lineno
             )
@@ -784,9 +749,7 @@ class SymbolQueryVerb(QueryVerb):
                     continue
                 rw = "write" if site.is_write else "read"
                 if site.receiver_type:
-                    resolved_r = graph.resolve_symbol(
-                        mod.module_name, site.receiver_type
-                    )
+                    resolved_r = graph.resolve_symbol(mod.module_name, site.receiver_type)
                     if resolved_r in family_set:
                         r_short = (
                             graph.declarations[resolved_r].simple_name
@@ -822,9 +785,7 @@ class SymbolQueryVerb(QueryVerb):
             lines.extend(untyped_matches[: max(limit // 2, 10)])
         if show_source:
             lines.append("  source:")
-            lines.extend(
-                _render_numbered_source(src_span[0].source, src_span[1], src_span[2])
-            )
+            lines.extend(_render_numbered_source(src_span[0].source, src_span[1], src_span[2]))
         return lines
 
     def execute(
@@ -837,9 +798,7 @@ class SymbolQueryVerb(QueryVerb):
         show_source = "--source" in targets
         symbols = [t for t in targets if t != "." and not t.startswith("--")]
         if not symbols:
-            return QueryResult(
-                verb=self.verb_name, text="Pass a symbol name to inspect.", payload={}
-            )
+            return QueryResult(verb=self.verb_name, text="Pass a symbol name to inspect.", payload={})
 
         lines: list[str] = []
         for sym in symbols:
@@ -871,11 +830,7 @@ class SymbolQueryVerb(QueryVerb):
                 )
                 if show_source:
                     lines.append("  source:")
-                    lines.extend(
-                        _render_numbered_source(
-                            mod.source, decl.lineno, decl.end_lineno
-                        )
-                    )
+                    lines.extend(_render_numbered_source(mod.source, decl.lineno, decl.end_lineno))
 
             fn_matches = graph.find_functions_matching(sym)
             for mod, fn in fn_matches[:limit]:
@@ -886,18 +841,14 @@ class SymbolQueryVerb(QueryVerb):
                 )
                 if show_source:
                     lines.append("  source:")
-                    lines.extend(
-                        _render_numbered_source(mod.source, fn.lineno, fn.end_lineno)
-                    )
+                    lines.extend(_render_numbered_source(mod.source, fn.lineno, fn.end_lineno))
 
             ref_sites: list[str] = []
             for mod in graph.modules:
                 occ = mod.name_uses.get(short, ())
                 if occ:
                     sample = ", ".join(str(ln) for ln in occ[:5])
-                    ref_sites.append(
-                        f"  - `{mod.rel_path}`: lines {sample} ({len(occ)} use(s))"
-                    )
+                    ref_sites.append(f"  - `{mod.rel_path}`: lines {sample} ({len(occ)} use(s))")
             lines.append(f"References to `{short}` ({len(ref_sites)} module(s)):")
             lines.extend(ref_sites[:limit])
         return QueryResult(verb=self.verb_name, text="\n".join(lines), payload={})
@@ -926,10 +877,7 @@ class ReachersQueryVerb(QueryVerb):
         importers: list[str] = []
         referencers: list[str] = []
         for mod in graph.modules:
-            if any(
-                imp == target or imp.endswith(f".{target}")
-                for imp in mod.imported_modules
-            ):
+            if any(imp == target or imp.endswith(f".{target}") for imp in mod.imported_modules):
                 importers.append(f"  - `{mod.module_name}` (`{mod.rel_path}`)")
             if short in mod.name_uses:
                 cnt = len(mod.name_uses[short])
@@ -967,9 +915,7 @@ class FieldQueryVerb(QueryVerb):
         for qual, decl in sorted(graph.declarations.items()):
             if fname in decl.member_map():
                 mod = graph.class_module[qual]
-                owners.append(
-                    f"  - `{qual}` (`{mod.rel_path}:{decl.member_map()[fname].lineno}`)"
-                )
+                owners.append(f"  - `{qual}` (`{mod.rel_path}:{decl.member_map()[fname].lineno}`)")
 
         recv_counts: Counter[str] = Counter()
         read_sites: list[str] = []
@@ -991,9 +937,7 @@ class FieldQueryVerb(QueryVerb):
                 else:
                     read_sites.append(entry)
 
-        recv_summary = (
-            ", ".join(f"{k} ({v})" for k, v in recv_counts.most_common(8)) or "(none)"
-        )
+        recv_summary = ", ".join(f"{k} ({v})" for k, v in recv_counts.most_common(8)) or "(none)"
         lines = [
             f"# Field / Attribute `{fname}` ({len(owners)} declarer(s), {len(read_sites)} read(s), {len(write_sites)} write(s))",
             f"  receivers: {recv_summary}",
@@ -1021,20 +965,16 @@ class SharedMembersQueryVerb(QueryVerb):
         limit: int = 40,
     ) -> QueryResult:
         del targets
-        bundles = graph.compute_biclique_bundles()
+        bundles = graph.compute_removable_class_ledger().biclique_bundles
         total_d_down = sum(b.d_down for b in bundles)
         total_excess = sum(b.e_excess for b in bundles)
         lines = [
             f"# Shared Capability Bicliques ({len(bundles)} bundle(s) | d_down={total_d_down} | e_H={total_excess})"
         ]
         for idx, b in enumerate(bundles[:limit], start=1):
-            kind = (
-                "CROSSING (d_down>0)" if b.is_crossing_product else "AVOIDABLE (e_H>0)"
-            )
+            kind = "CROSSING (d_down>0)" if b.is_crossing_product else "AVOIDABLE (e_H>0)"
             caps = ", ".join(c.name for c in b.capabilities)
-            cls_list = ", ".join(
-                graph.declarations[q].simple_name for q in b.class_qualnames[:6]
-            )
+            cls_list = ", ".join(graph.declarations[q].simple_name for q in b.class_qualnames[:6])
             lines.append(
                 f"  {idx}. [{kind}] ~{b.removable_loc} LOC | {len(b.class_qualnames)} classes ({cls_list}) "
                 f"share [{caps}]"
@@ -1042,11 +982,7 @@ class SharedMembersQueryVerb(QueryVerb):
         return QueryResult(
             verb=self.verb_name,
             text="\n".join(lines),
-            payload={
-                "bundle_count": len(bundles),
-                "d_down": total_d_down,
-                "e_excess": total_excess,
-            },
+            payload={"bundle_count": len(bundles), "d_down": total_d_down, "e_excess": total_excess},
         )
 
 
@@ -1064,17 +1000,16 @@ class BoundaryQueryVerb(QueryVerb):
         limit: int = 40,
     ) -> QueryResult:
         del targets, limit
-        policy = graph.strata_policy
         by_stratum: dict[str, list[str]] = defaultdict(list)
         edges: set[tuple[str, str]] = set()
         for mod in graph.modules:
             if not mod.is_writable or mod.is_test:
                 continue
-            sp = policy.stratum_of(mod.module_name)
+            sp = graph.stratum_of(mod.module_name)
             s_name = sp.name if sp is not None else "(unassigned)"
             by_stratum[s_name].append(mod.module_name)
             for imp in mod.imported_modules:
-                dsp = policy.stratum_of(imp)
+                dsp = graph.stratum_of(imp)
                 if dsp is not None and sp is not None and dsp.name != sp.name:
                     edges.add((sp.name, dsp.name))
         lines = ["# Architectural Strata Boundary Summary"]
@@ -1090,9 +1025,7 @@ class ExternalDepsQueryVerb(QueryVerb):
     """List external third-party / stdlib package imports across production modules."""
 
     verb_name = "external-deps"
-    summary = (
-        "Summarize external root packages imported by writable production modules."
-    )
+    summary = "Summarize external root packages imported by writable production modules."
 
     def execute(
         self,
@@ -1114,14 +1047,9 @@ class ExternalDepsQueryVerb(QueryVerb):
         ordered = sorted(ext_counts.items(), key=lambda kv: (-kv[1], kv[0]))
         lines = [
             f"# External Dependencies ({len(ordered)} package root(s))",
-            *(
-                f"  - `{pkg}`: imported in {cnt} module edge(s)"
-                for pkg, cnt in ordered[:limit]
-            ),
+            *(f"  - `{pkg}`: imported in {cnt} module edge(s)" for pkg, cnt in ordered[:limit]),
         ]
-        return QueryResult(
-            verb=self.verb_name, text="\n".join(lines), payload=dict(ordered)
-        )
+        return QueryResult(verb=self.verb_name, text="\n".join(lines), payload=dict(ordered))
 
 
 class ParallelPathsQueryVerb(QueryVerb):
@@ -1143,26 +1071,23 @@ class ParallelPathsQueryVerb(QueryVerb):
         for mod in graph.modules:
             if not mod.is_writable or mod.is_test:
                 continue
-            for site in mod.forwarding_methods:
+            for site in mod.sites_of_kind("forwarding_method"):
                 count += 1
                 if count <= limit:
+                    fwd = site.related_symbols[0] if site.related_symbols else site.primary_name
                     lines.append(
-                        f"  - [RoutedA] `{site.class_qualname}.{site.method_name}` -> "
-                        f"`self.{site.delegate_field}.{site.forwarded_method}(...)` (`{mod.rel_path}:{site.lineno}`)"
+                        f"  - [RoutedA] `{site.owner_symbol}.{site.primary_name}` -> "
+                        f"`self.{site.secondary_name}.{fwd}(...)` (`{mod.rel_path}:{site.lineno}`)"
                     )
-            for csite in mod.callable_slot_sites:
+            for csite in mod.sites_of_kind("callable_slot"):
                 count += 1
                 if count <= limit:
                     lines.append(
-                        f"  - [{csite.kind}] `{csite.class_qualname}.{csite.slot_name}` (`{mod.rel_path}:{csite.lineno}`)"
+                        f"  - [{csite.secondary_name}] `{csite.owner_symbol}.{csite.primary_name}` (`{mod.rel_path}:{csite.lineno}`)"
                     )
         if count == 0:
-            lines.append(
-                "  Zero outside-inheritance forwarding routes or callable slots detected."
-            )
-        return QueryResult(
-            verb=self.verb_name, text="\n".join(lines), payload={"count": count}
-        )
+            lines.append("  Zero outside-inheritance forwarding routes or callable slots detected.")
+        return QueryResult(verb=self.verb_name, text="\n".join(lines), payload={"count": count})
 
 
 class LeverageQueryVerb(QueryVerb):
@@ -1170,8 +1095,8 @@ class LeverageQueryVerb(QueryVerb):
 
     verb_name = "leverage"
     summary = (
-        "Rank Theorem 4.8 merges, dead explicit/dynamic classes, single-consumer collapses, "
-        "and C3 biclique factorizations by compression gain."
+        "Compute the disjoint 7-tier Rung-5 removable-class ledger (dead trees, Thm. 4.8 merges, "
+        "single-consumer collapses, Cartesian products, Thm. 3.2 data leaves, Thm. 4.6 slice/wrappers, mirrors)."
     )
 
     def execute(
@@ -1184,35 +1109,95 @@ class LeverageQueryVerb(QueryVerb):
         del targets
         prod_mods = [m for m in graph.modules if m.is_writable and not m.is_test]
         total_loc = sum(m.line_count for m in prod_mods)
-        prod_classes = [
-            q for q in graph.declarations if graph.is_writable_prod_class(q)
-        ]
+        prod_classes = [q for q in graph.declarations if graph.is_writable_prod_class(q)]
         dyn_classes = [q for q in prod_classes if graph.declarations[q].form.is_dynamic]
-        merges = graph.compute_quotient_equivalence_groups()
+
+        ledger = graph.compute_removable_class_ledger()
         dead = DeadNominalClassLaw().check(graph)
         single_hier = SingleConsumerHierarchyLaw().check(graph)
-        bundles = graph.compute_biclique_bundles()
+        merges = ledger.duplicate_clusters
+        cartesian = ledger.cartesian_clusters
+        data_families = ledger.data_leaf_clusters
+        single_owners = ledger.single_owner_clusters
+        mirrors = ledger.mirror_clusters
+        bundles = ledger.biclique_bundles
 
-        merge_cls_gain = sum(len(g.duplicate_qualnames) for g in merges)
-        merge_loc_gain = sum(g.removable_loc for g in merges)
+        dead_cls_gain = len(ledger.dead_qualnames)
         dead_loc_gain = sum(f.removable_loc for f in dead)
+        merge_cls_gain = len(ledger.duplicate_qualnames)
+        merge_loc_gain = sum(g.removable_loc for g in merges)
+        hier_cls_gain = len(ledger.single_consumer_qualnames)
         hier_loc_gain = sum(f.removable_loc for f in single_hier)
+        cart_cls_gain = len(ledger.cartesian_qualnames)
+        cart_loc_gain = sum(c.removable_loc for c in cartesian)
+        leaf_cls_gain = len(ledger.data_leaf_qualnames)
+        leaf_loc_gain = sum(fam.removable_loc for fam in data_families)
+        slice_cls_gain = len(ledger.single_owner_qualnames)
+        slice_loc_gain = sum(s.removable_loc for s in single_owners)
+        mirror_cls_gain = len(ledger.mirror_removable_qualnames)
+        mirror_loc_gain = sum(m.removable_loc for m in mirrors)
         bundle_loc_gain = sum(b.removable_loc for b in bundles)
 
+        total_rem_cls = len(ledger.removable_qualnames)
+        total_rem_loc = (
+            dead_loc_gain
+            + merge_loc_gain
+            + hier_loc_gain
+            + cart_loc_gain
+            + leaf_loc_gain
+            + slice_loc_gain
+            + mirror_loc_gain
+            + bundle_loc_gain
+        )
+        total_cls_cnt = len(prod_classes)
+        pct_cls = (100.0 * total_rem_cls / total_cls_cnt) if total_cls_cnt else 0.0
+        target_cls = total_cls_cnt - total_rem_cls
+
         lines = [
-            f"# Rung-5 Compression Leverage Summary ({len(prod_mods)} prod modules | {total_loc:,} LOC | {len(prod_classes):,} classes, {len(dyn_classes):,} dynamic)",
-            f"  - Certified Dead Classes: {len(dead)} class(es) (~{dead_loc_gain:,} removable LOC)",
-            f"  - Single-Consumer Hierarchy Collapses (Thm. 4.7): {len(single_hier)} class(es) (~{hier_loc_gain:,} removable LOC)",
-            f"  - Theorem 4.8 Quotient Merges (m_A = m_B): {merge_cls_gain} duplicate class(es) across {len(merges)} group(s) (~{merge_loc_gain:,} removable LOC)",
-            f"  - C3 Capability Bicliques (Prop. 4.2 / Thm. 4.5): {len(bundles)} bundle(s) (~{bundle_loc_gain:,} removable LOC)",
+            (
+                f"# Rung-5 Compression Leverage Summary ({len(prod_mods)} prod modules | "
+                f"{total_loc:,} LOC | {total_cls_cnt:,} classes, {len(dyn_classes):,} dynamic)"
+            ),
+            (
+                f"  - Total Certified Removable Classes (disjoint union): "
+                f"{total_rem_cls:,} / {total_cls_cnt:,} ({pct_cls:.1f}% -> {target_cls:,} classes, ~{total_rem_loc:,} removable LOC)"
+            ),
+            f"  - 1. Certified Dead Classes & Unused Registries: {dead_cls_gain:,} class(es) (~{dead_loc_gain:,} LOC)",
+            f"  - 2. Theorem 4.8 Quotient Merges (m_A = m_B): {merge_cls_gain:,} duplicate class(es) across {len(merges)} group(s) (~{merge_loc_gain:,} LOC)",
+            f"  - 3. Single-Consumer Hierarchy Collapses (Thm. 4.7): {hier_cls_gain:,} class(es) (~{hier_loc_gain:,} LOC)",
+            f"  - 4. Combinatoric Product & Wrapper Explosions (M x N -> M + N): {cart_cls_gain:,} class(es) across {len(cartesian)} cluster(s) (~{cart_loc_gain:,} LOC)",
+            f"  - 5. Zero-Computation Data-Leaf Proliferation (Thm. 3.2 chi=1, i_L=i_P): {leaf_cls_gain:,} class(es) across {len(data_families)} family(ies) (~{leaf_loc_gain:,} LOC)",
+            f"  - 6. Theorem 4.6 Single-Owner Slice / Stateless / Wrapper Classes: {slice_cls_gain:,} class(es) (~{slice_loc_gain:,} LOC)",
+            f"  - 7. Parallel Schema / DTO Mirror Carriers (Prop. 3.3): {mirror_cls_gain:,} removable class(es) across {len(mirrors)} mirror(s) (~{mirror_loc_gain:,} LOC)",
+            f"  - C3 Capability Bicliques (Prop. 4.2 / Thm. 4.5): {len(bundles)} bundle(s) (~{bundle_loc_gain:,} LOC)",
             "## Top Ranked Compression Slices:",
         ]
         ranked: list[tuple[int, str]] = []
+        for fam in data_families:
+            keys_s = ", ".join(fam.auxiliary_names[:4]) if fam.auxiliary_names else "markers"
+            ranked.append(
+                (
+                    fam.removable_loc + 5 * len(fam.removable_qualnames),
+                    f"[data-leaf-family] -{len(fam.removable_qualnames)} cls / -{fam.removable_loc} LOC under `{fam.anchor_qualname}` (keys: [{keys_s}])",
+                )
+            )
+        for c in cartesian:
+            axes_s = ", ".join(
+                a.rsplit(".", 1)[-1]
+                for a in c.auxiliary_names
+                if not a.startswith("delta:")
+            )[:60]
+            ranked.append(
+                (
+                    c.removable_loc + 5 * len(c.removable_qualnames),
+                    f"[cartesian-{c.subkind}] -{len(c.removable_qualnames)} cls / -{c.removable_loc} LOC across [{axes_s}]",
+                )
+            )
         for g in merges:
             ranked.append(
                 (
-                    g.removable_loc + 5 * len(g.duplicate_qualnames),
-                    f"[quotient-merge] -{len(g.duplicate_qualnames)} cls / -{g.removable_loc} LOC -> `{g.canonical_qualname}`",
+                    g.removable_loc + 5 * len(g.removable_qualnames),
+                    f"[quotient-merge] -{len(g.removable_qualnames)} cls / -{g.removable_loc} LOC -> `{g.anchor_qualname}`",
                 )
             )
         for f in single_hier:
@@ -1222,6 +1207,22 @@ class LeverageQueryVerb(QueryVerb):
                     f"[collapse-hierarchy] -1 cls / -{f.removable_loc} LOC `{f.symbol}`",
                 )
             )
+        for s in single_owners:
+            ranked.append(
+                (
+                    s.removable_loc + 5 * len(s.removable_qualnames),
+                    f"[thm4.6-{s.subkind}] -{len(s.removable_qualnames)} cls / -{s.removable_loc} LOC `{s.removable_qualnames[0]}` -> `{s.anchor_qualname}`",
+                )
+            )
+        for m in mirrors:
+            rem_cnt = len(m.removable_qualnames)
+            if rem_cnt > 0:
+                ranked.append(
+                    (
+                        m.removable_loc + 5 * rem_cnt,
+                        f"[mirror-carrier] -{rem_cnt} cls / -{m.removable_loc} LOC `{m.member_qualnames[0]}` -> `{m.anchor_qualname}`",
+                    )
+                )
         for b in bundles:
             tag = "crossing-c3" if b.is_crossing_product else "shared-c3"
             caps = ", ".join(c.name for c in b.capabilities[:4])
@@ -1236,7 +1237,7 @@ class LeverageQueryVerb(QueryVerb):
             lines.append(f"  - {desc}")
         if not ranked and not dead:
             lines.append(
-                "  Repository is at Rung-5 zero-excess fixpoint (0 merges, 0 dead classes, 0 single-consumer bases, 0 unfactored bicliques)."
+                "  Repository is at Rung-5 zero-excess fixpoint (0 removable classes, 0 unfactored bicliques)."
             )
         return QueryResult(
             verb=self.verb_name,
@@ -1244,11 +1245,41 @@ class LeverageQueryVerb(QueryVerb):
             payload={
                 "prod_modules": len(prod_mods),
                 "prod_loc": total_loc,
-                "prod_classes": len(prod_classes),
+                "prod_classes": total_cls_cnt,
                 "dynamic_classes": len(dyn_classes),
-                "dead_classes": len(dead),
-                "single_consumer_hierarchies": len(single_hier),
+                "total_removable_classes": total_rem_cls,
+                "target_classes_after_compression": target_cls,
+                "dead_classes": dead_cls_gain,
                 "mergeable_duplicates": merge_cls_gain,
+                "single_consumer_hierarchies": hier_cls_gain,
+                "cartesian_product_classes": cart_cls_gain,
+                "data_leaf_classitis": leaf_cls_gain,
+                "single_owner_slice_classes": slice_cls_gain,
+                "mirror_removable_classes": mirror_cls_gain,
                 "c3_bundles": len(bundles),
+                "chain": [
+                    *(
+                        {"verb": "dissolve-data-leaves", "targets": [fam.anchor_qualname]}
+                        for fam in data_families
+                    ),
+                    *(
+                        {"verb": "quotient-merge", "targets": [dup_q]}
+                        for g in merges
+                        for dup_q in g.removable_qualnames
+                    ),
+                    *(
+                        {"verb": "quotient-merge", "targets": [dead_q]}
+                        for dead_q in ledger.dead_qualnames
+                    ),
+                    *(
+                        {"verb": "collapse-hierarchy", "targets": [f.symbol]}
+                        for f in single_hier
+                    ),
+                    *(
+                        {"verb": "dissolve-single-owner", "targets": [s.removable_qualnames[0]]}
+                        for s in single_owners
+                        if s.subkind in ("stateless_namespace", "single_receiver_wrapper")
+                    ),
+                ],
             },
         )

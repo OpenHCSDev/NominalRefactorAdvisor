@@ -6,8 +6,7 @@ from importlib.metadata import EntryPoint
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from nominal_refactor_advisor.cache_paths import advisor_cache_layout
-from nominal_refactor_advisor.runtime_layout import RuntimeRef
+from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeRef
 
 
 def install_isolated_scripts(
@@ -34,7 +33,7 @@ def install_isolated_scripts(
 
 def process_main() -> int:
     ref = RuntimeRef.running()
-    cache_home = advisor_cache_layout.persistent_cache_home()
+    cache_home = RuntimeLayout.persistent_cache_home()
     cache_home.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="script-check-", dir=cache_home) as directory:
         expected = install_isolated_scripts(
@@ -42,9 +41,7 @@ def process_main() -> int:
         )
         for script in expected:
             if script.read_bytes() != ref.script(script.name).read_bytes():
-                raise ValueError(
-                    f"{ref.root}: {script.name} is not an isolated console script"
-                )
+                raise ValueError(f"{ref.root}: {script.name} is not an isolated console script")
     print(f"Verified {len(expected)} isolated declared console scripts")
     return 0
 

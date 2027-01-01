@@ -78,12 +78,8 @@ class NraQueryTool(McpToolHandler):
         targets = _optional_str_tuple(arguments, "targets")
         root_str = str(arguments.get("root", "."))
         root = Path(root_str).resolve()
-        siblings = [
-            Path(p).resolve() for p in _optional_str_tuple(arguments, "with_siblings")
-        ]
-        subtrees = [
-            (root / p).resolve() for p in _optional_str_tuple(arguments, "in_subtrees")
-        ]
+        siblings = [Path(p).resolve() for p in _optional_str_tuple(arguments, "with_siblings")]
+        subtrees = [(root / p).resolve() for p in _optional_str_tuple(arguments, "in_subtrees")]
         include_source = bool(arguments.get("include_source", False))
         raw_limit = arguments.get("limit", 40)
         limit = int(raw_limit) if isinstance(raw_limit, int) else 40
@@ -101,9 +97,7 @@ class NraQueryTool(McpToolHandler):
 
 class NraCheckTool(McpToolHandler):
     tool_name = "nra_check"
-    description = (
-        "Run TOSEM Paper 1 Rung-5 structural laws or --diff-base ratchet gate."
-    )
+    description = "Run TOSEM Paper 1 Rung-5 structural laws or --diff-base ratchet gate."
 
     def input_schema(self) -> dict[str, object]:
         return {
@@ -252,15 +246,7 @@ def _handle_rpc_method(method: str, params: Mapping[str, object]) -> dict[str, o
                 "content": [{"type": "text", "text": text}],
                 "isError": is_err,
             }
-        except (
-            OSError,
-            ValueError,
-            TypeError,
-            LookupError,
-            AttributeError,
-            RuntimeError,
-            SyntaxError,
-        ) as exc:
+        except (OSError, ValueError, TypeError, LookupError, AttributeError, RuntimeError, SyntaxError) as exc:
             return {
                 "content": [{"type": "text", "text": f"{type(exc).__name__}: {exc}"}],
                 "isError": True,
@@ -298,23 +284,12 @@ def main() -> int:
                     "error": {"code": -32601, "message": str(exc)},
                 }
             )
-        except (
-            OSError,
-            ValueError,
-            TypeError,
-            LookupError,
-            AttributeError,
-            RuntimeError,
-            SyntaxError,
-        ) as exc:
+        except (OSError, ValueError, TypeError, LookupError, AttributeError, RuntimeError, SyntaxError) as exc:
             transport.write_message(
                 {
                     "jsonrpc": "2.0",
                     "id": req.id,
-                    "error": {
-                        "code": -32603,
-                        "message": f"{type(exc).__name__}: {exc}",
-                    },
+                    "error": {"code": -32603, "message": f"{type(exc).__name__}: {exc}"},
                 }
             )
 

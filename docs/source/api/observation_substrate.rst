@@ -1,5 +1,5 @@
 ProgramGraph Observation Substrate
 ==================================
 
-.. automodule:: nominal_refactor_advisor.graph
+.. automodule:: python_introspect.program_graph
    :members:

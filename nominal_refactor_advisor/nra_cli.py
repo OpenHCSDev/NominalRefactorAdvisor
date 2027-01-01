@@ -36,9 +36,7 @@ def _run_from_checkout(argv: Sequence[str]) -> int:
         raise SystemExit("usage: nra --from CHECKOUT ARGS...")
     checkout = Path(argv[0]).resolve()
     if not (checkout / "nominal_refactor_advisor" / "__init__.py").is_file():
-        raise SystemExit(
-            f"nra --from: {checkout} has no nominal_refactor_advisor package"
-        )
+        raise SystemExit(f"nra --from: {checkout} has no nominal_refactor_advisor package")
     os.execv(
         sys.executable,
         [sys.executable, "-I", "-c", _RUN_FROM_CHECKOUT, str(checkout), *argv[1:]],

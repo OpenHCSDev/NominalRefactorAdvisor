@@ -10,9 +10,9 @@ readme = "README.md"
 requires-python = ">=3.12"
 authors = [{ name = "OpenHCSDev" }]
 dependencies = [
-    "metaclass-registry>=0.5.8",
-    "python-introspect>=0.6.2",
-    "pycodify>=0.4.0",
+    "metaclass-registry",
+    "python-introspect",
+    "pycodify",
     "mypy>=1.18",
     "ruff>=0.6",
 ]
@@ -42,9 +42,6 @@ docs = [
     "Sphinx>=8.0",
 ]
 
-[tool.setuptools]
-py-modules = ["nra_introspection_trace"]
-
 [tool.setuptools.packages.find]
 include = ["nominal_refactor_advisor*"]
 exclude = ["nominal_refactor_advisor.skills*"]
@@ -65,7 +62,6 @@ target-version = ["py312"]
 [tool.nominal-refactor-advisor.strata.runtime]
 modules = [
     "nominal_refactor_advisor.runtime_layout",
-    "nominal_refactor_advisor.cache_paths",
     "nominal_refactor_advisor.runtime_dependency_sources",
     "nominal_refactor_advisor.runtime_scripts",
     "nominal_refactor_advisor.runtime_probe",
@@ -77,21 +73,17 @@ modules = [
 [tool.nominal-refactor-advisor.strata.model]
 modules = ["nominal_refactor_advisor.model"]
 
-[tool.nominal-refactor-advisor.strata.graph]
-modules = ["nominal_refactor_advisor.graph"]
-allows = ["model"]
-
 [tool.nominal-refactor-advisor.strata.laws]
 modules = ["nominal_refactor_advisor.laws"]
-allows = ["graph", "model"]
+allows = ["model"]
 
 [tool.nominal-refactor-advisor.strata.morphisms]
 modules = ["nominal_refactor_advisor.morphisms"]
-allows = ["laws", "graph", "model"]
+allows = ["laws", "model"]
 
 [tool.nominal-refactor-advisor.strata.queries]
 modules = ["nominal_refactor_advisor.queries"]
-allows = ["morphisms", "laws", "graph", "model"]
+allows = ["morphisms", "laws", "model"]
 
 [tool.nominal-refactor-advisor.strata.surface]
 modules = [
@@ -104,7 +96,7 @@ modules = [
     "nominal_refactor_advisor.nra_cli",
     "nominal_refactor_advisor.agent_hook",
 ]
-allows = ["queries", "morphisms", "laws", "graph", "model", "runtime"]
+allows = ["queries", "morphisms", "laws", "model", "runtime"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

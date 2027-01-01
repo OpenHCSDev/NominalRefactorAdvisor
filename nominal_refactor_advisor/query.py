@@ -8,7 +8,8 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from nominal_refactor_advisor.graph import ProgramGraph
+from python_introspect.program_graph import ProgramGraph
+
 from nominal_refactor_advisor.queries import (
     QueryResult,
     find_query_verb,
@@ -39,10 +40,8 @@ def execute_query(
     symbol_targets: list[str] = []
     for tok in targets:
         cand = Path(tok)
-        if (
-            root is None
-            and verb_name not in ("file-context", "slice")
-            and (tok == "." or (cand.is_dir() and (cand / "pyproject.toml").is_file()))
+        if root is None and verb_name not in ("file-context", "slice") and (
+            tok == "." or (cand.is_dir() and (cand / "pyproject.toml").is_file())
         ):
             effective_root = cand.resolve()
         else:
@@ -74,62 +73,20 @@ def run_query_argv(argv: Sequence[str], **kwargs: object) -> int:
         prog="nra query",
         description=f"Run structural queries over ProgramGraph ({', '.join(verb_names)}).",
     )
-    parser.add_argument(
-        "verb", nargs="?", default="", help=f"Query verb: {', '.join(verb_names)}"
-    )
-    parser.add_argument(
-        "targets", nargs="*", default=[], help="Target symbols, keywords, or paths."
-    )
-    parser.add_argument(
-        "--root", type=Path, default=None, help="Primary repository root."
-    )
-    parser.add_argument(
-        "--in",
-        dest="in_subtrees",
-        action="append",
-        default=[],
-        help="Restrict scan to subtree(s).",
-    )
-    parser.add_argument(
-        "--with",
-        dest="siblings",
-        action="append",
-        default=[],
-        help="Sibling repo root.",
-    )
-    parser.add_argument(
-        "--limit", type=int, default=40, help="Maximum items to display."
-    )
-    parser.add_argument(
-        "--include-tests",
-        action="store_true",
-        default=True,
-        help="Include test modules.",
-    )
-    parser.add_argument(
-        "--no-tests",
-        dest="include_tests",
-        action="store_false",
-        help="Exclude test modules.",
-    )
-    parser.add_argument(
-        "--no-cache", action="store_true", help="Bypass stat-validated disk cache."
-    )
-    parser.add_argument(
-        "--cache-dir",
-        type=Path,
-        default=None,
-        help="Override persistent cache directory.",
-    )
-    parser.add_argument(
-        "--timing",
-        action="store_true",
-        help="Print cache hit/miss and load timing to stderr.",
-    )
-    parser.add_argument(
-        "--source", action="store_true", help="Include source lines on symbol queries."
-    )
+    parser.add_argument("verb", nargs="?", default="", help=f"Query verb: {', '.join(verb_names)}")
+    parser.add_argument("targets", nargs="*", default=[], help="Target symbols, keywords, or paths.")
+    parser.add_argument("--root", type=Path, default=None, help="Primary repository root.")
+    parser.add_argument("--in", dest="in_subtrees", action="append", default=[], help="Restrict scan to subtree(s).")
+    parser.add_argument("--with", dest="siblings", action="append", default=[], help="Sibling repo root.")
+    parser.add_argument("--limit", type=int, default=40, help="Maximum items to display.")
+    parser.add_argument("--include-tests", action="store_true", default=True, help="Include test modules.")
+    parser.add_argument("--no-tests", dest="include_tests", action="store_false", help="Exclude test modules.")
+    parser.add_argument("--no-cache", action="store_true", help="Bypass stat-validated disk cache.")
+    parser.add_argument("--cache-dir", type=Path, default=None, help="Override persistent cache directory.")
+    parser.add_argument("--timing", action="store_true", help="Print cache hit/miss and load timing to stderr.")
+    parser.add_argument("--source", action="store_true", help="Include source lines on symbol queries.")
     parser.add_argument("--json", action="store_true", help="Output JSON payload.")
+    parser.add_argument("--emit-chain", action="store_true", help="Emit strict JSON codemod chain plan.")
     args, _ = parser.parse_known_args(list(argv))
 
     if not args.verb:
@@ -154,13 +111,10 @@ def run_query_argv(argv: Sequence[str], **kwargs: object) -> int:
         print_timing=args.timing,
         limit=args.limit,
     )
-    if args.json:
-        print(
-            json.dumps(
-                {"verb": result.verb, "text": result.text, "payload": result.payload},
-                indent=2,
-            )
-        )
+    if args.emit_chain:
+        print(json.dumps(result.payload.get("chain", []), indent=2))
+    elif args.json:
+        print(json.dumps({"verb": result.verb, "text": result.text, "payload": result.payload}, indent=2))
     else:
         print(result.text)
     return 0

@@ -13,7 +13,9 @@ from dataclasses import asdict, dataclass
 from functools import cached_property
 from importlib.metadata import Distribution, distributions
 from pathlib import Path
-from typing import BinaryIO, ClassVar, overload
+from typing import BinaryIO, ClassVar
+
+CACHE_HOME_ENV_VAR = "NRA_CACHE_HOME"
 
 
 @dataclass(frozen=True)
@@ -27,8 +29,6 @@ class RuntimeManifest:
 
     @classmethod
     def read(cls, path: Path) -> RuntimeManifest:
-        # Python's keyword expansion and the generated constructor already reject
-        # non-mappings, missing fields and unknown fields. Do not copy that schema.
         record = cls(**json.loads(path.read_text(encoding="utf-8")))
         for name, value in asdict(record).items():
             if not isinstance(value, str) or not value:
@@ -54,8 +54,6 @@ class RuntimeRef:
 
     @classmethod
     def running(cls) -> RuntimeRef:
-        # A venv's executable may itself be a symlink to a shared base Python.
-        # Its prefix, not that executable's realpath, owns the installed package.
         return cls(Path(sys.prefix).resolve())
 
     @property
@@ -106,9 +104,7 @@ class RuntimeRef:
                     for item in distributions(
                         path=[
                             str(site)
-                            for site in tuple(
-                                (self.root / "lib").glob("python*/site-packages")
-                            )
+                            for site in tuple((self.root / "lib").glob("python*/site-packages"))
                         ]
                     )
                     if item.metadata["Name"] == self.manifest.package
@@ -116,9 +112,7 @@ class RuntimeRef:
             )
             != 1
         ):
-            raise ValueError(
-                f"{self.root}: expected one {self.manifest.package} distribution"
-            )
+            raise ValueError(f"{self.root}: expected one {self.manifest.package} distribution")
         return candidates[0]
 
     @property
@@ -142,24 +136,6 @@ class RuntimeRef:
         )
 
 
-class _HomePath:
-    name: str
-
-    def __set_name__(self, owner: type[RuntimeLayout], name: str) -> None:
-        self.name = name
-
-    @overload
-    def __get__(self, instance: None, owner: type[RuntimeLayout]) -> _HomePath: ...
-    @overload
-    def __get__(
-        self, instance: RuntimeLayout, owner: type[RuntimeLayout] | None = None
-    ) -> Path: ...
-    def __get__(
-        self, instance: RuntimeLayout | None, owner: type[RuntimeLayout] | None = None
-    ) -> Path | _HomePath:
-        return self if instance is None else instance.home / self.name
-
-
 @dataclass(frozen=True)
 class RuntimeLayout:
     home: Path
@@ -169,6 +145,16 @@ class RuntimeLayout:
     @staticmethod
     def actual_user_home() -> Path:
         return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+    @classmethod
+    def persistent_cache_home(cls) -> Path:
+        explicit = os.environ.get(CACHE_HOME_ENV_VAR)
+        if explicit:
+            return Path(explicit)
+        xdg = os.environ.get("XDG_CACHE_HOME")
+        if xdg:
+            return Path(xdg) / cls.application_name
+        return Path.home() / ".cache" / cls.application_name
 
     @classmethod
     def from_home(cls, home: Path) -> RuntimeLayout:
@@ -184,13 +170,25 @@ class RuntimeLayout:
     def default(cls) -> RuntimeLayout:
         return cls.from_home(Path.home())
 
-    runtimes: ClassVar[_HomePath] = _HomePath()
-    current: ClassVar[_HomePath] = _HomePath()
-    operations: ClassVar[_HomePath] = _HomePath()
-    admissions: ClassVar[_HomePath] = _HomePath()
-    writer_lock: ClassVar[_HomePath] = _HomePath()
-    updates: ClassVar[_HomePath] = _HomePath()
-    ghost_telemetry: ClassVar[_HomePath] = _HomePath()
+    @property
+    def runtimes(self) -> Path:
+        return self.home / "runtimes"
+
+    @property
+    def current(self) -> Path:
+        return self.home / "current"
+
+    @property
+    def operations(self) -> Path:
+        return self.home / "operations"
+
+    @property
+    def writer_lock(self) -> Path:
+        return self.home / "writer_lock"
+
+    @property
+    def updates(self) -> Path:
+        return self.home / "updates"
 
     @contextmanager
     def writing(self) -> Iterator[RuntimeWrite]:
@@ -230,9 +228,7 @@ class RuntimeLayout:
         protected: set[str] = set(referenced)
         protected.update(
             _journal_referenced_runtime_names(
-                self.operations,
-                runtimes_root,
-                max_age_seconds=journal_retention_seconds,
+                self.operations, runtimes_root, max_age_seconds=journal_retention_seconds
             )
         )
         if self.current.exists():
@@ -257,9 +253,7 @@ class RuntimeLayout:
                 continue
             candidates.append((mtime_ns, entry))
         candidates.sort(key=lambda item: item[0], reverse=True)
-        protected.update(
-            (entry.name for _mtime, entry in candidates[: max(keep_newest, 0)])
-        )
+        protected.update(entry.name for _mtime, entry in candidates[: max(keep_newest, 0)])
         removed: list[Path] = []
         for _mtime, entry in candidates:
             if (
@@ -310,10 +304,10 @@ def _journal_referenced_runtime_names(
     except OSError:
         return names
     for entry in entries:
-        if not (
-            not entry.is_dir()
-            or (newest := _operation_newest_mtime(entry)) is None
-            or now - newest > max_age_seconds
+        if (
+            entry.is_dir()
+            and (newest := _operation_newest_mtime(entry)) is not None
+            and now - newest <= max_age_seconds
         ):
             for link_name in ("runtime", "source"):
                 try:
@@ -392,6 +386,4 @@ class RuntimeWrite:
 
     def require(self, layout: RuntimeLayout) -> None:
         if self.layout != layout or self.stream.closed:
-            raise RuntimeError(
-                "Runtime publication needs this layout's live writer transaction"
-            )
+            raise RuntimeError("Runtime publication needs this layout's live writer transaction")

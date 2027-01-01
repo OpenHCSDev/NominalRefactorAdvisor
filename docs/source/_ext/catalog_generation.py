@@ -71,7 +71,7 @@ def generate_api_reference_pages(source_dir: Path) -> None:
     )
     (api_dir / "observation_substrate.rst").write_text(
         "ProgramGraph Observation Substrate\n==================================\n\n"
-        ".. automodule:: nominal_refactor_advisor.graph\n   :members:\n",
+        ".. automodule:: python_introspect.program_graph\n   :members:\n",
         encoding="utf-8",
     )
     (api_dir / "theory_and_results.rst").write_text(

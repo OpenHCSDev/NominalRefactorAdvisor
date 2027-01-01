@@ -643,8 +643,8 @@ wheels = [
 
 [[package]]
 name = "python-introspect"
-version = "0.6.2"
-source = { git = "https://github.com/OpenHCSDev/python-introspect?branch=main#b249fa7a8e2ca797dc707f650cdd162d767f6ded" }
+version = "0.7.1"
+source = { git = "https://github.com/OpenHCSDev/python-introspect?branch=main#529cf4a35b9c03c92c05e9abc7b9afd8d9cddfa5" }
 dependencies = [
     { name = "annotated-types" },
     { name = "metaclass-registry" },

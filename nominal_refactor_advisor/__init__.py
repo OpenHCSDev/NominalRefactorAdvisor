@@ -2,32 +2,33 @@
 
 from __future__ import annotations
 
+from python_introspect.program_graph import ProgramGraph, StratumSpec
+
 from nominal_refactor_advisor.cli import analyze_path
-from nominal_refactor_advisor.graph import ProgramGraph
 from nominal_refactor_advisor.laws import StructuralLaw, evaluate_all_laws
 from nominal_refactor_advisor.model import (
-    AdvisorySeverity,
-    BlockingSeverity,
     FileEdit,
     Finding,
-    FindingSeverity,
     MorphismPlan,
-    RefactorRecipeOperation,
     SourceLocation,
-    StrataPolicy,
-    StratumSpec,
 )
 from nominal_refactor_advisor.morphisms import (
     AlgebraicMorphism,
     C3ProviderFactorOperation,
     ChainFixpointOperation,
     CollapseHierarchyOperation,
-    DeclarationNormalizeOperation,
+    DeleteMemberOperation,
+    DissolveDataLeafFamilyOperation,
+    DissolveSingleOwnerOperation,
+    DynamicNormalizeOperation,
+    EliminateMetaAffixOperation,
     MoveModuleOperation,
     MovePackageOperation,
     MoveSymbolOperation,
     PolymorphicDescentOperation,
     QuotientMergeOperation,
+    RebaseClassOperation,
+    RefactorRecipeOperation,
     RenameMemberOperation,
     RenameSymbolOperation,
     apply_morphism_plan_to_disk,
@@ -43,16 +44,17 @@ from nominal_refactor_advisor.queries import (
 __version__ = "0.2.0"
 
 __all__ = [
-    "AdvisorySeverity",
     "AlgebraicMorphism",
-    "BlockingSeverity",
     "C3ProviderFactorOperation",
     "ChainFixpointOperation",
     "CollapseHierarchyOperation",
-    "DeclarationNormalizeOperation",
+    "DeleteMemberOperation",
+    "DissolveDataLeafFamilyOperation",
+    "DissolveSingleOwnerOperation",
+    "DynamicNormalizeOperation",
+    "EliminateMetaAffixOperation",
     "FileEdit",
     "Finding",
-    "FindingSeverity",
     "MorphismPlan",
     "MoveModuleOperation",
     "MovePackageOperation",
@@ -62,11 +64,11 @@ __all__ = [
     "QueryResult",
     "QueryVerb",
     "QuotientMergeOperation",
+    "RebaseClassOperation",
     "RefactorRecipeOperation",
     "RenameMemberOperation",
     "RenameSymbolOperation",
     "SourceLocation",
-    "StrataPolicy",
     "StratumSpec",
     "StructuralLaw",
     "analyze_path",
