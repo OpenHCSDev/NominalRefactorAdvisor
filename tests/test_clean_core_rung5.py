@@ -1904,3 +1904,35 @@ def test_eliminate_meta_affix_hoists_forward_same_module_base_or_fails_closed(
         spec2.loader.exec_module(loaded2)
     finally:
         sys.modules.pop("case2_cyclic_domains", None)
+
+
+def test_horizontal_c3_conflict_attributes_join_origins_and_minority_inverters(
+    tmp_path: Path,
+) -> None:
+    """Verify HorizontalC3ConflictLaw flags minority inverted join origins without spamming majority descendants."""
+    from nominal_refactor_advisor.laws import HorizontalC3ConflictLaw
+
+    (tmp_path / "c3_joins.py").write_text(
+        "class GuardMixin:\n"
+        "    def guards(self) -> tuple[str, ...]:\n"
+        "        return ('no_update',)\n\n"
+        "class BaseTable:\n"
+        "    def guards(self) -> tuple[str, ...]:\n"
+        "        return ()\n\n"
+        "class SafeTableA(GuardMixin, BaseTable):\n"
+        "    pass\n\n"
+        "class SafeTableB(GuardMixin, BaseTable):\n"
+        "    pass\n\n"
+        "class SafeLeaf1(SafeTableA):\n"
+        "    pass\n\n"
+        "class SafeLeaf2(SafeTableB):\n"
+        "    pass\n\n"
+        "class BrokenTable(BaseTable, GuardMixin):\n"
+        "    pass\n\n"
+        "class BrokenLeaf(BrokenTable):\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    g = ProgramGraph.build(tmp_path)
+    findings = HorizontalC3ConflictLaw().check(g)
+    assert [f.symbol for f in findings] == ["c3_joins.BrokenTable.guards"]

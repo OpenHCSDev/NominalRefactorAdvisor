@@ -711,7 +711,17 @@ class HorizontalC3ConflictLaw(StructuralLaw):
         for qual, rcls in sorted(graph.resolved_classes.items()):
             if not graph.is_writable_prod_class(qual) or not rcls.lookup_conflicts:
                 continue
+            base_mros = [
+                set(graph.resolved_classes[b].mro)
+                for b in rcls.resolved_bases
+                if b in graph.resolved_classes
+            ]
             for conf in rcls.lookup_conflicts:
+                if any(
+                    conf.winning_provider in bm and conf.shadowed_provider in bm
+                    for bm in base_mros
+                ):
+                    continue
                 pair_key = (
                     conf.member_name,
                     frozenset((conf.winning_provider, conf.shadowed_provider)),
@@ -732,6 +742,10 @@ class HorizontalC3ConflictLaw(StructuralLaw):
         for qual, member_name, winner, shadowed in raw_sites:
             pair_orders = orders_by_pair[(member_name, frozenset((winner, shadowed)))]
             if (shadowed, winner) not in pair_orders:
+                continue
+            if len(pair_orders[(winner, shadowed)]) > len(
+                pair_orders[(shadowed, winner)]
+            ):
                 continue
             inverters = ", ".join(
                 graph.declarations[q].simple_name
