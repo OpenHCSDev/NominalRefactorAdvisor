@@ -127,7 +127,7 @@ def run_diff_gate(
     base_rel_keys: set[tuple[str, str, str]] = set()
     base_classes = 0
     base_loc = 0
-    with tempfile.TemporaryDirectory(prefix="nra-diff-base-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="nra-diff-base-", dir="/dev/shm" if Path("/dev/shm").is_dir() else None) as tmp:
         tmp_root = Path(tmp)
         if _extract_git_tree_to_dir(repo_root, diff_base, tmp_root):
             base_subtrees: list[Path] = []
@@ -153,15 +153,33 @@ def run_diff_gate(
                     if m.is_writable and not m.is_test
                 )
                 renamed_anchors = _build_renamed_class_anchors(base_graph, head_graph)
+                global_fqn_renames = {
+                    old_sym: new_sym
+                    for (_rel, old_sym), new_sym in renamed_anchors.items()
+                    if "." in old_sym
+                }
                 for f in base_findings:
                     mod = base_graph.modules_by_path.get(f.location.path)
                     rel_s = mod.rel_path if mod is not None else f.location.path.name
                     anchor = f.symbol if f.symbol else str(f.location.lineno)
-                    mapped_anchor = (
-                        renamed_anchors.get((rel_s, anchor), anchor)
-                        if f.pattern_id != "meta_syntactic_class_name"
-                        else anchor
-                    )
+                    mapped_anchor = anchor
+                    if f.pattern_id != "meta_syntactic_class_name":
+                        if (rel_s, anchor) in renamed_anchors:
+                            mapped_anchor = renamed_anchors[(rel_s, anchor)]
+                        elif anchor in global_fqn_renames:
+                            mapped_anchor = global_fqn_renames[anchor]
+                        elif "." in anchor:
+                            head_p, tail_p = anchor.rsplit(".", 1)
+                            if (rel_s, head_p) in renamed_anchors:
+                                mapped_anchor = f"{renamed_anchors[(rel_s, head_p)]}.{tail_p}"
+                            elif head_p in global_fqn_renames:
+                                mapped_anchor = f"{global_fqn_renames[head_p]}.{tail_p}"
+                        elif "::" in anchor:
+                            head_p, tail_p = anchor.split("::", 1)
+                            if (rel_s, head_p) in renamed_anchors:
+                                mapped_anchor = f"{renamed_anchors[(rel_s, head_p)]}::{tail_p}"
+                            elif head_p in global_fqn_renames:
+                                mapped_anchor = f"{global_fqn_renames[head_p]}::{tail_p}"
                     base_rel_keys.add((f.pattern_id, rel_s, mapped_anchor))
     t_base = time.perf_counter() - t1
 
