@@ -2149,8 +2149,11 @@ class RenameSymbolOperation(SyntaxVerifiedMorphism):
             )
             if not has_matching_bind and not _has_local_import_from(src_now, old_name, exporting_mods):
                 continue
+            pre_local = _rewrite_local_import_uses_and_annotations(
+                src_now, old_name, new_name, exporting_mods
+            )
             after = rename_module_symbol(
-                src_now,
+                pre_local,
                 old_name,
                 new_name,
                 module_aliases=mod_aliases,
@@ -2158,9 +2161,6 @@ class RenameSymbolOperation(SyntaxVerifiedMorphism):
                 rewrite_import_from_modules=tuple(sorted(exporting_mods)),
                 current_module=mod.module_name,
                 is_package_init=mod.is_package_init,
-            )
-            after = _rewrite_local_import_uses_and_annotations(
-                after, old_name, new_name, exporting_mods
             )
             working_sources[mod.path] = after
 

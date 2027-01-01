@@ -1190,3 +1190,28 @@ def test_declaration_antipattern_law_and_multi_module_elimination(tmp_path: Path
     assert "class SplitContextDeclaration:" in core_after
     after_findings = MetaSyntacticClassNameLaw().check(after_graph)
     assert [f.symbol for f in after_findings] == ["SplitContextDeclaration"]
+
+
+def test_rename_symbol_rewrites_function_local_import_uses(tmp_path: Path) -> None:
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "modes.py").write_text(
+        "class TransportDeclaration:\n    __registry__ = {'tcp': 'ok'}\n",
+        encoding="utf-8",
+    )
+    (pkg / "cfg.py").write_text(
+        "class Mode:\n"
+        "    def resolve(self) -> str:\n"
+        "        from pkg.modes import TransportDeclaration\n"
+        "        return TransportDeclaration.__registry__['tcp']\n",
+        encoding="utf-8",
+    )
+    g = ProgramGraph.build(tmp_path)
+    plan = EliminateMetaAffixOperation().plan(g)
+    for edit in plan.edits:
+        edit.path.write_text(edit.new_source, encoding="utf-8")
+    cfg_after = (pkg / "cfg.py").read_text(encoding="utf-8")
+    assert "TransportDeclaration" not in cfg_after
+    assert "from pkg.modes import Transport" in cfg_after
+    assert "return Transport.__registry__['tcp']" in cfg_after
